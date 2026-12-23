@@ -832,7 +832,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             now,
         } => {
             let _admin = admin(state)?;
-            // No agent of the queue needs an app to be there.
+            // The queue need not rest while an app restarts.
             let _guard = if now {
                 using_tools(state)?
             } else {

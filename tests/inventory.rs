@@ -1295,7 +1295,7 @@ fn an_app_here_restarts_for_its_update_or_a_person_hears_why_not() {
         entry["ask"],
         "Restart Grok Bot, so that its update to 1.1.0 goes in."
     );
-    assert!(entry["why"].as_str().unwrap().contains("did not end"));
+    assert!(entry["why"].as_str().unwrap().contains("without success"));
     says("updated", "verified", "1.1.0", p.now);
     p.ok(&["inbox", "answer", "restart-grok-bot-1.1.0", "restart"]);
     let now = "--expect-current 1.0.0 --expect-available 1.1.0 --now --tool grok-bot";
@@ -2041,7 +2041,14 @@ fn shop(p: &Pool) {
     for name in ["sh", "cat", "grep", "touch", "sleep"] {
         let to = p.root().join("bin").join(name);
         let _ = fs::remove_file(&to);
-        std::os::unix::fs::symlink(format!("/bin/{name}"), &to).unwrap();
+        let from = Path::new("/usr/bin").join(name);
+        // A Mac has some of these in only one of the two folders.
+        let from = if from.exists() {
+            from
+        } else {
+            Path::new("/bin").join(name)
+        };
+        std::os::unix::fs::symlink(from, &to).unwrap();
     }
     for (id, priority) in [("first", "2"), ("second", "1")] {
         let dir = p.root().join(id);

@@ -728,8 +728,8 @@ impl<'a> See<'a> {
                     "restart",
                     &format!("{}-{to}", app.tool),
                     format!("Restart {name}, so that its update to {to} goes in."),
-                    if app.refused {
-                        "It did not end when Spool asked. Look whether something in it is not saved."
+                    if app.tried {
+                        "Spool tried it without success. Something in it may not be saved, so look at it first."
                     } else {
                         "It waited a day for a moment in which nothing works in it. A restart ends what works in it."
                     },

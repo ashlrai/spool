@@ -79,7 +79,7 @@ this Mac in a quiet moment:
 
 It ends the app as **Quit** in its menu does and never forces it. Then it waits for the new
 version, checks that the same maker signed it and opens it again behind your windows. An app
-that waits for a day, or does not end, comes into your [inbox](inbox.md). **Restart it**
+that waits for a day, or stays as it was, comes into your [inbox](inbox.md). **Restart it**
 there does not wait for a quiet moment, and neither does `spool upkeep apply --now`. On
 other computers you still quit the app yourself.
 

@@ -477,7 +477,7 @@ class UpkeepTests(unittest.TestCase):
         main, helper = (str(bot / "Contents" / name) for name in ("MacOS/Grok Bot", "Frameworks/Helper"))
         rests = [(10, 1, "02-01:00:00", main), (11, 10, "15:00", helper), (12, 11, "01:02:03", "/usr/bin/node"),
                  (20, 1, "00:05", "/bin/zsh")]
-        table, said, calls, brings, maker = rests, "ended", [], "1.15.0", True
+        table, said, stays, calls, brings, maker = rests, "10", False, [], "1.15.0", True
 
         def version(number):
             info = {"CFBundleIdentifier": "com.anysphere.sand", "CFBundleShortVersionString": number}
@@ -489,7 +489,7 @@ class UpkeepTests(unittest.TestCase):
                 return "\n".join(" ".join(map(str, row)) for row in table).encode()
             calls.append((name, *argv[5:]) if name == "osascript" else name)
             if name == "osascript":
-                if said == "ended":
+                if said == "10" and not stays:
                     version(brings)
                 return said.encode()
             if name == "codesign":
@@ -504,7 +504,8 @@ class UpkeepTests(unittest.TestCase):
 
         words = "osascript", "com.anysphere.sand"
         with patch.object(u, "process_images", return_value=[main]), \
-                patch.object(u, "command", side_effect=command), patch.object(u, "PATIENCE", 0):
+                patch.object(u, "command", side_effect=command), patch.object(u, "PATIENCE", 0), \
+                patch.object(u, "alive", side_effect=lambda pid: stays):
             for row, why in (((13, 12, "14:59", "/bin/sh"), "busy_inside"),
                              ((13, 1, "00:01", helper), "busy_inside"),
                              ((13, 20, "05:00:00", str(bot / "Contents/Resources/codex")), "used_elsewhere"),
@@ -517,11 +518,11 @@ class UpkeepTests(unittest.TestCase):
             for said in ("person_at_work", "app_in_front", "not_open_once"):
                 self.assertEqual(go(), ("available", said))
                 self.assertEqual(calls, [words])
-            said = "app_stays_open"
-            self.assertEqual(go(), ("failed", said))
+            said, stays = "10", True
+            self.assertEqual(go(), ("failed", "app_stays_open"))
             self.assertEqual(calls, [words])
             # Its updater did nothing. The app comes back as it was.
-            said, brings = "ended", "1.14.0"
+            stays, brings = False, "1.14.0"
             self.assertEqual(go(), ("failed", "restart_brought_nothing"))
             self.assertEqual(calls, [words, "open"])
             brings, maker = "1.15.0", False
@@ -532,6 +533,16 @@ class UpkeepTests(unittest.TestCase):
             maker, table = True, [*rests, (13, 12, "00:01", "/bin/sh")]
             self.assertEqual(go("--now"), ("updated", "verified"))
             self.assertEqual(calls, [(*words, "now"), "codesign", "open"])
+            version("1.14.0")
+            with patch.dict(os.environ, DISABLE_UPDATES="1"):
+                self.assertEqual(go("--now"), ("available", "updates_disabled"))
+
+    @unittest.skipIf(os.name == "nt", "only a Mac asks this")
+    def test_a_program_that_ended_is_not_alive(self):
+        child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        self.assertTrue(u.alive(child.pid))
+        child.communicate(b"\n")
+        self.assertFalse(u.alive(child.pid))
 
     def test_only_stopped_app_and_exact_cask_can_pass_preflight(self):
         app = u.Install(

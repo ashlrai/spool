@@ -315,10 +315,16 @@ function run([id, now]) {
     if (!front.isNil() && ObjC.unwrap(front.bundleIdentifier) === id) return 'app_in_front'
   }
   app.terminate
-  for (let i = 0; i < 600 && !app.terminated; i++)
-    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1))
-  return app.terminated ? 'ended' : 'app_stays_open'
+  return String(app.processIdentifier)
 }"""
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
 
 
 def quiet(install, cwd, now):
@@ -346,12 +352,17 @@ def restart(install, target, now):
     try:
         with tempfile.TemporaryDirectory(prefix="spool-restart-") as scratch:
             cwd = Path(scratch)
+            require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
             quiet(install, cwd, now)
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
-            said = command([*words, "now"] if now else words, cwd, timeout=90).decode()
-            asked = said in ("ended", "app_stays_open")
-            require(said == "ended", said)
+            said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
+            asked = said.isdecimal()
+            require(asked, said)
+            deadline = time.monotonic() + PATIENCE / 3
+            while alive(int(said)):
+                require(time.monotonic() < deadline, "app_stays_open")
+                time.sleep(0.2)
             deadline = time.monotonic() + PATIENCE
             while observed == install:
                 # The app can be gone for a moment.

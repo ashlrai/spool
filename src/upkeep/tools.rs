@@ -326,13 +326,13 @@ pub fn restart(state: &Path, pool: &Pool, allowed: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// An app that a person has to restart: its update waits for a day, or it did not
-/// end when Spool asked.
+/// An app that a person has to restart: its update waits for a day, or Spool tried it
+/// without success.
 pub struct Stuck {
     pub tool: String,
     pub from: String,
     pub to: String,
-    pub refused: bool,
+    pub tried: bool,
 }
 
 pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
@@ -343,16 +343,16 @@ pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
             let last: Option<Receipt> = receipt(state, "local", &tool)
                 .ok()
                 .and_then(|p| read(&p).ok());
-            let refused =
+            let tried =
                 last.is_some_and(|last| Some(&last.to) == row.available.as_ref() && last.held());
             let old = row
                 .since
                 .is_some_and(|since| now().saturating_sub(since) >= 86400);
-            (refused || old).then_some(Stuck {
+            (tried || old).then_some(Stuck {
                 from: row.current?,
                 to: row.available?,
                 tool,
-                refused,
+                tried,
             })
         })
         .collect()
