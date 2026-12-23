@@ -91,6 +91,9 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         guard let n = todo.popLast() else { return out }
         let r = role(n)
         let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
+        if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea","AXWebArea"].contains(kind) {
+            continue
+        }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
         if dialog {
             // A confirmation can be inside the dialog that it covers.

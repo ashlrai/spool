@@ -694,6 +694,36 @@ for sibling in [blank,settings] {
     precondition((try? View())?.rows == [week] && reads[note] == 2)
 }
 extraPages = []
+// Never enumerate chats, forms, input fields or nested web areas on Claude.
+let chat = node("AXStaticText",["AXValue":"Secret chat"])
+let chatList = node("AXList",[:],[chat])
+let chatNav = node("AXGroup",["AXSubrole":"AXLandmarkNavigation"],[chatList])
+let draft = node("AXTextArea",["AXValue":"Secret draft"])
+let fakeDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Usage"])])
+let composer = node("AXGroup",["AXSubrole":"AXLandmarkForm"],[draft,fakeDialog])
+let formMeter = card("This week","1% used",week[2])
+let dialogForm = node("AXGroup",["AXSubrole":"AXLandmarkForm"],[formMeter,node("AXTextField",["AXValue":"Secret"])])
+let navItem = node("AXStaticText",["AXValue":"Billing"])
+let dialogNav = node("AXGroup",["AXSubrole":"AXLandmarkNavigation"],[navItem])
+let dialogField = node("AXTextField",["AXValue":"Secret",kAXElementBusyAttribute:true])
+let dialogArea = node("AXTextArea",["AXValue":"Secret",kAXElementBusyAttribute:true])
+let iframe = node("AXWebArea",["AXURL":URL(string:"https://example.com")!,kAXElementBusyAttribute:true],[
+    node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Usage"])])])
+let chatPage = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!],[chatNav,composer])
+extraPages = [chatPage]
+reads = [:]
+childReads = [:]
+valueReads = [:]
+precondition(rows([week],[dialogForm,dialogNav,dialogField,dialogArea,iframe]) == [week])
+precondition((try? View())?.rows == [week])
+for skipped in [chatNav,composer,dialogForm,dialogNav,dialogField,dialogArea,iframe] {
+    precondition(childReads[skipped] == nil)
+}
+for untouched in [chatList,chat,draft,fakeDialog,formMeter,navItem] {
+    precondition(reads[untouched] == nil && childReads[untouched] == nil && valueReads[untouched] == nil)
+}
+precondition(valueReads[dialogField] == nil && valueReads[dialogArea] == nil)
+extraPages = []
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
