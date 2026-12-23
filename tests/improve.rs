@@ -3623,3 +3623,14 @@ fn in_flight_writing_reserves_its_judging_budget() {
     assert_eq!(done["landed"], 1);
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
 }
+
+#[test]
+fn one_call_is_set_aside_for_all_that_is_judged_after_it_landed() {
+    for (when, open) in [("before", 2), ("after", 3)] {
+        let f = four_parts("import a, b, c, d");
+        let program = fs::read(f.root().join("improve.json")).unwrap();
+        let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        f.program(json!({"areas":areas,"backlog":4,"budget":10,"judge":when}));
+        assert_eq!(f.pass()["open"].as_array().unwrap().len(), open, "{when}");
+    }
+}
