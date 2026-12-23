@@ -18,6 +18,8 @@ and the spend ledger.
 ## Choose the scope
 
 * For a public challenge or offline demo, skip pool setup. See below.
+* If nobody named a pool, `spool factories` lists those of this computer, the
+  one at work first. It starts nothing.
 * For existing work, read `spool --pool POOL status` first. This returns
   cached data. An unknown reading gives no spending authority. Count a
   shared allowance once. Keep unknown and exhausted states distinct.

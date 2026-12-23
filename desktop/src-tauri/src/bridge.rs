@@ -4,7 +4,7 @@ use crate::{
     dialog,
     engine::{Engine, digest, read_limited},
     requests::{Artifact, Control, Factory, Request},
-    session::{Access, Draft, Workspace, alias, identifier, keep, names},
+    session::{Access, Draft, Workspace, alias, identifier, names},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -22,6 +22,8 @@ mod client;
 mod contribution;
 #[path = "bridge/device.rs"]
 mod device;
+#[path = "bridge/factories.rs"]
+mod factories;
 #[path = "bridge/glance.rs"]
 pub mod glance;
 #[path = "bridge/grok.rs"]
@@ -67,6 +69,7 @@ pub struct Bridge {
     proposal: proposal::Gate,
     slack: slack::Gate,
     phone: phone::Gate,
+    known: factories::Known,
     look: Mutex<glance::Look>,
     /// The thread that draws the item in the menu bar.
     pub item: OnceLock<thread::Thread>,
@@ -104,6 +107,7 @@ impl Bridge {
             proposal: proposal::Gate::default(),
             slack: Mutex::default(),
             phone: Mutex::default(),
+            known: factories::Known::default(),
             look: Mutex::default(),
             item: OnceLock::new(),
             #[cfg(test)]
@@ -151,15 +155,16 @@ impl Bridge {
             .slack
             .try_lock()
             .map_err(|_| anyhow::anyhow!("Finish the current Slack operation first"))? = None;
-        keep(&self.data, "workspace.json", &ws)?;
+        self.record(&ws)?;
         state.draft = None;
         state.checked_case = None;
         state.pool = Some(ws.clone());
         drop(state);
         self.look.lock().unwrap().checked = Value::Null;
+        self.look_again();
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
-        Ok(json!(ws))
+        Ok(self.view(&ws))
     }
 
     pub fn selected(&self) -> Result<Option<Workspace>> {
@@ -168,35 +173,6 @@ impl Bridge {
             ws.validate(&ws.token)?;
         }
         Ok(selected)
-    }
-
-    fn restore(&self) -> Result<Value> {
-        if let Some(ws) = self.selected()? {
-            return Ok(json!(ws));
-        }
-        let saved = self.data.join("workspace.json");
-        let ws = if saved.try_exists()? {
-            let prior: Workspace = serde_json::from_slice(&read_limited(&saved)?)?;
-            let mut fresh = Workspace::open(&prior.file)?;
-            if fresh.token == prior.token {
-                fresh.configure(prior.access)?;
-                if fresh.access.trusted {
-                    fresh.grok_binding = prior
-                        .grok_binding
-                        .filter(|pin| cfg!(target_os = "macos") && digest(pin));
-                    if cfg!(target_os = "macos") {
-                        fresh.grant_bindings = prior.grant_bindings;
-                    }
-                    fresh.maintenance = prior.maintenance.filter(|pin| digest(pin));
-                }
-            }
-            fresh
-        } else if self.default_pool.is_file() {
-            Workspace::open(&self.default_pool)?
-        } else {
-            return Ok(Value::Null);
-        };
-        self.select(ws)
     }
 
     fn workspace(&self, token: &str) -> Result<Workspace> {
@@ -360,12 +336,14 @@ impl Bridge {
 
     pub fn handle(&self, token: &str, request: Request) -> Result<Value> {
         // A window that reloads during work asks for the factory it already
-        // had. Handing that back changes nothing, so it need not wait.
-        if matches!(request, Request::Bootstrap {})
+        // had, or for the new version of its file. Neither that nor access for
+        // the new version changes what already runs, so they need not wait.
+        if matches!(request, Request::Bootstrap {} | Request::Allow {})
             && let Ok(_active) = self.session.try_read()
-            && let Some(ws) = self.selected()?
+            && self.current()?.pool.is_some()
         {
-            return Ok(json!(ws));
+            let _turn = self.known.turn.lock().unwrap();
+            return self.dispatch(token, request);
         }
         // Pin the selected factory and its permissions *before* reading
         // either. Work, controls and replies may run together. Changing
@@ -373,6 +351,7 @@ impl Bridge {
         match request {
             Request::Bootstrap {}
             | Request::Choose {}
+            | Request::OpenFactory { .. }
             | Request::Create { .. }
             | Request::Practice { .. }
             | Request::Maintenance { .. }
@@ -403,6 +382,9 @@ impl Bridge {
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
+            | Request::Factories {}
+            | Request::NameFactory { .. }
+            | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
@@ -419,6 +401,10 @@ impl Bridge {
         let op = match request {
             Request::Bootstrap {} => return self.restore(),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
+            Request::Factories {}
+            | Request::OpenFactory { .. }
+            | Request::NameFactory { .. }
+            | Request::DismissFactory { .. } => return self.factory(request),
             Request::Catalog {} => {
                 return self
                     .engine
@@ -447,7 +433,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return self.select(Workspace::open(&path)?);
+                return self.select(self.open(&path)?);
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
@@ -1161,9 +1147,10 @@ impl Bridge {
                 call(&args)
             }
             Request::Settings { access } => {
-                ws.configure(access)?;
+                ws.answer(access)?;
                 self.select(ws)
             }
+            Request::Allow {} => self.allow(ws),
             Request::Snapshot { refresh } => {
                 let mut args = vec!["status", "--jobs"];
                 ws.flags(&mut args);
@@ -1181,7 +1168,12 @@ impl Bridge {
                     let mut look = self.look.lock().unwrap();
                     (look.asked, look.alone) = (Instant::now(), false);
                 }
-                let report = call(&args);
+                let mut report = call(&args);
+                if let Ok(report) = &mut report
+                    && report["queue"]["consumer_active"] != true
+                {
+                    report["elsewhere"] = self.elsewhere();
+                }
                 self.tell(&report, refresh, ws.access.trusted);
                 report
             }

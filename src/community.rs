@@ -381,6 +381,12 @@ struct Prepared {
     offline: bool,
 }
 
+/// Whether nobody but the stand-in below works here.
+pub(crate) fn practice(pool: &Pool) -> bool {
+    let mut commands = pool.resources.values().map(|r| r.command.get(1..3));
+    commands.all(|command| command.is_some_and(|c| c == ["community", "search"]))
+}
+
 fn prepare(
     c: Challenge,
     dir: &Path,
