@@ -415,9 +415,7 @@ fn fresh(dir: &Path) -> Result<()> {
     loop {
         match parent.metadata() {
             Ok(meta) if meta.is_dir() && tempfile::tempdir_in(parent).is_ok() => return Ok(()),
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound && parent.symlink_metadata().is_err() =>
-            {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && parent.symlink_metadata().is_err() => {
                 let next = folder(parent);
                 if next == parent {
                     return Ok(());
