@@ -580,6 +580,31 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(told.remove(row), 0)
                 self.assertEqual(sorted(p.relative_to(folder) for p in folder.rglob("*")), before)
 
+    def test_a_build_that_stays_keeps_its_list(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        build = self.cache(self.root / "clones/app") / "built/unit/0"
+        listed = build.with_suffix(".json")
+        told, row = self.seen(build, "checks", build=True)
+        with patch.object(storage, "opened", return_value=None):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        with patch.object(storage, "opened", return_value={row.key}):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        with patch.object(storage.os, "rename", side_effect=OSError):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        time.sleep(0.02)
+        self.file(build / "target/debug/new", b"new")
+        self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        self.assertGreater(told.remove(row), 0)
+        self.assertFalse(build.exists() or listed.exists())
+
     def test_a_build_that_starts_in_the_middle_keeps_its_new_folder(self):
         for unsure in (False, True):
             folder = self.target()

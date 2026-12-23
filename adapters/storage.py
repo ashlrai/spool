@@ -586,8 +586,6 @@ class Storage:
                 os.close(held.pop())  # It moves no folder with an open file in it.
             if row.build and row.quiet and laid(name) > was[1]:
                 return 0
-            if row.build and os.path.lexists(name + ".json"):
-                os.unlink(name + ".json")
             patiently(os.rename, name, aside)
             try:
                 busy = opened()
@@ -600,6 +598,8 @@ class Storage:
                 if not os.path.lexists(name):
                     os.rename(aside, name)
                 return 0
+            if row.build and os.path.lexists(name + ".json"):
+                os.unlink(name + ".json")
             clear(aside)
             return row.bytes
         except OSError:
