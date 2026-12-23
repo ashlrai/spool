@@ -138,6 +138,26 @@ class OfferReaderTests(unittest.TestCase):
                              first["remaining_bps"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_reuse_time_zones(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["ZoneInfo"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        parse_globals["ZoneInfo"] = counted
+        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
+        panel = dict(labels(), timezone="America/Chicago",
+                     weekly_reset="Dec 25, 1:59 AM CST", claim_by="Dec 25, 1:59 AM CST")
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
+                             first["weekly_expires_at"])
+        self.assertLessEqual(calls, 2)
+
     def test_matching_claim_by_reuses_parsed_weekly_reset(self):
         calls = 0
         parse_globals = D["parse"].__globals__

@@ -29,6 +29,11 @@ def _claude_meter(text):
 
 
 @lru_cache(maxsize=64)
+def _zone(name):
+    return ZoneInfo(name)
+
+
+@lru_cache(maxsize=64)
 def _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific):
     try:
         local = datetime.strptime(
@@ -52,7 +57,7 @@ def end_time(label, zone, now, *, pacific=False):
     day, hour, minutes, am_pm, tz = parts.groups()
     if pacific:
         require(tz == "PT")
-        zone = ZoneInfo("America/Los_Angeles")
+        zone = _zone("America/Los_Angeles")
     else:
         require(minutes is not None)
     first = datetime.fromtimestamp(now, zone)
@@ -77,7 +82,7 @@ def parse(panel, now):
     require(panel["timezone"].isprintable())
     # ZoneInfo's own path check lets "../_/name" leave the time zone folder.
     require(".." not in panel["timezone"] and "\\" not in panel["timezone"])
-    zone = ZoneInfo(panel["timezone"])
+    zone = _zone(panel["timezone"])
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)
     keys = {}
