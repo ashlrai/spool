@@ -232,10 +232,29 @@ pub(in crate::queue) fn run(
         "pinned_files":mission.verify_files.len(), "pool_sha256":campaign.pool_sha256,
     });
     let id = format!("repair-{}", &job[5..]);
+    if submit.is_some() {
+        let state = if q.stopping()? && q.consumer_active()? {
+            Some("stopped")
+        } else if q.paused()? || q.holding()? {
+            Some("paused")
+        } else {
+            None
+        };
+        if let Some(state) = state {
+            let granted = if q.path(&job).try_exists()? {
+                let e = q.get(&job)?;
+                let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
+                if grant.id == id { grant.units } else { 0 }
+            } else {
+                0
+            };
+            report["state"] = json!(state);
+            report["granted_units"] = json!(granted);
+            return Ok(report);
+        }
+    }
     // A known job needs only its own receipt, not a scan of the whole queue.
-    if q.path(&job).try_exists()?
-        && (submit.is_none() || !(q.paused()? || q.holding()? || q.stopping()?))
-    {
+    if q.path(&job).try_exists()? && (submit.is_none() || !q.stopping()?) {
         let e = q.get(&job)?;
         ensure!(
             e.identity == campaign.snapshot(0)?.identity,
