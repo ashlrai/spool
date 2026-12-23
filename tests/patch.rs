@@ -462,4 +462,3 @@ fn missing_or_truncated_records_say_how_to_continue() {
     fs::write(&path, original).unwrap();
     assert!(spool(root, "patch").status.success());
 }
-
