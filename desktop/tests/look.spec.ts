@@ -155,13 +155,28 @@ test('the thread has the dye of the name by day, and at night it is darker than 
   for(const shade of ['','dim'])expect(await dye('dark',shade)).toEqual(['rgb(90, 104, 221) 1','rgb(90, 104, 221) 0.42','rgb(90, 104, 221) 1'])
 })
 
-test('more agents than the loop has room for are counted, and the rest are in Live',async({page})=>{
-  await boot(page,s=>{s.queue.jobs=Array.from({length:30},(_,i)=>job('job-'+i,['claude','grok','codex'][i%3]))})
-  await expect(beads(page)).toHaveCount(17)
-  const boxes=await beads(page).evaluateAll(all=>all.map(b=>b.getBoundingClientRect()).map(r=>[r.x+r.width/2,r.y+r.height/2,r.width]))
+test('jobs that can be told apart are a bead each, and more are one bead for each mark with their number',async({page})=>{
+  const jobs=(n:number,of=['claude','grok','codex'])=>Array.from({length:n},(_,i)=>job('job-'+i,of[i%of.length]))
+  const {snapshot:s}=await boot(page,s=>{s.queue.jobs=jobs(11)})
+  const next=async(all:Job[])=>{s.queue.jobs=all;await page.getByRole('button',{name:'Refresh usage and probes'}).click()}
+  await expect(beads(page)).toHaveCount(11)
   // No two of them cover each other.
+  const boxes=await beads(page).evaluateAll(all=>all.map(b=>b.getBoundingClientRect()).map(r=>[r.x+r.width/2,r.y+r.height/2,r.width]))
   for(const [i,[x,y,wide]] of boxes.entries())for(const [u,v] of boxes.slice(i+1))expect(Math.hypot(x-u,y-v)).toBeGreaterThan(wide*.8)
-  await page.getByRole('button',{name:'+14',exact:true}).click()
+  await next(jobs(13))
+  await expect(beads(page)).toHaveText(['5','4','4'])
+  await expect(beads(page).first()).toHaveAccessibleName('Claude: 5 jobs. Show them in Live')
+  // A few less do not split them again at once.
+  await next(jobs(8))
+  await expect(beads(page)).toHaveText(['3','3','2'])
+  await next(jobs(7))
+  await expect(beads(page)).toHaveCount(7)
+  // Where even the marks are too many, the last bead counts the rest.
+  const many=Array.from({length:14},(_,i)=>'server-'+i)
+  for(const id of many)s.workers[id]=agent(id)
+  await next(jobs(14,many))
+  await expect(beads(page)).toHaveCount(11)
+  await page.getByRole('button',{name:'+4',exact:true}).click()
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
@@ -217,15 +232,37 @@ test('recent work is what came out, the latest first and a line each',async({pag
   expect(new Set(await results.evaluateAll(all=>all.map(r=>Math.round(r.getBoundingClientRect().height)))).size).toBe(1)
 })
 
-test('why a job waits is one line in a list, and all of it is a word away',async({page})=>{
-  const why='studio usually delivers this kind of job sooner than all others that may do it, and it should be free in about 4 minutes.', more=' Then it starts by itself.'
-  await page.setViewportSize({width:800,height:700})
-  await boot(page,s=>{s.queue.jobs=[{...job('later','grok',false),status:'queued',why:why+more}]})
-  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
-  const line=page.locator('table.jobs small')
-  await expect(line).toHaveText(why)
-  await expect(line).toHaveAttribute('title',why+more)
-  expect(await line.evaluate(el=>[el.scrollWidth>el.clientWidth,el.getBoundingClientRect().height<20])).toEqual([true,true])
+test('jobs that wait for the same are one line, and the next one stands first below it',async({page})=>{
+  const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which is free: 4 of 5 such jobs succeeded at about 9 min each.`
+  const row=(id:string,added:number,more:Partial<Job>={}):Job=>({...job(id,'grok',false),status:'queued',writer:null,units:0,submitted_ns:(now-added*60)*1e9,...more})
+  const {snapshot:s}=await boot(page,s=>{s.queue.counts={running:1,queued:6,held:1,verified:1};s.queue.jobs=[job('at-work','claude'),row('second',30,{why:why('3 min')}),row('third',5,{why:why('90 s')}),
+    row('first',1,{priority:9,why:why('4 min')}),row('any',7,{why:'Everyone who may do it is busy.'}),row('fresh',2),row('no-room',9,{status:'paused',reason:'waiting_for_capacity'}),
+    row('stuck',9,{status:'held',writer:'grok',units:2}),row('over',50,{status:'verified',writer:'grok',units:1})]})
+  const lines=page.locator('.markLine'),says=['3 wait for Claude, and the first should be done in about 90 s','1 waits for room on an account','1 waits for a free agent','1 waits in line']
+  await expect(page.getByRole('region',{name:'Waiting',exact:true}).locator(lines)).toHaveText(says)
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:/^Work/}).click()
+  await expect(page.locator('.lead')).toHaveText('1 at work, 6 wait')
+  await expect(lines).toHaveText(says)
+  // What needs a person is on top, and what is over comes last.
+  await expect(page.locator('main h2')).toHaveText(['Needs your review','Working now','Waiting','Last 24 hours','Done'])
+  const rows=page.getByRole('table',{name:'Waiting for Claude'}).getByRole('row')
+  // Nobody works on them and nothing was spent, so neither is said.
+  await expect(rows).toHaveText(['first1m ago','second30m ago','third5m ago'])
+  await expect(rows.first()).toHaveAttribute('title',why('4 min').replace('claude','Claude').replace('grok','Grok'))
+  const high=await page.locator('table.jobs[aria-label^=Waiting] tr').evaluateAll(all=>all.map(r=>Math.round(r.getBoundingClientRect().height)))
+  expect(new Set(high).size).toBe(1)
+  // Nobody is waited for once the queue has stopped.
+  s.queue.consumer_active=false
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(lines).toHaveText(['5 wait until the queue runs','1 waits for room on an account'])
+  // A long line of them shows the next few, and the rest on request.
+  s.queue.jobs=Array.from({length:12},(_,i)=>row('job-'+i,60-i))
+  await visit(page,'Changes')
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await visit(page,'Queue')
+  await expect(page.locator('table.jobs tr')).toHaveCount(5)
+  await page.getByRole('button',{name:'Show 7 more'}).click()
+  await expect(page.locator('table.jobs tr')).toHaveCount(12)
 })
 
 test('Home asks little while agents work, and draws only what changed',async({page})=>{

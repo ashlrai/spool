@@ -1,7 +1,7 @@
 /* What came out, read as one line. */
 .summary,.summary div{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 24px}
 .summary{margin-top:24px}
-.summary :is(p,button){display:flex;align-items:baseline;gap:8px;font-size:13px;font-weight:430;white-space:nowrap}
+.summary :is(p,button){display:flex;align-items:baseline;gap:8px;min-height:28px;font-size:13px;font-weight:430;white-space:nowrap}
 .summary button{flex-direction:row-reverse}
 .summary span{color:var(--soft)}
 .summary button:hover span{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
