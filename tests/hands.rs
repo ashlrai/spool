@@ -418,6 +418,47 @@ fn foreign_static_text_is_not_copied_into_an_unnamed_parent() {
     assert!(shown.contains("a panel of macOS"), "{shown}");
 }
 
+#[test]
+fn a_row_in_a_group_keeps_its_lists_context_menu() {
+    let row = view::Part {
+        at: 4,
+        role: "Row".into(),
+        name: "Item 1".into(),
+        ..Default::default()
+    };
+    let group = view::Part {
+        at: 3,
+        role: "Group".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let table = view::Part {
+        at: 2,
+        role: "Table".into(),
+        does: vec!["ShowMenu".into()],
+        kids: vec![group],
+        ..Default::default()
+    };
+    let window = view::Part {
+        at: 1,
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![table],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let row = view
+        .lines
+        .iter()
+        .find(|l| l.part.role == "Row")
+        .expect("row");
+    assert_eq!(row.part.menu, Some(2));
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
