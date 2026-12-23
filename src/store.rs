@@ -235,6 +235,10 @@ pub struct Ledger {
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// What providers just said, also what the rest of this does not count. It goes
+    /// into the history of each window.
+    #[serde(skip)]
+    pub heard: Vec<(String, crate::leftover::Level)>,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
     /// Sessions on a maker's own computers by the job they do, with their
@@ -580,7 +584,10 @@ pub(crate) fn change_authorized(
     };
     let mut ledger = Ledger::load(state)?;
     f(&mut ledger)?;
-    save(&state.join("capacity.json"), &ledger)
+    save(&state.join("capacity.json"), &ledger)?;
+    // Work can go on without knowing how it was before.
+    let _ = crate::leftover::keep(state, &ledger);
+    Ok(())
 }
 
 /// Remove a reservation without refunding what it cost.
