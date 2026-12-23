@@ -275,6 +275,30 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_incomplete_mission_is_named(self):
+        for spec in (
+            {},
+            dict(root="src"),
+            dict(root=1, files=["a b"]),
+            dict(root="src", files=[]),
+            dict(root="src", files=[1]),
+            dict(root="src", files=["a b"], verify_files="guard.py"),
+        ):
+            with self.subTest(spec=spec):
+                self.mission.write_text(json.dumps(dict(spec, version=1)))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_file_as_source_root_is_not_reported_as_drift(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, root="guard.py")))

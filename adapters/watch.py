@@ -135,19 +135,19 @@ class Mission:
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)
+            files, checks = spec["files"], spec.get("verify_files", [])
+            require(isinstance(spec["root"], str) and isinstance(files, list))
+            require(isinstance(checks, list) and 1 <= len(files) <= 512)
+            require(all(isinstance(p, str) for p in files + checks))
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root")
         pins.roots[root] = self.root
         if not self.root.is_dir():
             raise Refused("missing", "source_root")
-        checks = spec.get("verify_files", [])
-        require(isinstance(checks, list))
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
             pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
-        files = spec["files"]
-        require(isinstance(files, list) and 1 <= len(files) <= 512)
         self.sources = []
         for name in files:
             require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
