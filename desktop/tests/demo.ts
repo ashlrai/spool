@@ -205,7 +205,9 @@ function answer(r:Operation):unknown{
 }
 
 /** The same factory while nothing in it needs a person. */
-export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
+export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[],decided:[
+  {id:'asks-quiet.1',n:1,says:'Answered quiet-option',text:'quiet',why:'The job asked which name the option should get.',undo:true,at:now-120},
+]}}}
 /** The same factory before its person gave leftovers to anybody. */
 export const keeps={snapshot:{...snapshot,leftovers:null}}
 /** Two things stand still in it, and one of them holds up most agents. */

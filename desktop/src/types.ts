@@ -96,7 +96,9 @@ export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;jo
   waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;then?:string;run?:string[]}
   // Why the first answer is the first, what happens without one, and the same about all that are like it.
   best?:string;nothing?:string;all?:{ask:string;why:string;answers:{label:string;then:string}[]}}
-export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number;undo?:boolean}[];always:{kind:string;says:string;on:boolean}[]}
+/** What the leader decided, from `acts::rows()`. Home reads this list alone. */
+export type Decided = {id:string;n:number;says:string;text?:string;why:string;undo?:boolean;at:number}
+export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number;undo?:boolean}[];always:{kind:string;says:string;on:boolean}[];decided?:Decided[]}
 /** What a person is told while they look elsewhere. `mac` is what macOS says about it. */
 export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac:'none'|'unsigned'|'ask'|'denied'|'allowed'}
 /** One thing that stands still. `src/still.rs` says what each part means, and `says` is all of it in one sentence. */

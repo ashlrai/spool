@@ -7,7 +7,7 @@ import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
-import type { Entry, Told } from './types'
+import type { Decided as Decision, Entry, Told } from './types'
 import type { App } from './useSpool'
 import './inbox.css'
 
@@ -164,9 +164,24 @@ function News({app}:{app:App}){
   return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}
     {n.undo&&<button className="link" onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
 }
+/** What the leader decided, from the list Home reads alone. Undo asks the question again. */
+function Decided({app}:{app:App}){
+  const rows=app.snapshot?.inbox?.decided??[]
+  if(!rows.length)return null
+  const undo=(row:Decision)=>{
+    if(!app.requireTrust())return
+    void app.leadStep(row.id.slice(0,row.id.lastIndexOf('.')),row.n,true)
+  }
+  return <div className="ibDecided" aria-label="What the leader decided">{rows.map(row=><div key={row.id}>
+    <p className="ibNews"><Check size={15}/>{app.snapshot?named(row.says,app.snapshot):row.says}
+      {row.undo&&<button className="link" disabled={app.pendingOp} onClick={()=>undo(row)}>Undo</button>}</p>
+    {row.text&&<q>{row.text}</q>}
+    {row.why&&<p className="caption">{row.why}</p>}
+  </div>)}</div>
+}
 /** For a page on which nothing waits. */
-export function Calm({app}:{app:App}){
-  return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p></>
+export function Calm({app,children}:{app:App;children?:ReactNode}){
+  return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p>{children}<Decided app={app}/></>
 }
 
 /** The question that the menu bar asks for. Its page may open only after that. */
