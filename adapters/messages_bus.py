@@ -90,17 +90,9 @@ def available(name):
         return False
     if listed.returncode != 0:
         return False
-    needle = name.encode("utf-8")
-    out = listed.stdout
-    start = 0
-    while True:
-        pos = out.find(needle, start)
-        if pos == -1:
-            return False
-        end = pos + len(needle)
-        if (pos == 0 or out[pos - 1] in (10, 13)) and (end == len(out) or out[end] in (10, 13)):
-            return True
-        start = pos + 1
+    needle = re.escape(name.encode("utf-8"))
+    return re.search(rb"(?:\A|(?<=[\n\r]))" + needle + rb"(?=[\n\r]|\Z)",
+                     listed.stdout) is not None
 
 
 def bridge(args):

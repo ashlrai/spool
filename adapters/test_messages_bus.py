@@ -200,6 +200,24 @@ class PacketTests(unittest.TestCase):
             _, peak = tracemalloc.get_traced_memory()
         self.assertLess(peak - before, 16 * 1024)
 
+    def test_available_does_not_restart_the_search_for_every_near_match(self):
+        class Counted(bytes):
+            def find(self, *args):
+                self.calls += 1
+                return super().find(*args)
+
+        name = "Spool iMessage - instinct"
+        needle = name.encode("utf-8")
+        names = Counted((needle + b"2\n") * 1000 + needle)
+        names.calls = 0
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=listed), \
+                patch.object(bus.re, "search", wraps=bus.re.search) as search:
+            self.assertTrue(bus.available(name))
+        self.assertEqual(names.calls + search.call_count, 1)
+
     def test_shortcut_list_timeout_or_os_error_is_held_as_shortcuts_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
