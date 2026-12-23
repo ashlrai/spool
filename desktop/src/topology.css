@@ -20,6 +20,9 @@
 .tpSpot>span{display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.35}
 .tpSpot small{font-size:12px;font-variant-numeric:tabular-nums}
 .tpSpot small i{font-style:normal}
+/* What Spool may do and what the person does stand apart, on one line also where a picture leads. */
+.tpSpot small em{vertical-align:top}
+.tpSpot small em+em{margin-left:8px}
 .tpSpot em{display:inline-flex;align-items:center;gap:4px;font-style:normal;white-space:nowrap}
 .tpSpot.tpModel{height:40px;border-radius:20px;line-height:1.3}
 .tpSpot.tp-signin,.tpSpot.tp-limited{border-color:var(--warn);border-style:dashed}

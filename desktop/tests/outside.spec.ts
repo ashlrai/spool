@@ -110,6 +110,9 @@ test('the fleet map shows what the person does with an account beside what Spool
   // Nothing of it is cut off, neither here nor in a narrow window.
   const cut=()=>page.locator('.tpSpot small').filter({hasText:'You'}).evaluateAll(all=>all.filter(e=>e.scrollWidth>e.clientWidth).length)
   expect(await cut()).toBe(0)
+  const parts=await card('Codex').locator('small em').evaluateAll(all=>all.map(e=>{const {left,right,top}=e.getBoundingClientRect();return {left,right,top}}))
+  expect(parts.slice(1).map((p,i)=>Math.round(p.left-parts[i].right))).toEqual([8,8])
+  expect(new Set(parts.map(p=>Math.round(p.top))).size).toBe(1)
   await page.setViewportSize({width:820,height:1400})
   expect(await cut()).toBe(0)
 })
