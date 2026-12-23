@@ -654,6 +654,24 @@ fn dangling_completion_proof_symlink_is_rejected_by_history_and_resume() {
 }
 
 #[test]
+#[cfg(unix)]
+fn history_rejects_a_dangling_runs_symlink() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.dir.path().join(".spool")).unwrap();
+    let runs = f.dir.path().join(".spool/runs");
+    std::os::unix::fs::symlink(f.dir.path().join("missing-runs"), &runs).unwrap();
+    let err = f.cli(HISTORY, "", 2);
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid run directory"),
+        "{err}"
+    );
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn history_builds_no_receipt_for_turns_older_than_the_limit() {
     let f = Fixture::new();
     for id in ["first", "second", "third"] {

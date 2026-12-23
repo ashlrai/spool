@@ -197,8 +197,15 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
     let runs = state.join("runs");
     let mut unreadable = 0usize;
     let mut turns = std::collections::BTreeMap::new();
-    if runs.try_exists()? {
-        ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
+    let exists = match runs.symlink_metadata() {
+        Ok(meta) => {
+            ensure!(meta.is_dir(), "invalid run directory");
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    if exists {
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
         // Newest first, so older turns can skip their receipts. The runs of jobs
