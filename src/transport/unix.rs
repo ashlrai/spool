@@ -5,7 +5,94 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
+
+/// Running command groups. A signal handler may only read this and kill.
+const SLOTS: usize = 512;
+static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+fn remember(id: u32) {
+    let id = id as i32;
+    for slot in &GROUPS {
+        if slot
+            .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if interrupted() {
+                stop_running();
+            }
+            return;
+        }
+    }
+}
+
+fn forget(id: u32) {
+    let id = id as i32;
+    for slot in &GROUPS {
+        let _ = slot.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// End every command that still runs. Same signal as a timeout: they cannot ignore it.
+pub(super) fn stop_running() {
+    for slot in &GROUPS {
+        let id = slot.load(Ordering::SeqCst);
+        if id > 1 {
+            // SAFETY: the group was started with process_group(0), and its
+            // leader is not forgotten until after wait.
+            unsafe { libc::killpg(id, libc::SIGKILL) };
+        }
+    }
+}
+
+pub(super) fn interrupted() -> bool {
+    SIGNAL.load(Ordering::SeqCst) != 0
+}
+
+pub(super) fn interrupt_code() -> Option<i32> {
+    let signal = SIGNAL.load(Ordering::SeqCst);
+    (signal != 0).then_some(128 + signal)
+}
+
+extern "C" fn on_signal(signal: libc::c_int) {
+    // SAFETY: killpg, atomics and _exit are async-signal-safe.
+    if SIGNAL.swap(signal, Ordering::SeqCst) != 0 {
+        unsafe { libc::_exit(128 + signal) };
+    }
+    stop_running();
+}
+
+pub(super) fn watch() {
+    SIGNAL.store(0, Ordering::SeqCst);
+    WATCHING.store(true, Ordering::SeqCst);
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only uses async-signal-safe calls.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+    std::thread::spawn(|| {
+        while WATCHING.load(Ordering::SeqCst) {
+            if let Some(code) = interrupt_code() {
+                std::process::exit(code);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
+pub(super) fn unwatch() {
+    WATCHING.store(false, Ordering::SeqCst);
+    SIGNAL.store(0, Ordering::SeqCst);
+    // SAFETY: this restores the default handlers.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+    }
+}
 
 struct Group {
     child: Child,
@@ -48,6 +135,7 @@ impl Drop for Group {
     fn drop(&mut self) {
         self.stop();
         let _ = self.child.wait();
+        forget(self.child.id());
     }
 }
 
@@ -98,6 +186,10 @@ pub(super) fn run(
         stopped: false,
     };
     started(group.child.id());
+    remember(group.child.id());
+    if interrupted() {
+        group.stop();
+    }
     let mut stdin = group.child.stdin.take();
     // None when it goes to a file.
     let mut stdout = group.child.stdout.take();
@@ -121,10 +213,10 @@ pub(super) fn run(
         ensure!(exited || start.elapsed() < timeout, "command timed out");
         if !exited && looked.elapsed() >= End::EVERY {
             looked = Instant::now();
-            if asked.is_none() && end.is_some_and(|end| end.wanted()) {
+            if asked.is_none() && end.as_ref().is_some_and(End::wanted) {
                 // Without the connection a worker elsewhere ends by itself. One here
                 // takes this signal for its deadline, and says that it has ended.
-                ensure!(end.is_some_and(|end| end.here), End::TOLD);
+                ensure!(end.as_ref().is_some_and(|end| end.here), End::TOLD);
                 // SAFETY: the child is not reaped yet, so the ID is still its own.
                 unsafe { libc::kill(group.child.id() as i32, libc::SIGALRM) };
                 asked = Some(looked);
@@ -134,6 +226,7 @@ pub(super) fn run(
                 End::TOLD
             );
         }
+        ensure!(!super::stopped(), "stopped");
         if exited {
             group.stop();
         }
@@ -170,6 +263,9 @@ pub(super) fn run(
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e).context("read command output"),
             }
+        }
+        if interrupted() {
+            group.stop();
         }
         if exited {
             break;

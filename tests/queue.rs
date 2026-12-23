@@ -2908,6 +2908,23 @@ fn a_taken_id_is_refused_before_the_change_is_read() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_taken_revision_id_is_refused_before_the_change_is_read() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.status("good", "verified", 1);
+    q.revise("good", "good-b", "PRIVATE_COMMENT", 0);
+    let path = q.root().join(".spool/runs/q-good/candidate/code");
+    let args = ["revise", "good", "--id", "good-b", "PRIVATE_COMMENT other"];
+    let (out, count) = count_reads(&path, &mut q.command(&args));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("different submission"), "{err}");
+    assert_eq!(count, 0);
+}
+
+#[test]
 fn each_agent_of_a_team_gets_what_fits_it() {
     let q = Queue::new();
     let path = q.root().join("fleet.json");
@@ -3033,6 +3050,34 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
     refused(["bad is queued", "`spool queue note bad`"]);
     q.json(&["cancel", "bad"]);
     refused(["bad is cancelled", "again under a new ID"]);
+}
+
+#[test]
+fn a_held_or_passing_job_says_how_to_go_on() {
+    let q = Queue::new();
+    q.add("clean", &["a"], 0);
+    q.json(&["work"]);
+    q.status("clean", "already_passing", 0);
+    let sent = q.revise("clean", "clean-b", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("clean is already_passing"), "{said}");
+    assert!(said.contains("left no change"), "{said}");
+    assert!(said.contains("under a new ID"), "{said}");
+
+    q.add("repair", &["a"], 0);
+    fs::write(q.root().join("offline"), "").unwrap();
+    q.json(&["work"]);
+    q.status("repair", "held", 1);
+    let sent = q.revise("repair", "repair-b", "PRIVATE_COMMENT", 2);
+    let said = sent["error"].as_str().unwrap();
+    assert!(said.contains("repair is held"), "{said}");
+    assert!(said.contains("`spool queue retry repair`"), "{said}");
+    fs::remove_file(q.root().join("offline")).unwrap();
+    q.invoke(&["retry", "repair"], 0);
+    q.json(&["work"]);
+    q.status("repair", "verified", 1);
+    q.revise("repair", "repair-b", "PRIVATE_COMMENT", 0);
+    q.status("repair-b", "queued", 0);
 }
 
 #[test]

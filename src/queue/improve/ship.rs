@@ -1,13 +1,9 @@
 //! The last stretch, with nobody in between: accepted changes go to GitHub as
 //! one pull request, are merged once its checks pass, and are released. A change
 //! that fails there is looked for, and left out.
-use super::{Change, Idea, Program, State, Tree, line, unlinked};
+use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, ORDER, mentions};
-use crate::{
-    accounts, checks,
-    still::{Event, RELEASE, REQUEST, known},
-    store, transport,
-};
+use crate::{accounts, checks, flow::Sent, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,6 +11,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
+    process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -145,6 +142,15 @@ pub struct Delivery {
     at: u64,
     /// What was sent.
     commit: String,
+    /// When this request was sent, and each time its checks began once more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<u64>,
+    /// Seconds since then in which its checks only waited for a computer, and
+    /// since when they do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued_at: Option<u64>,
     /// When somebody was last asked to fix a check that failed there.
     #[serde(default)]
     asked: u64,
@@ -167,10 +173,17 @@ pub struct Delivery {
     /// anything lands or goes out.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     unchecked: bool,
+    /// GitHub was told to merge it, and has not done so yet.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    queued: bool,
     /// What they had there when a search found none of our changes to blame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
     merged: u64,
+    /// Merged commits that wait until a judge has read what is new in them, and
+    /// what was wrong is repaired. The oldest comes first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    due: Vec<String>,
     /// A merged commit whose follow-up has not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<String>,
@@ -185,6 +198,16 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    /// Count the time in which GitHub had no computer for its checks.
+    fn wait(&mut self, queued: bool) {
+        let now = store::now();
+        if queued {
+            self.queued_at.get_or_insert(now);
+        } else if let Some(since) = self.queued_at.take() {
+            *self.queued_seconds.get_or_insert(0) += now.saturating_sub(since);
+        }
+    }
+
     pub fn open(&self) -> bool {
         matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some()
     }
@@ -195,6 +218,7 @@ impl Delivery {
         let own = Self {
             search: None,
             out: vec![],
+            sent: vec![],
             ..self.clone()
         };
         let mut all = json!(own);
@@ -213,23 +237,29 @@ impl Delivery {
         };
         let before = |merge: &String| format!("{merge}^");
         // What is merged and not released yet still waits.
-        let from = match (&self.then, &self.last) {
+        let from = match (self.then.as_ref().or(self.due.first()), &self.last) {
             (None, _) => self.there.clone(),
             (Some(_), Some((last, _))) => last.clone(),
             (Some(first), None) => before(first),
         };
-        all["waits"] = titles(&from, "HEAD");
+        let (waits, sent) = std::thread::scope(|scope| {
+            let sent = self.last.as_ref();
+            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
+            let waits = titles(&from, "HEAD");
+            (waits, sent.map(|sent| sent.join().expect("titles")))
+        });
+        all["waits"] = waits;
         if let Some((last, at)) = &self.last {
             let released = self.released.as_ref() == Some(last);
-            let titles = titles(&before(last), last);
-            all["last"] = json!({"titles":titles, "at":at, "released":released});
+            all["last"] = json!({"titles":sent, "at":at, "released":released});
         }
         all
     }
 }
 
 /// What of a delivery can stand still.
-pub fn still(d: &Delivery) -> Option<(&'static str, Event)> {
+pub fn still(d: &Delivery) -> Option<(&'static str, crate::still::Event)> {
+    use crate::still::{Event, RELEASE, REQUEST, known};
     if d.then.is_some() {
         // The rest of it is where its log is.
         let failed = d.why.as_ref().is_some_and(|why| why.starts_with(FOLLOW_UP));
@@ -304,6 +334,11 @@ fn result(check: &Value) -> &str {
 fn running(check: &Value) -> bool {
     matches!(result(check), "" | "PENDING" | "EXPECTED")
 }
+/// No check runs, and one waits for a computer.
+fn queued(checks: &[Value]) -> bool {
+    let is = |status: &str| checks.iter().any(|c| c["status"] == status);
+    is("QUEUED") && !is("IN_PROGRESS")
+}
 fn failed(check: &Value) -> bool {
     !running(check) && !matches!(result(check), "SUCCESS" | "NEUTRAL" | "SKIPPED")
 }
@@ -338,12 +373,17 @@ pub struct Hub<'a> {
     ship: &'a Ship,
     tree: &'a Tree,
     log: &'a [Change],
+    /// Where the loop keeps its own files.
+    dir: &'a Path,
 }
 
 impl Hub<'_> {
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+        transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20)
+    }
+    pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
             let me = crate::upkeep::program()?;
@@ -379,7 +419,7 @@ impl Hub<'_> {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        transport::run(command, input, 120_000, 8 << 20)
+        Ok(command)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         Self::call(&self.tree.dir, argv, input)
@@ -477,6 +517,19 @@ impl Hub<'_> {
         let args = ["merge-tree", "--write-tree", &self.there(), head];
         // It has no answer without that commit, or before Git 2.38.
         Ok(self.tree.git(&args, &[])?.code == Some(1))
+    }
+
+    /// Whether GitHub will still merge this request by itself.
+    fn queued(&self, number: &str) -> Result<bool> {
+        const ASK: &str = "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue autoMergeRequest{enabledAt}}}}";
+        let number = format!("number={number}");
+        let argv = [
+            &["gh", "api", "graphql", "-F", "owner={owner}"][..],
+            &["-F", "name={repo}", "-F", &number, "-f", ASK],
+            &["--jq", ".data.repository.pullRequest"],
+        ];
+        let now = self.hub(&argv.concat(), &[])?;
+        Ok(now["isInMergeQueue"] == true || !now["autoMergeRequest"].is_null())
     }
 
     /// Send the branch and open its pull request, or bring the open one up to date.
@@ -598,6 +651,7 @@ impl Hub<'_> {
         d.again = false;
         d.search = None;
         d.unchecked = !self.tree.elsewhere;
+        d.queued = false;
         Ok(())
     }
 
@@ -732,7 +786,10 @@ impl Hub<'_> {
         let mut out = vec![];
         for check in bad {
             let said = self.said(check);
-            if let Some(change) = self.tree.pointed(&said, made.iter().map(|(c, _)| c))? {
+            if let Some(change) =
+                self.tree
+                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
+            {
                 out.push(Out {
                     change: change.clone(),
                     why: why(named(check), &said),
@@ -945,6 +1002,29 @@ impl Hub<'_> {
         text
     }
 
+    /// Write down how long the changes in this merge were under way.
+    fn arrived(&self, d: &mut Delivery, merge: &str) -> Result<()> {
+        d.wait(false);
+        let times = std::mem::take(&mut d.sent);
+        // One that was open before this was measured says nothing.
+        ensure!(!times.is_empty(), "nobody knows when it was sent");
+        let sent = Sent {
+            times: &times,
+            queued: d.queued_seconds.unwrap_or(0),
+            merged: store::now(),
+        };
+        let state = self.dir.ancestors().nth(2).context("missing state")?;
+        for (_, text) in self.tree.made(&format!("{merge}^1..{merge}"))? {
+            let job = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Spool-Job: "));
+            if let Some(change) = self.log.iter().find(|c| Some(c.job.as_str()) == job) {
+                change.arrived(state, &self.ship.into, Some(sent))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Take in that the pull request was merged, if it was.
     fn merged(&self, d: &mut Delivery, now: &Value) -> Result<bool> {
         if now["state"] != "MERGED" {
@@ -955,14 +1035,16 @@ impl Hub<'_> {
             .context("missing merge commit")?;
         self.fetch(&self.ship.into)?;
         self.tree.take(&self.there())?;
+        _ = self.arrived(d, commit);
         d.stage = Stage::Idle;
         d.merged += 1;
+        d.queued = false;
         d.why = None;
         d.search = None;
         if self.ship.then.is_empty() {
             d.last = Some((commit.into(), store::now()));
         } else {
-            d.then = Some(commit.into());
+            d.due.push(commit.into());
         }
         Ok(true)
     }
@@ -997,6 +1079,7 @@ impl Hub<'_> {
         let all = now["statusCheckRollup"]
             .as_array()
             .context("missing checks")?;
+        d.wait(queued(all));
         let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
         let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
         let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
@@ -1118,6 +1201,17 @@ impl Hub<'_> {
             }
             return Ok(None);
         }
+        if d.queued {
+            if self.queued(&number)? {
+                d.why = Some("In GitHub's merge queue".into());
+            } else if !self.merged(d, &view()?)? {
+                // The queue gave it back, because a check failed together with what
+                // landed before it. Taken in, that shows on the request itself.
+                self.fetch_target()?;
+                self.send(d)?;
+            }
+            return Ok(None);
+        }
         // Only the exact commit whose checks were read here.
         self.text(
             &[
@@ -1131,9 +1225,20 @@ impl Hub<'_> {
             ],
             &[],
         )?;
+        d.queued = true;
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
         Ok(None)
+    }
+
+    /// Whether a judge has read every change in this commit, and what was wrong
+    /// with one is repaired in it too.
+    fn sound(&self, commit: &str) -> Result<bool> {
+        let all = self.tree.text(&["rev-list", commit])?;
+        let all: BTreeSet<_> = all.lines().collect();
+        let within = |c: &&Change| c.commit.as_deref().is_some_and(|c| all.contains(c));
+        let log: Vec<_> = self.log.iter().filter(within).cloned().collect();
+        Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
     }
 
     /// A clean copy of what was merged, for the follow-up to run in.
@@ -1249,6 +1354,7 @@ pub fn step(
         ship,
         tree,
         log: &progress.log,
+        dir,
     };
     let mut d = progress.delivery.clone();
     let before = json!(d);
@@ -1339,6 +1445,7 @@ pub fn step(
                     text: line(&said, 1800),
                     judge: true,
                     urgent: true,
+                    at: Some(store::now()),
                     ..Idea::default()
                 };
                 progress
@@ -1352,6 +1459,14 @@ pub fn step(
                 d.why = Some(line(&error.to_string(), 400));
                 watch.next = Some(Instant::now() + RETRY);
             }
+        }
+    }
+    if !d.due.is_empty() {
+        // The newest one has all that the others have.
+        let sound = |commit: &String| hub.sound(commit).unwrap_or(false);
+        if let Some(last) = d.due.iter().rposition(sound) {
+            d.then = d.due.drain(..=last).next_back();
+            watch.next = None;
         }
     }
     if matches!(d.stage, Stage::Idle | Stage::Closed) {
@@ -1370,6 +1485,10 @@ pub fn step(
             }
             watch.next = None;
         }
+    }
+    if d.at != progress.delivery.at {
+        d.sent.push(d.at);
+        (d.queued_seconds, d.queued_at) = (None, None);
     }
     let changed = json!(d) != before;
     progress.delivery = d;

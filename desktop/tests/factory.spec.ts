@@ -78,7 +78,7 @@ test('tracking keeps credentials, workspace paths and worker-specific settings o
 
 test('a combined factory maps exact model IDs to the right account and tracks Claude once',async({page})=>{
   const {dialog,check,submit,valid}=await openFactory(page)
-  for(const name of [/^Codex /,/^Google Antigravity/,/^Claude Fable/,/^Devin CLI/,/^Grok /,/^GLM Coding Plan/,/^OpenAI credits/,/^Anthropic credits/]){
+  for(const name of [/^Codex /,/^Google Antigravity/,/^Claude Fable/,/^Devin CLI/,/^Grok /,/^GLM subscription/,/^OpenAI credits/,/^Anthropic credits/]){
     await check(name).first().check()
   }
   await dialog.getByLabel('Devin plan').selectOption('devin-max')
@@ -94,7 +94,7 @@ test('a combined factory maps exact model IDs to the right account and tracks Cl
   expect(await valid()).toBe(false)
   await dialog.getByLabel('OpenAI grant model').fill('gpt-example')
   const combined=await submit()
-  expect(combined.track.sort()).toEqual(['agy','anthropic','claude-cli-dual','codex-dual','devin-max','fable','glm','grok','openai'])
+  expect(combined.track.sort()).toEqual(['agy','anthropic','claude-cli-dual','codex-dual','devin-max-cli','fable','glm','grok-cli','openai'])
   expect(combined.connect.sort()).toEqual(['agy','anthropic','claude','codex','devin','fable','glm','grok','openai','opus'])
   expect(combined).toMatchObject({allIn:true,glmModel:'GLM-5.3',openaiModel:'gpt-example',anthropicModel:'claude-example',devinModel:'',followModels:true})
   expect(combined).not.toHaveProperty('devinWorkspace')

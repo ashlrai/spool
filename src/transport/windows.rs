@@ -233,8 +233,9 @@ pub(super) fn run(
             ensure!(start.elapsed() < timeout, "command timed out");
             if looked.elapsed() >= End::EVERY {
                 looked = Instant::now();
-                ensure!(!end.is_some_and(|end| end.wanted()), End::TOLD);
+                ensure!(!end.as_ref().is_some_and(End::wanted), End::TOLD);
             }
+            ensure!(!super::stopped(), "stopped");
             let delay = Duration::from_millis(10);
             match results.recv_timeout(delay) {
                 Ok(result) => output = result?.or(output),

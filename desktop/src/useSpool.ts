@@ -3,7 +3,7 @@ import type { Theme } from './layout'
 import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 const seconds=()=>Math.floor(Date.now()/1000)
@@ -77,9 +77,11 @@ function retainProbes(now: Snapshot, prev: Snapshot|null) {
 export function useSpool(){
   const [last]=useState(takeLast)
   // It opens the factory of last time, so everything else waits for its answer.
-  const [opened]=useState(()=>dispatch<Workspace|null>('',{op:'bootstrap'}))
+  const [opened]=useState(()=>dispatch<Opened>('',{op:'bootstrap'}))
   const [session,setSession]=useState(last?.session??null)
   const [loading,setLoading]=useState(!last)
+  // The factory that waits until Spool may read it, and what asks for it again.
+  const [barred,setBarred]=useState<{of:Barred;again:Operation}|null>(null)
   const [catalog,setCatalog]=useState<Catalog|null>(null)
   const [snapshot,setSnapshot]=useState(last?.snapshot??null)
   learnNames(snapshot)
@@ -99,7 +101,7 @@ export function useSpool(){
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
   const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
-  const [pending,setPending]=useState<{id:string;message:string}|null>(null)
+  const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked}|null>(null)
   const [sending,setSending]=useState(false)
   const [query,setQuery]=useLasting('query','')
   const [pendingOp,setPendingOp]=useState(false)
@@ -133,23 +135,47 @@ export function useSpool(){
   const select=useCallback((ws:Workspace,reset=true)=>{
     epoch.current++
     active.current=ws.token
-    setSession(ws)
+    setSession(ws);setBarred(null)
     setError('');setReadError('');setNotice('')
     setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token))
     lastLive.current=0
     if(reset){forget();navigate('overview')}
   },[navigate])
+  const show=useCallback((said:Opened,again?:Operation)=>{
+    if(!said||!('barred' in said)){if(said)select(said,again?.op!=='bootstrap'||!stood);return}
+    setBarred({of:said.barred,again:again??{op:'openFactory',id:said.barred.id}})
+    // Where nobody chose it just now, a dialog that they opened meanwhile stays.
+    if(!again)setSheet(null)
+  },[select])
+  // It opens by itself as soon as it can be read. A person may go elsewhere meanwhile.
+  useEffect(()=>{
+    if(!barred)return
+    const {of,again}=barred
+    let timer:ReturnType<typeof setTimeout>,done=false
+    const look=async()=>{
+      const said=await dispatch<Opened>(active.current,again).catch(errorText)
+      if(done)return
+      if(typeof said==='string'){setBarred(null);report(said)}
+      else if(said&&'barred' in said&&same(said.barred,of))wait()
+      else if(!said||'token' in said&&said.token===active.current)setBarred(null)
+      else show(said,again)
+    }
+    const wait=()=>{timer=setTimeout(look,1000)}
+    wait()
+    return()=>{done=true;clearTimeout(timer)}
+  },[barred,show,report])
   useEffect(()=>{
     let mounted=true
     opened.then(ws=>{
       if(!mounted)return
-      if(ws&&ws.token!==last?.session.token)select(ws,!stood)
+      if(ws&&'barred' in ws){setSession(null);show(ws,{op:'bootstrap'})}
+      else if(ws&&ws.token!==last?.session.token)select(ws,!stood)
       else setSession(was=>same(was,ws)?was:ws)
     }).catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
-  },[last,opened,select,report])
+  },[last,opened,select,show,report])
   // Little shows the public cases, so they are read only for that.
-  const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session)
+  const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session&&!barred)
   useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
   const kept=useRef(0)
   useEffect(()=>{
@@ -193,14 +219,15 @@ export function useSpool(){
       if(generation!==epoch.current)return
       if(refresh){if(asked)report(e);return}
       // Its pool file may have changed. Then the factory stays open with the new version.
-      const now=await dispatch<Workspace|null>('',{op:'bootstrap'}).catch(errorText)
+      const now=await dispatch<Opened>('',{op:'bootstrap'}).catch(errorText)
       if(generation!==epoch.current)return
-      if(now&&typeof now==='object'&&now.token!==token)select(now,false)
+      if(now&&typeof now==='object'&&'barred' in now)show(now,{op:'bootstrap'})
+      else if(now&&typeof now==='object'&&now.token!==token)select(now,false)
       else setReadError(typeof now==='string'?now:errorText(e))
     }finally{
       if(refresh){refreshingRef.current=false;setRefreshing(false)}
     }
-  },[call,session,token,open,report,select])
+  },[call,session,token,open,report,select,show])
   useEffect(()=>{
     if(!session)return
     let done=false
@@ -236,8 +263,8 @@ export function useSpool(){
     if(!session?.access.trusted){open({type:'access'});return false}
     return true
   }
-  const choose=()=>perform(async()=>{const ws=await call<Workspace|null>({op:'choose'});if(ws)select(ws)})
-  const openFactory=(id:string)=>perform(async()=>select(await call<Workspace>({op:'openFactory',id})))
+  const choose=()=>perform(async()=>show(await call<Opened>({op:'choose'})))
+  const openFactory=(id:string)=>perform(async()=>show(await call<Opened>({op:'openFactory',id})))
   const nameFactory=(id:string,name:string,done:(list:FactoryRow[])=>void)=>perform(async()=>{
     const list=await call<FactoryRow[]>({op:'nameFactory',id,name}),open=list.find(row=>row.open)
     if(open)setSession(ws=>ws&&{...ws,name:open.name})
@@ -302,7 +329,7 @@ export function useSpool(){
       const op=call<{finished:number}>({op:'work',jobs,seconds:duration,keep})
       void pull()
       const result=await op
-      tell(keep?'The queue runs until you stop it.':'Queue stopped · '+result.finished+' finished')
+      tell(keep?'The queue runs until you stop it.':'Queue stopped, '+result.finished+' finished')
     }catch(e){report(e)}finally{setWorking(false);workingRef.current=false;await pull()}
   }
   function saveRouting(list:string[]){
@@ -321,7 +348,7 @@ export function useSpool(){
     const prior=context&&!focus?history.turns.filter(t=>!t.focus&&t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
       .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
-    setError('');setPending({id,message});setSending(true);asking.current=true
+    setError('');setPending({id,message,at:Date.now(),of});setSending(true);asking.current=true
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
@@ -335,7 +362,7 @@ export function useSpool(){
     try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
-  return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
+  return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
     checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}

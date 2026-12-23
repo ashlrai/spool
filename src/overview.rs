@@ -79,6 +79,11 @@ fn guidance(
             "paused",
             "Admissions are paused. Use spool queue resume when ready.",
         )
+    } else if q["hold"]["until"].as_u64().is_some() {
+        (
+            "holding",
+            "New jobs wait while a program is updated. spool queue status says until when.",
+        )
     } else if q["other_pool_pending"] != 0 {
         (
             "pool_changed",
@@ -158,9 +163,9 @@ impl Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let p = &opts.permissions;
-    // A worker turned off, or in a group that spent its limit, stays blocked
-    // whatever its probe would say. So does one with an exhausted window,
-    // unless the collectors are about to read it again.
+    // A worker turned off, or in a group with no free slots or remaining
+    // units, stays blocked whatever its probe would say. So does one with an
+    // exhausted window, unless the collectors are about to read it again.
     let (off, usage) = if p.live {
         let ledger = Ledger::load(state)?;
         let usage = meter::snapshot(pool, &ledger, now(), Default::default())?;
@@ -174,9 +179,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         p,
         pool.resources.keys().filter(|key| {
             let r = &pool.resources[*key];
-            let mut windows = pool.groups[&r.group].windows.iter().chain(&r.windows);
+            let g = &pool.groups[&r.group];
+            let group = &usage["groups"][&r.group];
+            let mut windows = g.windows.iter().chain(&r.windows);
             !off.contains(*key)
-                && usage["groups"][&r.group]["remaining"] != 0
+                && group["remaining"]
+                    .as_u64()
+                    .is_some_and(|left| left >= r.units as u64)
+                && group["active"].as_u64().unwrap_or(0) < g.slots as u64
                 && (opts.refresh
                     || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
         }),
@@ -216,6 +226,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &doctor["resources"],
         &crate::vault::has,
     );
+    crate::cost::add(pool, state, at, &mut accounts);
     pick::offer(pool, &ledger, &mut accounts);
     let mut uses = name::fleet(pool, &ledger);
     // A model on a computer of one's own has none.

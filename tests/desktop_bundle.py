@@ -47,8 +47,14 @@ def single(paths, name):
 def native_target(kind, target=None):
     actual = install.host()
     require(actual in TARGETS and TARGETS[actual] == kind, "run on a supported native package host")
-    require(target is None or target == actual, f"expected {target}, native host is {actual}")
-    return actual
+    wanted = actual if target is None else target
+    require(wanted in TARGETS and TARGETS[wanted] == kind, f"expected {wanted}, native host is {actual}")
+    if wanted != actual:
+        # Intel packages are opened on Apple silicon through Rosetta. The binary
+        # check still requires Intel code, so an Apple silicon build cannot pass.
+        require(kind == "app" and actual == install.MAC and wanted == install.MAC_INTEL,
+                f"expected {wanted}, native host is {actual}")
+    return wanted
 
 
 def check_executable(path, target, *, nsis=False):

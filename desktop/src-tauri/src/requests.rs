@@ -86,6 +86,31 @@ pub struct Message {
     pub text: String,
 }
 
+/// The window names a page, never an address.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Page {
+    Glm,
+    Openai,
+    Anthropic,
+    OpenaiCredit,
+    AnthropicCredit,
+}
+
+impl Page {
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Glm => "https://z.ai/manage-apikey/apikey-list",
+            Self::Openai => "https://platform.openai.com/api-keys",
+            Self::Anthropic => "https://platform.claude.com/keys/api-keys",
+            Self::OpenaiCredit => {
+                "https://platform.openai.com/settings/organization/billing/credit-grants"
+            }
+            Self::AnthropicCredit => "https://platform.claude.com/spending/billing",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Control {
@@ -172,6 +197,23 @@ pub enum Request {
         #[serde(default)]
         since: u64,
     },
+    /// Show where a provider hands out a key, or says what is left of a credit.
+    OpenPage {
+        page: Page,
+    },
+    /// What a person read on the billing page of an organization, in dollars.
+    Credit {
+        window: String,
+        left: f64,
+        of: f64,
+        ends: Option<String>,
+        monthly: bool,
+        next: Option<f64>,
+        blocked_until: Option<String>,
+        because: Option<String>,
+    },
+    /// Open the page of System Settings that says what Spool may read.
+    PrivacySettings {},
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
         on: Option<bool>,
@@ -185,9 +227,10 @@ pub enum Request {
     },
     /// The page stands where it stood before a restart.
     Resumed {},
-    /// Whether Spool keeps itself up to date on this computer.
+    /// Whether Spool keeps itself up to date on this computer. Without `on` a
+    /// person is here now and wants what waits for that.
     UpdateItself {
-        on: bool,
+        on: Option<bool>,
     },
     Switch {
         worker: String,
@@ -396,6 +439,12 @@ pub enum Request {
     Always {
         kind: String,
         on: bool,
+    },
+    /// See or choose when this person is told that something waits.
+    Tell {
+        about: Option<String>,
+        quiet: Option<String>,
+        app: Option<bool>,
     },
     Revise {
         id: String,

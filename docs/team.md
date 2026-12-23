@@ -129,8 +129,10 @@ work can be seen:
 }
 ```
 
-The key is its name in one word. While the queue runs, Spool looks every five minutes.
-This looks now, with your own sign-in of [`gh`](https://cli.github.com):
+The key is its name in one word. [What each kind needs once](persistent-agents.md) is a page
+of its own. Any other `kind` works too, with a `name` for people and, as its `mark`, one of
+[the pictures in the app](../desktop/public/brands). While the queue runs, Spool looks every
+five minutes. This looks now, with your own sign-in of [`gh`](https://cli.github.com):
 
 ```sh
 spool teammates --refresh
@@ -140,7 +142,7 @@ spool teammates --refresh
 | --- | --- |
 | **working** | A sign of the last day, and an open pull request or an issue it took |
 | **waits** | Its last comment begins with `Waiting for` |
-| **free** | A sign of the last seven days, and nothing open |
+| **idle** | A sign of the last seven days, and nothing open |
 | **unseen** | Nothing in the last seven days |
 
 A sign is something it left itself: a branch that begins with its name and a slash, such as

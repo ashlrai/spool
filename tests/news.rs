@@ -103,14 +103,15 @@ fn advisory_check_needs_no_pool_or_worker() {
         r#"{"lockfileVersion":3,"packages":{"":{"name":"project"},"node_modules/local":{"link":true}}}"#,
     )
     .unwrap();
-    let run = || {
+    let run = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(root.path())
             .args(["news", "advisories", "package-lock.json"])
+            .args(options)
             .output()
             .unwrap()
     };
-    let out = run();
+    let out = run(&[]);
     assert!(
         out.status.success(),
         "{}",
@@ -120,9 +121,12 @@ fn advisory_check_needs_no_pool_or_worker() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap(),
         json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
     );
+    let with_fixes = run(&["--fixes"]);
+    assert!(with_fixes.status.success());
+    assert_eq!(with_fixes.stdout, out.stdout);
     assert!(!root.path().join(".spool").exists());
     fs::write(root.path().join("package-lock.json"), "{}").unwrap();
-    let out = run();
+    let out = run(&[]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("version 2 or 3"));
 }
@@ -890,4 +894,51 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("finding not found: missing"), "{err}");
     assert!(err.contains("spool news status"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_link_that_is_not_https_is_dropped() {
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://github.com/ollama/ollama/releases",
+        "https://github.com/ollama/ollama/releases next",
+        "https://github.com/ollama/ollama/releases\u{200b}",
+    ] {
+        let f = Factory::new();
+        let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+        page["sources"]["ollama"]["url"] = json!(bad);
+        page["sources"]["ollama"]["entries"][0]["url"] = json!(bad);
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        assert_eq!(ollama["url"], "", "{bad}");
+        assert_eq!(ollama["latest"]["url"], "", "{bad}");
+        let news = saved_news(&f);
+        assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_software_check_reports_why_it_failed() {
+    let f = Factory::new();
+    serve_changelog(f.root(), "not json");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["upkeep", "check", "--tool", "claude"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let checked: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let local = &checked["machines"]["local"];
+    assert_eq!(local["scan_failed"], true, "{checked}");
+    assert!(
+        local["detail"].as_str().is_some_and(|d| !d.is_empty()),
+        "{checked}"
+    );
 }

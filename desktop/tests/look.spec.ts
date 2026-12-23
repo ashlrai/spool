@@ -1,7 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
 import { demo, stuck } from './demo'
-import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
+import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
@@ -232,6 +232,22 @@ test('the headline says what goes on, and gives its place to what needs a person
   await expect(page.getByText('Nothing needs you.')).toHaveCount(0)
 })
 
+test('a wait for an update is waiting, and not something for a person',async({page})=>{
+  const {snapshot:s}=await boot(page)
+  s.queue.hold={reason:'update',until:s.as_of+90}
+  const later={...job('later','claude',false),status:'queued'}
+  delete later.calling
+  s.queue.jobs=[later]
+  s.queue.counts={queued:1,running:0}
+  expect(nextStatus(s)).toBe('Updating')
+  expect(jobSays(s,s.queue.jobs[0])).toContain('after the update')
+  expect(waits.includes(s.queue.jobs[0].status)).toBe(true)
+  expect(toReview(s,s.queue.jobs[0])).toBe(false)
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await visit(page,'queue')
+  await expect(page.getByText(/New jobs wait while a program is updated/)).toBeVisible()
+})
+
 test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{
   const id='improve-main-results-recovery-1944'
   expect([jobName(id),jobNumber(id),jobTitle(id)]).toEqual(['Improve results recovery','1944','Improve results recovery 1944'])
@@ -285,12 +301,12 @@ test('recent work is what came out, the latest first and a line each',async({pag
 })
 
 test('jobs that wait for the same are one line, and the next one stands first below it',async({page})=>{
-  const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which is free: 4 of 5 such jobs succeeded at about 9 min each.`
+  const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which has room: 4 of 5 such jobs succeeded at about 9 min each.`
   const row=(id:string,added:number,more:Partial<Job>={}):Job=>({...job(id,'grok',false),status:'queued',writer:null,units:0,submitted_ns:(now-added*60)*1e9,...more})
   const {snapshot:s}=await boot(page,s=>{s.queue.counts={running:1,queued:6,held:1,verified:1};s.queue.jobs=[job('at-work','claude'),row('second',30,{why:why('3 min')}),row('third',5,{why:why('90 s')}),
     row('first',1,{priority:9,why:why('4 min')}),row('any',7,{why:'Everyone who may do it is busy.'}),row('fresh',2),row('no-room',9,{status:'paused',reason:'waiting_for_capacity'}),
     row('stuck',9,{status:'held',writer:'grok',units:2}),row('over',50,{status:'verified',writer:'grok',units:1})]})
-  const lines=page.locator('.markLine'),says=['3 wait for Claude, and the first should be done in about 90 s','1 waits for room on an account','1 waits for a free agent','1 waits in line']
+  const lines=page.locator('.markLine'),says=['3 wait for Claude, and the first should be done in about 90 s','1 waits for room on an account','1 waits for an agent with room','1 waits in line']
   await expect(page.getByRole('region',{name:'Waiting',exact:true}).locator(lines)).toHaveText(says)
   await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:/^Work/}).click()
   await expect(page.locator('.lead')).toHaveText('1 at work, 6 wait')

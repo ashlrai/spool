@@ -56,7 +56,7 @@ test('names, workers, models and usage windows share an explicit brand catalog',
     xai: ['x.ai'],
     devin: ['devin-pro-day', 'devin-pro-week', 'devin-max-week', 'Devin CLI', 'Cognition AI Devin',
       'swe-2-1-high', 'studio-swe-2-flash-high'],
-    zai: ['Z.ai', 'GLM Lite', 'glm-week', 'glm-5.3-flashx'],
+    zai: ['Z.ai', 'GLM Lite subscription', 'glm-week', 'glm-5.3-flashx'],
     qwen: ['studio-qwen', 'mlx-community/Qwen3.5-4B', 'peer-1-qwen'],
     lmstudio: ['LM Studio'],
     ollama: ['studio-ollama'],
@@ -131,7 +131,9 @@ test('all declared marks are local, attributed, and contain only static SVG geom
 })
 
 test('every agent that can be connected has a mark, found by its name in the pool', () => {
-  for (const agent of agents) {
+  // Its maker keeps the picture of Instinct, so the app draws a message for it.
+  assert.deepEqual(agents.filter(agent => !(agent.mark in brandTones)).map(agent => agent.mark), ['instinct'])
+  for (const agent of agents.filter(agent => agent.mark in brandTones)) {
     assert.ok(agent.mark in brandTones, agent.id)
     if (agent.kind) assert.equal(workerMarks(agent.id).tool, agent.mark, agent.id)
   }

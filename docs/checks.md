@@ -147,11 +147,51 @@ for by themselves, so splitting them is up to you.
   of CI, it also waits for the checks of [other Spool programs](queue.md#keep-room-for-yourself).
 
 A build over 3 GB that has grown to three times its first size starts again from
-nothing, and one that nobody used for two days is removed. A check that takes a
+nothing, and one that nobody used for two days is removed. Of several builds that
+were in use at once, all but the first go after two hours. A check that takes a
 minute more than ten times its usual time is stopped. So is any after five minutes,
 unless `seconds` allows more. A busy computer can be the reason, so it then runs
 once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
 that it counts as failed.
+
+## Use another computer
+
+Do you have [more than one](three-macs.md)? Name those that may help in `checks` in your
+`pool.json`, by the name that a worker has as its `host`:
+
+```json
+"checks": ["spool-mini", "spool-studio"]
+```
+
+```sh
+spool --pool ~/spool-home/pool.json check
+```
+
+[What lands by itself](improve.md#checks) uses them too. Spool gives them a check when this
+computer is full, or has nothing free for it, and they are likely to be done sooner. It
+learns how long each check takes on each computer. `--away` leaves everything they can do to
+them, also when there is room here.
+
+- **What it needs there.** The same system and kind of processor, Python, Git and an SSH
+  connection that asks for nothing. Spool sends itself and the files that the checks use,
+  each only once. A check that fails there runs here before it counts, because a program can
+  be missing there.
+- **When it helps.** Nobody used the keyboard or the mouse there for five minutes, it is not on
+  its battery, less than half of its processors is busy, and memory and disk have room.
+  As soon as somebody comes back, it stops. Only a Mac says when it was last used.
+- **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
+  that takes much longer than it did before. While nobody knows yet how long a check takes
+  there, it keeps its place in the line here.
+- **What stays there.** Everything is in `~/spool-home/checks`: the files, what was built, and
+  a home folder for the programs that the checks start, with the packages they download. The
+  checks end with the connection. To take all of it back, delete that folder.
+
+A pass there counts here too, for the versions of `tools` on that computer. If yours are
+newer, only CI tells what they would say.
+
+The checks run with your rights on that computer, as they do here. So name no pool when you
+check a change that a stranger sent and you did not read. Without `--pool`, nothing leaves this
+computer, even if the project has a `pool.json`.
 
 ## In CI
 

@@ -19,10 +19,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
 import changelog  # noqa: E402
-from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, names, require, run  # noqa: E402
+from spool_release import PLATFORMS, REPO, ReleaseError, api, asset_names, check_versions, names, require, run  # noqa: E402
 
-# Two files per system, the source, the checksums and the provenance.
-ASSETS = 2 * len(PLATFORMS) + 3
+# What the build of each system leaves, the source, the checksums and the provenance.
+ASSETS = sum(len(asset_names("v0.0.0", target)) for target in PLATFORMS) + 3
 VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
              "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
              "docs/releases.md")
@@ -443,6 +443,10 @@ def publish(given, every=0):
         # A tag never goes away, so none is made for what cannot be released.
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
+    # Spool's own loop begins this once a judge has read what it made up to here.
+    seen = os.environ.get("SPOOL_COMMIT")
+    if not at and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
+        return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     if not at and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The program tells what is new in it, so its source has to say it before the tag.
@@ -490,7 +494,8 @@ def publish(given, every=0):
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
     require(release, f"Expected a draft of {tag}.")
-    require(len(release["assets"]) == ASSETS, f"{tag} has {len(release['assets'])} files instead of {ASSETS}.")
+    require(len(release["assets"]) == ASSETS,
+            f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
                    input=notes(tag, before, release).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")

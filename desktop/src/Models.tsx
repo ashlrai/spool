@@ -199,7 +199,7 @@ function Inventory({items}:{items:Entry[]}){
     {!rows.length&&<span className="secondary">{items.length?'No model matches.':'It named no models.'}</span>}
     {rows.map((row,i)=><div key={i} className="modelEntry">
       <code>{row.id}</code>
-      {row.channels.length>0&&<span>{row.channels.join(' · ')}</span>}
+      {row.channels.length>0&&<span>{row.channels.join(', ')}</span>}
     </div>)}
   </div>
 }
@@ -274,7 +274,7 @@ function Browser({app}:Props){
       if(live){
         const check=result.checks[next.worker]
         if(!check||check.model&&check.model!==next.candidate)throw Error('The result does not belong to this check. Read it again before you go on.')
-        say(workerName(next.worker)+' · '+(outcomes[check.status]??pretty(check.status))+(check.units==null?'':' · '+count(check.units,'unit')))
+        say(workerName(next.worker)+': '+(outcomes[check.status]??pretty(check.status))+(check.units==null?'':', '+count(check.units,'unit')))
       }
       if(next!=='read')void pull(false)
     }catch(e){

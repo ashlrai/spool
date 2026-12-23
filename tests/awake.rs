@@ -1,6 +1,10 @@
 #![cfg(unix)]
 //! A shift keeps its computers awake and lets go of them however it ends.
 //! A fake SSH client stands in for the peer. Nothing leaves this computer.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -20,10 +24,10 @@ case "$*" in
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
     [ -e "$SPOOL_FAKE/prompt" ] && printf 'peer: '
+    [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     [ -e "$SPOOL_FAKE/posing" ] && echo held && exit 1
     [ -e "$SPOOL_FAKE/forged" ] && echo spool held && exit 1
-    [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
     touch "$SPOOL_FAKE/released";;
   *) exec sh -c "$*";;
@@ -33,6 +37,7 @@ esac
 // The peer runs Linux, which may refuse to ignore the lid, or to block sleep.
 const INHIBIT: &str = r#"#!/bin/sh
 echo "$1" >> "$SPOOL_FAKE/asked"
+[ -e "$SPOOL_FAKE/lid-killed" ] && kill -9 $$
 case "$1" in *lid*) exit 1;; esac
 [ -e "$SPOOL_FAKE/strict" ] && exit 1
 while [ -e "$SPOOL_FAKE/gate" ]; do /bin/sleep 0.1; done
@@ -185,6 +190,9 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
 
 #[test]
 fn a_killed_shift_cannot_leave_a_computer_awake() {
+    if fenced() {
+        return skipped("a sandbox hides the other processes");
+    }
     let shift = Shift::new();
     let mut work = shift.work(&["--live"]);
     // Killed any sooner, the peer finds nobody to tell and lets go at once.
@@ -323,6 +331,37 @@ fn output_left_open_while_starting_cannot_hold_up_the_end_of_a_shift() {
     shift.finish(work);
     // The holder never finished starting, and a child still has its output.
     assert!(ending.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn output_left_open_cannot_hide_why_a_holder_exited() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("leak"), "").unwrap();
+    fs::write(shift.root().join("plain"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("settled peer", || {
+        shift.awake()["hosts"]["studio"] != "starting"
+    });
+    assert_eq!(shift.awake()["hosts"]["studio"], "unsupported");
+    shift.finish(work);
+}
+
+#[test]
+fn a_killed_inhibit_is_not_reported_as_refused() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("lid-killed"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("settled peer", || {
+        shift.awake()["hosts"]["studio"] != "starting"
+    });
+    assert_ne!(shift.awake()["hosts"]["studio"], "refused");
+    assert_eq!(
+        fs::read_to_string(shift.root().join("asked")).unwrap(),
+        "--what=idle:sleep:handle-lid-switch\n"
+    );
+    shift.finish(work);
 }
 
 #[test]

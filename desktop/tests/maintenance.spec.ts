@@ -42,7 +42,7 @@ function factory(){
     codex:{manager:'npm',current,available:'1.2.4',state:current==='1.2.4'?'current':'available',detail:'newer_release',observed_at:now},
     gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
   const spool:Renewal={answer:'Everything is current. Checked 5m ago.',on:true,version:'0.1.0',latest:'0.1.0',notes:['Jobs start twice as fast'],
-    ready:null,works:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
+    ready:null,works:false,asks:false,agreed:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
       {id:'studio',has:'Worker 0.1.0',waits:null}]}
   const tools=['codex','gemini']
   const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
@@ -58,11 +58,15 @@ function factory(){
   const kept=(freed=0)=>({leftovers:false,since:now-7200,grew:{checks:3*gb,work:-gb},look:{version:1,observed_at:now,complete:true,busy:false,
     refused:{'~/old':'is not there'},kinds:{checks:{items:9,bytes:23*gb,removable:20*gb,freed},caches:{items:0,bytes:0,removable:0,freed:0},
       work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:210*gb,removable:36*gb,freed:0}}}})
-  const stores={local:kept(),studio:kept(),offline:{leftovers:false,look:null}}
+  const resting={memory_bytes:null,used_at:null,used_by:[] as string[]}
+  const ofOwn=[{...resting,name:'qwen:35b',keeper:'Ollama',bytes:34*gb,memory_bytes:21*gb,used_at:now-7200,used_by:['qwen'],removal:'ollama rm qwen:35b'},
+    {...resting,name:'maker/coder-30b-instruct-4bit',keeper:'Hugging Face',bytes:15*gb,removal:'hf cache rm model/maker/coder-30b-instruct-4bit'},
+    {...resting,name:'Earlier prompts',keeper:'oMLX',bytes:16*gb,removal:'delete the SSD cache in the dashboard of oMLX'}]
+  const stores={local:{...kept(),models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,spool,compute,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
+  const state={workspace,snapshot,models,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
     halfDone:false,gone:false,answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
@@ -94,7 +98,7 @@ function factory(){
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
       }
-      case 'updateItself':return state.spool={...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
+      case 'updateItself':return state.spool=req.on===undefined?{...state.spool,asks:false,agreed:true,ready:state.spool.latest}:{...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
       case 'restart':
         if(state.halfDone)throw Error('Spool restarts once it has done what it is doing')
         return null
@@ -131,9 +135,11 @@ function factory(){
         return {}
       case 'topology':return {...header,nodes:[],edges:[]}
       case 'keys':return {keys:[],accounts:[]}
+      case 'tell':return {about:'everything',quiet:null,app:false,mac:'none'}
       case 'storage':
         if(state.lost&&req.free)throw Error('Connection lost')
         return {...header,machines:req.free?{[req.host!]:kept(20*gb)}:stores}
+      case 'trace':return []
       default:throw Error('Unexpected operation '+req.op)
     }
   }
@@ -153,7 +159,8 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       return route.abort()
     })
     await page.exposeFunction('fixtureDispatch',({token,request}:Frame)=>{
-      if(token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
+      // Spool itself needs no factory, so it takes any token.
+      if(request.op!=='updateItself'&&token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
         if(!state.lost&&!state.halfDone&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
         throw e
@@ -196,7 +203,7 @@ test('model checks bind a single reviewed channel candidate and leave public lis
   expect(fixture.calls.some(c=>c.op==='models'&&c.qualify)).toBe(false)
   await review.click()
   await button(page,'Start the check').click()
-  await expect(page.getByText('Codex · Passed · 1 unit')).toBeVisible()
+  await expect(page.getByText('Codex: Passed, 1 unit')).toBeVisible()
   await expect(channel).toContainText('New modelNone')
   await expect(review).toHaveCount(0)
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])
@@ -298,7 +305,23 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
 })
 
-test('changelogs are collected free, read by one worker and shown as short advice',async({page,fixture})=>{
+test('an app that has its update says that it waits for a restart, and since when',async({page,fixture})=>{
+  const now=fixture.snapshot.as_of
+  const row={manager:'app',current:'1.14.0',available:'1.15.0',observed_at:now},day=86400
+  const tools=fixture.machines.local.tools as Record<string,object>
+  tools['grok-bot']={...row,state:'available',detail:'restart_to_update',since:now-2*3600-60}
+  tools['claude-desktop']={...row,state:'running',detail:'process_running',since:now-3*day-60}
+  tools.chatgpt={...row,state:'running',detail:'process_running',since:now-600}
+  fixture.tools.push('grok-bot','claude-desktop','chatgpt')
+  await page.goto('/')
+  await visit(page,'Updates')
+  const line=(name:string)=>page.getByRole('table').getByRole('row',{name})
+  await expect(line('Grokbot')).toContainText(/1\.15\.0.*Waits for a restart.*For 2h 1m/)
+  await expect(line('Claude Desktop')).toContainText('Not downloaded for 3d 0h')
+  await expect(line('ChatGPT')).toContainText('Quit and check again')
+})
+
+test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Updates')
   const news=page.getByRole('region',{name:'What’s new'})
@@ -439,6 +462,41 @@ test('Restart now does not wait for rest, only for what is half done',async({pag
   fixture.halfDone=false
   await button(page,'Restart now').click()
   await expect.poll(restarts).toBe(tried+1)
+})
+
+test('an update that macOS asks about comes with a click, and soon if agents worked then',async({page,fixture})=>{
+  const restarts=()=>fixture.calls.filter(c=>c.op==='restart').length
+  const waits='The app needs you for 0.2.0. macOS asks once more what Spool may read, so install it when you can answer'
+  const asks={...fixture.spool,latest:'0.2.0',asks:true,answer:waits+'.'}
+  fixture.spool={...asks,works:true}
+  await page.clock.install()
+  await page.goto('/')
+  await tell(page,asks)
+  // The inbox says it, so no line above each page does.
+  await expect(page.locator('.renewal')).toHaveCount(0)
+  await minutes(page,10)
+  await tell(page,asks)
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await visit(page,'Updates')
+  await tell(page,fixture.spool)
+  await expect(page.getByRole('heading',{name:'The app needs you for 0.2.0',exact:true})).toBeVisible()
+  await shot(page,'desk-updates-asks')
+  await button(page,'Install now').click()
+  await expect(button(page,'Install now')).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op==='updateItself')).toEqual([{op:'updateItself'}])
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await minutes(page,2)
+  await tell(page,{...fixture.spool,works:false})
+  await expect.poll(restarts).toBe(1)
+  // Nobody has to wait for a pause that is there.
+  fixture.spool=asks
+  await page.reload()
+  await visit(page,'Updates')
+  await tell(page,asks)
+  await button(page,'Install now').click()
+  await expect.poll(restarts).toBe(2)
 })
 
 const stood=(page:Page,kept:Record<string,unknown>,scroll=0)=>page.addInitScript(([kept,scroll])=>{
@@ -591,6 +649,15 @@ test('storage tells what takes the space and frees it on one computer when asked
   await expect(studio.getByRole('row',{name:/^What others left/})).toContainText('210 GiB')
   await expect(page.getByText('Not searched: ~/old is not there.')).toHaveCount(2)
   await expect(page.getByText('"storage": {"studio": {"leftovers": true}}')).toBeVisible()
+  const models=page.getByRole('table',{name:/^Local models of/})
+  await expect(models).toHaveCount(1)
+  await expect(models.getByRole('row')).toHaveText(['Local modelSize',
+    'qwen:35bOllama, 21 GiB of memory while it runs, last worked 2h 0m ago34 GiB',
+    'maker/coder-30b-instruct-4bitHugging Face, not used. To remove it: hf cache rm model/maker/coder-30b-instruct-4bit15 GiB',
+    'Earlier promptsoMLX, not used. To remove it: delete the SSD cache in the dashboard of oMLX16 GiB'])
+  await expect(page.getByText('What the pool does not use takes 31 GiB. Spool never removes a model.')).toBeVisible()
+  await models.scrollIntoViewIfNeeded()
+  await shot(page,'storage-models')
   await page.getByText(/Could not be read/).scrollIntoViewIfNeeded()
   await shot(page,'storage')
   // What others left is not in the offer until the pool file allows it.
@@ -633,13 +700,13 @@ test('a queue with thousands of jobs shows the newest and more on request',async
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr')
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-0')
   await button(page,'Show 50 more').click()
-  await expect(rows).toHaveCount(100)
+  await expect(rows).toHaveCount(75)
   // Another view of the list starts at its top again.
   await page.getByRole('button',{name:/^Verified/}).click()
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-1')
 })
 
@@ -647,7 +714,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const {snapshot:s,snapshot:{queue}}=fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
-  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
+  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),

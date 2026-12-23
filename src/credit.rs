@@ -1,0 +1,324 @@
+//! A credit with a last day, as a person read it on the page of an organization. No
+//! provider tells a program what is left of one. So Spool takes off what its own calls
+//! cost, and sends one only if the credit covers the most that it can cost.
+use crate::{
+    holdings, integrations, meter,
+    prices::{Used, cost, day},
+    quota::month,
+    report::countdown,
+    show::{plain, usd},
+    spec::{Pool, Resource},
+    store::{LONGEST, change, now},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// What a worker of an API adds to the text of a call, and how long an answer it asks
+/// for, unless its command says otherwise. See `api_request` in `adapters/worker.py`.
+const INSTRUCTIONS: u64 = 16_384;
+const ANSWER: u64 = 4_096;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Credit {
+    /// In millionths of a dollar, without what calls cost since somebody said it.
+    left: u64,
+    of: u64,
+    /// Nobody knows it if nothing is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ends_at: Option<u64>,
+    said_at: u64,
+    /// Whether the next one comes when this one ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    monthly: bool,
+    /// How much that one is, if it is not as much as this one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<u64>,
+    /// Until when its provider refuses every call, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocked: Option<(u64, String)>,
+    /// What calls that still run took, which can be more than they need.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    held: u64,
+    /// Whether a call took something off, so that `left` is no longer what the page says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    counted: bool,
+}
+
+/// The most that a call can cost: all the text that it may have, of which each token is
+/// at least one byte, and the longest answer. Only calls of an API have such an end.
+fn most(r: &Resource, at: u64) -> Result<u64> {
+    let bound = matches!(
+        integrations::adapter(r, ""),
+        ("api", Some("openai" | "anthropic"))
+    );
+    ensure!(bound, "nothing bounds what a call of this worker costs");
+    let answer = r.argument(|a| a == "--max-tokens");
+    let used = Used {
+        model: r.argument(|a| a == "--model").map(str::to_owned),
+        input: Some(r.input_limit() as u64 + INSTRUCTIONS),
+        output: Some(answer.map_or(Ok(ANSWER), str::parse)?),
+        requests: Some(1),
+        ..Used::default()
+    };
+    cost(&used, at).map_err(anyhow::Error::msg)
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Credit {
+    pub(crate) fn blocked_until(&self, at: u64) -> Option<u64> {
+        let (until, _) = self.blocked.as_ref()?;
+        (*until > at).then_some(*until)
+    }
+
+    /// Of ten thousand.
+    pub(crate) fn share(&self) -> u16 {
+        (u128::from(self.left) * 10_000 / u128::from(self.of.max(1))) as u16
+    }
+
+    /// Takes the most that the next call can cost. What it did not need comes back.
+    pub(crate) fn take(&mut self, id: &str, r: &Resource, at: u64) -> Result<()> {
+        if let Some(until) = self.blocked_until(at) {
+            bail!("{id} is blocked for another {}", countdown(until - at));
+        }
+        let lasts = self.ends_at.is_none_or(|end| at + LONGEST < end);
+        ensure!(lasts, "{id} ends before a call would");
+        let most = most(r, at)?;
+        let left = self.left.checked_sub(most);
+        self.left = left.with_context(|| format!("{id} may not cover another call"))?;
+        self.held += most;
+        self.counted = true;
+        Ok(())
+    }
+
+    /// Nobody knows of every call what it cost. Then all that it took stays taken.
+    pub(crate) fn settle(&mut self, r: &Resource, sent: u64, cost: Option<u64>) {
+        // Whoever said the number since then did not know of this call.
+        let known = sent >= self.said_at;
+        let taken = most(r, sent).unwrap_or(0).min(self.held);
+        let taken = if known { taken } else { 0 };
+        self.held -= taken;
+        self.left = (self.left + taken).saturating_sub(cost.unwrap_or(taken));
+        self.counted = true;
+    }
+
+    pub(crate) fn report(&self, at: u64) -> Value {
+        let blocked = self.blocked.as_ref().filter(|(until, _)| *until > at);
+        json!({
+            "left_micro_usd":self.left,"of_micro_usd":self.of,"said_at":self.said_at,
+            "counted":self.counted,"monthly":self.monthly,
+            "next_micro_usd":self.monthly.then(|| self.next.unwrap_or(self.of)),
+            "blocked_until":blocked.map(|(until, _)| until),"blocked_by":blocked.map(|(_, why)| why),
+        })
+    }
+}
+
+/// What a call cost, from the event that says how it ended.
+pub(crate) fn spent(event: &Value) -> Option<u64> {
+    if matches!(
+        event["event"].as_str(),
+        Some("quota_paused" | "dispatch_declined")
+    ) || event["detail"]["stage"] == "signed_out"
+    {
+        return Some(0);
+    }
+    let used: Vec<Used> = serde_json::from_value(event["detail"]["used"].clone()).ok()?;
+    let at = event["at"].as_u64()?;
+    let all: Result<Vec<_>, _> = used.iter().map(|row| cost(row, at)).collect();
+    all.ok()
+        .filter(|all| !all.is_empty())
+        .map(|all| all.iter().sum())
+}
+
+fn dollars(text: &str) -> Result<u64, String> {
+    let n: Option<f64> = text.trim_start_matches('$').replace(',', "").parse().ok();
+    let n = n.filter(|n| (-1e6..=1e6).contains(n));
+    let n = n.ok_or("expected dollars, such as 187.40")?;
+    // An account can be below zero, and then nothing is left.
+    Ok((n.max(0.0) * 1e6).round() as u64)
+}
+
+fn moment(text: &str) -> Result<u64, String> {
+    let seconds = || text.parse().ok().filter(|n| *n > 1_000_000_000);
+    let at = day(text).map(|day| day * 86_400).or_else(seconds);
+    at.ok_or_else(|| "expected a day such as 2027-01-20, or a UNIX time".into())
+}
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// The organization, such as `anthropic` or `openai`, or the window in the pool.
+    account: String,
+    /// What is left, in dollars.
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, allow_hyphen_values = true)]
+    left: u64,
+    /// How much it was at first.
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars)]
+    of: Option<u64>,
+    /// Its last day, or a UNIX time. Spool uses it until that day begins in UTC. It may be
+    /// missing if nothing is left.
+    #[arg(long, value_name = "DAY", value_parser = moment)]
+    ends: Option<u64>,
+    /// The next one comes when this one ends.
+    #[arg(long)]
+    monthly: bool,
+    /// How much the next one is, if it is not as much as this one was.
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, requires = "monthly")]
+    next: Option<u64>,
+    /// The provider refuses every call until then.
+    #[arg(long, value_name = "DAY", value_parser = moment)]
+    blocked_until: Option<u64>,
+    /// What blocks it, in a few words.
+    #[arg(long, value_name = "WORDS", requires = "blocked_until")]
+    because: Option<String>,
+}
+
+pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
+    let Options {
+        account,
+        left,
+        of,
+        ends,
+        monthly,
+        next,
+        blocked_until,
+        because,
+    } = options;
+    let credits = pool.windows.keys().filter(|id| {
+        meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
+    });
+    let credits: Vec<_> = credits.map(String::as_str).collect();
+    let id = credits
+        .iter()
+        .find(|id| **id == account || holdings::parts(id).0 == account)
+        .with_context(|| match &credits[..] {
+            [] => "this pool has no credit, see docs/usage.md#credits-that-expire".into(),
+            all => format!(
+                "no credit is called {account}, choose from {}",
+                all.join(", ")
+            ),
+        })?;
+    let (at, of) = (now(), of.unwrap_or(left));
+    ensure!(of > 0 && left <= of, "--left cannot be more than --of");
+    ensure!(ends.is_some() || left == 0, "--ends is missing");
+    // Its page may say no end of what is used up. The next one then comes with the next month.
+    let ends = match ends {
+        None if monthly => Some(month(at)?.1),
+        ends => ends,
+    };
+    ensure!(ends.is_none_or(|end| end > at), "it has ended");
+    let because = because.map(|text| plain(&text)).unwrap_or_default();
+    ensure!(
+        because.chars().count() <= 120,
+        "--because takes 120 letters"
+    );
+    let credit = Credit {
+        left,
+        of,
+        ends_at: ends,
+        said_at: at,
+        monthly,
+        next,
+        blocked: blocked_until.map(|until| (until, because)),
+        held: 0,
+        counted: false,
+    };
+    let mut text = format!(
+        "{}: {} of {} left",
+        holdings::called(pool, id),
+        usd(left),
+        usd(of),
+    );
+    let end = ends.map(|end| countdown(end - at));
+    text += &match end {
+        Some(end) if left > 0 => format!(", ends in {end}."),
+        Some(end) if monthly => format!(
+            ". The next one is {} and comes in {end}.",
+            usd(next.unwrap_or(of))
+        ),
+        _ => ".".into(),
+    };
+    if let Some(until) = credit.blocked_until(at) {
+        text += &format!(" Blocked for another {}.", countdown(until - at));
+    }
+    std::fs::create_dir_all(state)?;
+    change(state, |ledger| {
+        ledger.usage.enter(pool, id, credit.clone(), at)?;
+        ledger.clear_window(id);
+        Ok(())
+    })?;
+    Ok(json!({"version":1,"window":id,"credit":credit.report(at),"ends_at":ends,"summary":text}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_look_at_the_page_meets_a_call_that_runs() {
+        let r: Resource =
+            serde_json::from_value(json!({"group":"g","units":1,"context_bytes":8192,
+            "command":["python3","worker.py","openai","--model","gpt-5.5","--max-tokens","1000"]}))
+            .unwrap();
+        let entered = |left, said_at| Credit {
+            left,
+            of: 9_000_000,
+            ends_at: Some(1_800_000_000),
+            said_at,
+            monthly: false,
+            next: None,
+            blocked: None,
+            held: 0,
+            counted: false,
+        };
+        let at = 1_790_000_000;
+        let most = (8192 + INSTRUCTIONS) * 5 + 1000 * 30;
+        let mut credit = entered(5_000_000, at);
+        credit.take("it", &r, at).unwrap();
+        credit.take("it", &r, at).unwrap();
+        assert_eq!(credit.left, 5_000_000 - 2 * most);
+        credit.settle(&r, at, Some(1000));
+        assert_eq!((credit.left, credit.held), (4_999_000 - most, most));
+        // The page was read while the other one ran. It gets nothing back from that.
+        let mut credit = entered(4_000_000, at + 9);
+        credit.settle(&r, at, Some(1000));
+        credit.settle(&r, at + 9, Some(1000));
+        assert_eq!(credit.left, 3_998_000);
+
+        let mut cli = r;
+        cli.command[2] = "codex".into();
+        let why = credit.take("it", &cli, at).unwrap_err().to_string();
+        assert!(why.starts_with("nothing bounds"), "{why}");
+    }
+
+    #[test]
+    fn what_a_person_writes() {
+        for (text, micro) in [
+            ("200", 200_000_000),
+            ("$1,234.56", 1_234_560_000),
+            ("-0.54", 0),
+        ] {
+            assert_eq!(dollars(text), Ok(micro), "{text}");
+        }
+        assert_eq!(moment("2027-01-20"), Ok(1_800_403_200));
+        assert_eq!(moment("1800403200"), Ok(1_800_403_200));
+        for wrong in ["", "nan", "inf", "2e9"] {
+            assert!(dollars(wrong).is_err(), "{wrong}");
+        }
+        for wrong in [
+            "",
+            "soon",
+            "20",
+            "2027-13-01",
+            "2027-01",
+            "2027-01-20-1",
+            "Jan 20",
+        ] {
+            assert!(moment(wrong).is_err(), "{wrong}");
+        }
+    }
+}

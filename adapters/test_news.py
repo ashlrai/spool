@@ -62,11 +62,11 @@ LAYOUTS = {
 
 
 class AdvisoryTests(unittest.TestCase):
-    def scan(self, packages, reply, version=3):
+    def scan(self, packages, reply, version=3, *, fixes=False):
         with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch", reply):
             path = Path(folder) / "package-lock.json"
             path.write_text(json.dumps({"lockfileVersion": version, "packages": packages}))
-            return news.advisories(path)
+            return news.advisories(path, fixes=fixes)
 
     def test_finds_twenty_known_affected_versions_without_executing_a_project(self):
         def locked(name, version="1.0.0"):
@@ -118,6 +118,59 @@ class AdvisoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version 2 or 3"):
             self.scan(packages, never, version=1)
         never.assert_not_called()
+
+    def test_reports_fixed_versions_a_mitigation_or_unavailable_evidence(self):
+        packages = {
+            location: {"version": version, "resolved": f"https://registry.npmjs.org/a/-/a-{version}.tgz"}
+            for location, version in [("node_modules/a", "1.0.0"), ("node_modules/b/node_modules/a", "2.0.0")]
+        }
+        reply = Mock(return_value={"results": [
+            {"vulns": [{"id": "OSV-fixed"}, {"id": "OSV-no-fix"}]},
+            {"vulns": [{"id": "OSV-fixed"}, {"id": "OSV-failed"}, {"id": "OSV-other"}]},
+        ]})
+
+        def affected(events, name="a", ecosystem="npm", kind="SEMVER"):
+            return {"package": {"name": name, "ecosystem": ecosystem},
+                    "ranges": [{"type": kind, "events": events}]}
+
+        records = {
+            "OSV-fixed": [
+                affected([{"introduced": "0"}, {"fixed": "1.1.0"}, {"fixed": "2.1.0"}, {"fixed": "2.1.0"}]),
+                affected([{"fixed": "8.0.0"}], name="other"),
+                affected([{"fixed": "9.0.0"}], ecosystem="PyPI"),
+                affected([{"fixed": "7.0.0"}], kind="GIT"),
+            ],
+            "OSV-no-fix": [affected([{"introduced": "0"}, {"last_affected": "1.0.0"}])],
+            "OSV-other": [affected([{"fixed": "2.1.0"}], name="other")],
+        }
+
+        def detail(method, path):
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/v1/vulns/"))
+            id_ = path.rsplit("/", 1)[-1]
+            if id_ == "OSV-failed":
+                raise OSError("private detail")
+            return {"id": id_, "affected": records[id_], "details": "Untrusted advisory text"}
+
+        with patch.object(news, "osv_json", side_effect=detail) as fetch:
+            before = self.scan(packages, reply)
+            fetch.assert_not_called()
+            self.assertEqual(sum("fixes" in row for row in before["findings"]), 0)
+            after = self.scan(packages, reply, fixes=True)
+            self.assertCountEqual([call.args for call in fetch.call_args_list],
+                                  [("GET", f"/v1/vulns/{id_}") for id_ in [*records, "OSV-failed"]])
+        a, b = after["findings"]
+        reported = {"advisory": "OSV-fixed", "status": "reported", "versions": ["1.1.0", "2.1.0"]}
+        self.assertEqual(a["fixes"], [
+            reported,
+            {"advisory": "OSV-no-fix", "status": "not_listed",
+             "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."},
+        ])
+        self.assertEqual(b["fixes"], [
+            {"advisory": "OSV-failed", "status": "unavailable"},
+            reported,
+            {"advisory": "OSV-other", "status": "unavailable"},
+        ])
 
     def test_asks_for_a_hundred_at_a_time_and_keeps_each_answer_with_its_package(self):
         sizes = []
@@ -402,6 +455,19 @@ class NewsTests(unittest.TestCase):
         row = self.read("mlx", broken)["entries"][0]
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("v1", "ok", "https://github.com/ml-explore/mlx/releases"))
+
+    def test_a_github_release_with_missing_fields_does_not_crash(self):
+        page = json.dumps([{"message": "notice"}, {"tag_name": "v1.2.0", "published_at": None}])
+        rows = self.read("gemini-cli", page)["entries"]
+        self.assertEqual([(r["title"], r["at"], r["text"]) for r in rows], [("v1.2.0", None, "")])
+        with self.assertRaises(ValueError):
+            self.read("gemini-cli", json.dumps({"message": "rate limit"}))
+
+    def test_an_empty_feed_tag_falls_back_to_the_next_one(self):
+        page = ("<rss><channel><item><title>v1</title><published></published><pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>"
+                "<content:encoded><![CDATA[]]></content:encoded><description>Real notes</description></item></channel></rss>")
+        row = self.read("slack", page)["entries"][0]
+        self.assertEqual((row["title"], time.gmtime(row["at"])[:3], row["text"]), ("v1", (2026, 12, 21), "Real notes"))
 
 
 if __name__ == "__main__":

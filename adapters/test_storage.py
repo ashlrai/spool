@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -33,11 +34,14 @@ class StorageTests(unittest.TestCase):
         self.checks = self.root / "cache/spool/checks"
         self.precious = self.file(self.root / "precious/thesis.txt")
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "SystemRoot")}
-        env.update(HOME=str(self.home), USERPROFILE=str(self.home), XDG_CACHE_HOME=str(self.root / "cache"))
-        self.given = dict(WORK=str(self.temp), TEMP=str(self.temp), CACHES=[str(self.work)])
-        self.opened = storage.opened
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), XDG_CACHE_HOME=str(self.root / "cache"),
+                   OLLAMA_MODELS=str(self.root / "models"))
+        self.given = dict(WORK=str(self.temp), TEMP=str(self.temp), CACHES=[str(self.work)], OLLAMA=[])
+        self.opened, self.ask = storage.opened, storage.ask
         for change in (patch.dict(os.environ, env, clear=True), patch.object(storage, "GIVEN", self.given),
                        patch.object(storage, "TEMPS", [str(self.root)]),
+                       patch.object(storage, "SERVICE", str(self.root / "service")),
+                       patch.object(storage, "ask", lambda *_: []),
                        # A megabyte is a kilobyte here, so that no test writes much.
                        patch.object(storage, "MB", 1024),
                        # Most tests need no list of what this computer has open.
@@ -63,7 +67,7 @@ class StorageTests(unittest.TestCase):
         out = io.StringIO()
         with self.later(hours), patch.object(sys, "argv", ["storage.py", *map(str, args)]), \
                 contextlib.redirect_stdout(out), \
-                patch.object(storage.os, "nice", return_value=nice, create=True) as self.nice:
+                patch.object(storage.os, "nice", side_effect=[nice, None], create=True) as self.nice:
             storage.main()
         report = json.loads(out.getvalue())
         report["kinds"] = {kind: row for kind, row in report["kinds"].items() if any(row.values())}
@@ -115,6 +119,7 @@ class StorageTests(unittest.TestCase):
         for before, more in ((0, 10), (5, 5), (10, 0), (15, 0)):
             self.sweep(nice=before)
             self.assertEqual(self.nice.call_args[0], (more,))
+        self.assertIn("models", self.sweep(nice=PermissionError))
 
     # What goes, and when.
 
@@ -123,12 +128,12 @@ class StorageTests(unittest.TestCase):
         objects = self.root / "clones/app/.git/objects"
         objects.mkdir(parents=True)
         cache = self.cache(objects)
-        self.assertEqual(self.freed("--free", 0), set())
+        self.assertEqual(self.freed("--free", 0, hours=1), set())
         shutil.rmtree(self.root / "clones/app")
         self.assertEqual(self.freed(), set())
         self.assertEqual(self.freed("--free", 0, hours=0), set(), "it was used a moment ago")
         self.assertTrue(cache.exists())
-        self.assertEqual(self.freed("--free", 0), {"checks"})
+        self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
         self.assertEqual(list(self.checks.iterdir()), [])
 
     def test_a_check_cache_stays_unless_its_repository_is_known_to_be_gone(self):
@@ -142,7 +147,7 @@ class StorageTests(unittest.TestCase):
             self.cache(os.path.relpath(self.root / "clones/gone/objects")),
         ]
         self.assertFalse(any(storage.gone(str(path), path.name) for path in kept))
-        self.assertEqual(self.freed("--free", 0), set())
+        self.assertEqual(self.freed("--free", 0, hours=1), set())
         self.assertTrue(all(path.exists() for path in kept))
 
     def test_what_else_lies_beside_the_check_caches_stays(self):
@@ -178,6 +183,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), {"checks"})
         self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
         self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
+
+    def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        built = self.cache(self.root / "clones/app") / "built/unit"
+        self.assertEqual(self.freed("--free", 0, hours=1), set())
+        handle = storage.hold(str(built / "1.lock"))  # a check uses it
+        self.assertEqual(self.freed("--free", 0, hours=3), set())
+        os.close(handle)
+        self.assertEqual(self.freed("--free", 0, hours=3), {"checks"})
+        self.assertEqual({p.name for p in built.iterdir()}, {"0", "0.lock", "0.json", "1.lock"})
 
     def test_a_folder_for_one_program_goes_once_nobody_holds_its_lock(self):
         folder = self.made()
@@ -532,6 +547,13 @@ class StorageTests(unittest.TestCase):
             self.assertIsNone(self.opened(), "this program itself has to be on the list")
         self.assertTrue((folder / storage.TAG).exists() and (work / "t/output").exists())
 
+    def test_malformed_lsof_output_is_treated_as_unknown(self):
+        for output in (b"\n", b"p1\nDnothex\ni2\n"):
+            run = storage.subprocess.CompletedProcess([], 0, stdout=output)
+            with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                    patch.object(storage.subprocess, "run", return_value=run):
+                self.assertIsNone(self.opened())
+
     @unittest.skipUnless(POSIX and os.getuid(), "owners and modes")
     def test_what_belongs_to_somebody_else_or_cannot_be_read_stays(self):
         folder = self.target()
@@ -559,10 +581,80 @@ class StorageTests(unittest.TestCase):
                     self.assertRaises(KeyboardInterrupt):
                 told.remove(row)
             self.assertFalse(path.exists())
-        self.assertEqual(self.freed("--free", 0), {"work", "checks"})
+        self.assertEqual(self.freed("--free", 0, hours=1), {"work", "checks"})
         self.assertEqual(self.freed("--free", 1, "--leftovers", hours=0), {"caches"})
         self.assertEqual(self.freed("--free", "all", "--leftovers", hours=0), {"checks", "leftovers"})
         self.assertEqual(list(self.root.rglob(".spool-removing-*")), [])
+
+    def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"):
+        """What Ollama leaves of a model whose layers have these names and sizes."""
+        layers = [dict(digest=digest, size=size) for digest, size in layers]
+        self.file(store / tree / "library" / name.replace(":", "/"), json.dumps(dict(layers=layers)).encode())
+
+    def models(self):
+        return {row["name"]: row for row in self.sweep("--free", 0, hours=0)["models"]}
+
+    def test_every_local_model_is_listed_whatever_program_keeps_it(self):
+        # The one of the pool, the one of the environment and the usual one.
+        self.given["OLLAMA"] = [[11435, "~/kept"], [11436, ""]]
+        self.pulled(self.home / "kept", "big:7b", ("a", 90_000), ("b", 10_000))
+        # A newer Ollama lists it a second time.
+        self.pulled(self.home / "kept", "big:7b", ("a", 90_000), ("b", 10_000), tree="manifests-v2/ollama.com")
+        self.pulled(self.home / "kept", "big:same", ("a", 90_000), ("c", 20_000))
+        self.pulled(self.root / "models", "new:1b", ("d", 30_000), tree="manifests-v2/ollama.com")
+        self.pulled(self.home / ".ollama/models", "plain:latest", ("e", 40_000))
+        self.pulled(self.home / ".ollama/models", "far:cloud", ("f", 300))
+        self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
+        self.file(self.root / "cache/huggingface/hub/models--org--name/snapshots/1/model.safetensors")
+
+        def ask(port, what):
+            told = {(11436, "tags"): [("told:latest", 50_000)], (11435, "ps"): [("big:7b", 70_000)]}
+            return [dict(name=name, size=size) for name, size in told.get((port, what), [])]
+        with patch.object(storage, "ask", ask):
+            models = self.models()
+        kept = os.path.join("~", "kept")
+        self.assertEqual(
+            {name: (row["keeper"], row["bytes"], row["folder"]) for name, row in models.items() if row["keeper"] == "Ollama"},
+            {"big:7b": ("Ollama", 120_000, kept), "new:1b": ("Ollama", 30_000, str(self.root / "models")), "plain:latest": ("Ollama", 40_000, None),
+             "told:latest": ("Ollama", 50_000, None)})
+        self.assertEqual({name: row["memory_bytes"] for name, row in models.items() if row["memory_bytes"]}, {"big:7b": 70_000})
+        self.assertLess(abs(models["big:7b"]["used_at"] - time.time()), 60)
+        self.assertEqual(models["big:7b"]["ids"], [["Ollama", "big:7b"], ["Ollama", "big:same"]])
+        self.assertEqual((models["Chat-4bit"]["keeper"], models["org/name"]["keeper"]), ("LM Studio", "Hugging Face"))
+        self.assertGreaterEqual(models["org/name"]["bytes"], len(BLOCK))
+
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_model_that_omlx_links_to_counts_once_and_has_both_names(self):
+        import sqlite3
+        base, kept = self.home / ".omlx", self.home / ".lmstudio/models/maker/Chat-4bit"
+        self.file(kept / "model.safetensors")
+        self.file(base / "models/own/model.safetensors")
+        self.file(base / "kvcache/1")
+        (base / "models/fast").symlink_to(kept)
+        with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
+            db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
+            db.executemany("insert into model_usage_hourly values (?, ?)", [(3600, "fast"), (7200, "fast")])
+            db.commit()
+        models = self.models()
+        self.assertEqual({name: (row["ids"], row["used_at"], row["prompts"]) for name, row in models.items()}, {
+            "Chat-4bit": ([["LM Studio", "Chat-4bit"], ["oMLX", "fast"]], 7200, False),
+            "own": ([["oMLX", "own"]], None, False), "Earlier prompts": ([], None, True)})
+
+    def test_a_keeper_that_changed_hides_no_other(self):
+        self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
+        self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
+        self.assertEqual(report["refused"], {"~/.ollama": "keeps its models in a way that Spool does not know"})
+
+    def test_a_server_of_ollama_is_asked_and_one_that_is_gone_says_nothing(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            self.assertEqual(self.ask(free.getsockname()[1], "tags"), [])
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read.return_value = b'{"models": [{"name": "m"}]}'
+            self.assertEqual(self.ask(11435, "ps"), [{"name": "m"}])
+            server.return_value.request.assert_called_once_with("GET", "/api/ps")
 
     @unittest.skipUnless(POSIX, "folder locks")
     def test_the_engine_sends_it_as_text_and_only_one_cleans_at_a_time(self):

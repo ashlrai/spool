@@ -37,6 +37,10 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
+    accounts_with(pool, ledger, at, true)
+}
+
+fn accounts_with(pool: &Pool, ledger: &Ledger, at: u64, keys: bool) -> Value {
     let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
     crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
@@ -45,7 +49,7 @@ fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
         &usage,
         &Default::default(),
         &Value::Null,
-        &|_| true,
+        &|_| keys,
     )
 }
 
@@ -127,7 +131,7 @@ fn every_account_and_limit_has_the_name_people_know() {
             "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
             "Grok subscription | Subscription | Grok Build | xAI | grok | Weekly",
             "Devin | Subscription | Devin | Cognition | devin | Daily, Weekly",
-            "GLM Lite | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
+            "GLM Lite subscription | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
             "Claude Duet | Persistent agent | - | Anthropic | claude-duet | 24-hour credit, Weekly credit",
             "Anthropic organization | API credit | - | Anthropic | anthropic | Credit",
             "OpenAI organization | API credit | - | OpenAI | openai | Credit",
@@ -313,6 +317,95 @@ fn a_limit_says_what_is_left_and_whether_it_lasts() {
 }
 
 #[test]
+fn a_credit_that_somebody_entered_shows_its_dollars() {
+    let window = "anthropic-grant";
+    let mut p = pool(json!({"windows":observed(&[window]),
+        "groups":{"mac":{"billing":"local"}},"resources":{"mac":worker("mac","local")}}));
+    let row = |p: &Pool, credit: Value, at: u64, keys: bool| {
+        let mut l = Ledger::default();
+        let credit = serde_json::from_value(credit).unwrap();
+        l.usage.enter(p, window, credit, NOW).unwrap();
+        one(&accounts_with(p, &l, at, keys), "Anthropic organization").clone()
+    };
+    let end = NOW + 28 * DAY;
+    let credit =
+        json!({"left":150_000_000,"of":200_000_000,"ends_at":end,"said_at":NOW,"monthly":true});
+    let mut blocked = credit.clone();
+    blocked["blocked"] = json!([NOW + 9 * DAY, "its own spending limit"]);
+
+    let fine = row(&p, credit.clone(), NOW + 600, false);
+    let limit = &fine["limits"][0];
+    assert_eq!(
+        (&limit["dollars_left"], &limit["dollars"], &limit["ends_at"]),
+        (&json!(150.0), &json!(200.0), &json!(end))
+    );
+    // It does not grow old. Its key is missing, and that is the next step.
+    assert_eq!(
+        (&limit["state"], &limit["read_at"]),
+        (&json!("current"), &json!(NOW))
+    );
+    assert_eq!(
+        (&fine["state"], &fine["fix"]),
+        (&json!("needs_key"), &json!("key"))
+    );
+    assert!(fine["never_read"].is_null() && limit["estimated"].is_null());
+
+    let shut = row(&p, blocked.clone(), NOW + 600, true);
+    let limit = &shut["limits"][0];
+    assert_eq!(
+        (&limit["state"], &limit["resets_at"], &limit["note"]),
+        (
+            &json!("blocked"),
+            &json!(NOW + 9 * DAY),
+            &json!("What blocks it: its own spending limit.")
+        )
+    );
+    let open = row(&p, blocked, NOW + 10 * DAY, true);
+    assert_eq!(open["limits"][0]["state"], "current");
+    assert_eq!(open["note"], "No agent of this pool uses it.");
+    let over = row(&p, credit.clone(), end, true);
+    assert_eq!(over["limits"][0]["state"], "ended");
+    let note = over["limits"][0]["note"].as_str().unwrap();
+    assert!(note.starts_with("The next one has come."), "{note}");
+    assert_eq!(
+        (&over["fix"], &over["limits"][0]["monthly"]),
+        (&json!("credit"), &json!(true))
+    );
+    // Of one with nothing left the page may not say when it ends.
+    let empty = json!({"left":0,"of":200_000_000,"said_at":NOW});
+    for at in [NOW + 600, NOW + 400 * DAY] {
+        // A key would not help now.
+        let gone = row(&p, empty.clone(), at, false);
+        let limit = &gone["limits"][0];
+        assert_eq!(
+            [&gone["state"], &gone["fix"], &limit["ends_at"]],
+            [&json!("used_up"), &json!("credit"), &Value::Null]
+        );
+        let note = limit["note"].as_str().unwrap();
+        assert!(note.starts_with("When the next credit comes"), "{note}");
+    }
+    let mut again = credit.clone();
+    (again["left"], again["next"]) = (json!(0), json!(400_000_000));
+    let gone = row(&p, again.clone(), NOW + 600, false);
+    let limit = &gone["limits"][0];
+    assert_eq!(
+        [&limit["next_dollars"], &limit["next_at"], &limit["ends_at"]],
+        [&json!(400.0), &json!(end), &Value::Null]
+    );
+    let come = row(&p, again, end, false);
+    assert_eq!([&come["state"], &come["fix"]], ["ended", "credit"]);
+
+    let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
+    p.groups
+        .insert("anthropic".into(), serde_json::from_value(group).unwrap());
+    p.resources.insert(
+        "api".into(),
+        serde_json::from_value(worker("anthropic", "anthropic")).unwrap(),
+    );
+    assert_eq!(row(&p, credit, NOW + 600, true)["state"], "ready");
+}
+
+#[test]
 fn what_is_used_up_stays_so_until_it_starts_over() {
     let p = pool(json!({
         "windows":observed(&["claude-week","fable"]),
@@ -375,7 +468,7 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
         (&day["percent_left"], &day["resets_at"]),
         (&json!(100.0), &Value::Null)
     );
-    assert_eq!(day["note"], "Its 24 hours start with the first use.");
+    assert_eq!(day["note"], "Its time starts with the first use.");
     assert!(day["lasts_until_reset"].is_null());
     assert_eq!(one(&list, "Claude Duet")["state"], "ready");
     // They have not started over when that reading gets old.
@@ -416,6 +509,28 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
             .unwrap()
             .contains("promotional")
     );
+}
+
+#[test]
+fn every_persistent_agent_can_be_listed_and_waits_for_nothing() {
+    let plan = json!({"billing":"subscription"});
+    let p = pool(json!({"groups":{
+        "instinct":plan, "grok-bot":plan, "devin-bot":plan, "meta-muse":plan
+    },"resources":{}}));
+    let list = accounts(&p, &Ledger::default(), NOW);
+    assert_eq!(
+        labels(&list),
+        [
+            "Instinct | Persistent agent | - | Instinct | instinct | ",
+            "Grok Bot | Persistent agent | - | xAI | grokbot | ",
+            "Devin Bot | Persistent agent | - | Cognition | devin | ",
+            "Muse | Persistent agent | - | Meta | muse | ",
+        ]
+    );
+    for row in list.as_array().unwrap() {
+        assert_eq!(row["state"], "no_limit", "{row:#}");
+        assert!(row["never_read"].is_null(), "{row:#}");
+    }
 }
 
 #[test]
@@ -644,7 +759,7 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
     let others = [
         "Kimi Code | unread | program | -",
         "Claude Duet | unread | offers | -",
-        "OpenAI organization | unread | page | -",
+        "OpenAI organization | unread | credit | -",
     ];
     assert_eq!(
         rows(&[]),
@@ -655,14 +770,14 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
                 "This computer | unchecked | - | -",
             ][..],
             &unread,
-            &["GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY"],
+            &["GLM Lite subscription | needs_key | key | ZAI_CODING_PLAN_KEY"],
             &others,
         ]
         .concat()
     );
     let ready = rows(&["ANTHROPIC_API_KEY", "ZAI_CODING_PLAN_KEY"]);
     assert_eq!(ready[1], "Anthropic organization | ready | - | -");
-    assert_eq!(ready[5], "GLM Lite | off | turn_on | -");
+    assert_eq!(ready[5], "GLM Lite subscription | off | turn_on | -");
     let list = accounts(&p, &l, NOW);
     let last = |name| &one(&list, name)["never_read"];
     assert_eq!(last("Grok subscription"), true);

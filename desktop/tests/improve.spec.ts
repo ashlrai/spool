@@ -180,6 +180,8 @@ test('delivery follows the record from a pull request through a release',async({
   save({stage:'closed',...sent,why:'Closed on GitHub without merging.'})
   await says('Checks','Closed')
   await expect(holds).toContainText('without merging. The next change that lands opens a new pull request')
+  save({stage:'idle',at:1700086400,commit,asked:0,merged:1,due:[released]})
+  await says('Released','The next one waits for a review')
   save({stage:'idle',at:1700086400,commit,asked:0,merged:1,then:released})
   await says('Checks','Passed')
   await expect(holds).not.toContainText('Nothing goes out')
@@ -203,9 +205,9 @@ test('the page says what landed today, and what the record no longer holds',asyn
   record(native.root,[row(4,noon-86400),...today,row(5,noon-60,'refused'),row(6,noon-50,'nothing')])
   await native.load(page)
   await visit(page,'Improve')
-  const landed=page.getByRole('region',{name:'Landed'})
+  const answer=page.locator('.intro')
   await expect(step(page,'Landed today').locator('b')).toHaveText('3')
-  await expect(landed).toContainText('3 changes landed today and 1 yesterday.')
+  await expect(answer).toContainText('3 changes landed todayYesterday it was 1.')
   await expect(page.getByRole('region',{name:'How it goes'})).toContainText('67% of all tries landed: 4 of 6. 1 was refused and 1 failed its own test.')
   const last=list(page,'Landed').first()
   await expect(last.getByText('Reason 3')).toBeHidden()
@@ -213,10 +215,10 @@ test('the page says what landed today, and what the record no longer holds',asyn
   await expect(last.getByText('Reason 3')).toBeVisible()
   // Only the newest changes are kept. Those before them are only counted.
   record(native.root,today,{past:{landed:[400,-90]}})
-  await soon(page,expect=>expect(landed).toContainText('At least 3 changes landed today. 403 changes so far.'))
+  await soon(page,expect=>expect(answer).toContainText('At least 3 changes landed today403 changes landed so far.'))
   await expect(page.getByRole('region',{name:'How it goes'})).toContainText('What landed removed 90 lines of code.')
   await page.clock.fastForward(2*86400_000)
-  await soon(page,expect=>expect(landed).toContainText('Nothing has landed today or yesterday. 403 changes so far.'))
+  await soon(page,expect=>expect(answer).toContainText('Nothing landed today or yesterday403 changes landed so far.'))
 })
 
 test('a long record starts with the newest, and says what is under way and what waits',async({page,native})=>{
@@ -269,13 +271,13 @@ test('a review after the landing says what is wrong, and what became of it',asyn
   await expect(page.getByRole('region',{name:'How it goes'})).toContainText('Reviews found 4 faults in what landed. Repaired or taken back so far: 2.')
   await expect(page.getByRole('region',{name:'Refused'})).toHaveCount(0)
   for(const [title,who,says] of [
-    ['Change 1',/by ann.*fault found by bob/,fault+' Count each once came after that.'],
-    ['Change 2',/by ann.*fault found by bob/,fault+' Its repair comes next.'],
-    ['Change 3',/by ann.*fault found by bob/,fault+' Nobody could repair it.'],
-    ['Count each once',/by ann.*reviewed by bob/,'The reviewer found nothing wrong with it.'],
-    ['Change 5',/by ann.*not reviewed/,'Nobody else has read it yet.'],
-    ['Change 7',/by ann.*not reviewed/,'No worker on another account could judge it.'],
-    ['Change 8',/mean.*not reviewed/,'It has a fault that nobody could repair.'],
+    ['Change 1',/ann.*Fault found/,fault+' Count each once came after that.'],
+    ['Change 2',/ann.*Fault found/,fault+' Its repair comes next.'],
+    ['Change 3',/ann.*Fault found/,fault+' Nobody could repair it.'],
+    ['Count each once',/ann.*Reviewed/,'The reviewer found nothing wrong with it.'],
+    ['Change 5',/ann/,'Nobody else has read it yet.'],
+    ['Change 7',/ann/,'No worker on another account could judge it.'],
+    ['Change 8',/mean/,'It has a fault that nobody could repair.'],
   ] as const){
     const change=list(page,'Landed').filter({has:page.locator('b',{hasText:title})})
     await expect(change.locator('summary')).toContainText(who)
@@ -283,7 +285,7 @@ test('a review after the landing says what is wrong, and what became of it',asyn
     await expect(change.locator('p')).toHaveText(says)
   }
   // No worker wrote what takes a change back.
-  await expect(list(page,'Landed',/Change 8/)).not.toContainText('by')
+  await expect(list(page,'Landed',/Change 8/)).not.toContainText(/ann|Reviewed/)
   await shot(page,'improve-review')
 })
 
@@ -312,7 +314,7 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   const row=list(page,'Landed').first()
   await expect(row).toContainText(landed.title)
   await expect(row).toContainText(landed.area)
-  await expect(row).toContainText(new RegExp(`by ${landed.by}.*reviewed by ${landed.judged_by}`))
+  await expect(row).toContainText(new RegExp(`${landed.by}.*Reviewed.*Reviewed by ${landed.judged_by}`))
   await expect(row.locator('code')).toHaveText(landed.commit.slice(0,7))
   await expect(row.locator('code')).toHaveAttribute('title',landed.commit)
   await expect(row.locator('time')).toHaveAttribute('dateTime',new Date(landed.at*1000).toISOString())

@@ -2,11 +2,12 @@
 .noteBar .composer{flex-direction:row;align-items:flex-end;gap:8px;padding:4px 8px 4px 12px;border-radius:12px}
 .noteBar .composer textarea,.noteBar .composer textarea:focus{min-height:30px;max-height:132px;padding:8px 2px;resize:none;field-sizing:content;font-size:13px;line-height:18px}
 .noteBar+.modalActions{border-top-color:transparent;background:var(--paper);padding-top:4px}
-.notes{display:grid;gap:12px;list-style:none;padding:0;margin:16px 0 0}
-.notes>li{border:1px solid var(--rule);border-left:3px solid var(--brand);border-radius:4px 10px 10px 4px;padding:12px 16px;display:grid;gap:8px}
-.noteText{white-space:pre-wrap;color:var(--ink);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.notes{list-style:none;padding:0;margin:16px 0 0}
+.notes>li{border-bottom:1px solid var(--rule);padding:12px 0;display:grid;gap:4px}
+.notes>li:first-child{border-top:1px solid var(--rule)}
+.noteText{white-space:pre-wrap;color:var(--ink);overflow-wrap:anywhere}
 .notes .between{align-items:flex-start;font-size:12px;color:var(--soft)}
-.notes time{flex-shrink:0;margin-left:auto;color:var(--quiet)}
+.notes time{flex-shrink:0;margin-left:auto}
 .noteTo{display:grid;gap:8px;list-style:none;padding:0;margin:0;font-size:12px;color:var(--soft);min-width:0}
 .noteTo li{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
 .noteCount{display:inline-flex;align-items:center;gap:4px;margin-left:8px;font-size:12px;color:var(--brand);vertical-align:1px}

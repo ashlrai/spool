@@ -113,6 +113,11 @@ pub struct Pool {
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
     pub storage: Map<crate::storage::Cleaning>,
+    /// Other computers that may run checks of your projects, by their SSH alias.
+    // No job depends on it either.
+    #[serde(default, skip_serializing)]
+    #[schemars(extend("items" = {"type":"string","pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
+    pub checks: Vec<String>,
     /// Agents with a computer of their own, by their name in one word.
     // Spool starts none of them, so the fingerprint leaves them out too.
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
@@ -437,6 +442,13 @@ impl Pool {
                 "a cache folder for {host} has to start with / or ~/ and name a folder below it"
             );
         }
+        for host in &self.checks {
+            let mut workers = self.resources.values();
+            ensure!(
+                workers.any(|r| r.host.as_ref() == Some(host)),
+                "checks names {host}, but no worker is there"
+            );
+        }
         for (name, teammate) in &self.teammates {
             teammate.validate(name)?;
         }
@@ -615,8 +627,8 @@ impl Mission {
             );
             let path = root.join(name);
             ensure!(
-                path.canonicalize()? == path && path.is_file(),
-                "input must be a regular file without symlinks"
+                find(&path)? == path && path.is_file(),
+                "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
             bytes += fs::metadata(&path)?.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");

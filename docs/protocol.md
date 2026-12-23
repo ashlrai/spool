@@ -18,7 +18,8 @@ files change. All of this needs no account.
 
 `spool schema KIND` prints the exact form of a `pool`, `mission`, `batch`, `plan`,
 `discovery`, `improvement`, `checks`, `experiment`, `cycle`, `policy`,
-`observation`, `browser`, `request` or `reply`.
+`observation`, `browser`, `request` or `reply`. `spool schema map` prints the words of
+the [map](map.md).
 
 ## How commands answer
 
@@ -117,7 +118,8 @@ Who can do the work, and whose account pays. `spool init`
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.
 - `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
-  which Spool [may delete caches](storage.md#let-more-go).
+  which Spool [may delete caches](storage.md#let-more-go). `checks` names the computers that
+  [may run checks](checks.md#use-another-computer) for this one.
 
 Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of
@@ -128,7 +130,7 @@ until `pool.json` changes. `--planner` asks the program under `planner` in the p
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
 then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
-gets small jobs and what no plan can take. A choice you made is never replaced.
+gets what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
@@ -258,6 +260,17 @@ again when there is more. The last one counts, also if the call is stopped.
 - Leave out what you do not know. A row without `model` counts for the [model of the
   call](#say-which-model-does-the-work). If nobody knows that one either, there is no
   [price](analytics.md#see-what-it-costs).
+
+Somebody waits for an answer of the [leader](lead.md#see-it-work). For such a request
+Spool also sets `LC_SPOOL_TEXT=1`, and a worker can print what the model thinks and says,
+piece by piece. `text` is the reply itself, in which Spool finds the answer. For any other
+request these lines are ignored.
+
+```json
+{"thought":"Two jobs wait for "}
+{"thought":"the same file."}
+{"text":"{\"brief\":\"\",\"edits\":{\"answer.json\":\"{\\\"answer\\\":\\\"Two jobs"}
+```
 
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the other steps are dropped. SSH servers on macOS, Debian and Ubuntu accept

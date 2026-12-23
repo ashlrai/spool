@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
-import { count, ownName, pretty, time, workerName } from './model'
-import type { Action, Turn } from './types'
-import type { App } from './useSpool'
+import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, Search, X } from 'lucide-react'
+import { count, ms, ownName, pretty, time, usesOf, workerName } from './model'
+import type { Action, Trace, TraceCall, Turn } from './types'
+import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
-import { manner, obstacle, Picker, useAsked, Who } from './Picker'
+import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
+import { spent } from './Spend'
+import { kinds, openTrace } from './Trace'
 import { Markdown } from './Reading'
 import { Inbox } from './Inbox'
 
@@ -19,6 +21,52 @@ export const whoAnswers=(app:App)=>leaderPart(app,'leader-model')?.click()
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open Home',queue:'Open the queue',usage:'Inspect usage',agents:'See every agent',changes:'Review changes',
   refresh:'Refresh readings',pause:'Pause admissions',resume:'Open admissions',checkpoint:'Stop at checkpoint',drain:'Drain queue',
+}
+
+/** Who answers: its model, or its own name as long as nobody knows that. */
+function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string}){
+  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
+    <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
+}
+/** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
+function took({elapsed_ms,bills,units,handoffs}:Turn){
+  return [elapsed_ms==null?count(units,'unit'):ms(elapsed_ms<1000?elapsed_ms:Math.round(elapsed_ms/1000)*1000),
+    spent((bills??[]).map(b=>({...b,end:1}))),handoffs>0&&count(handoffs,'handoff')].filter(Boolean).join(', ')
+}
+
+/** What it asked the map before it answered, in words. */
+function Looked({up}:{up?:string[]|null}){
+  return up?.length?<div className="turnMeta"><Search size={13}/><span>Looked up: {up.join(', ')}</span></div>:null
+}
+
+/** An answer while it grows. It has the shape of the finished one, so nothing jumps when that comes. */
+function Growing({app,grew}:{app:App;grew:()=>void}){
+  const {id,message,at,of}=app.pending!,{call}=app,[seen,setSeen]=useState<TraceCall>(),[up,setUp]=useState<string[]>([]),now=useSeconds()
+  useEffect(()=>{
+    let done=false,timer:ReturnType<typeof setTimeout>|undefined
+    async function look(){
+      // There is nothing to read before somebody is called.
+      const events=await call<Trace[]>({op:'trace',run:id}).catch(()=>[] as Trace[]),last=events.flatMap(e=>e.calls??[]).at(-1)
+      if(done)return
+      if(last)setSeen(last)
+      setUp(events.filter(e=>e.event==='looked').flatMap(e=>e.detail.says as string[]))
+      timer=setTimeout(look,500)
+    }
+    void look()
+    return()=>{done=true;clearTimeout(timer)}
+  },[call,id])
+  useLayoutEffect(grew,[seen])
+  const chosen=of&&find(app.snapshot,{...of,name:''})[0],step=seen?.steps?.filter(s=>s.end==null).at(-1)
+  const uses=chosen?{...chosen.way,mark:chosen.m.mark,name:chosen.m.name}:seen&&usesOf(seen.worker)
+  const does=!seen?chosen?'Asking if it can answer':'Looking who can answer':seen.end!=null?seen.outcome==='replied'?'Reading what it said':'Going on to the next one':
+    step&&step.kind!=='waiting'?kinds[step.kind].label+(step.target?' '+step.target:''):seen.text?'Finishing':'Waiting for the first word'
+  return <div className="turn"><div className="question">{message}</div>
+    <Speaker id={seen?.worker} uses={uses} at={ms(Math.max(1,Math.floor(now-at/1000))*1000)}/>
+    <Looked up={up}/>
+    {seen?.text?<div className="answer"><Markdown app={app} text={seen.text} title="The answer so far"/></div>:
+      seen?.thought&&<div className="thought"><p>{seen.thought.replace(/\*\*/g,'')}</p></div>}
+    <div className="turnMeta"><LoaderCircle size={13} className="spin"/><span role="status">{does}</span></div>
+  </div>
 }
 
 function Reply({app,turn}:{app:App;turn:Turn}){
@@ -36,8 +84,8 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
-      <>{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}<b>{turn.writer?workerName(turn.writer):'Leader'}</b></>}<small>{time(turn.at)}</small></div>
+    <Speaker id={turn.writer} uses={uses} at={time(turn.at)}/>
+    <Looked up={turn.looked}/>
     {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
@@ -46,9 +94,12 @@ function Reply({app,turn}:{app:App;turn:Turn}){
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
     <div className="turnMeta">
-      {turn.status==='verified'&&<><Check size={13}/>Checked, </>}{count(turn.units,'unit')}{turn.handoffs>0&&', '+count(turn.handoffs,'handoff')}
+      {turn.status==='verified'&&<Check size={13}/>}<span title={turn.bills?.some(b=>b.micro_usd)?'The amount is at API prices.':undefined}>{turn.status==='verified'&&'Checked, '}{took(turn)}</span>
     </div>
-    {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
+    <div className="turnNext">
+      {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
+      {turn.writer&&<button className="link" onClick={()=>openTrace(app,turn.id)}>How it went</button>}
+    </div>
   </div>
 }
 
@@ -88,11 +139,19 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
-  const names=who?[who.m.name]:app.leaders.map(workerName),held=who&&obstacle(app.snapshot!,who,app.now)
+  const {next,passed}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[]}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
   const latest=app.history.turns[0]?.id
-  useEffect(()=>{if(ref.current)ref.current.scrollTop=ref.current.scrollHeight},[latest,app.sending])
+  // The newest turn is in view from its start, so nobody has to read after text that
+  // moves. Who scrolls to something else stays there until they ask again.
+  const follows=useRef(true)
+  function place(){
+    const e=ref.current!,last=e.lastElementChild,start=last?last.getBoundingClientRect().top-e.getBoundingClientRect().top+e.scrollTop-16:0
+    return Math.max(0,Math.min(start,e.scrollHeight-e.clientHeight))
+  }
+  const follow=()=>{if(follows.current)ref.current!.scrollTop=place()}
+  useLayoutEffect(()=>{if(app.sending)follows.current=true;follow()},[latest,app.sending])
   async function send(){
     if(app.sending||!input.trim())return
     const message=input.trim()
@@ -111,19 +170,19 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>
     <Inbox app={app} first/>
-    <div className="thread" ref={ref}>
+    <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
       {!shown.length&&!app.pending&&<Empty icon={MessageSquareText} title="Ask about your fleet" body={ready||!app.session?.access.trusted?
         'One of your agents answers. It knows how your jobs went, who can work now and what is left of each limit.':'Choose which of your agents may answer.'}/>}
-      {shown.map(t=><Reply app={app} key={t.id} turn={t}/>)}
-      {app.pending&&<><div className="question">{app.pending.message}</div><div className="thinking" role="status"><LoaderCircle size={15} className="spin"/>Waiting for a checked reply…</div></>}
+      {shown.filter(t=>t.id!==app.pending?.id).map(t=><Reply app={app} key={t.id} turn={t}/>)}
+      {app.pending&&<Growing app={app} key={app.pending.id} grew={follow}/>}
     </div>
     {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
-      {held&&<p className="caption warn">{names[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
+      {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder="Message the leader…" aria-label="Message the leader" rows={3} value={input}
           disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
@@ -138,9 +197,11 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>Goes to {names[0]}{names.length>1&&' or its stand-ins'}, with data on your fleet and any notes you share with a team. <span className="link">Details</span></summary>
-        {who&&<p>Nobody else gets it, even if {names[0]} cannot answer.</p>}
-        {names.length>1&&<p>{names[0]} answers first. If it can’t, the next one gets the same: {names.slice(1).join(', ')}. <button className="link" onClick={pickRoute}>Change the order</button></p>}
+        <summary>{next.length?next[0]+' answers.':'Nobody can answer now.'}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
+        {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
+        {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
+        {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}
+        {!who&&<p><button className="link" onClick={pickRoute}>Change the order</button></p>}
         <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
         <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
         <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}

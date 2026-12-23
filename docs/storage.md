@@ -20,7 +20,7 @@ open **Resources → Compute** and choose **Measure storage**.
 | In the report | What it is | When it goes |
 | --- | --- | --- |
 | **Work folders of programs** | A folder that Spool made for one program and could not remove, because Spool was stopped | When nothing changed in it for 10 minutes |
-| **Builds kept by spool check** | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds, when space is short and no check uses them |
+| **Builds kept by spool check** | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds: one that was only needed while several checks ran at once, after 2 hours, and any other when space is short and no check uses it |
 | **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short and nobody used it for 3 hours |
 | **What others left in the temp folder** | A file or folder of 100 MB or more in your temp folder that is not Spool's | Only if you allow it, when space is short and nothing changed in it for 12 hours |
 
@@ -57,6 +57,19 @@ every root that was not searched, and why.
 
 No job depends on this setting. It is not part of the pool's fingerprint, so jobs
 that wait stay valid. `spool storage` reads it at once, and a shift when it starts.
+
+## See what local models take
+
+`spool storage` also lists the models that Ollama, LM Studio, oMLX and Hugging Face keep
+on the computer. For each it tells how much it takes on the disk, how much memory it held
+when it last ran, when it last worked and which name a server gives it. Below you read
+how many of them the pool uses, how much the others take and how to remove one. Spool
+never removes a model itself. In the app the list stands under what takes the space.
+
+Only Ollama tells how much memory a model holds, and only Ollama and oMLX when one worked.
+A second folder of Ollama is found if `OLLAMA_MODELS` names it or a worker of the pool
+does, with `--port` or `--models`. To let a model take no memory between jobs, let the
+worker [start Ollama itself](providers.md#local-models).
 
 ## When a disk stays full
 

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Python -I omits the script's own directory. Only import the checked-out
 # sibling, never a module from the runner working directory or user profile.
 sys.path.insert(0, str(ROOT / "release"))
+import signing_key  # noqa: E402
 from source_build import SourceBuild, SourceError  # noqa: E402
 
 TARGET = ROOT / "target"
@@ -38,12 +40,14 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 4), ("macOS", 2), ("Interface", 5), ("Windows", 4))
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 3), ("macOS", 2), ("Interface", 2), ("Windows", 4))
                for part in range(1, parts + 1)}
 # Named as Tauri reads them, except the last one, which Tauri wants as a file.
 # docs/signing.md says where each comes from.
 SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER", "APPLE_API_KEY",
            "APPLE_API_PRIVATE_KEY")
+APPLE = "aarch64-apple-darwin"
+INTEL = "x86_64-apple-darwin"
 
 
 class ReleaseError(Exception):
@@ -277,27 +281,100 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def sign(env, desktop, engine):
+def rust_host():
+    for line in run("rustc", "-vV").splitlines():
+        if line.startswith("host: "):
+            return line[6:]
+    raise ReleaseError("Rust did not report its host.")
+
+
+def intel_cross(target, host=None):
+    # Intel Mac packages are built on Apple silicon; every other package is native.
+    return target == INTEL and (host or rust_host()) == APPLE
+
+
+def mac_target(desktop):
+    native = desktop / "src-tauri/target/release/bundle/macos/Spool.app"
+    cross = desktop / "src-tauri/target" / INTEL / "release/bundle/macos/Spool.app"
+    if cross.is_dir() and not native.is_dir():
+        return INTEL
+    return None
+
+
+def built_paths(checkout, target, exe):
+    engine = checkout / "target/desktop-engine/release" / exe
+    native = checkout / "desktop/src-tauri/target/release"
+    if target == INTEL:
+        cross_engine = checkout / "target/desktop-engine" / INTEL / "release" / exe
+        cross_native = checkout / "desktop/src-tauri/target" / INTEL / "release"
+        if cross_engine.is_file():
+            return cross_native, cross_engine
+    return native, engine
+
+
+def sign_alike(pem, desktop, app):
+    """Sign with the project's own certificate. macOS keeps what a person allowed for whoever meets the
+    requirement of the app that they allowed it to. A local signature requires these very bytes. This one
+    requires the name and the certificate, and the next release has both."""
+    certificate = signing_key.fingerprint(pem)
+    parts = (app / "Contents/MacOS/spool", "ai.ashlr.spool.cli"), (app, "ai.ashlr.spool")
+    with tempfile.TemporaryDirectory() as temp:
+        key, keychain, password = Path(temp) / "key.pem", Path(temp) / "spool.keychain-db", secrets.token_hex()
+        key.write_text(pem, encoding="ascii")
+        # codesign looks only into listed keychains. The list is in the home folder, so with another home the
+        # one of whoever runs this stays as it is.
+        env = {"PATH": os.defpath, "HOME": temp}
+        (Path(temp) / "Library/Preferences").mkdir(parents=True)
+        for step in (("create-keychain", "-p", password, keychain), ("unlock-keychain", "-p", password, keychain),
+                     ("list-keychains", "-d", "user", "-s", keychain),
+                     ("import", key, "-k", keychain, "-f", "pemseq", "-T", "/usr/bin/codesign"),
+                     ("set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", password, keychain)):
+            run("/usr/bin/security", *step, env=env)
+        # The app seals what is inside, so it comes last.
+        for part, name in parts:
+            run("/usr/bin/codesign", "--force", "--sign", certificate, "--keychain", keychain, "--identifier", name,
+                "--options", "runtime", "--entitlements", desktop / "src-tauri/Entitlements.plist",
+                "--timestamp=none", part, timeout=300, env=env)
+    for part, name in parts:
+        require(run("/usr/bin/codesign", "-d", "-r-", part) ==
+                f'designated => identifier "{name}" and certificate leaf = H"{certificate}"',
+                "macOS would take the next release for another app.")
+    print(f"Signed with the certificate {certificate} of the project.")
+
+
+def sign(env, desktop, engine, target=None):
+    # What this starts needs none of the secrets, except Tauri its own.
+    env = dict(env)
+    own = env.pop(signing_key.SECRET, "")
+    app = desktop / "src-tauri/target" / (target or "") / "release/bundle/macos/Spool.app"
     # GitHub passes a secret that does not exist as an empty text.
     missing = [name for name in SECRETS if not env.get(name)]
     if len(missing) == len(SECRETS):
-        print("There are no signing secrets. The Mac app keeps its local signature.")
+        # A trial has no secrets. It signs with a key of its own, so what is wrong shows before a release.
+        if not own and env["SPOOL_RELEASE_TAG"]:
+            print("There are no signing secrets. The Mac app keeps its local signature.")
+            return
+        sign_alike(own or signing_key.make(), desktop, app)
+        shutil.copy2(app / "Contents/MacOS/spool", engine)
         return
     require(not missing, "Missing signing secrets: " + ", ".join(missing))
     with tempfile.TemporaryDirectory() as temp:
         key = Path(temp) / "key.p8"
         # Tauri reads this key from the file, so neither it nor what it starts gets the text as well.
-        env = dict(env)
         key.write_text(env.pop("APPLE_API_PRIVATE_KEY"), encoding="ascii")
         # Only packages what is compiled already, so no build script runs beside the secrets.
-        run(desktop / "node_modules/.bin/tauri", "bundle", "--ci", "--bundles", "app", timeout=1800, cwd=desktop,
+        bundle = [desktop / "node_modules/.bin/tauri", "bundle", "--ci", "--bundles", "app"]
+        if target:
+            bundle.extend(["--target", target])
+        run(*bundle, timeout=1800, cwd=desktop,
             env={**env, "APPLE_SIGNING_IDENTITY": "Developer ID Application", "APPLE_API_KEY_PATH": str(key)})
     # Apple's ticket for the app covers the engine inside. Offer that same file on its own.
-    shutil.copy2(desktop / "src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS/spool", engine)
+    shutil.copy2(app / "Contents/MacOS/spool", engine)
 
 
 def stage(tag, target, native, engine, output):
-    require(f"host: {target}" in run("rustc", "-vV").splitlines(), f"Expected Rust host {target}.")
+    host = rust_host()
+    require(host == target or intel_cross(target, host), f"Expected Rust host {target}.")
     cli, desktop = names(tag, target)
     kind, suffix = PLATFORMS[target]
     output.mkdir(parents=True, exist_ok=False)
@@ -441,15 +518,12 @@ def draft(tag, sha, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="op", required=True)
-    commands.add_parser("gate")
-    commands.add_parser("extract")
-    commands.add_parser("sign")
+    for name in ("gate", "extract", "sign", "assemble", "draft"):
+        commands.add_parser(name)
     commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
-    commands.add_parser("assemble")
-    commands.add_parser("draft")
     args = parser.parse_args()
     trial = not os.environ["SPOOL_RELEASE_TAG"]
-    require(not trial or args.op in ("gate", "extract", "stage"), "A trial releases nothing.")
+    require(not trial or args.op in ("gate", "extract", "sign", "stage"), "A trial releases nothing.")
     stated = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     tag = os.environ["SPOOL_RELEASE_TAG"] or "v" + stated
     check_versions(tag, ROOT)
@@ -464,11 +538,14 @@ def main():
         SourceBuild.unpack(archive / source_name(tag), tag, sha, checkout)
         check_versions(tag, checkout)
     elif args.op == "sign":
-        sign(os.environ, checkout / "desktop", checkout / "target/desktop-engine/release/spool")
+        desktop = checkout / "desktop"
+        target = mac_target(desktop)
+        _, engine = built_paths(checkout, target or APPLE, "spool")
+        sign(os.environ, desktop, engine, target)
     elif args.op == "stage":
         exe = "spool.exe" if PLATFORMS[args.target][0] == "nsis" else "spool"
-        stage(tag, args.target, checkout / "desktop/src-tauri/target/release",
-              checkout / "target/desktop-engine/release" / exe, TARGET / "release-assets")
+        native, engine = built_paths(checkout, args.target, exe)
+        stage(tag, args.target, native, engine, TARGET / "release-assets")
     elif args.op == "assemble":
         assemble(tag, sha, TARGET / "platforms", TARGET / "release-assets")
     elif args.op == "draft":
@@ -478,7 +555,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ReleaseError, SourceError) as error:
+    except (ReleaseError, SourceError, signing_key.Stopped) as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         sys.exit(f"Release stopped. Missing or malformed release inputs ({type(error).__name__}).")

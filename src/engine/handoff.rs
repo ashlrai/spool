@@ -579,17 +579,23 @@ impl Engine<'_> {
         idle.pending.clear();
         let at = now();
         let (mut later, mut busy) = (false, false);
+        let mut waiting_for = Vec::new();
         for keys in &pending {
-            later |= ledger.can_recover(pool, keys, at)?;
+            let recovers = ledger.can_recover(pool, keys, at)?;
+            later |= recovers;
             let keys: Vec<_> = keys.iter().map(|&key| key.to_owned()).collect();
-            busy |= ledger.clone().stage_at(pool, &keys, at).is_err()
+            let occupied = ledger.clone().stage_at(pool, &keys, at).is_err()
                 && idle.clone().stage_at(pool, &keys, at).is_ok();
+            busy |= occupied;
+            if recovers || occupied {
+                waiting_for.push(keys);
+            }
         }
         let mut detail = json!({"step":step});
         // A worker that is only busy is worth waiting for. One that is off, resting
         // or out of reach can stay so for days, so only the last attempt waits for
         // it. The others go on, and the next one may ask everybody again.
-        let more = had_rejection && step < initial.attempts(self.mission) && !busy;
+        let more = had_rejection && step < initial.attempts(self.mission) && !busy && !self.leads();
         if later && !more {
             rec.status = "paused".into();
             if !rec
@@ -598,6 +604,7 @@ impl Engine<'_> {
                 .is_some_and(|e| e["event"] == "paused" && e["detail"]["reason"].is_null())
             {
                 detail["completed_readers"] = json!(briefs.len());
+                detail["waiting_for"] = json!(waiting_for);
                 rec.event(dir, "paused", detail)?;
             }
             return Ok(None);

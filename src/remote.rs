@@ -7,6 +7,7 @@
 //! commands: a shift it starts uses the flags given to `spool remote serve`.
 mod chat;
 mod http;
+mod push;
 
 use crate::{
     Permissions, activity, compute, factories, fleet, inbox, overview,
@@ -110,6 +111,9 @@ pub struct Serve {
     /// Stand-in for the chat adapter, for tests.
     #[arg(long, hide = true)]
     chat_adapter: Option<PathBuf>,
+    /// Stand-in for the push adapter, for tests.
+    #[arg(long, hide = true)]
+    push_adapter: Option<PathBuf>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -128,6 +132,9 @@ struct Device {
     /// A linked chat that asked for answers only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
+    /// Where this phone's browser takes a push, once the person wants one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<String>,
     token_sha256: String,
     paired_at: u64,
     seen_at: u64,
@@ -331,48 +338,35 @@ fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
         .spawn()
         .context("could not run Tailscale")?;
     let stdout = child.stdout.take().context("missing Tailscale output")?;
-    let (send, lines) = mpsc::channel();
+    let (send, found) = mpsc::channel();
     thread::spawn(move || {
-        for line in BufReader::new(stdout.take(64 * 1024))
+        let approve = BufReader::new(stdout.take(64 * 1024))
             .lines()
             .map_while(Result::ok)
-        {
-            if send.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let end = Instant::now() + Duration::from_secs(20);
-    let approve = loop {
-        match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(line) => {
+            .find_map(|line| {
                 let line = line.trim();
-                if line.starts_with("https://login.tailscale.com/")
+                (line.starts_with("https://login.tailscale.com/")
                     && line.len() <= 512
-                    && line.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    break Some(line.to_owned());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("Tailscale did not answer. Open it and try again");
-            }
+                    && line.bytes().all(|b| b.is_ascii_graphic()))
+                .then(|| line.to_owned())
+            });
+        let _ = send.send(approve);
+    });
+    match found.recv_timeout(Duration::from_secs(20)) {
+        Ok(None) => {
+            ensure!(
+                child.wait()?.success(),
+                "Tailscale refused the change. Open it and check that you are signed in"
+            );
+            Ok(None)
         }
-    };
-    if approve.is_some() {
-        // It may be waiting for the approval. Asking again later is free.
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(approve);
+        other => {
+            // It may be waiting for the approval. Asking again later is free.
+            let _ = child.kill();
+            let _ = child.wait();
+            other.map_err(|_| anyhow::anyhow!("Tailscale did not answer. Open it and try again"))
+        }
     }
-    ensure!(
-        child.wait()?.success(),
-        "Tailscale refused the change. Open it and check that you are signed in"
-    );
-    Ok(None)
 }
 
 fn connect(off: bool, port: u16) -> Result<Value> {
@@ -632,6 +626,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     );
     std::io::stdout().flush()?;
     chat::watch(&server);
+    push::watch(&server);
     if attached {
         thread::spawn(|| {
             let mut rest = Vec::new();
@@ -767,6 +762,8 @@ impl Server {
                 );
             }
             (false, "/api/leader") => self.leader(),
+            (false, "/api/tell") => self.told(&device),
+            (false, "/api/notice") => self.notice(),
             (false, "/api/cost") => self.cost().map(|words| json!({"words":words})),
             (false, path) => match path.strip_prefix("/api/jobs/") {
                 Some(id) => self.job(id),
@@ -785,6 +782,7 @@ impl Server {
             (true, "/api/always") => {
                 body(request).and_then(|AlwaysBody { kind, on }| self.always(&kind, on, &device))
             }
+            (true, "/api/tell") => body(request).and_then(|body| self.tell_me(body, &device)),
             (true, "/api/improve") => {
                 body(request).and_then(|ImproveBody { paused }| self.improve(paused, &device))
             }
@@ -861,6 +859,7 @@ impl Server {
             login,
             chat,
             muted: false,
+            push: None,
             token_sha256: digest(&token),
             paired_at: now(),
             seen_at: now(),
@@ -950,12 +949,13 @@ impl Server {
     fn collect(&self) -> Result<Value> {
         let pool: Pool = spec::read(&self.pool)?;
         pool.validate()?;
-        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let hour = activity::Options {
             minutes: 60,
             all: true,
         };
+        // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
+        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let queue = &report["queue"];
         let known = self.reviewed.as_deref();
         let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
@@ -1069,7 +1069,7 @@ impl Server {
         let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
+            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
             "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
@@ -1386,6 +1386,10 @@ fn asset(path: &str) -> Option<Reply> {
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("remote/page/app.js"),
+        ),
+        "/worker.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("remote/page/worker.js"),
         ),
         "/markdown.mjs" => (
             "text/javascript; charset=utf-8",

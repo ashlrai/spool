@@ -6,6 +6,7 @@ use crate::{
     models::name,
     prices::{Bill, Used},
     show,
+    spec::Map,
     store::{Record, now, record_head, spread},
     trace,
 };
@@ -44,15 +45,18 @@ pub(crate) struct Call {
     /// ended, or from the start where somebody picked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uses: Option<String>,
+    /// The same for programs, as `name::way` writes it.
+    #[serde(skip)]
+    pub(crate) way: String,
     pub(crate) step: u64,
-    start: u64,
+    pub(crate) start: u64,
     /// Absent while the agent is still working.
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
-    why: Option<String>,
+    pub(crate) why: Option<String>,
     /// How many of the operator's notes this call carried.
     notes: usize,
     /// While it works, what its tool told until now.
@@ -162,7 +166,10 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
             {
                 call.outcome = outcome;
                 call.why = why(kind, detail);
-                call.uses = uses(detail).or(call.uses.take());
+                if let Some(uses) = uses(detail) {
+                    call.uses = Some(uses);
+                    call.way = name::way(&call.worker, detail);
+                }
                 let used = Vec::<Used>::deserialize(&detail["used"]).unwrap_or_default();
                 call.bill
                     .add_up(used, detail["tokens"].as_u64(), call.start);
@@ -179,12 +186,15 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         }
         match kind {
             "dispatch" => {
+                for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    call.outcome = "lost";
+                    call.end = Some(call.start);
+                }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
-                    let of = |key: &str| {
-                        let row = &detail[key][worker.as_str().unwrap_or("")];
-                        row.as_str().map(str::to_owned)
-                    };
+                    let id = worker.as_str().unwrap_or("");
+                    let of = |key: &str| detail[key][id].as_str().map(str::to_owned);
+                    let picked = &detail["picked"][id];
                     calls.push(Call {
                         event: index,
                         bill: Bill {
@@ -192,9 +202,10 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                             model: of("models"),
                             ..Bill::default()
                         },
-                        worker: worker.as_str().unwrap_or("").into(),
+                        worker: id.into(),
                         role: text("role").unwrap_or_default(),
-                        uses: uses(&detail["picked"][worker.as_str().unwrap_or("")]),
+                        uses: uses(picked),
+                        way: name::way(id, picked),
                         step,
                         start: at,
                         end: None,
@@ -228,6 +239,34 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         }
     }
     (calls, marks)
+}
+
+/// What the calls of one job took of one agent with one model.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Spent {
+    pub(crate) calls: u64,
+    pub(crate) ms: u64,
+    pub(crate) tokens: u64,
+    pub(crate) micro_usd: u64,
+    /// Calls whose cost nobody knows, so that a sum never looks complete.
+    #[serde(default)]
+    pub(crate) unpriced: u64,
+}
+
+/// Every call of a run that ended, by `name::way`.
+pub(crate) fn spent(calls: &[Call]) -> Map<Spent> {
+    let mut all = Map::<Spent>::new();
+    for call in calls.iter().filter(|c| c.end.is_some()) {
+        let sum = all.entry(call.way.clone()).or_default();
+        // A computer of your own takes no money.
+        let free = call.bill.billing.as_deref() == Some("local");
+        sum.calls += 1;
+        sum.ms += call.elapsed_ms.unwrap_or(0);
+        sum.tokens += call.bill.tokens.unwrap_or(0);
+        sum.micro_usd += call.bill.micro_usd.unwrap_or(0);
+        sum.unpriced += u64::from(call.bill.micro_usd.is_none() && !free);
+    }
+    all
 }
 
 /// Read the runs that changed since then, newest first and within fixed

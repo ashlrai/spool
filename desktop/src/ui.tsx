@@ -2,11 +2,14 @@ import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
-import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import type { Place } from './layout'
+import { agentColor, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
+
+export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 
 export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} onClick={run} disabled={disabled||busy}>
@@ -14,13 +17,12 @@ export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=
   </button>
 }
 export function SearchBox({app,what}:{app:App;what:string}){
-  return <label className="search"><Search size={15}/><input placeholder={'Filter '+what} type="search" aria-label={'Filter '+what}
+  return <label className="search"><Search size={15}/><input placeholder="Filter" type="search" aria-label={'Filter '+what}
     value={app.query} onChange={e=>app.setQuery(e.target.value)}/></label>
 }
 export function Switch({name,on,run,disabled=false,title}:{name:string;on:boolean;run:(on:boolean)=>void;disabled?:boolean;title?:string}){
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={name} title={title} disabled={disabled} onClick={()=>run(!on)}/>
 }
-/** How wide an element is now, for what a style sheet cannot decide. */
 /** How wide an element is. A step spares a view that only needs a rough idea. */
 export function useWidth<T extends HTMLElement>(start:number,step=1){
   const ref=useRef<T>(null),[width,setWidth]=useState(start)
@@ -33,10 +35,12 @@ export function useWidth<T extends HTMLElement>(start:number,step=1){
   return [ref,width] as const
 }
 export const Workers=createContext<Snapshot['workers']>({})
-/** The tool a worker drives. Where there is room, its model's maker too. */
-export function WorkerMark({id,size=22}:{id:string;size?:number}){
+/** The mark says the same as the name beside it. An account has that of its tool, such as the figure of Claude Code,
+ * and where there is room that of its model's maker too. A model has only that of its maker, such as the spark of Claude. */
+export function WorkerMark({id,of,size=22}:{id:string;of:'account'|'model';size?:number}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
   const {tool,maker}=workerMarks(id,worker?.provider??worker?.tool,worker?.model)
+  if(of==='model')return <Brand id={usesOf(id)?.mark??maker??(tool==='claude-code'?'claude':tool)??id} size={size}/>
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }
@@ -44,16 +48,20 @@ export function ResourceName({id,children}:{id:string;children?:ReactNode}){
   const key=id==='google'?'gemini':id
   return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={20}/>}{children??id}</span>
 }
+/** A limit, with the mark of the account it belongs to. */
+export function MeterName({id,s,children=meterName(id)}:{id:string;s:Snapshot|null;children?:ReactNode}){
+  return <ResourceName id={s?.accounts?.find(a=>a.limits.some(l=>l.id===id))?.mark??id}>{children}</ResourceName>
+}
 export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. */
 export function AgentLabel({id}:{id:string}){
   const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  return <span className="agentLabel"><WorkerMark id={id} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
+  return <span className="agentLabel"><WorkerMark id={id} of={worker?'account':'model'} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
 }
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){

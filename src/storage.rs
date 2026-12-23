@@ -17,8 +17,10 @@ use std::{fmt::Write, fs, path::Path};
 
 mod folder;
 mod keeper;
+mod models;
 pub(crate) use folder::Folder;
 pub(crate) use keeper::{Keeper, trial};
+pub(crate) use models::behind;
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
@@ -139,6 +141,9 @@ struct Look {
     /// How much an earlier look found, to tell what grew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<(u64, Map<u64>)>,
+    /// They have a file of their own, which every look renews.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    models: Vec<models::Model>,
 }
 
 impl Snapshot for Look {
@@ -150,6 +155,7 @@ impl Snapshot for Look {
         // A terminal shows what a peer refused, so no control codes may be in it.
         ensure!(
             self.version == 1
+                && self.observed_at < 1 << 60
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
@@ -178,9 +184,13 @@ impl Look {
     /// A shift looks every few minutes, and what grew in so short a time tells
     /// nothing. So an earlier look stays the one to compare with, for a day.
     fn compare(&mut self, old: Self) {
-        let close = self.observed_at < old.observed_at + 3600;
+        let observed = self.observed_at;
+        let Some(since) = observed.checked_sub(old.observed_at) else {
+            return;
+        };
+        let keep = |at| observed.checked_sub(at).is_some_and(|span| span < 86_400);
         self.before = match old.before {
-            Some(before) if close && self.observed_at < before.0 + 86_400 => Some(before),
+            Some(before) if since < 3600 && keep(before.0) => Some(before),
             _ => Some((old.observed_at, old.left())),
         };
     }
@@ -217,7 +227,12 @@ impl Look {
 fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64) -> Result<Look> {
     let allowed = pool.storage.get(host).cloned().unwrap_or_default();
     // Text and lists look the same in JSON and in Python.
-    let mut script = format!("CACHES = {}\n", json!(allowed.caches));
+    let ollama = models::places(pool, host);
+    let mut script = format!(
+        "CACHES = {}\nOLLAMA = {}\n",
+        json!(allowed.caches),
+        json!(ollama)
+    );
     if host == LOCAL {
         for (name, path) in [("WORK", folder::base()), ("TEMP", std::env::temp_dir())] {
             writeln!(script, "{name} = {}", json!(path.to_string_lossy()))?;
@@ -231,13 +246,15 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
             args.push("--leftovers".into());
         }
     }
-    // It has six parts at most, and each stops after `seconds`.
+    // It has six parts at most, and each stops after `seconds`. Local models take none.
     let limit = (6 * seconds + 60) * 1000;
     let mut look: Look = fleet::invoke_script(pool, host, script.as_bytes(), &args, limit)?;
     look.validate()?;
     look.roots = allowed.caches;
     // Only a look that was saved here tells what grew, never the computer itself.
     look.before = None;
+    let models = std::mem::take(&mut look.models);
+    let models = models::remember(pool, state, host, look.observed_at, models)?;
     if look.complete && !look.busy {
         // What lies in a folder that was not searched before did not grow.
         if let Ok(Some(old)) = Look::cached(state, pool, host)
@@ -247,6 +264,7 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
         }
         let _ = look.store(state, pool, host);
     }
+    look.models = models;
     Ok(look)
 }
 
@@ -313,12 +331,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "leftovers":pool.storage.get(&host).is_some_and(|c| c.leftovers),
             "look":look,
         });
+        let mut words = String::new();
         if let Some(look) = &look {
             out["grew"] = json!(look.grew());
             out["since"] = json!(look.before.as_ref().map(|(at, _)| at));
-            out["look"].as_object_mut().unwrap().remove("before");
+            let kept = out["look"].as_object_mut().unwrap();
+            kept.retain(|key, _| !matches!(key.as_str(), "before" | "models"));
+            (out["models"], words) = models::told(pool, &host, &look.models);
         }
-        pages.push(page(&host, &out, look.as_ref(), opts.free)?);
+        pages.push(page(&host, &out, look.as_ref(), opts.free)? + &words);
         machines.insert(host, out);
     }
     Ok(
@@ -496,5 +517,19 @@ mod tests {
             assert!(next.before.as_ref().unwrap().0 + 86_400 + 1800 > minute * 60);
             last = next;
         }
+        // A clock that stepped back does not compare with a later look.
+        let mut earlier = look(100, 100);
+        earlier.compare(last);
+        assert!(earlier.before.is_none());
+        let mut high = look(0, 100);
+        high.observed_at = u64::MAX;
+        assert!(high.validate().is_err());
+        let mut same = look(0, 100);
+        same.observed_at = u64::MAX;
+        high.compare(same);
+        let mut again = look(0, 100);
+        again.observed_at = u64::MAX;
+        again.compare(high);
+        assert_eq!(again.before.as_ref().unwrap().0, u64::MAX);
     }
 }

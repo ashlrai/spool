@@ -174,6 +174,7 @@ class SourceTests(unittest.TestCase):
         (home / path).write_bytes(b"changed")
         with self.assertRaisesRegex(Stop, "dependency_digest_mismatch"):
             Builder.npm_cache(lock, home, self.output)
+        self.assertFalse((self.output / path).exists())
         spec["resolved"] = "file:../x"
         lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):

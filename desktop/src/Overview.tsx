@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo } from 'react'
-import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
@@ -51,7 +51,7 @@ function Results({app}:{app:App}){
 
 /** One line for all jobs that wait for the same. */
 function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
-  return <p className="markLine">{worker?<WorkerMark id={worker} size={19}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
+  return <p className="markLine">{worker?<WorkerMark id={worker} of="model" size={20}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
     {first&&', and '+(n===1?'':'the first ')+'should be done in about '+first.text}</span></p>
 }
 
@@ -103,8 +103,8 @@ function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;chan
       <td title={absolute(at)}>{works?duration(app.now-at):elapsed(at,app.now)}</td>
     </tr>})}</tbody></table></div>
 }
-/** The first of them, and more on request. */
-function Some({few=50,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
+/** The first of them, and more on request. The browser styles every row again when a dialog opens. */
+function Some({few=25,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
   const [shown,more]=useMore(few,50,of)
   return <><Jobs jobs={jobs.slice(0,shown)} {...rest}/>{more(jobs.length)}</>
 }
@@ -131,6 +131,7 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 function queueSays(s:Snapshot):[string,string?]{
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
   if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
+  if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
   if(!running(s))return ['The queue is not running',left?count(left,'job')+wait+' for it.':'No job waits.']
   if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
@@ -214,7 +215,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
-        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
+        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>
           <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
@@ -233,21 +234,20 @@ export function Community({app}:{app:App}){
   const catalog=app.catalog
   const challenges=catalog?.challenges.filter(c=>(all||c.status==='open')&&matches(app.query,c.title,c.description,c.id))??[]
   return <div className="view">
-    <div className="intro"><div><h1>Contribute</h1><p>Help test how Spool shares scarce compute.</p></div>
+    <h1>Contribute</h1>
+    <div className="intro"><div><p className="lead">{!catalog?'Reading the challenges…':catalog.open?count(catalog.open,'challenge')+(catalog.open===1?' is':' are')+' open':'No challenge is open'}</p>
+      <p>Test how Spool shares scarce compute, with your own team or another assistant. Spool checks the result on this computer. You share only four numbers and their evidence.</p></div>
       <button className="btn" onClick={()=>app.perform(async()=>{
         const item=await app.call<import('./types').Case|null>({op:'checkCase'})
         if(item)app.open({type:'case',item})
-      })}><ClipboardCheck size={15}/>Check a case</button></div>
-    <div className="communityIntro"><BookOpen size={20}/><div><h3>One public challenge, four numbers</h3>
-      <p>Use your own team or copy a prompt for another assistant. Spool checks the result locally. Share only the numerical case and its replay evidence.</p></div></div>
+      })}><ClipboardCheck size={16}/>Check a case</button></div>
     <div className="filterRow"><div className="segmented">
       <button aria-pressed={!all} onClick={()=>setAll(false)}>Open <span>{catalog?.open}</span></button>
       <button aria-pressed={all} onClick={()=>setAll(true)}>All <span>{catalog?.challenges.length}</span></button>
-    </div><SearchBox app={app} what="challenges"/></div>
-    <div className="challengeList">{challenges.map(c=><button key={c.id} onClick={()=>app.open({type:'challenge',challenge:c})}>
-      <div className="between"><b>{c.title}</b>{c.status==='covered'?<span className="inlineName good"><Check size={14}/>Covered</span>:<ArrowUpRight size={16}/>}</div>
-      <p>{c.description}</p><code>{c.id}</code>
-    </button>)}</div>
+    </div><span className="push"/><SearchBox app={app} what="challenges"/></div>
+    {challenges.length>0&&<div className="challengeList">{challenges.map(c=><button key={c.id} title={c.id} onClick={()=>app.open({type:'challenge',challenge:c})}>
+      <b>{c.title}</b><span>{c.description}</span>{c.status==='covered'&&<span className="good">Covered</span>}<ChevronRight size={16}/>
+    </button>)}</div>}
     {!challenges.length&&<Empty icon={FileDiff} title="No open cases here" body="Review covered examples or try a different search."/>}
   </div>
 }

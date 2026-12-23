@@ -12,6 +12,7 @@ const rules={
   distance:'Padding, margins and gaps are 4, 8, 12, 16, 24, 32, 48 or 64 px. 1 or 2 may correct what the eye sees.',
   rows:'All rows of a list are equally high, and their text begins at one edge.',
   cut:'No text is cut or covered. If a name can be too long, it ends in … and its title says all of it. Nothing scrolls sideways.',
+  apart:'Two texts in one line never touch. There are 4 px between them, or a space. No dot stands between two facts: a comma, a column or room does.',
   line:'A line of text has at most 72 letters.',
   box:'No box stands in a box. Space or a line is enough.',
   filled:'One button in the window is filled: New job, or the main action of the dialog in front.',
@@ -24,15 +25,12 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
   Models:{size:2, weight:2, distance:9, press:1},
-  Analytics:{size:3, weight:3, distance:21, line:1, press:8},
-  Improve:{size:13, weight:6, distance:19, line:1},
-  Updates:{size:12, weight:1, distance:29},
-  Trace:{size:3, weight:3, distance:6},
+  Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered}}
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
+  'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
@@ -62,10 +60,18 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['New key',dialog,then('Everything','Add a key or an account')],
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
+  ['New message',dialog,async page=>{await visit(page,'Shared memory');await press(page,/^Local mailbox/);await press(page,'New message')}],
+  ['New memory',dialog,then('Shared memory','New memory')],
+  ['MCP setup',dialog,async page=>{await visit(page,'Shared memory');await press(page,/^Members/);await press(page,'MCP setup')}],
+  ['Mail',dialog,async page=>{await visit(page,'Shared memory');await press(page,/^Local mailbox/);await press(page,/^Read message/)}],
+  ['Connection',dialog,async page=>{await visit(page,'Connections');await page.locator('.cnEntry').first().click()}],
+  ['Computer',dialog,then('Network','Link computer')],
+  ['Mission',dialog,async page=>{await visit(page,'New job');await press(page,/^Open mission/);await page.getByText('I trust this mission').waitFor()}],
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
+  ['Folder not read','main',async()=>{}],
 ]
 
 for(const [name,part,open] of all)test(name,async({page})=>{
@@ -84,7 +90,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     }
     if(pictures)for(const theme of ['light','dark']){
       await page.setViewportSize({width,height:900})
-      await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+      await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;for(const e of document.querySelectorAll('*'))e.scrollTop=0},theme)
       await page.screenshot({path:`${pictures}/${name} ${width} ${theme}.png`})
     }
   }
@@ -99,12 +105,38 @@ for(const [name,part,open] of all)test(name,async({page})=>{
 test('each rule finds what breaks it, and only that',async({page})=>{
   await page.setContent(`<style>:root{--solid:#3f4bd1;font:430 13px/1.5 sans-serif}*{margin:0}ul{padding:0}main{background:linear-gradient(#fff,#fff)}button{height:32px;border:0;padding:0 12px;font:inherit}</style><main class="page">
     <p class="size" style="font-size:14px">Text</p><p class="weight" style="font-weight:700">Text</p><p class="contrast" style="color:#888">Text</p><p class="distance" style="padding:7px 8px">Text</p>
-    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
+    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="apart"><b style="font-weight:550">Name</b><span>Next</span></p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
     <div class="outer" style="border:1px solid"><p class="box" style="border:1px solid">Text</p></div><button style="background:var(--solid);color:#fff">First</button>
     <button class="filled" style="background:var(--solid);color:#fff">Second</button><button class="press" style="height:20px">Small</button></main>`)
   const found=Object.values(await page.evaluate(look,'main'))
   expect(found.map(b=>b.where.split(/[. ]/)[1])).toEqual(found.map(b=>b.rule))
   expect(found.map(b=>b.rule).sort()).toEqual(Object.keys(rules).sort())
+})
+
+test('a mark says what the name beside it names: an account and its limits their tool, a model its maker',async({page})=>{
+  const marks:[name:RegExp,mark:string][]=[[/^Claude subscription/,'claude-code'],[/^(Opus|Sonnet|Haiku|Fable) \d/,'claude'],
+    [/^Claude( weekly| 5 hours|$)/,'claude-code'],[/^Google( weekly| 5 hours|$)/,'antigravity'],
+    [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
+  await demo(page)
+  const seen=new Set<string>()
+  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend','opus','Settings']){
+    await page.keyboard.press('Escape')
+    await visit(page,view)
+    await expect(page.locator('main img[data-brand]').first()).toBeVisible()
+    // The name is the text after the mark. A mark that stands alone says it in its title.
+    const pairs=await page.locator('main img[data-brand],dialog[open] img[data-brand],.leader img[data-brand],.rail img[data-brand]').evaluateAll(all=>all.map(img=>{
+      let e:Element|null=img
+      while(e&&!e.nextElementSibling?.textContent?.trim())e=e.parentElement?.matches('button,li,td,tr')?null:e.parentElement
+      return [e?.nextElementSibling?.textContent??img.closest('[title]')?.getAttribute('title')??'',(img as HTMLElement).dataset.brand!]
+    }))
+    for(const [name,mark] of pairs){
+      const rule=marks.find(([is])=>is.test(name.trim()))
+      if(!rule)continue
+      expect(mark,name.trim()+' in '+view).toBe(rule[1])
+      seen.add(mark)
+    }
+  }
+  expect([...seen].sort()).toEqual([...new Set(marks.map(([,mark])=>mark))].sort())
 })
 
 /** Runs in the page, so it can use nothing from outside. */
@@ -126,9 +158,9 @@ async function look(part:string):Promise<Breaks>{
   const allEls=within('*')
   const texts=allEls.flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
     const range=document.createRange();range.selectNodeContents(n)
-    return {e,says:n.textContent!,at:range.getBoundingClientRect(),lines:[...range.getClientRects()]}
+    return {e,n,says:n.textContent!,at:range.getBoundingClientRect(),lines:[...range.getClientRects()]}
   }))
-  for(const e of within('input:not([type=checkbox],[type=radio],[type=range]),textarea,select') as HTMLInputElement[])texts.push({e,says:e.value||e.placeholder||'',at:e.getBoundingClientRect(),lines:[]})
+  for(const e of within('input:not([type=checkbox],[type=radio],[type=range]),textarea,select') as HTMLInputElement[])texts.push({e,n:e,says:e.value||e.placeholder||'',at:e.getBoundingClientRect(),lines:[]})
 
   for(const {e,says,lines} of texts){
     const s=css(e), px=+(parseFloat(s.fontSize)*(e instanceof SVGGraphicsElement?e.getScreenCTM()!.a:1)).toFixed(1), own=s.fontFamily.startsWith('Spool')
@@ -183,6 +215,15 @@ async function look(part:string):Promise<Breaks>{
       if(Math.max(...n)-Math.min(...n)>1.5)note('rows',rows[0],say+' '+[...new Set(n.map(Math.round))].sort((a,b)=>a-b).join(', ')+' px')
   }
 
+  const read=[...texts].sort((a,b)=>a.n.compareDocumentPosition(b.n)&4?-1:1)
+  read.forEach(({e,says,lines},i)=>{
+    if(/\s·\s|^·|·$/.test(says))note('apart',e,'has a dot between two facts',says)
+    const next=read[i+1], a=lines.at(-1), b=next?.lines[0]
+    // A mark such as a comma or a bracket belongs to its word.
+    if(a&&b&&e!==next.e&&/[\w%)]$/.test(says)&&/^[\w$(]/.test(next.says)&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>a.height/2&&b.left>=a.right-2&&b.left<a.right+2)
+      note('apart',e,'touches “'+next.says.trim().slice(0,24)+'”',says)
+  })
+
   for(const {e,says,at} of texts){
     for(let a:Element|null=e;a&&a!==document.body;a=a.parentElement){
       const s=css(a), box=a.getBoundingClientRect()
@@ -215,6 +256,7 @@ async function look(part:string):Promise<Breaks>{
   for(const e of within('button,a[href],summary,select,input,[role=button],[role=tab],[role=switch]')){
     // A link within a sentence is as high as its line.
     if(e.matches('p a,li a'))continue
+    e.scrollIntoView({block:'center'})
     const r=e.getBoundingClientRect(), x=r.left+Math.min(r.width/2,20), y=r.top+r.height/2
     const hit=(y:number)=>{const h=document.elementFromPoint(x,y);return !h||e.contains(h)||h.matches('label')&&h.contains(e)}
     if(r.height<27.5&&!(hit(y-13)&&hit(y+13)))note('press',e,`is ${Math.round(r.height)} px high`,(e as HTMLElement).innerText||e.getAttribute('aria-label')||'')

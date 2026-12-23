@@ -130,7 +130,8 @@ and the app stop for good too. They end every kept `queue` and `improve`.
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
-  `spool` may read them, and can ask again after an update. Until you agree, nothing runs.
+  `spool` may read them. Until you agree, nothing runs. If it would ask again after an
+  update, the update [waits for you](releases.md#keep-spool-up-to-date).
   Files in other folders need no answer. In System Settings, Login Items also has a switch
   for `spool`. While that is off, it does not start when you sign in.
 - **Linux.** This needs systemd. It begins when you sign in. With `loginctl enable-linger`
@@ -244,8 +245,10 @@ on with the job. The `timeout_ms` of the job stays the limit for every call.
 
 If three calls of an agent in a row break off, while others do the same kind of job, it
 rests for ten minutes. Then it gets one job. An answer ends the rest, and one more
-failure doubles it, up to two hours. `spool status` says until when it rests, and
-`spool pool --on ID` ends that at once.
+failure doubles it, up to two hours. If the third call ends within five seconds, nobody
+else has to show that the job can be done, because the agent has not even read it. Such a
+rest stays at ten minutes until somebody else answers, as this computer may be offline.
+`spool status` says until when an agent rests, and `spool pool --on ID` ends that at once.
 
 ## When everything stands still
 
@@ -325,7 +328,8 @@ beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
 
 A model server can hold much memory long after its last answer. If one that Spool knows,
 such as Ollama, did not work for two hours, `spool compute` names it and says how to get
-the memory back. The samples of a shift tell. Spool itself stops no server.
+the memory back. The samples of a shift tell. Spool stops no server but
+[one that it started itself](providers.md#local-models).
 
 ## Learn from results
 
@@ -338,10 +342,10 @@ decides who gets the next one:
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
   Until somebody did such a job well, whoever failed least goes first.
-- **A job can wait for a busy agent** that should still deliver before the free one. If
-  that agent takes much longer than usual, the free one gets the job after all. What a
+- **A job can wait for a busy agent** that should still deliver before one that has room. If
+  that agent takes much longer than usual, the other one gets the job after all. What a
   [loop of improvements](improve.md) writes does not wait for a quicker one, because
-  nobody waits for it. A free plan or credit takes it at once, if at least half of its
+  nobody waits for it. A plan or credit with room takes it at once, if at least half of its
   lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.

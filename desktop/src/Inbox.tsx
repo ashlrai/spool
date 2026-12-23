@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
 import { Brand } from './brands'
 import { differences } from './Factories'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
-import type { Entry } from './types'
+import type { Entry, Told } from './types'
 import type { App } from './useSpool'
 import './inbox.css'
 
@@ -27,7 +27,7 @@ function about({snapshot}:App,{from,provider,account,job}:Entry,size:number):[Re
   const id=from??(provider?null:snapshot?.queue.jobs.find(j=>j.id===job)?.writer)
   if(id==='leader')return [<Mark size={size}/>,'Leader']
   // Who did not say more is "agent".
-  if(id)return [<WorkerMark id={id} size={size}/>,id==='agent'?'An agent':workerName(id)]
+  if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
   const tool=services.find(x=>x.id===provider)
   return provider?[<Brand id={tool?.mark??provider} size={size}/>,account?nameOf(account):tool?.label]:[null]
 }
@@ -105,6 +105,37 @@ export function Alone({app}:{app:App}){
 function Own({app,offer=false}:{app:App;offer?:boolean}){
   const on=app.snapshot?.inbox?.always.filter(k=>k.on).length??0
   return on||offer?<button className="link ibOwn" onClick={()=>app.open({type:'alone'})}>{on?'Spool does '+count(on,'thing')+' by itself':'What Spool can do by itself'}</button>:null
+}
+/** Whether this person hears that something waits while they look elsewhere. It changes at once. */
+export function Tell({app}:{app:App}){
+  const {call,report}=app,[told,setTold]=useState<Told>()
+  const waits=told?.app&&told.mac==='ask'
+  useEffect(()=>{
+    const read=()=>void call<Told>({op:'tell'}).then(setTold,()=>undefined)
+    read()
+    // macOS asks in a window of its own and tells nobody how that went.
+    if(!waits)return
+    const timer=setInterval(read,2000);return()=>clearInterval(timer)
+  },[call,waits])
+  if(!told||told.mac==='none')return null
+  const set=(change:Partial<Pick<Told,'about'|'app'>>&{quiet?:string})=>{
+    setTold({...told,...change,quiet:change.quiet===undefined?told.quiet:change.quiet==='none'?null:change.quiet})
+    void call<Told>({op:'tell',...change}).then(setTold,e=>{report(e);void call<Told>({op:'tell'}).then(setTold,()=>undefined)})
+  }
+  const [from,to]=(told.quiet??'22:00-07:00').split('-'),hours=(from:string,to:string)=>{if(from&&to)set({quiet:from+'-'+to})}
+  const unsigned=told.mac==='unsigned'
+  return <>
+    <CheckRow title="Tell me when something waits" checked={told.app} disabled={unsigned&&!told.app} onChange={app=>set({app})}
+      detail={unsigned?'Not in this version yet. It has no lasting signature, so macOS would ask you again after every update.':
+        'One notification for all of it, at most every ten minutes. It says how much waits and of what kind, never what is asked.'}/>
+    {told.app&&<div className="ibTell">
+      {waits&&<p role="status">macOS asks you at the top right of the screen. <button className="link" onClick={()=>set({app:true})}>Ask again</button></p>}
+      {told.mac==='denied'&&<p className="warn">macOS does not let Spool show it. Allow Spool in System Settings → Notifications.</p>}
+      <CheckRow title="Only what a job waits for" checked={told.about==='stops'} onChange={on=>set({about:on?'stops':'everything'})}/>
+      <CheckRow title="Quiet hours" checked={!!told.quiet} onChange={on=>set({quiet:on?'22:00-07:00':'none'})} detail="What comes then is told afterwards."/>
+      {told.quiet&&<p className="ibHours"><label>From <input type="time" value={from} onChange={e=>hours(e.target.value,to)}/></label><label>to <input type="time" value={to} onChange={e=>hours(from,e.target.value)}/></label></p>}
+    </div>}
+  </>
 }
 /** What an answer brought about some minutes ago. */
 function News({app}:{app:App}){

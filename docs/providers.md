@@ -15,7 +15,8 @@ cd my-pool
 ```
 
 The first command writes the files and contacts nobody. Enter the new folder before
-running commands that use `pool.json`. Then follow the steps printed by `spool init`.
+running commands that use `pool.json`. Skip the printed `cd` step if you are already
+inside that folder; follow the remaining steps.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -31,8 +32,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | ChatGPT plan with one Codex limit | `codex` | `codex` | |
 | ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
 | Google plan with Antigravity | `agy` | `agy` | |
-| Grok plan | `grok` | `grok` | [A reader for the usage page](browser.md) |
-| Devin Pro or Max | `devin-pro`, `devin-max` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Grok plan | `grok-cli` | `grok` | |
+| Devin Max | `devin-max-cli` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Devin Pro | `devin-pro` | `devin` | The same, and [readings of your own](usage.md#devin-from-another-source) |
 | Z.ai coding plan | `glm` | `glm` | `--glm-model`, `ZAI_CODING_PLAN_KEY` |
 | OpenAI credits | `openai` | `openai` | `--openai-model`, a key, [a reader](browser.md) |
 | Anthropic credits | `anthropic` | `anthropic` | `--anthropic-model`, a key, [a reader](browser.md) |
@@ -40,8 +42,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
 | More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-A worker whose limits cannot be read gets no work. `spool usage --refresh` says why
-and what to do.
+A worker whose limits cannot be read gets no work, unless [you allow it](usage.md#work-without-a-reading).
+`spool usage --refresh` says why and what to do. On Windows, Grok and Devin Max need the
+profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`.
 
 `--connect` needs `--all-in`. The pool then lets Spool use a plan to its end, so
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
@@ -147,7 +150,7 @@ Devin needs an empty folder it already trusts. Make one outside your projects,
 start `devin` in it once and accept. Then name it:
 
 ```sh
-spool init my-devin --all-in --track devin-max --connect devin \
+spool init my-devin --all-in --track devin-max-cli --connect devin \
   --devin-workspace /absolute/path/to/empty-folder
 ```
 
@@ -159,7 +162,7 @@ job if not. Two other ways:
   [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
-  it is free.
+  Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
@@ -170,7 +173,8 @@ starts Devin Cloud.
 ### Grok Build
 
 The worker uses the installed CLI. What is left of the week comes from
-[the usage page](browser.md), so Grok gets work only while that reader runs.
+[its own screen](usage.md#grok-and-devin-max). While that cannot be read, Grok still gets
+work until it says that the week is used up.
 
 ### Muse Code
 
@@ -198,11 +202,16 @@ stand-in, and not yet with an account.
 ### Z.ai coding plan
 
 The worker is Claude Code, pointed at Z.ai for that one call. Your own Claude
-settings stay as they are. Use the key of the coding plan, not one of the paid API.
+settings stay as they are. The plan has a key of its own, which is not one of the paid
+API. Press **Connect** in its row of the resource pool: Spool opens the page, you copy
+the key under Plan Overview of your Personal Coding Plan and paste it, and the row shows
+what is left. In a terminal, [`spool vault set ZAI_CODING_PLAN_KEY`](vault.md) keeps it.
 `python3 -I glm_usage.py --fetch --summary` shows both limits.
 
 ### API credits
 
+**Connect** in the row of an organization opens the page where you make a key for it.
+Then you enter [what is left of its credit](usage.md#credits-that-expire).
 Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
@@ -218,6 +227,20 @@ Spool asks the server on this computer only, without a password. That server can
 still pass requests on, so switch its cloud features off. If answers of an Ollama
 model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
 for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
+
+Ollama can run only while a job needs it. Give the worker a port that nothing else
+uses, and the folder with the models:
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "ollama", "--model", "NAME",
+            "--port", "11435", "--models", "~/.ollama/models"]
+```
+
+When nothing answers on that port, the worker starts Ollama there, with room for 65,536
+tokens in each request. It ends about eight minutes after the last answer. Between jobs
+the model then takes space on the disk only. A server that somebody else started is used
+and never ended. On Windows the server ends with each call, so every job loads the model
+again.
 
 ## Let an agent use its own tools
 

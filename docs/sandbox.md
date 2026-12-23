@@ -45,6 +45,9 @@ Every Mac has `sandbox-exec`. Apple calls it outdated and keeps using what is be
 The check cannot ask another app to do something for it either. The one name it may look up
 tells it who you are. Tests with Rust, Python, Node and C run like this.
 
+`ps` and `pgrep` do not start in there, and neither does a second `sandbox-exec`. A test
+that needs one of them has to leave itself out.
+
 To let it write in one more folder, add `(subpath \"/full/path\")` behind
 `(subpath (param \"DIR\"))`. Swift needs that for its cache, and
 [`spool improve`](improve.md) for `Library/Caches/spool` in your home folder, where it tests
