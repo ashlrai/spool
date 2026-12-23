@@ -107,9 +107,8 @@ pub(crate) struct Choice<'a> {
     /// They get all they can do, however long that takes.
     pub(crate) away: bool,
     /// Hears how each check and build went, on a computer that does it for another.
+    /// That one tries again itself what failed.
     pub(crate) hear: Option<&'a (dyn Fn(Value) + Sync)>,
-    /// A failure needs no second try, because the other computer makes its own.
-    pub(crate) once: bool,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -369,8 +368,15 @@ impl Source<'_> {
 
     /// Contents on their way to another computer, as Git sends them.
     fn pack(&self, ids: &[String]) -> Result<Vec<u8>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
         let asked = ids.join("\n") + "\n";
-        self.git(&["pack-objects", "-q", "--stdout"], asked.as_bytes(), 2 << 30)
+        self.git(
+            &["pack-objects", "-q", "--stdout"],
+            asked.as_bytes(),
+            2 << 30,
+        )
     }
 
     fn unpack(&self, pack: &[u8]) -> Result<()> {
@@ -1062,20 +1068,10 @@ impl Task<'_, '_> {
     }
 }
 
-/// What each tool says about its version, or what to do about those that do not work.
-fn versions(tools: &[Vec<String>], at: &Path) -> Result<Vec<String>, BTreeSet<String>> {
-    let (mut said, mut missing) = (vec![], BTreeSet::new());
-    for tool in tools {
-        match transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]) {
-            Ok(out) if out.success => said.push(String::from_utf8_lossy(&out.stdout).into_owned()),
-            _ => _ = missing.insert(lacks(tool)),
-        }
-    }
-    if missing.is_empty() {
-        Ok(said)
-    } else {
-        Err(missing)
-    }
+/// What a tool says about its version, if it works here.
+fn version(tool: &[String], at: &Path) -> Option<String> {
+    let out = transport::invoke(tool, at, &[], 30_000, 1 << 16, &[]).ok()?;
+    (out.success).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Is there a program of this name? One with a folder in it may be built first.
@@ -1220,11 +1216,15 @@ fn run_on(
             && !except.contains(&g.id)
             && !(light && (g.from.is_some() || !g.first.is_empty()))
     });
-    let mut missing = BTreeSet::new();
-    let tools = versions(&plan.tools, &source.repo).unwrap_or_else(|lacking| {
-        missing = lacking;
-        vec![]
-    });
+    let (mut tools, mut missing) = (vec![], BTreeSet::new());
+    for tool in &plan.tools {
+        match version(tool, &source.repo) {
+            Some(said) => tools.push(said),
+            // The other computer knows that, and wants what works without it.
+            None if hear.is_some() => tools.push(String::new()),
+            None => _ = missing.insert(lacks(tool)),
+        }
+    }
     if !choice.list {
         let first = chosen.iter().filter_map(|g| Some(&plan.builder(g)?.first));
         let runs = first.chain(chosen.iter().map(|g| &g.run));
@@ -1267,8 +1267,7 @@ fn run_on(
         let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
         checks.retain(short);
     }
-    let hosts = if light { &[] } else { choice.hosts };
-    let peers = away::peers(memory, hosts);
+    let peers = away::peers(memory, choice.hosts);
     for check in checks.iter_mut().filter(|c| !c.known) {
         for tools in peers.iter().filter_map(|p| p.tools()) {
             let key = room.key_of(tools, check, &check.files)?;
@@ -1320,7 +1319,7 @@ fn run_on(
     let peers = if whole { peers } else { vec![] };
     let board = Mutex::new(Board {
         open,
-        away: away::Away::new(peers, &habits, jobs, choice.away),
+        away: away::Away::new(peers, &habits, &room, &plan, jobs, choice.away),
         ..Board::default()
     });
     let changed = Condvar::new();
@@ -1382,7 +1381,7 @@ fn run_on(
         choice,
     };
     std::thread::scope(|scope| {
-        for n in 0..hosts.len() {
+        for n in 0..choice.hosts.len() {
             let loan = &loan;
             scope.spawn(move || loan.lend(n));
         }
@@ -1393,6 +1392,7 @@ fn run_on(
                     let task = loop {
                         if until.is_some_and(|end| Instant::now() >= end) {
                             b.open.clear();
+                            b.away.end();
                         }
                         if b.finished() {
                             return;
@@ -1411,7 +1411,7 @@ fn run_on(
                         if let Some(task) = b.away.back(fits) {
                             break task;
                         }
-                        b = b.away.wait(&changed, b);
+                        b = away::wait(&changed, b);
                     };
                     let cores = task.cores(jobs);
                     b.running += 1;
@@ -1429,7 +1429,7 @@ fn run_on(
                     };
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
-                            if o.passed || choice.once {
+                            if o.passed || hear.is_some() {
                                 (vec![o], vec![])
                             } else if light && o.late {
                                 (vec![], vec![])
@@ -1490,7 +1490,10 @@ fn run_on(
                     b.busy -= cores;
                     match done {
                         Ok((outcomes, next)) => {
-                            outcomes.iter().for_each(|o| loan.tell(o));
+                            for o in &outcomes {
+                                loan.tell(o);
+                                b.away.agree(o);
+                            }
                             let over = quick && outcomes.iter().any(|o| !o.passed);
                             b.done.extend(outcomes);
                             for task in next {
@@ -1535,7 +1538,7 @@ fn run_on(
     let beside = memory.parent().filter(ours);
     let memories = match beside {
         Some(at) => fs::read_dir(at)?.flatten().map(|e| e.path()).collect(),
-        None => vec![memory.clone()],
+        None => vec![memory.to_path_buf()],
     };
     for dir in memories.iter().flat_map(|at| Kept::unused(at)) {
         // The lock stays. Another run may be about to take it.

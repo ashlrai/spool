@@ -111,10 +111,15 @@ pub(crate) struct Sample {
     idle_seconds: Option<u64>,
 }
 impl Sample {
-    /// Why this computer has no room for the work of another one, which needs so
-    /// many bytes of disk. Work that has begun ends only for a person, or before
-    /// memory or disk run out.
-    pub(crate) fn refuses(&self, bytes: u64, begun: bool) -> Option<&'static str> {
+    /// Disk that work for another computer may fill.
+    pub(crate) fn room(&self) -> u64 {
+        let free = self.disk_available_bytes.or(self.disk_free_bytes);
+        free.unwrap_or_default().saturating_sub(SPARE)
+    }
+
+    /// Why this computer does nothing for another one now. What has begun ends only
+    /// for a person, or before memory or disk run out.
+    pub(crate) fn refuses(&self, begun: bool) -> Option<&'static str> {
         let quiet = if begun { 60 } else { 300 };
         let short = |p: Pressure| p == Pressure::Critical || !begun && p == Pressure::Elevated;
         if self.idle_seconds.is_some_and(|idle| idle < quiet) {
@@ -123,7 +128,7 @@ impl Sample {
             Some("it runs on its battery")
         } else if short(self.memory_pressure) {
             Some("its memory is short")
-        } else if self.disk_available_bytes.or(self.disk_free_bytes)? < bytes + SPARE {
+        } else if self.room() == 0 {
             Some("its disk has no room")
         } else {
             let busy = self.cpu_busy_bps.is_some_and(|busy| busy > 5000);

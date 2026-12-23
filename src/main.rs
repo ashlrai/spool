@@ -983,6 +983,7 @@ fn serve() -> std::process::ExitCode {
         Some(
             Command::Check(_)
                 | Command::Prove(_)
+                | Command::Away
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)

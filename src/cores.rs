@@ -170,8 +170,16 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
     })
 }
 
-/// Whether more programs want to work here than there are cores.
+/// Whether this computer has no room for more work: some of it waits for cores, or
+/// more programs want to run than there are cores. A program with cores of its own
+/// does not ask for the others.
 pub(crate) fn crowded() -> bool {
+    if OWN.load(Ordering::Relaxed) > 0 {
+        return false;
+    }
+    if taken("door") {
+        return true;
+    }
     #[cfg(unix)]
     {
         let mut load = [0.0];

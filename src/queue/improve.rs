@@ -1297,6 +1297,7 @@ fn view(
         branch: String::new(),
         strict: true,
         elsewhere: false,
+        hosts: vec![],
     };
     let mut workers: Map<(usize, usize)> = Map::new();
     for change in &progress.log {
@@ -1466,6 +1467,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let progress = load(&dir)?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
+    tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
     let mut p = Round {
         q: &queue,

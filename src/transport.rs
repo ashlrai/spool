@@ -514,7 +514,6 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     command.envs(crate::cores::given());
-    command.envs(LENT.get().into_iter().flatten().map(|(k, v)| (k, v)));
     #[cfg(unix)]
     command.env("PATH", path);
     #[cfg(windows)]
@@ -550,6 +549,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
+    command.envs(LENT.get().into_iter().flatten().map(|(k, v)| (k, v)));
     Ok(command)
 }
 

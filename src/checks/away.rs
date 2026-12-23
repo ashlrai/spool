@@ -4,7 +4,7 @@
 //! `checks`. It gets the files by content, in Spool's own folder there, and says how
 //! each check went. While this computer has room it waits for nobody: what the
 //! other one has not finished begins here as well. A pass counts for the tools it
-//! was made with. A failure counts only if they are the same as here.
+//! was made with. What fails there runs here, because something can be missing there.
 //!
 //! The other side is this same program, started over SSH. It lives as long as it
 //! hears something, so a broken connection leaves nothing at work there.
@@ -12,7 +12,7 @@ use super::*;
 use crate::{compute, spec::digest};
 use std::{
     io::{BufRead, BufReader, Read, Write, stdin, stdout},
-    process::{Child, Stdio},
+    process::Child,
     sync::{
         MutexGuard,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -26,6 +26,8 @@ const CALL: Duration = Duration::from_secs(6);
 /// Each side says something this often, and is given up after so much silence.
 const BEAT: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(12);
+/// A computer with nothing to do for this long is free for other runs.
+const REST: Duration = Duration::from_secs(3);
 /// Contents there are sent anew when they take more than this.
 const CONTENTS: u64 = 1 << 30;
 /// Below the home folder there.
@@ -59,8 +61,9 @@ pub(super) struct Peer {
     file: PathBuf,
     known: Known,
     cores: usize,
-    /// Groups with a build that is still there.
+    /// Groups with a build that is still there, and the disk that others may take.
     warm: BTreeSet<String>,
+    room: u64,
     state: State,
     passed: usize,
     seconds: f64,
@@ -80,6 +83,7 @@ pub(super) fn peers(memory: &Path, hosts: &[String]) -> Vec<Peer> {
             file,
             cores: 1,
             warm: BTreeSet::new(),
+            room: u64::MAX,
             state: State::Calling(Instant::now()),
             passed: 0,
             seconds: 0.0,
@@ -118,10 +122,33 @@ impl Peer {
     /// Seconds until it has done what it works on now.
     fn left(&self) -> f64 {
         match self.state {
-            State::Working(until) => until.saturating_duration_since(Instant::now()).as_secs_f64(),
+            State::Working(until) => until
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64(),
             _ => 0.0,
         }
     }
+}
+
+/// Until something changed. What other computers do also changes with time.
+pub(super) fn wait<'g, 'a, 'b>(
+    changed: &Condvar,
+    board: MutexGuard<'g, Board<'a, 'b>>,
+) -> MutexGuard<'g, Board<'a, 'b>> {
+    if board.away.peers.is_empty() {
+        return changed.wait(board).expect("checks");
+    }
+    let brief = Duration::from_millis(200);
+    changed.wait_timeout(board, brief).expect("checks").0
+}
+
+/// The group whose build a task needs or makes.
+fn builds<'a>(task: &Task<'a, '_>) -> Option<&'a Group> {
+    let group = match task {
+        Task::Build(group, _) => *group,
+        Task::Check(check, _) | Task::Again(check, ..) => check.group,
+    };
+    group.built().then_some(group)
 }
 
 /// The checks of a task that has not begun.
@@ -171,19 +198,28 @@ pub(super) struct Away<'a, 'b> {
     stay: BTreeSet<String>,
     /// Seconds each check took here.
     here: Map<f64>,
+    /// Bytes that the build of each group takes.
+    sizes: Map<u64>,
     jobs: usize,
     /// Somebody asked to leave all they can do to them.
     asked: bool,
 }
 
 impl<'a, 'b> Away<'a, 'b> {
-    pub(super) fn new(peers: Vec<Peer>, habits: &Map<Habit>, jobs: usize, asked: bool) -> Self {
+    pub(super) fn new(
+        peers: Vec<Peer>,
+        habits: &Map<Habit>,
+        room: &Room,
+        plan: &Plan,
+        jobs: usize,
+        asked: bool,
+    ) -> Self {
+        let size = |g: &Group| (g.id.clone(), room.size(g));
+        let time = |(id, h): (&String, &Habit)| (id.clone(), h.seconds);
         Self {
             peers,
-            here: habits
-                .iter()
-                .map(|(id, h)| (id.clone(), h.seconds))
-                .collect(),
+            here: habits.iter().map(time).collect(),
+            sizes: plan.groups.iter().map(size).collect(),
             jobs,
             asked,
             ..Self::default()
@@ -216,7 +252,8 @@ impl<'a, 'b> Away<'a, 'b> {
             Task::Build(_, checks) => own(group) || checks.iter().any(|c| own(c.group)),
             _ => own(group),
         };
-        if sets || !able(&first(group)) || !ids(task).into_iter().all(able) {
+        let fits = builds(task).is_none_or(|g| self.takes(g, n) <= peer.room);
+        if sets || !fits || !able(&first(group)) || !ids(task).into_iter().all(able) {
             return false;
         }
         let there = cost(task, |id| peer.time(id), peer.cores);
@@ -227,10 +264,18 @@ impl<'a, 'b> Away<'a, 'b> {
         }
     }
 
+    /// The disk that a build still needs there.
+    fn takes(&self, group: &Group, n: usize) -> u64 {
+        if self.peers[n].warm.contains(&group.id) {
+            return 0;
+        }
+        self.sizes.get(&group.id).copied().unwrap_or_default()
+    }
+
     /// Whether this computer should let it lie for another one.
     pub(super) fn leaves(&self, task: &Task) -> bool {
         let soon = |peer: &Peer| match peer.state {
-            State::Calling(since) => since.elapsed() < CALL,
+            State::Calling(since) => self.asked || since.elapsed() < CALL,
             State::Ready => true,
             State::Working(until) => Instant::now() < until,
             State::Gone => false,
@@ -241,8 +286,13 @@ impl<'a, 'b> Away<'a, 'b> {
 
     /// A task that another computer has, for one that has nothing else to do.
     pub(super) fn back(&mut self, fits: impl Fn(&Task) -> bool) -> Option<Task<'a, 'b>> {
-        let full = !self.lent.is_empty() && self.full();
-        let late = |l: &Lent| l.since.elapsed() >= l.most || !full;
+        let full = self.lent.is_empty() || self.full();
+        // With room here, it need not wait for the slowest the other one can be.
+        let late = |l: &Lent| {
+            let left = l.most.saturating_sub(l.since.elapsed()).as_secs_f64();
+            let here = || cost(&l.task, |id| self.here.get(id).copied(), self.jobs);
+            left == 0.0 || !full && here().is_some_and(|here| here < left)
+        };
         let n = (self.lent.iter()).position(|l| late(l) && fits(&l.task))?;
         let lent = self.lent.remove(n);
         let past = lent.since.elapsed();
@@ -255,38 +305,18 @@ impl<'a, 'b> Away<'a, 'b> {
         Some(lent.task)
     }
 
-    pub(super) fn wait<'g>(
-        &self,
-        changed: &Condvar,
-        board: MutexGuard<'g, Board<'a, 'b>>,
-    ) -> MutexGuard<'g, Board<'a, 'b>> {
-        if self.peers.is_empty() {
-            return changed.wait(board).expect("checks");
+    /// What failed there and here says nothing about that computer.
+    pub(super) fn agree(&mut self, o: &Outcome) {
+        if self.stay.contains(&o.id) && (!o.passed || o.first.is_some()) {
+            for peer in &mut self.peers {
+                peer.known.rows.remove(&o.id);
+            }
         }
-        let brief = Duration::from_millis(200);
-        changed.wait_timeout(board, brief).expect("checks").0
     }
 
-    /// Take what a computer said something about from it: one check, or all that
-    /// need a build. None when that began here meanwhile.
-    fn part(&mut self, n: usize, id: &str) -> Option<Task<'a, 'b>> {
-        for at in 0..self.lent.len() {
-            let lent = &mut self.lent[at];
-            if lent.peer != n {
-                continue;
-            }
-            if let Task::Build(group, own) = &mut lent.task
-                && own.len() > 1
-                && let Some(one) = own.iter().position(|c| c.id == id)
-            {
-                return Some(Task::Build(group, vec![own.remove(one)]));
-            }
-            let build = matches!(&lent.task, Task::Build(group, _) if first(group) == id);
-            if build || ids(&lent.task).contains(&id) {
-                return Some(self.lent.remove(at).task);
-            }
-        }
-        None
+    /// Nobody needs what other computers still work on.
+    pub(super) fn end(&mut self) {
+        self.lent.clear();
     }
 
     /// What was done elsewhere, and why no more.
@@ -312,9 +342,8 @@ impl<'a, 'b> Board<'a, 'b> {
         let all = self.away.peers[n].cores;
         let (mut used, mut until) = (0, 0.0_f64);
         loop {
-            let fits = |t: &Task| {
-                (used == 0 || used + t.cores(all) <= all) && self.away.suits(t, n)
-            };
+            let fits =
+                |t: &Task| (used == 0 || used + t.cores(all) <= all) && self.away.suits(t, n);
             let waiting = self.away.waiting.iter().rposition(|(_, t)| fits(t));
             let task = if let Some(at) = waiting {
                 self.away.waiting.remove(at).1
@@ -326,18 +355,16 @@ impl<'a, 'b> Board<'a, 'b> {
             used += task.cores(all);
             let peer = &self.away.peers[n];
             let there = cost(&task, |id| peer.time(id), all);
-            let here = cost(&task, |id| self.away.here.get(id).copied(), self.away.jobs);
-            let cold = matches!(&task, Task::Build(group, _) if !peer.warm.contains(&group.id));
-            let guess = there.or(here).unwrap_or(60.0);
-            let most = if self.away.asked {
-                3600.0
-            } else if cold {
-                // A first build can take long, and is there for the next time.
-                0.0
-            } else {
-                1.5 * guess + 2.0
+            let takes = builds(&task).map_or(0, |g| self.away.takes(g, n));
+            // Where nobody knows how long it takes, such as for a first build, its place
+            // in the line here is kept.
+            let most = match there {
+                _ if self.away.asked => 3600.0,
+                Some(there) if takes == 0 => 1.5 * there + 2.0,
+                _ => 0.0,
             };
             until = until.max(most);
+            self.away.peers[n].room -= takes;
             self.away.lent.push(Lent {
                 peer: n,
                 task,
@@ -356,7 +383,38 @@ impl<'a, 'b> Board<'a, 'b> {
     pub(super) fn end(&mut self) {
         self.over = true;
         self.open.retain(|t| matches!(t, Task::Again(..)));
-        self.away.lent.clear();
+        self.away.end();
+    }
+
+    /// Take what a computer said something about: one check, or all that need a
+    /// build. None when that began here meanwhile.
+    fn part(&mut self, n: usize, id: &str) -> Option<Task<'a, 'b>> {
+        let lent = self.away.lent.iter_mut().filter(|l| l.peer == n);
+        let waiting = self.away.waiting.iter_mut().map(|(_, task)| task);
+        let tasks = lent.map(|l| &mut l.task).chain(waiting);
+        for task in tasks.chain(&mut self.open) {
+            if let Task::Build(group, own) = task
+                && own.len() > 1
+                && let Some(one) = own.iter().position(|c| c.id == id)
+            {
+                return Some(Task::Build(group, vec![own.remove(one)]));
+            }
+        }
+        let is = |task: &Task| {
+            // One that uses what was built here is as good as begun.
+            let begun = matches!(task, Task::Check(_, Some(_)) | Task::Again(..));
+            let build = matches!(task, Task::Build(group, _) if first(group) == id);
+            !begun && (build || ids(task).contains(&id))
+        };
+        let away = &mut self.away;
+        if let Some(at) = away.lent.iter().position(|l| l.peer == n && is(&l.task)) {
+            Some(away.lent.remove(at).task)
+        } else if let Some(at) = away.waiting.iter().position(|(_, task)| is(task)) {
+            Some(away.waiting.remove(at).1)
+        } else {
+            let at = self.open.iter().position(is)?;
+            Some(self.open.remove(at))
+        }
     }
 
     /// Whether there is something for a computer.
@@ -387,11 +445,6 @@ struct Work {
     wide: Vec<String>,
     files: Files,
     again: bool,
-    once: bool,
-    /// Room that new builds take.
-    bytes: u64,
-    #[serde(skip)]
-    builds: BTreeSet<String>,
 }
 
 /// What the other one answers first.
@@ -400,6 +453,7 @@ struct Hello {
     cores: usize,
     tools: Vec<String>,
     warm: BTreeSet<String>,
+    room: u64,
 }
 
 /// What the threads of one run share with those that speak to other computers.
@@ -450,13 +504,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
     /// For the computer this one works for.
     pub(super) fn tell(&self, o: &Outcome) {
         if let Some(hear) = self.choice.hear {
-            let log = (!o.passed).then(|| fs::read(&o.log).unwrap_or_default());
-            // The end has how many failed, and it is enough for a person.
-            let log = log.map(|raw| {
-                let end = raw.len().saturating_sub(200_000);
-                String::from_utf8_lossy(&raw[end..]).into_owned()
-            });
-            hear(json!({"id":o.id,"passed":o.passed,"wide":o.wide,"seconds":o.seconds,"log":log}));
+            hear(json!({"id":o.id,"passed":o.passed,"wide":o.wide,"seconds":o.seconds}));
         }
     }
 
@@ -477,26 +525,30 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         if n >= self.board().away.peers.len() {
             return;
         }
-        let ended = self.attend(n);
-        let mut board = self.board();
-        board.away.peers[n].state = State::Gone;
-        board.away.peers[n].why = ended.err().map(|why| format!("{why:#}"));
-        board.take_back(n);
-        drop(board);
+        if let Err(error) = self.attend(n) {
+            self.board().error = Some(error);
+        }
         self.changed.notify_all();
     }
 
-    /// Wait until a computer can begin something. False when the run is over.
-    fn wanted(&self, n: usize, mut begin: impl FnMut(&mut Board<'a, 'b>) -> bool) -> bool {
+    /// Wait until a computer can begin something. False when the run is over, or
+    /// after some time without any.
+    fn wanted(
+        &self,
+        n: usize,
+        most: Duration,
+        mut begin: impl FnMut(&mut Board<'a, 'b>) -> bool,
+    ) -> bool {
+        let since = Instant::now();
         let mut board = self.board();
         loop {
-            if board.finished() {
+            if board.finished() || since.elapsed() > most {
                 return false;
             }
             if board.has(n) && begin(&mut board) {
                 return true;
             }
-            board = board.away.wait(self.changed, board);
+            board = wait(self.changed, board);
         }
     }
 
@@ -505,26 +557,33 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         let dir = cache()?.join("away");
         fs::create_dir_all(&dir)?;
         let [mine, rest] = ["lock", "json"].map(|end| dir.join(name_of(&host)).with_extension(end));
-        // One Spool here at a time, so that its builds stay warm and it is not overrun.
-        // One that did not answer or had no room is left alone for a minute.
-        let mut held = None;
-        let free = |board: &mut Board| {
-            let rests = read::<u64>(&rest).is_ok_and(|until| now() < until);
-            held = if rests { None } else { lock(&mine).ok() };
-            board.away.peers[n].state = match held {
-                Some(_) => State::Calling(Instant::now()),
-                None => State::Gone,
+        loop {
+            // One Spool here at a time, so that its builds stay warm and it is not
+            // overrun. One that did not answer or had no room is left alone for a minute.
+            let mut held = None;
+            let free = |board: &mut Board| {
+                let rests = read::<u64>(&rest).is_ok_and(|until| now() < until);
+                held = if rests { None } else { lock(&mine).ok() };
+                board.away.peers[n].state = match held {
+                    Some(_) => State::Calling(Instant::now()),
+                    None => State::Gone,
+                };
+                held.is_some()
             };
-            held.is_some()
-        };
-        if !self.wanted(n, free) {
-            return Ok(());
+            if !self.wanted(n, Duration::MAX, free) {
+                return Ok(());
+            }
+            let ended = self.speak(n, &host);
+            let mut board = self.board();
+            board.take_back(n);
+            board.away.peers[n].state = State::Gone;
+            drop(board);
+            self.changed.notify_all();
+            if let Err(why) = ended {
+                save(&rest, &(now() + 60))?;
+                self.board().away.peers[n].why = Some(format!("{why:#}"));
+            }
         }
-        let ended = self.speak(n, &host);
-        if ended.is_err() {
-            save(&rest, &(now() + 60))?;
-        }
-        ended
     }
 
     fn speak(&self, n: usize, host: &str) -> Result<()> {
@@ -541,7 +600,11 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             hello = up;
         }
         ensure!(hello["up"] == true, "unexpected answer");
-        let name = hash(&self.room.memory.to_string_lossy())?;
+        // All copies of a project here share what is built there.
+        let source = &self.room.source;
+        let root = source.git(&["rev-list", "--max-parents=0", "HEAD"], &[], 1 << 16);
+        let name =
+            hash(&root.unwrap_or_else(|_| source.memory.to_string_lossy().as_bytes().into()))?;
         line.say(&json!({"name":name[..16],"tools":self.plan.tools}))?;
         let Some(hello) = line.answer(over)? else {
             return Ok(());
@@ -556,15 +619,15 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 rows: Map::new(),
             };
         }
-        let same = peer.known.tools == self.room.tools;
         (peer.cores, peer.warm) = (hello.cores.max(1), hello.warm);
+        peer.room = hello.room;
         peer.state = State::Ready;
         drop(board);
         self.changed.notify_all();
-        while self.wanted(n, |board| board.lend(n)) {
+        while self.wanted(n, REST, |board| board.lend(n)) {
             // Whoever waited for a turn with one of these does something else.
             self.changed.notify_all();
-            let work = self.work(n, !same)?;
+            let (work, builds) = self.work(n)?;
             line.say(&serde_json::to_value(&work)?)?;
             let Some(answer) = line.answer(over)? else {
                 return Ok(());
@@ -585,42 +648,32 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 if said["done"] == true {
                     break;
                 }
-                self.heard(n, &said, same)?;
+                self.heard(n, &said)?;
             }
             let mut board = self.board();
             board.take_back(n);
             let peer = &mut board.away.peers[n];
             peer.state = State::Ready;
-            peer.warm.extend(work.builds);
+            peer.warm.extend(builds);
         }
         Ok(())
     }
 
-    /// What a computer was given just now, with the files it needs for that.
-    fn work(&self, n: usize, once: bool) -> Result<Work> {
+    /// What a computer was given just now, with the files it needs for that, and the
+    /// groups that it builds.
+    fn work(&self, n: usize) -> Result<(Work, BTreeSet<String>)> {
         let mut work = Work {
             plan: String::from_utf8(self.text.to_vec())?,
             again: self.choice.again,
-            once,
             ..Work::default()
         };
+        let mut built = BTreeSet::new();
         let board = self.board();
-        for lent in board.away.lent.iter().filter(|l| l.peer == n) {
-            let one;
-            let own = match &lent.task {
-                Task::Build(group, own) => {
-                    if !board.away.peers[n].warm.contains(&group.id) {
-                        work.bytes += self.room.size(group);
-                    }
-                    work.builds.insert(group.id.clone());
-                    own
-                }
-                Task::Check(check, _) | Task::Again(check, ..) => {
-                    one = vec![*check];
-                    &one
-                }
-            };
-            for check in own {
+        let lent = board.away.lent.iter().filter(|l| l.peer == n);
+        for task in lent.map(|l| &l.task) {
+            built.extend(builds(task).map(|group| group.id.clone()));
+            let ids = ids(task);
+            for check in self.checks.iter().filter(|c| ids.contains(&c.id.as_str())) {
                 work.only.push(check.id.clone());
                 if check.all.is_none() {
                     work.wide.push(check.id.clone());
@@ -631,57 +684,53 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 }
             }
         }
-        Ok(work)
+        Ok((work, built))
     }
 
     /// Take in how a check or a build went there.
-    fn heard(&self, n: usize, said: &Value, same: bool) -> Result<()> {
+    fn heard(&self, n: usize, said: &Value) -> Result<()> {
         let id = said["id"].as_str().context("unexpected answer")?;
         let (passed, wide) = (said["passed"] == true, said["wide"] == true);
         let seconds = said["seconds"].as_f64();
-        // Without one, it is about a build.
+        // Without a check, it is about a build.
         let check = self.checks.iter().find(|c| c.id == id);
+        let group = match check {
+            Some(check) => Some(check.group),
+            None => self.plan.groups.iter().find(|g| first(g) == id),
+        };
         let mut board = self.board();
         let peer = &mut board.away.peers[n];
         // How long a first build took says nothing about the next one.
-        let counts = check.is_some() || !passed || {
-            let groups = self.plan.groups.iter();
-            let mut warm = groups.filter(|g| peer.warm.contains(&g.id));
-            warm.any(|g| first(g) == id)
-        };
-        if let Some(seconds) = seconds.filter(|_| counts) {
-            peer.note(id, seconds, !passed && !same);
+        let new = group.is_none_or(|g| g.built() && !peer.warm.contains(&g.id));
+        if !passed {
+            peer.note(id, 0.0, true);
+        } else if let Some(seconds) = seconds.filter(|_| !new) {
+            peer.note(id, seconds, false);
         }
         if let Some(check) = check.filter(|_| passed) {
             // It counts also when the check began here meanwhile.
             let files = check.all.as_ref().filter(|_| wide).unwrap_or(&check.files);
             let key = self.room.key_of(&peer.known.tools, check, files)?;
             fs::write(self.room.pass(&key), format!("{id}\n"))?;
-            if wide && check.all.is_some() {
-                let habit = Habit {
-                    seconds: seconds.unwrap_or(check.group.seconds as f64),
-                    wide,
-                };
+            if wide && !check.group.built() {
                 let mut habits = self.habits.lock().expect("habits");
-                habits.entry(id.into()).or_insert(habit).wide = true;
+                if let Some(habit) = habits.get_mut(id) {
+                    habit.wide = true;
+                }
             }
         }
         if passed && check.is_none() {
             return Ok(());
         }
-        let Some(task) = board.away.part(n, id) else {
+        let Some(task) = board.part(n, id) else {
             return Ok(());
         };
-        let (mark, seconds) = (if passed { "✓" } else { "✗" }, seconds.unwrap_or_default());
-        let host = &board.away.peers[n].host;
-        eprintln!("{host} {mark} {id} {seconds:.1} s");
-        if passed || same {
-            let log = self.room.log(id);
-            if let Some(text) = said["log"].as_str() {
-                fs::write(&log, text)?;
-            }
-            board.away.peers[n].passed += usize::from(passed);
-            board.away.peers[n].seconds += seconds;
+        let seconds = seconds.unwrap_or_default();
+        let peer = &mut board.away.peers[n];
+        if passed {
+            peer.passed += 1;
+            peer.seconds += seconds;
+            eprintln!("{} ✓ {id} {seconds:.1} s", peer.host);
             board.done.push(Outcome {
                 id: id.into(),
                 seconds,
@@ -689,13 +738,10 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 wide,
                 late: false,
                 first: None,
-                log,
+                log: self.room.log(id),
             });
-            if !passed && self.choice.quick {
-                board.end();
-            }
         } else {
-            // With other tools, it can be the tools. This computer finds out.
+            eprintln!("{} ✗ {id}. It runs here too", peer.host);
             let stay = ids(&task).into_iter().map(str::to_owned);
             board.away.stay.extend(stay);
             board.open.push(task);
@@ -735,10 +781,10 @@ fn script(bytes: u64) -> String {
     };
     format!(
         r#"umask 077; export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-[ "$(uname -sm)" = "{system} {arch}" ] || {{ echo "{{"no":"it has another system"}}"; exit; }}
+[ "$(uname -sm)" = "{system} {arch}" ] || {{ echo "{{\"no\":\"it has another system\"}}"; exit; }}
 p="$HOME/{FOLDER}/bin/{id}"; t="$p.$$"
 if [ ! -x "$p" ]; then
-mkdir -p "$HOME/{FOLDER}/bin" && echo ""missing"" && head -c {bytes} > "$t" && [ "$(wc -c < "$t")" -eq {bytes} ] && chmod 700 "$t" && mv "$t" "$p" || {{ rm -f "$t"; exit; }}
+mkdir -p "$HOME/{FOLDER}/bin" && echo "\"missing\"" && head -c {bytes} > "$t" && [ "$(wc -c < "$t")" -eq {bytes} ] && chmod 700 "$t" && mv "$t" "$p" || {{ rm -f "$t"; exit; }}
 fi
 exec "$p" away 2> /dev/null"#,
         id = program()
@@ -767,7 +813,10 @@ impl Line {
         let program = std::env::current_exe()?;
         let mut argv = transport::ssh(host);
         argv.insert(1, "-C".into());
-        argv.push(format!("exec /bin/sh -c '{}'", script(program.metadata()?.len())));
+        argv.push(format!(
+            "exec /bin/sh -c '{}'",
+            script(program.metadata()?.len())
+        ));
         let env = transport::SSH_ENV.map(String::from);
         let mut command = transport::command(&argv, &std::env::temp_dir(), &env)?;
         let mut child = transport::spawn(&mut command).context("cannot start ssh")?;
@@ -786,7 +835,11 @@ impl Line {
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                if input.write_all(&bytes).and_then(|()| input.flush()).is_err() {
+                if input
+                    .write_all(&bytes)
+                    .and_then(|()| input.flush())
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -810,7 +863,10 @@ impl Line {
     }
 
     fn send(&self, bytes: Vec<u8>, beat: bool) -> Result<()> {
-        self.say.send((bytes, beat)).ok().context("the connection broke")
+        self.say
+            .send((bytes, beat))
+            .ok()
+            .context("the connection broke")
     }
 
     fn say(&self, value: &Value) -> Result<()> {
@@ -857,7 +913,11 @@ fn say(value: &Value) {
         format!("{value}\n")
     };
     let mut out = stdout().lock();
-    if out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_err() {
+    if out
+        .write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
         transport::stop();
     }
 }
@@ -885,7 +945,10 @@ fn listen() -> Receiver<Heard> {
             };
             let mut pack = vec![];
             while left > 0 {
-                let part = input.by_ref().take(left.min(1 << 16)).read_to_end(&mut pack)?;
+                let part = input
+                    .by_ref()
+                    .take(left.min(1 << 16))
+                    .read_to_end(&mut pack)?;
                 ensure!(part > 0, "the connection ended");
                 left -= part as u64;
                 *alive.lock().expect("time") = Instant::now();
@@ -897,25 +960,27 @@ fn listen() -> Receiver<Heard> {
         }
         transport::stop();
     });
+    let end = || {
+        transport::stop();
+        // Each program gets its end, and its folder is removed.
+        thread::sleep(Duration::from_secs(5));
+        std::process::exit(1);
+    };
     thread::spawn(move || {
-        let mut looked = Instant::now();
         loop {
             thread::sleep(BEAT);
             say(&Value::Null);
-            let silent = last.lock().expect("time").elapsed() > SILENCE;
-            let mut why = None;
-            if looked.elapsed() > Duration::from_secs(15) {
-                looked = Instant::now();
-                why = compute::here().and_then(|now| now.refuses(0, true));
+            if last.lock().expect("time").elapsed() > SILENCE {
+                end();
             }
-            if let Some(why) = why {
+        }
+    });
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(15));
+            if let Some(why) = compute::here().and_then(|now| now.refuses(true)) {
                 say(&json!({"no":why}));
-            }
-            if silent || why.is_some() {
-                transport::stop();
-                // Each program gets its end, and its folder is removed.
-                thread::sleep(Duration::from_secs(5));
-                std::process::exit(1);
+                end();
             }
         }
     });
@@ -941,7 +1006,7 @@ pub(crate) fn serve() -> Result<Value> {
         .map(|item| item.path())
         .filter(|at| *at != me)
         .collect();
-    old.sort_by_key(|at| std::cmp::Reverse(store::saved(at)));
+    old.sort_by_key(|at| std::cmp::Reverse(crate::store::saved(at)));
     for at in old.iter().skip(4) {
         let _ = fs::remove_file(at);
     }
@@ -981,27 +1046,29 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
     fs::create_dir_all(memory.join("built"))?;
     let (sample, tools) = thread::scope(|scope| {
         let sample = scope.spawn(compute::here);
-        let tools = versions(&tools, &memory);
+        // What is missing has an empty version, and the checks that need it fail here.
+        let tools = tools
+            .iter()
+            .map(|t| version(t, &memory).unwrap_or_default());
+        let tools = tools.collect();
         (sample.join().expect("sample"), tools)
     });
     let sample = sample.context("it does not say how busy it is")?;
-    if let Some(why) = sample.refuses(0, false) {
+    if let Some(why) = sample.refuses(false) {
         anyhow::bail!("{why}");
     }
-    let tools = tools.map_err(|missing| anyhow::anyhow!(Vec::from_iter(missing).join(" ")))?;
-    let built = fs::read_dir(memory.join("built"))?.flatten();
-    let warm = built.filter(|item| item.path().join("0.json").exists());
-    let warm = warm.map(|item| item.file_name().to_string_lossy().into_owned());
+    // A group has a time once its build was finished.
+    let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
+    let groups = habits.keys().filter_map(|id| id.split(['/', ':']).next());
+    let built = |id: &&str| memory.join("built").join(id).join("0.json").exists();
     say(&serde_json::to_value(Hello {
         cores: cores::all(),
         tools,
-        warm: warm.collect(),
+        warm: groups.filter(built).map(str::to_owned).collect(),
+        room: sample.room(),
     })?);
     while let Some(said) = line() {
-        let work: Work = serde_json::from_value(said)?;
-        if let Some(why) = sample.refuses(work.bytes, true) {
-            anyhow::bail!("{why}");
-        }
+        let mut work: Work = serde_json::from_value(said)?;
         let objects = memory.join("objects");
         if weight(&objects) > CONTENTS {
             fs::remove_dir_all(&objects)?;
@@ -1011,7 +1078,10 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         if !bare.exists() {
             let init = ["init", "-q", "--bare", "empty.git"];
             let init = transport::project_command(&memory, &init)?;
-            ensure!(transport::run(init, &[], 10_000, 1 << 16)?.success, "git failed");
+            ensure!(
+                transport::run(init, &[], 10_000, 1 << 16)?.success,
+                "git failed"
+            );
         }
         let source = Source {
             objects: bare.join("objects"),
@@ -1021,7 +1091,8 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         let ids = work.files.values().map(|f| f.0.as_str()).collect();
         say(&json!({"missing":source.missing(&ids)?}));
         match heard.recv() {
-            Ok(Heard::Pack(pack)) if !pack.is_empty() => source.unpack(&pack)?,
+            Ok(Heard::Pack(pack)) if pack.is_empty() => {}
+            Ok(Heard::Pack(pack)) => source.unpack(&pack)?,
             _ => return Ok(()),
         }
         let at = memory.join("habits.json");
@@ -1037,14 +1108,40 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
         for dir in ["passed", "logs"] {
             fs::create_dir_all(memory.join(dir))?;
         }
+        // One missing program would keep all others from running too.
+        let plan = Plan::parse(work.plan.as_bytes())?;
+        work.only.retain(|id| {
+            let group = plan
+                .groups
+                .iter()
+                .find(|g| id.split('/').next() == Some(&g.id));
+            let runs = group.map(|g| [Some(&g.run), plan.builder(g).map(|b| &b.first)]);
+            let runs = runs
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|run| run.first());
+            let lacks = runs.filter(|program| !found(program)).count() > 0;
+            if lacks {
+                say(&json!({"id":id,"passed":false}));
+            }
+            !lacks
+        });
         let choice = Choice {
             only: &work.only,
             again: work.again,
-            once: work.once,
             hear: Some(&|said| say(&said)),
             ..Choice::default()
         };
-        run_on(source, &work.files, work.plan.as_bytes(), cores::jobs(), choice)?;
+        if !work.only.is_empty() {
+            run_on(
+                source,
+                &work.files,
+                work.plan.as_bytes(),
+                cores::jobs(),
+                choice,
+            )?;
+        }
         say(&json!({"done":true}));
     }
     Ok(())

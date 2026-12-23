@@ -117,7 +117,8 @@ Who can do the work, and whose account pays. `spool init`
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.
 - `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
-  which Spool [may delete caches](storage.md#let-more-go).
+  which Spool [may delete caches](storage.md#let-more-go). `checks` names the computers that
+  [may run checks](checks.md#use-another-computer) for this one.
 
 Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of

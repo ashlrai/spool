@@ -399,6 +399,7 @@ fn starter_pool(
         planner: vec![],
         check_inside: None,
         storage: Map::new(),
+        checks: vec![],
         teammates: Map::new(),
     }
 }
