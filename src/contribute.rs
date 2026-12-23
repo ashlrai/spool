@@ -88,6 +88,28 @@ fn repository(text: &str) -> Result<String, String> {
         .ok_or_else(|| "expected OWNER/REPO".into())
 }
 
+/// Whether GitHub says that everybody can read the repository this folder comes from. No
+/// answer means no.
+pub(crate) fn public(dir: &Path) -> bool {
+    let origin = transport::project_git(dir, &["remote", "get-url", "origin"], &[], None);
+    let origin = origin.ok().filter(|out| out.success);
+    let Some(origin) = origin.and_then(|out| String::from_utf8(out.stdout).ok()) else {
+        return false;
+    };
+    let argv = [
+        "gh",
+        "repo",
+        "view",
+        "--json",
+        "visibility",
+        "--jq",
+        ".visibility",
+        "--",
+    ];
+    let said = Hub::call(dir, &[&argv[..], &[origin.trim()]].concat(), &[]);
+    said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
+}
+
 /// The project on GitHub, asked and told as the person with their own sign-in.
 struct GitHub<'a> {
     cwd: &'a Path,
@@ -377,6 +399,7 @@ fn helpers(pool: &Pool) -> Vec<&String> {
     };
     let all = pool.resources.iter().filter(|(id, r)| {
         health::authorize(pool, &plans, id).is_ok()
+            && !pool.groups[&r.group].shared
             && r.computer() == Some(crate::fleet::LOCAL)
             && r.tool().is_some()
             // Its short forms count too.
@@ -531,8 +554,12 @@ fn check(options: &Options, clone: &Path) -> Result<Check> {
         )
     } else if has("Cargo.toml") {
         new("cargo test", &["cargo", "test", "--locked"])
+    } else if has("go.mod") {
+        new("go test", &["go", "test", "./..."])
     } else if has("package.json") {
         new("npm test", &["npm", "test"])
+    } else if has("pyproject.toml") || has("pytest.ini") {
+        new("pytest", &["pytest"])
     } else if has("Makefile") {
         new("make test", &["make", "test"])
     } else {

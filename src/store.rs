@@ -305,6 +305,11 @@ pub struct Ledger {
     pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+    /// Sessions on a maker's own computers by the job they do, with their
+    /// account and until when they hold its place. They go on for hours, and
+    /// nothing here waits for them as it does for a call.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub sessions: Map<(String, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -548,7 +553,14 @@ impl Ledger {
         // An agent that nobody hears from again gives its place back once it has
         // ended.
         ledger.pending.retain(|run, call| call.holds(state, run));
+        ledger.sessions.retain(|_, (_, until)| *until > now());
         Ok(ledger)
+    }
+
+    /// The account of each place that is taken.
+    pub fn taken(&self) -> impl Iterator<Item = &String> {
+        let calls = self.pending.values().flat_map(|call| &call.groups);
+        calls.chain(self.sessions.values().map(|(group, _)| group))
     }
 
     /// Check only permanent limits on an unfinished route. Renewable meters,
@@ -582,21 +594,21 @@ impl Ledger {
         Ok(true)
     }
 
-    /// How many calls hold a place of this account. The leader has one of its own, but
-    /// not on a computer of one's own, which only has room for so many models.
-    pub(crate) fn taken(&self, pool: &Pool, group: &str) -> usize {
-        let own = pool.groups[group].billing == "local";
-        let counts = |p: &&Reservation| self.first || own || !p.first;
-        let calls = self.pending.values().filter(counts);
-        calls
-            .flat_map(|p| &p.groups)
-            .filter(|g| *g == group)
-            .count()
+    /// How many places of this account stand in the way of who asks. The leader has one of
+    /// its own, but not on a computer of one's own, which has room for so many models only.
+    pub(crate) fn busy(&self, pool: &Pool, group: &str) -> usize {
+        let leads =
+            |p: &&Reservation| p.first && !self.first && p.groups.iter().any(|g| g == group);
+        let beside = match pool.groups[group].billing.as_str() {
+            "local" => 0,
+            _ => self.pending.values().filter(leads).count(),
+        };
+        self.taken().filter(|g| *g == group).count() - beside
     }
 
     pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
         let mut others = Map::<u32>::new();
-        for key in self.pending.values().flat_map(|p| &p.groups) {
+        for key in self.taken() {
             *others.entry(key.clone()).or_default() += 1;
         }
         let mut groups = vec![];
@@ -639,7 +651,7 @@ impl Ledger {
             let here = groups.iter().filter(|g| **g == r.group).count();
             let places = g.slots + u32::from(self.first && g.billing != "local");
             ensure!(
-                self.taken(pool, &r.group) + here < places as usize,
+                self.busy(pool, &r.group) + here < places as usize,
                 "no free slots in {}",
                 r.group
             );
@@ -888,7 +900,11 @@ impl Record {
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.note(kind, detail);
-        save(&dir.join("record.json"), self)
+        save(&dir.join("record.json"), self)?;
+        if !self.open() {
+            crate::trace::remember_finished(dir, self);
+        }
+        Ok(())
     }
 
     /// An event that is saved together with the next one.
@@ -1220,6 +1236,22 @@ mod tests {
         assert!(held()?);
         called(state, now() - LONGEST, None);
         assert!(!held()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_elsewhere_has_a_place_until_its_time_is_up() -> Result<()> {
+        let (p, state) = (pool(), tempfile::tempdir()?);
+        let path = state.path().join("capacity.json");
+        for (until, free) in [(now() + 60, false), (now(), true)] {
+            let sessions = json!({"job":["account", until]});
+            save(&path, &json!({"spent":{},"pending":{},"sessions":sessions}))?;
+            let mut ledger = Ledger::load(state.path())?;
+            let report = crate::meter::usage(&p, state.path(), false, &[], &[], &[])?;
+            assert_eq!(report["groups"]["account"]["active"], u8::from(!free));
+            let mut fits = |id: &str| ledger.stage_at(&p, &[id.into()], now()).is_ok();
+            assert_eq!((fits("alias"), fits("backup")), (free, true));
+        }
         Ok(())
     }
 
