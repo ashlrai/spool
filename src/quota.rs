@@ -2,12 +2,14 @@
 //! are UNIX seconds supplied by the caller, including in simulations.
 use crate::{
     leftover::Level,
-    spec::{Map, Pool, identifier},
+    spec::{Map, Pool, identifier, is_false},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
+
+const WEEK: u64 = 7 * 86_400;
 
 pub(crate) mod recovery;
 
@@ -37,6 +39,10 @@ pub enum Window {
         limit: u64,
         #[schemars(range(min = 1))]
         max_age_seconds: u64,
+        /// Whether work goes on while nobody can read it, until its provider says that
+        /// it is used up. Only for a plan that then refuses a call and charges nothing.
+        #[serde(default, skip_serializing_if = "is_false")]
+        estimate: bool,
     },
     Expires {
         #[schemars(range(min = 1))]
@@ -67,6 +73,9 @@ impl Window {
             && *seconds > 0
         {
             *anchor %= *seconds;
+        }
+        if let Self::Observed { estimate, .. } = &mut window {
+            *estimate = false;
         }
         window
     }
@@ -169,7 +178,23 @@ pub fn validate(pool: &Pool) -> Result<()> {
     {
         ensure!(pool.windows.contains_key(id), "unknown window {id}");
     }
+    for r in pool.resources.values() {
+        ensure!(
+            pool.groups
+                .get(&r.group)
+                .is_none_or(|g| g.billing == "subscription")
+                || !pool.limits(r).any(|id| estimates(pool, id)),
+            "only a subscription can have an estimated window"
+        );
+    }
     Ok(())
+}
+
+pub(crate) fn estimates(pool: &Pool, id: &str) -> bool {
+    matches!(
+        pool.windows.get(id),
+        Some(Window::Observed { estimate: true, .. })
+    )
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -453,6 +478,7 @@ impl Usage {
         let Window::Observed {
             limit,
             max_age_seconds,
+            ..
         } = window
         else {
             bail!("window {id} does not accept observations");
@@ -590,14 +616,25 @@ impl Usage {
         let mut reset_at = None;
         let mut expired = false;
         if let Window::Observed {
-            max_age_seconds, ..
+            max_age_seconds,
+            estimate,
+            ..
         } = window
         {
-            let o = prior
-                .and_then(|c| c.observation)
-                .with_context(|| format!("missing observation for {id}"))?;
+            let last = prior.and_then(|c| c.observation);
+            if estimate && last.is_none_or(|o| at >= o.reset_at) {
+                // Nobody knows this period yet, so nothing is counted in it.
+                return Ok(Balance {
+                    used: 0,
+                    remaining: window.limit(),
+                    reset_at: None,
+                    expired: false,
+                    prune: 0,
+                });
+            }
+            let o = last.with_context(|| format!("missing observation for {id}"))?;
             ensure!(
-                at - o.observed_at < max_age_seconds && at < o.reset_at,
+                estimate || at - o.observed_at < max_age_seconds && at < o.reset_at,
                 "stale observation for {id}"
             );
             reset_at = Some(o.reset_at);
@@ -683,7 +720,9 @@ impl Usage {
             let balance = self.balance(id, window, at)?;
             ensure!(!balance.expired, "expired window {id}");
             ensure!(balance.remaining >= units, "quota exhausted in window {id}");
-            changes.push((id, window, balance));
+            if !matches!(window, Window::Observed { .. }) || balance.reset_at.is_some() {
+                changes.push((id, window, balance));
+            }
         }
         for (id, window, balance) in changes {
             let counter = self.0.entry(id.clone()).or_insert_with(|| Counter {
@@ -740,6 +779,8 @@ impl Usage {
         match window {
             Window::Expires { expires_at, .. } => Some(expires_at),
             Window::Rolling { seconds, .. } => balance.reset_at.or_else(|| at.checked_add(seconds)),
+            // Whatever ends at a known time goes first.
+            Window::Observed { .. } => balance.reset_at.or_else(|| at.checked_add(WEEK)),
             _ => balance.reset_at,
         }
     }
@@ -793,7 +834,12 @@ impl Usage {
                         .min(o.observed_at.saturating_add(max_age_seconds))
                 }));
             }
-            match self.balance(id, window, at) {
+            // What stands here was read. Work can go on without it.
+            let mut read = window;
+            if let Window::Observed { estimate, .. } = &mut read {
+                *estimate = false;
+            }
+            match self.balance(id, read, at) {
                 Ok(b) => {
                     row["used"] = json!(b.used);
                     row["remaining"] = json!(b.remaining);

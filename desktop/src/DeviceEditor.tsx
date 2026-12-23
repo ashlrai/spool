@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { Cloud, Monitor, Search, UserRound, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Cloud, Monitor, Search, UserRound } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { IconButton, openDialog } from './ui'
+import { DialogFrame } from './dialog'
 import type { BusReport } from './Bus'
 import type { DeviceLink } from './types'
 import type { App } from './useSpool'
@@ -54,7 +54,6 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
     hosted?agent?{kind:'hosted',owner:agent,platform}:null:ids.length?{kind:'connected',host,agents:ids}:null
   const hostLabel=host==='local'?'This computer':host
   const dismissed=()=>{if(!lock.current)close()}
-  useEffect(()=>openDialog(modal.current!),[])
   async function submit(){
     if(!review||lock.current||invalid||failed)return
     lock.current=true;setSaving(true)
@@ -67,11 +66,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
     }catch{setFailed(true)}
     finally{lock.current=false;setSaving(false);refresh()}
   }
-  return <dialog ref={modal} className="bsEditor" aria-label={title} onKeyDown={e=>e.stopPropagation()}
-    onCancel={e=>{e.preventDefault();dismissed()}}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2>
-        <IconButton icon={X} text="Close computer links" disabled={saving} run={dismissed}/></div>
+  return <DialogFrame box={modal} label={title} className="bsEditor" close={dismissed} closeText="Close computer links" disabled={saving} title={title}>
       <div className="body">
         {failed?<p role="alert" className="errorBox">Spool does not know whether this was saved. Close this and look at the links before you try again.</p>:
           invalid&&!saving&&<p role="alert" className="errorBox">Something changed meanwhile. Close this and open it again.</p>}
@@ -132,6 +127,5 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
           {saving?'Saving…':'Save links'}</button>:
           <button className="btn primary" disabled={!link||invalid} onClick={()=>setReview(link)}>Review links</button>}
       </div>
-    </div>
-  </dialog>
+  </DialogFrame>
 }

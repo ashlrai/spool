@@ -31,8 +31,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | ChatGPT plan with one Codex limit | `codex` | `codex` | |
 | ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
 | Google plan with Antigravity | `agy` | `agy` | |
-| Grok plan | `grok` | `grok` | [A reader for the usage page](browser.md) |
-| Devin Pro or Max | `devin-pro`, `devin-max` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Grok plan | `grok-cli` | `grok` | |
+| Devin Max | `devin-max-cli` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Devin Pro | `devin-pro` | `devin` | The same, and [readings of your own](usage.md#devin-from-another-source) |
 | Z.ai coding plan | `glm` | `glm` | `--glm-model`, `ZAI_CODING_PLAN_KEY` |
 | OpenAI credits | `openai` | `openai` | `--openai-model`, a key, [a reader](browser.md) |
 | Anthropic credits | `anthropic` | `anthropic` | `--anthropic-model`, a key, [a reader](browser.md) |
@@ -40,8 +41,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
 | More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-A worker whose limits cannot be read gets no work. `spool usage --refresh` says why
-and what to do.
+A worker whose limits cannot be read gets no work, unless [you allow it](usage.md#work-without-a-reading).
+`spool usage --refresh` says why and what to do. On Windows, Grok and Devin Max need the
+profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`.
 
 `--connect` needs `--all-in`. The pool then lets Spool use a plan to its end, so
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
@@ -149,7 +151,7 @@ Devin needs an empty folder it already trusts. Make one outside your projects,
 start `devin` in it once and accept. Then name it:
 
 ```sh
-spool init my-devin --all-in --track devin-max --connect devin \
+spool init my-devin --all-in --track devin-max-cli --connect devin \
   --devin-workspace /absolute/path/to/empty-folder
 ```
 
@@ -158,7 +160,7 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
@@ -172,7 +174,8 @@ starts Devin Cloud.
 ### Grok Build
 
 The worker uses the installed CLI. What is left of the week comes from
-[the usage page](browser.md), so Grok gets work only while that reader runs.
+[its own screen](usage.md#grok-and-devin-max). While that cannot be read, Grok still gets
+work until it says that the week is used up.
 
 ### Muse Code
 
