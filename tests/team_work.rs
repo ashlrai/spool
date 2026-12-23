@@ -1234,7 +1234,10 @@ fn project_import_accepts_relative_plain_directories() {
     assert_eq!(digest("./docs"), digest("docs"));
     assert_eq!(digest(&via_parent), digest("docs"));
     assert_eq!(
-        f.ok(&["project", "."])["memories"].as_array().unwrap().len(),
+        f.ok(&["project", "."])["memories"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
 }
