@@ -189,8 +189,8 @@ impl Names {
         let plain = name.chars().skip(1).all(char::is_lowercase) && fold(name) == fold(core);
         // Paths, links and addresses mean what they say. Between two words
         // there is only a space.
-        let exact = phrase.contains(['/', '\\', '@', '~'])
-            || core.split(' ').any(|w| w.contains(edge));
+        let exact =
+            phrase.contains(['/', '\\', '@', '~']) || core.split(' ').any(|w| w.contains(edge));
         (!plain && !exact).then(|| phrase.replacen(core, name, 1))
     }
 }
