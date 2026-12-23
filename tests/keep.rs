@@ -845,6 +845,10 @@ fn the_other_computers_follow_once_this_one_has_the_new_version() {
         "python3 spool-home/worker.py codex\n",
     )
     .unwrap();
+    // Linux is asked without `ps`, so the agent there is a real process.
+    let mut agent = Command::new("python3");
+    agent.args(["-c", "import time; time.sleep(600)", "spool-home/worker.py"]);
+    let agent = Ended(agent.spawn().unwrap());
     assert_eq!(keep()["computers"]["status"], "waiting");
     assert_eq!(version(&tool), newer());
     assert!(!computer.path("calls").exists());
@@ -853,6 +857,7 @@ fn the_other_computers_follow_once_this_one_has_the_new_version() {
     computer.later();
     assert_eq!(keep()["computers"]["status"], "complete");
     assert_eq!(row()["waits"], "An agent works there");
+    drop(agent);
     fs::remove_file(computer.path("processes")).unwrap();
     fs::write(computer.path("away"), "").unwrap();
     let pause = ["--pool", "pool.json", "upkeep", "maintain", "--if-due"];

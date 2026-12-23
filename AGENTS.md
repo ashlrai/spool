@@ -12,7 +12,7 @@ job.
    twice.
 2. Branch from `main`. Do what the issue asks and nothing beside it.
 3. Prove it with the check the issue names. GitHub runs every other check in about
-   four minutes, on Linux, macOS and Windows. To run what your change can affect on
+   three minutes, on Linux and Windows, and after the merge on a Mac. To run what your change can affect on
    your own computer:
 
    ```sh
@@ -68,6 +68,7 @@ somebody else's data, and messages in their name.
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
 | `docs/` | One page for each subject. |
+| `CHANGELOG.md` | What is new, for people. A release [writes its own entry](docs/releases.md#say-what-is-new). |
 
 ## How it is written
 

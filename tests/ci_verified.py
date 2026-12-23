@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Format and post a single PR comment when Verify fails."""
+"""Say what failed in Verify: once on a pull request, or in one issue while `main` is red."""
 
 from __future__ import annotations
 
@@ -165,7 +165,7 @@ def fetch_failed_jobs(repo: str, run_id: str, token: str, opener=urllib.request.
         for job in jobs
         if isinstance(job, dict)
         and job.get("name") != "Verified"
-        and job.get("conclusion") != "success"
+        and job.get("conclusion") not in ("success", "skipped")
     ]
 
 
@@ -191,6 +191,23 @@ def upsert_pr_comment(repo: str, pr_number: str, body: str, token: str, opener=u
         return False
 
 
+def tell_main(repo: str, body: str, results: set[str], token: str, opener=urllib.request.urlopen) -> None:
+    """One open issue while `main` is red, for the next agent that looks for a job."""
+    issues = f"https://api.github.com/repos/{repo}/issues"
+    red = "failure" in results
+    if not red and results != {"success"}:
+        return  # Somebody stopped this run, so it says nothing.
+    known = _request(f"{issues}?state=open&labels=agent%20ready&per_page=100", token, opener=opener)
+    number = next((i["number"] for i in known if MARKER in (i.get("body") or "")), None)
+    if red:
+        ask = "`main` is red. Repair it, or take back the change that broke it. This issue closes by itself."
+        text = {"title": "Repair main", "body": f"{body}\n\n{ask}", "labels": ["agent ready"]}
+        where, method = (f"{issues}/{number}", "PATCH") if number else (issues, "POST")
+        _request(where, token, method=method, payload=text, opener=opener)
+    elif number:
+        _request(f"{issues}/{number}", token, method="PATCH", payload={"state": "closed"}, opener=opener)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     reports_dir = Path(args[0]) if args else None
@@ -204,10 +221,8 @@ def main(argv: list[str] | None = None) -> int:
 
     reports = load_reports(reports_dir)
     failed_jobs = fetch_failed_jobs(repo, run_id, token)
-    needs_results = {
-        "check": os.environ.get("CHECK_RESULT", ""),
-        "windows": os.environ.get("WINDOWS_RESULT", ""),
-    }
+    needs = json.loads(os.environ.get("NEEDS") or "{}")
+    needs_results = {name: need.get("result", "") for name, need in needs.items()}
     body = format_comment(reports, sha=sha, run_url=run_url, failed_jobs=failed_jobs, needs_results=needs_results)
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
@@ -220,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if pr_number and token:
         upsert_pr_comment(repo, pr_number, body, token)
+    elif token:
+        try:
+            tell_main(repo, body, set(needs_results.values()), token)
+        except (urllib.error.URLError, OSError, ValueError) as err:
+            print(f"Warning: could not say how main is ({err}).", file=sys.stderr)
     return 0
 
 
