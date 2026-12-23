@@ -99,7 +99,7 @@ class IssueTests(unittest.TestCase):
         shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
         self.assertLessEqual(len(shown.splitlines()), 20)
         self.assertTrue(shown.endswith("last"))
-        for log in ("@" * 9999, "@\n" * 9999):
+        for log in ("@" * 9999, "@\n" * 9999, "@@@@@@@@\n" * 9999):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 

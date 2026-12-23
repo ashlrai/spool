@@ -222,8 +222,9 @@ def state(failing):
 
 
 def describe(failing, link):
-    # GitHub takes 65,536 characters. This leaves room if everything fails everywhere.
-    most = min(2000, 24000 // sum(map(len, failing.values())))
+    # GitHub takes 65,536 characters. `tail` may come back nearly twice `most`, by
+    # indents and by `@`. This leaves room if everything fails everywhere.
+    most = min(2000, 16000 // sum(map(len, failing.values())))
     parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
              f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
     for system, failed in failing.items():
