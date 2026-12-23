@@ -139,12 +139,10 @@ function inventory(rows) {
     const id = (resolvedModel ?? key).replace(/\[1m\]$/, "");
     const match = id.length <= 128 && exact.exec(id);
     if (!match) continue;
+    check(alias ? (key === "default" || key === match[1]) : key === id);
     if (alias) {
-      check(key === "default" || key === match[1]);
       check(!aliases.has(key) || aliases.get(key) === id);
       aliases.set(key, id);
-    } else {
-      check(key === id);
     }
     ids.add(id);
   }
