@@ -176,6 +176,12 @@ pub struct Group {
     pub billing: String,
     #[serde(default)]
     pub expires_at: Option<u64>,
+    /// Models of your own take a job when no plan can. With false they get jobs
+    /// like a plan, which suits a computer with GPUs to spare.
+    // It decides only who is next. So the fingerprint of a pool leaves it out, and
+    // the jobs that wait stay valid when it changes.
+    #[serde(default, skip_serializing)]
+    pub spare: Option<bool>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -405,6 +411,24 @@ impl Action {
 }
 
 impl Pool {
+    /// Whether the models of this group are one's own and there for what the
+    /// plans leave.
+    pub fn spare(&self, group: &str) -> bool {
+        let plan = |g: &Group| matches!(&*g.billing, "subscription" | "credit");
+        let own = |g: &Group| g.billing == "local" && g.spare != Some(false);
+        self.groups.get(group).is_some_and(own) && self.groups.values().any(plan)
+    }
+
+    /// Whether this worker waits for another spare model on its computer. One that
+    /// has other things to do runs one model at a time.
+    pub fn waits(&self, key: &str, busy: &Map<u32>) -> bool {
+        let own = &self.resources[key];
+        let beside = |r: &Resource| {
+            busy.contains_key(&r.group) && r.computer() == own.computer() && self.spare(&r.group)
+        };
+        own.computer().is_some() && self.spare(&own.group) && self.resources.values().any(beside)
+    }
+
     /// Every limit that a call of this worker counts on: those of its account, its
     /// own, and the one of a model that was picked for the call.
     pub fn limits<'a>(&'a self, r: &'a Resource) -> impl Iterator<Item = &'a String> {
@@ -449,6 +473,10 @@ impl Pool {
                         "local" | "subscription" | "credit" | "api"
                     ),
                 "invalid slots or billing for group {name}"
+            );
+            ensure!(
+                g.spare.is_none() || g.billing == "local",
+                "only a local group can say whether it is spare, and {name} is none"
             );
             ensure!(
                 g.name.as_deref().is_none_or(|n| !n.trim().is_empty()

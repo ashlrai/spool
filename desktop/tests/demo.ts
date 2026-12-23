@@ -86,7 +86,9 @@ const sample=(host:number,ago:number):ComputeSample=>({version:1,platform:host==
   disk_free_bytes:40*gb,disk_available_bytes:[29,310,120][host]*gb,disk_total_bytes:512*gb,disk_pressure:host?'normal':'elevated',memory_pressure:'normal',pressure:host===2?'elevated':'normal'})
 const hosts=['local','studio','cedar'], each=<T,>(make:(host:number)=>T)=>Object.fromEntries(hosts.map((id,host)=>[id,make(host)]))
 const compute={...head,machines:each(host=>({sample:sample(host,20),workers:[['opus','grok','agy'],['qwen'],['local']][host],fresh:true,scan_failed:false,trend:Array.from({length:30},(_,i)=>sample(host,(30-i)*60)),
-  disk_forecast:host?null:{bytes_per_hour:3*gb,full_at:now+9*hour}}))}
+  disk_forecast:host?null:{bytes_per_hour:3*gb,full_at:now+9*hour},
+  idle_models:host?[]:['oMLX holds 19.3 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.']})),
+  spool:{cores_in_use:6,cores_allowed:14,cores_left:4,work_waits:false}}
 const tool=(current:string|null,available:string|null=current,manager='npm')=>({manager,current,available,state:!current?'missing':current===available?'current':'available',detail:current===available?'':'newer_release',observed_at:now-900})
 const software=(host:number)=>({version:1,observed_at:now-900,platform:host===2?'linux':'macos',tools:{codex:tool('1.2.3',host?'1.2.3':'1.2.4'),claude:tool('2.1.350','2.1.354','native'),grok:tool('0.9.1'),gemini:tool(null),ollama:tool('0.21.0','0.21.0','homebrew-formula')}})
 const item=(id:string,auth:string,tools:number|null=null)=>({id,enabled:true,callable:null,reachable:null,auth,tools})
