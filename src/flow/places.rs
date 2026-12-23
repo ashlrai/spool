@@ -303,6 +303,7 @@ mod tests {
             role: role.into(),
             total_units: 1,
             until: None,
+            first: false,
         }
     }
 
