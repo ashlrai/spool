@@ -98,7 +98,12 @@ const PROBE: &[u8] = b"spool-probe\n";
 
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
-    &["cmd", "/d", "/c", "if exist probe (copy /y probe made >nul && exit 7)"],
+    &[
+        "cmd",
+        "/d",
+        "/c",
+        "if exist probe (copy /y probe made >nul && exit 7)",
+    ],
     &[
         "sh",
         "-c",
