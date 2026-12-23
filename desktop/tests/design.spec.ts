@@ -71,7 +71,11 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
-  ['Steered elsewhere','.leader',async page=>{await page.locator('.steering').waitFor()}],
+  ['Steered elsewhere','.leader',async page=>{
+    // In a narrow window the leader is closed at first.
+    if(!await page.locator('.leader').isVisible())await press(page,'Show leader')
+    await page.locator('.steering').waitFor()
+  }],
   ['Welcome','main',async()=>{}],
   ['Folder not read','main',async()=>{}],
 ]

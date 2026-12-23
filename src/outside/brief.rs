@@ -2,7 +2,7 @@
 //! itself makes a copy of the session, which knows all that the session knows, and the
 //! copy sums it up. The session stays as it is, also while it works.
 use super::Session;
-use crate::{storage::folder::Folder, transport};
+use crate::{storage::Folder, transport};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{env, fs, time::Instant};
@@ -40,7 +40,7 @@ pub(super) fn run(s: &Session) -> Result<Value> {
         "CODEX_HOME",
         "GROK_HOME",
     ];
-    let pass: Vec<_> = pass.iter().filter(|name| env::var_os(name).is_some());
+    let pass = pass.iter().filter(|name| env::var_os(name).is_some());
     let pass: Vec<String> = pass.map(|name| (*name).into()).collect();
     let start = Instant::now();
     let out = transport::invoke(
