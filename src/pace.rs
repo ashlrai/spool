@@ -24,6 +24,8 @@ pub(crate) struct Pace {
     // For comparable solo options, an extra allowance resetting at this
     // deadline can be used by the same dispatch on a scoped model.
     pub expiring_windows: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -179,12 +181,20 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     let mut hard = None;
     let mut paused = false;
     let mut free_slots = u64::MAX;
+    let mut notes = Vec::new();
     let mut accounts = Map::new();
     for (id, demand) in groups {
         let (left, free, stopped) = source.group(pool, &id, at);
         paused |= stopped;
         free_slots = free_slots.min(free / demand.slots());
         hard = hard.into_iter().chain(pool.groups[&id].expires_at).min();
+        // Raising a limit cannot restore expired access. Without a note
+        // this looks the same as a spent account.
+        if let Some(end) = pool.groups[&id].expires_at.filter(|t| *t <= at) {
+            notes.push(format!(
+                "group {id} expired at {end}; renew its access and set a later expires_at in the pool, or use another worker"
+            ));
+        }
         accounts.insert(id, left / demand.units);
     }
 
@@ -200,7 +210,8 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         let calls = left / units;
         if let Window::Expires { expires_at, .. } = pool.windows[&id] {
             hard = hard.into_iter().chain([expires_at]).min();
-            expiries.push(expires_at);
+            // An equally binding reset cannot release this grant early.
+            resets.push((calls, expires_at));
         } else if let Some(end) = deadline {
             resets.push((calls, end));
         }
@@ -248,6 +259,7 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         spend_by,
         expiring_windows,
         next_hour: spend_by.map(|end| hourly(funded, end - at)),
+        notes,
     }
 }
 

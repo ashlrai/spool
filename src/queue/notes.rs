@@ -110,6 +110,12 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
     out
 }
 
+/// Whether a later call can still carry a note. A shift can die between the end
+/// of a run and its receipt, and the next one only records the result.
+fn reachable(entry: &Entry, record: Option<&Record>) -> bool {
+    entry.open() && (entry.status != Status::Running || record.is_none_or(|rec| rec.open()))
+}
+
 fn omitted(rec: &Record, id: u8) -> bool {
     rec.events.iter().any(|e| {
         e["event"] == "dispatch"
@@ -156,7 +162,7 @@ impl Queue<'_> {
         // first answer can be lost, so confirm it even after the job finished.
         let duplicate = notes.iter().any(|note| note.text == text);
         ensure!(
-            duplicate || entry.open(),
+            duplicate || reachable(&entry, self.record(&entry).as_ref()),
             "this job will not call another agent, so no agent would read a note"
         );
         // The hosted runner accepts one exact public request. Any extra text
@@ -190,7 +196,7 @@ impl Queue<'_> {
         let record = read::<Record>(&run_dir(self.state, &entry.run)?.join("record.json"))
             .ok()
             .filter(|rec| entry.matches_record(rec));
-        let open = entry.open()
+        let open = reachable(&entry, record.as_ref())
             && read::<Mission>(&self.path(id).join("mission.json"))
                 .is_ok_and(|mission| mission.family != "community-pace");
         let notes: Vec<_> = self

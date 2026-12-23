@@ -102,7 +102,9 @@ def notes(tag, before, given):
     else:
         range_ = f"{before}..{tag}" if before else tag
         titles = run("git", "log", "--no-merges", "--format=%s", range_).splitlines()
-        words = "## What changed\n\n" + "\n".join(f"- {t}" for t in titles if not t.startswith("Spool v"))[:20000]
+        # Anyone may have written a title. As code it mentions nobody and loads nothing. Cut first, so each is closed.
+        text = "\n".join(t.replace("`", "'") for t in titles if not t.startswith("Spool v"))[:20000]
+        words = "## What changed\n\n" + "\n".join(f"- `{t}`" for t in text.splitlines())
     return words
 
 
@@ -165,7 +167,13 @@ def publish(given, every=0):
             if run("git", "rev-parse", "origin/main") != head:
                 # GitHub builds the newest commit there. Take along what came in.
                 return publish(given, every)
-            run("git", "tag", "-m", f"Spool {tag}", tag, head)
+            left = run("git", "tag", "--list", tag) and run("git", "rev-parse", f"{tag}^{{commit}}")
+            if left and left != head:
+                # A stopped push left it, and main moved on. One on GitHub comes back with the next fetch.
+                run("git", "tag", "-d", tag)
+                require(not tagged(tag), f"Another run put {tag} on GitHub. Run this again.")
+            if left != head:
+                run("git", "tag", "-m", f"Spool {tag}", tag, head)
             run("git", "push", "--quiet", "origin", f"refs/tags/{tag}", timeout=300)
         begun = newest("release.yml", head, "workflow_dispatch")
         ended = begun and begun["conclusion"]

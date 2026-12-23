@@ -101,7 +101,9 @@ struct Review<'a> {
 
 fn review<'a>(team: &'a Team, revision: u64, source: &str, agent: &str) -> Result<Review<'a>> {
     let member = team.agent(agent)?;
-    let (original, thread) = delivery::confirmed_inbound(team, source)?;
+    let (original, thread) = delivery::confirmed_inbound(team, source).with_context(|| {
+        format!("{source} is not a confirmed Slack reply, see team inbox --agent operator")
+    })?;
     ensure!(
         eligible(member, original),
         "{agent} cannot take relays, pick or import another mcp member without a worker"

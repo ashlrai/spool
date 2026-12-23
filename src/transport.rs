@@ -69,8 +69,6 @@ fn place(program: &str, cwd: &Path, path: &std::ffi::OsStr) -> std::path::PathBu
         return cwd.join(program);
     }
     std::env::split_paths(path)
-        // What a relative folder means depends on where the program runs.
-        .take_while(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
         .find(|file| runs(file))
         .unwrap_or_else(|| program.into())
@@ -250,18 +248,13 @@ pub fn invoke_git(
 /// settings, hooks, signing and prompts stay out of it.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut argv: Vec<String> = vec!["git".into()];
-    for setting in [
-        &format!("core.hooksPath={null}"),
-        "core.fsmonitor=false",
-        "commit.gpgsign=false",
-        "gc.auto=0",
-    ] {
-        argv.extend(["-c".into(), setting.into()]);
-    }
-    argv.extend(args.iter().map(|a| (*a).to_owned()));
-    let mut cmd = command(&argv, repo, &[])?;
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+    let mut cmd = command(&["git".into()], repo, &[])?;
+    cmd.args(["-c", &format!("core.hooksPath={null}")])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "gc.auto=0"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_TERMINAL_PROMPT", "0");
     for who in ["AUTHOR", "COMMITTER"] {
@@ -289,8 +282,16 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         .first()
         .filter(|s| !s.is_empty())
         .context("empty command")?;
+    // An empty or relative entry means the current folder, which can hold files
+    // that a worker wrote.
     #[cfg(unix)]
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let path = std::env::var_os("PATH")
+        .and_then(|path| {
+            let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute());
+            std::env::join_paths(dirs).ok()
+        })
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "/usr/bin:/bin".into());
     #[cfg(unix)]
     let mut command = Command::new(place(program, cwd, &path));
     // It still reads the name it was called by.

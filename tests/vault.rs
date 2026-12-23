@@ -521,6 +521,29 @@ fn a_comment_after_an_empty_value_is_not_a_key() {
 }
 
 #[test]
+fn a_comment_after_a_tab_is_not_part_of_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let before = format!("OPENAI_API_KEY={KEY}\t# real\nXAI_API_KEY=\t#required\n");
+    fs::write(&file, &before).unwrap();
+    let out = good(
+        spool(home, &["vault", "import", ".env", "--clean"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": [], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        before.replace(KEY, "kept-in-spool-vault")
+    );
+    assert!(holding(&home.join("config"), "#required").is_empty());
+}
+
+#[test]
 fn an_import_that_changes_nothing_writes_no_list() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -904,4 +927,59 @@ fn a_pasted_http_address_keeps_only_its_host() {
         KEY,
     );
     assert_eq!(added["hosts"], json!(["localhost:8124"]));
+}
+
+#[test]
+fn an_author_email_in_git_settings_does_not_replace_the_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.name", "Me"],
+        &["config", "author.email", "me@home.dev"],
+        &["config", "committer.email", "me@home.dev"],
+    ] {
+        let out = Command::new("git").args(args).current_dir(home).output();
+        assert!(out.unwrap().status.success());
+    }
+    let add = [
+        "account",
+        "add",
+        "work",
+        "--owner",
+        "acme",
+        "--email",
+        "a@acme.dev",
+    ];
+    good(spool(home, &add).output().unwrap());
+    let show = "git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT";
+    let run = ["as", "work", "--", "sh", "-c", show];
+    let shown = text(spool(home, &run).output().unwrap());
+    assert_eq!(shown.matches("<a@acme.dev>").count(), 2, "{shown}");
+}
+
+#[test]
+fn an_ambient_git_ssh_command_does_not_reach_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    good(
+        spool(home, &["account", "add", "work", "--owner", "acme"])
+            .output()
+            .unwrap(),
+    );
+    let mut command = spool(
+        home,
+        &[
+            "as",
+            "work",
+            "--",
+            "sh",
+            "-c",
+            "echo \"[$GIT_SSH][$GIT_SSH_COMMAND]\"",
+        ],
+    );
+    command
+        .env("GIT_SSH", "/tmp/other-ssh")
+        .env("GIT_SSH_COMMAND", "ssh -i /tmp/other-key");
+    assert_eq!(text(command.output().unwrap()), "[][]\n");
 }

@@ -64,6 +64,18 @@ pub(crate) fn open_receipt(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => Ok(Some(other?)),
+    }
+}
+
+// Only NotFound is absence. The caller reads or refuses any other error.
+fn absent(path: &Path) -> bool {
+    matches!(meta(path), Ok(None))
+}
+
 fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
     let revision = hash(pool)?;
     let mut credited = Map::<u64>::new();
@@ -72,25 +84,26 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
     let jobs = queue.dir.join("jobs");
     let mut unique = BTreeSet::new();
     for path in [queue.state, &queue.dir, &jobs, &queue.state.join("runs")] {
-        match path.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            meta => ensure!(meta?.is_dir(), "invalid queue directory"),
-        }
+        ensure!(
+            meta(path)?.is_none_or(|m| m.is_dir()),
+            "invalid queue directory"
+        );
     }
     if jobs.try_exists()? {
         for item in fs::read_dir(&jobs)? {
             let item = item?;
+            // A plain file, such as one a file manager leaves, is no job and
+            // credits nothing. A link is still refused.
+            if item.file_type()?.is_file() {
+                continue;
+            }
             let id = item.file_name().into_string().ok().context("invalid job")?;
             validate_id(&id)?;
             ensure!(item.file_type()?.is_dir(), "aliased job");
             // A deleted receipt proves nothing. Its units stay in the bound, and
             // the other jobs can still be credited.
             let receipt = queue.receipt(&id);
-            if receipt
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                && !ledger.pending.contains_key(&format!("q-{id}"))
-            {
+            if absent(&receipt) && !ledger.pending.contains_key(&format!("q-{id}")) {
                 skipped += 1;
                 continue;
             }
@@ -111,10 +124,7 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 continue;
             }
             let dir = run_dir(queue.state, &e.run)?;
-            match dir.symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                meta => ensure!(meta?.is_dir(), "aliased run"),
-            }
+            ensure!(meta(&dir)?.is_none_or(|m| m.is_dir()), "aliased run");
             // The binding includes --learn. Entry.learned only indicates
             // whether a past result influenced the original placement.
             let permissions = |live| Permissions {
@@ -132,10 +142,7 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
             }
             // A deleted run proves nothing. Its units stay in the bound, and
             // the other jobs can still be credited.
-            let found = dir.join("record.json").symlink_metadata();
-            if found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                && !ledger.pending.contains_key(&e.run)
-            {
+            if absent(&dir.join("record.json")) && !ledger.pending.contains_key(&e.run) {
                 skipped += 1;
                 continue;
             }
@@ -152,16 +159,16 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
             let job = queue.path(&id);
             // Deleted inputs prove nothing either. A link is still refused.
             let mut missing = false;
-            match job.join("mission.json").symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
-                meta => {
-                    ensure!(meta?.is_file(), "aliased receipt");
+            match meta(&job.join("mission.json"))? {
+                None => missing = true,
+                Some(info) => {
+                    ensure!(info.is_file(), "aliased receipt");
                     open_receipt(&job.join("mission.json"))?;
                 }
             }
-            match job.join("source").symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
-                meta => ensure!(meta?.is_dir(), "invalid frozen root"),
+            match meta(&job.join("source"))? {
+                None => missing = true,
+                Some(info) => ensure!(info.is_dir(), "invalid frozen root"),
             }
             if missing {
                 skipped += 1;
@@ -173,13 +180,26 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                     && job.join("source").symlink_metadata()?.is_dir(),
                 "invalid frozen root"
             );
+            // A file deleted from the frozen source proves nothing either.
+            let files = match mission.snapshot(&job) {
+                Err(_)
+                    if mission
+                        .files
+                        .iter()
+                        .any(|f| absent(&job.join("source").join(f))) =>
+                {
+                    skipped += 1;
+                    continue;
+                }
+                other => other?,
+            };
             // Reconstruct each snapshot without running a command or following
             // today's verifier paths. The original checks are in the trace.
             let engine = Engine {
                 state: queue.state,
                 pool,
                 permissions: &p,
-                files: mission.snapshot(&job)?,
+                files,
                 mission: &mission,
                 verifier: Map::new(),
             };

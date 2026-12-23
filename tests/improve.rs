@@ -309,6 +309,31 @@ fn a_worktree_whose_folder_was_deleted_comes_back_with_all_that_landed() {
 }
 
 #[test]
+fn a_worktree_on_another_branch_says_how_to_go_on() {
+    let f = Factory::new();
+    f.pass();
+    let tree = f.root().join(".spool/improve/main/tree");
+    let dir = tree.to_str().unwrap();
+    let follow = |said: &str, branch: &str| {
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(said) && err.contains("delete that folder"),
+            "{err}"
+        );
+        // Doing what it says is enough.
+        fs::remove_dir_all(&tree).unwrap();
+        f.pass();
+        let on = f.git(&["-C", dir, "symbolic-ref", "--short", "HEAD"]);
+        assert_eq!(on, branch);
+    };
+    f.git(&["-C", dir, "checkout", "-q", "--detach"]);
+    follow("is on no branch, not on `spool/improve`", "spool/improve");
+    f.program(json!({"branch":"spool/next"}));
+    follow("is on spool/improve, not on `spool/next`", "spool/next");
+}
+
+#[test]
 fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
@@ -424,7 +449,8 @@ fn four_wait(whole: &str) -> Factory {
     fs::write(app.join("whole.py"), whole + &count("passed")).unwrap();
     fs::write(app.join("other.py"), count("others")).unwrap();
     let mut plan: Value = serde_json::from_str(CHECKS).unwrap();
-    plan["groups"][0]["fix"] = json!(["sh", "-c", "touch litter"]);
+    let fix = format!("touch litter; printf x >> {:?}", f.root().join("tidied"));
+    plan["groups"][0]["fix"] = json!(["sh", "-c", fix]);
     let other = json!({"id":"other","run":["python3","-B","other.py"],"needs":["*.py"]});
     plan["groups"].as_array_mut().unwrap().push(other);
     fs::write(app.join("checks.json"), plan.to_string()).unwrap();
@@ -558,6 +584,7 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
     fs::write(f.root().join("app/whole.py"), whole.to_owned() + &count).unwrap();
     f.commit("By somebody else");
     f.counted("passed");
+    f.counted("tidied");
     f.pass();
     f
 }
@@ -565,10 +592,11 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
 #[test]
 fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
-    for (whole, lost, runs) in [
-        ("import a, b, c, d", "a", 1),
+    for (whole, lost, runs, tidied) in [
+        ("import a, b, c, d", "a", 1, 3),
         // Together they fail. One is found, and the others pass without it.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2),
+        // Only the change after it is put in order again, not the one before.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 4),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -578,7 +606,7 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
         }
         let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
         assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
-        assert_eq!(f.counted("passed"), runs);
+        assert_eq!((f.counted("passed"), f.counted("tidied")), (runs, tidied));
     }
 }
 
@@ -823,6 +851,24 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
 }
 
 #[test]
+fn a_change_whose_writer_left_the_pool_does_not_stop_the_loop() {
+    let f = Factory::new();
+    f.turns(1);
+    let asked = f.asked(false);
+    let by = asked[0]["by"].as_str().unwrap();
+    let file = f.root().join("pool.json");
+    let pool = fs::read_to_string(&file).unwrap();
+    fs::write(file, pool.replace(&format!("\"{by}\""), "\"cy\"")).unwrap();
+
+    let done = f.pass();
+    assert_eq!(done["refused"], 1, "{done}");
+    let why = "No worker on another account could judge it.";
+    assert_eq!(done["recent"][0]["why"], why);
+    assert!(f.asked(true).is_empty());
+    assert_eq!(f.round()["landed"], 1);
+}
+
+#[test]
 fn status_sees_a_loop_that_is_already_running() {
     let f = Factory::new();
     f.json(&["improve", "pause"]);
@@ -956,6 +1002,9 @@ fn an_area_goes_only_to_a_worker_that_can_do_what_it_requires() {
 /// Stands in for GitHub: one bare repository, one pull request, the checks
 /// named in `ci` and the open issues in `issues`. It lists those with the label,
 /// one on a page, merges for real and closes what the merged text says it does.
+/// A check can fail while a file has a text (`with`), and can say something
+/// else once it was started again (`then`). What failed on `main` is in `red`,
+/// and `heads` has the commits it checked.
 const GH: &str = r#"#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 from pathlib import Path
@@ -968,7 +1017,22 @@ with (root / "calls").open("a") as log:
     print(json.dumps(argv), file=log)
 now = json.loads(file.read_text()) if file.exists() else None
 verb = argv[1]
-if argv[0] == "api":
+def lines(name):
+    return (root / name).read_text().splitlines() if (root / name).exists() else []
+def result(check, head):
+    if "with" in check:
+        name, text = check["with"]
+        check["conclusion"] = "FAILURE" if text in git("show", f"{head}:{name}") else "SUCCESS"
+    if "then" in check and head in lines("again"):
+        check["conclusion"] = check["then"]
+    return check
+if argv[0] == "api" and "/check-runs" in verb:
+    print("\n".join(lines("red")))
+elif argv[0] == "api" and verb.startswith("repos/"):
+    runs = root / "runs"
+    started = json.loads((root / "ci").read_text()) != []
+    print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
+elif argv[0] == "api":
     said = issues.read_text()
     if not said.startswith("["):
         sys.exit(print(said))
@@ -976,6 +1040,9 @@ if argv[0] == "api":
     pages = [[i] for i in json.loads(said) if dict(name=label) in i["labels"]["nodes"]] or [[]]
     for page in pages if "--paginate" in argv else pages[:1]:
         print(json.dumps(dict(data=dict(repository=dict(issues=dict(nodes=page))))))
+elif argv[0] == "run" and verb == "rerun":
+    with (root / "again").open("a") as log:
+        print(git("rev-parse", "spool/improve"), file=log)
 elif argv[0] == "run":
     said = root / "said"
     print("test\tRun\t" + (said.read_text() if said.exists() else "KeyError: 'windows'"))
@@ -983,11 +1050,14 @@ elif verb == "list":
     print(json.dumps([now] if now and now["state"] == "OPEN" else []))
 elif verb == "create":
     now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
-               title=argv[argv.index("--title") + 1], mergeCommit=None)
+               title=argv[argv.index("--title") + 1], mergeCommit=None, isCrossRepository=False)
     print(now["url"])
 elif verb == "view":
-    now["headRefOid"] = git("rev-parse", "spool/improve")
-    now["statusCheckRollup"] = json.loads((root / "ci").read_text())
+    head = now["headRefOid"] = git("rev-parse", "spool/improve")
+    if head not in lines("heads"):
+        with (root / "heads").open("a") as log:
+            print(head, file=log)
+    now["statusCheckRollup"] = [result(check, head) for check in json.loads((root / "ci").read_text())]
     fits = subprocess.run(["git", "-C", str(hub), "merge-tree", "--write-tree", "main", "spool/improve"], capture_output=True)
     now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
     print(json.dumps(now))
@@ -1009,18 +1079,222 @@ if now:
 
 #[cfg(unix)]
 fn on_github() -> Factory {
-    use std::os::unix::fs::PermissionsExt;
     let f = Factory::new();
-    let root = f.root();
-    fs::create_dir(root.join("bin")).unwrap();
-    fs::write(root.join("bin/gh"), GH).unwrap();
-    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
-    let hub = root.join("hub.git");
-    f.git(&["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
-    f.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
+    f.connect();
     f
 }
 
+/// The four can go out, and nothing new is asked for. A check on GitHub fails
+/// where this file has this text.
+#[cfg(unix)]
+fn four_are_ready(file: &str, text: &str, log: &str) -> Factory {
+    let f = four_wait("import a, b, c, d");
+    f.connect();
+    f.json(&["improve", "pause"]);
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    f.program(json!({"areas":areas,"backlog":4,"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("said"), log).unwrap();
+    f.checks(
+        json!([{"name":"Linux","conclusion":"SUCCESS"}, {"name":"Windows","with":[file, text],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
+    );
+    f
+}
+
+/// The four are out, and one of them fails there.
+#[cfg(unix)]
+fn four_go_out(culprit: &str, log: &str) -> Factory {
+    let f = four_are_ready(&format!("{culprit}.py"), "return 1", log);
+    assert_eq!(f.pass()["landed"], 4);
+    f
+}
+
+#[cfg(unix)]
+impl Factory {
+    fn connect(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = self.root();
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(root.join("bin/gh"), GH).unwrap();
+        fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let hub = root.join("hub.git");
+        self.git(&["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
+        self.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
+    }
+    fn checks(&self, checks: Value) {
+        fs::write(self.root().join("ci"), checks.to_string()).unwrap();
+    }
+    fn called(&self, verb: &str) -> usize {
+        let all = fs::read_to_string(self.root().join("calls")).unwrap_or_default();
+        all.lines().filter(|l| l.contains(verb)).count()
+    }
+    /// Somebody else adds this to what is to go in.
+    fn by_somebody_else(&self, on: &str, file: &str, text: &str) {
+        let other = self.root().join("other");
+        let there = other.to_str().unwrap();
+        self.git(&["fetch", "-q", "origin", on]);
+        self.git(&["worktree", "add", "-q", "--detach", there, "FETCH_HEAD"]);
+        fs::write(other.join(file), text).unwrap();
+        self.git(&["-C", there, "commit", "-qam", "By somebody else"]);
+        self.git(&[
+            "-C",
+            there,
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/heads/spool/improve",
+        ]);
+    }
+    /// How many commits its checks ran for.
+    fn tried(&self) -> usize {
+        let heads = fs::read_to_string(self.root().join("heads")).unwrap_or_default();
+        heads.lines().count()
+    }
+    /// Go on until its record says so.
+    fn until(&self, key: &str, value: Value) -> Value {
+        for _ in 0..12 {
+            let done = self.pass();
+            if done["delivery"][key] == value {
+                return done;
+            }
+        }
+        panic!("{key} never was {value}: {}", self.pass()["delivery"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
+    // The log can name its file, as Windows does it. Then two tries are enough.
+    let named = "2026-01-01T12:00:00.1Z   File \"D:\\a\\app\\app\\a.py\", line 2";
+    let long = "It goes on.\n".repeat(99) + "KeyError: 'nt'";
+    for (culprit, log, tries) in [("c", long.as_str(), 2), ("a", named, 2)] {
+        let f = four_go_out(culprit, log);
+        let done = f.until("merged", json!(1));
+        assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+        for name in ["a", "b", "c", "d"] {
+            let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+            assert_eq!(code.contains("return 1"), name != culprit, "{name}");
+        }
+        // All four, what was tried, and the three that are left.
+        assert_eq!(f.tried(), 1 + tries + 1, "{culprit}");
+        assert_eq!((f.called("rerun"), f.called("\"create\"")), (1, 1));
+        let request = f.request();
+        assert_eq!(request["body"].to_string().matches("### ").count(), 3);
+
+        // Whoever improves this part next is told, and nobody has to repair it.
+        let recent = done["recent"].as_array().unwrap();
+        let change = recent.iter().find(|c| c["state"] == "broke").unwrap();
+        assert_eq!(change["area"], culprit);
+        let why = change["why"].as_str().unwrap();
+        let last = log.lines().last().unwrap().split("Z   ").last().unwrap();
+        assert!(why.starts_with("Windows failed on GitHub with it. The log ends with: "));
+        assert!(why.ends_with(last) && !why.contains("Z "), "{why}");
+        f.json(&["improve", "continue"]);
+        f.turns(1);
+        assert_eq!(f.asked_for(json!(last).to_string().trim_matches('"')), 1);
+        assert_eq!(f.asked_for("fails on GitHub"), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_takes_in_what_somebody_else_pushes_meanwhile() {
+    for (value, key, end) in [
+        ("0 + 1", "merged", json!(1)),
+        ("1 + 0", "stage", json!("failing")),
+    ] {
+        let f = four_go_out("c", "KeyError: 'nt'");
+        f.until("again", json!(true));
+        f.pass();
+        assert_eq!(f.tried(), 1, "the first try is out, and nobody looked yet");
+        // They repair it on top of what is there just now, or only try to.
+        let text = format!("def value():\n    return {value}\n");
+        f.by_somebody_else("spool/improve", "c.py", &text);
+        let done = f.until(key, end);
+        // Theirs is in, in place of the change it does not go together with.
+        assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(0)));
+        let has = |branch| f.git(&["show", &format!("{branch}:c.py")]) == text.trim();
+        assert!(has("spool/improve"));
+        assert_eq!(has("origin/main"), key == "merged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_takes_back_nothing_that_somebody_else_pushed() {
+    let f = four_are_ready("other.py", "by hand", "KeyError: 'nt'");
+    f.by_somebody_else("main", "other.py", "# by hand\n");
+    // It is found, stays, and gets a repair like anything else that fails.
+    let done = f.until("stage", json!("failing"));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+    assert!(f.tried() > 2, "{}", f.tried());
+    assert_eq!(f.git(&["show", "spool/improve:other.py"]), "# by hand");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_branch_that_only_moves_forward_gets_a_repair_instead() {
+    let f = four_go_out("c", "KeyError: 'nt'");
+    let hub = f.root().join("hub.git");
+    let keep = ["config", "receive.denyNonFastForwards", "true"];
+    f.git(&[&["-C", hub.to_str().unwrap()], &keep[..]].concat());
+    let done = f.until("stage", json!("failing"));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+    assert_eq!(f.tried(), 1);
+    f.json(&["improve", "continue"]);
+    f.turns(1);
+    assert!(f.asked_for("fails on GitHub") > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_fails_on_github_by_chance_only_runs_once_more() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.checks(
+        json!([{"name":"Windows","conclusion":"FAILURE","then":"SUCCESS",
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let done = f.pass();
+    assert_eq!(
+        done["delivery"]["why"],
+        "What failed on GitHub runs once more"
+    );
+    let done = f.until("merged", json!(1));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(1), &json!(0)));
+    assert_eq!((f.called("rerun"), f.tried()), (1, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_github_does_not_list_yet_is_waited_for() {
+    let f = on_github();
+    let ship = |ignore: Value| f.program(json!({"ship":{"every_minutes":0,"ignore":ignore}}));
+    ship(json!([]));
+    let deploy = "https://github.com/acme/app/actions/runs/2/job/23";
+    f.checks(json!([{"name":"Build","conclusion":"SUCCESS"}]));
+    // A second job waits for the first one. GitHub names it when it starts.
+    let runs = |state: &str| {
+        let runs = json!([["1", state], ["2", "waiting"]]);
+        fs::write(f.root().join("runs"), runs.to_string()).unwrap();
+    };
+    runs("in_progress");
+    f.round();
+    for _ in 0..2 {
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+    }
+    runs("completed");
+    f.pass();
+    assert_eq!(f.called("\"merge\""), 0);
+    // Nobody waits for a run whose open check holds nothing up.
+    f.checks(json!([{"name":"Build","conclusion":"SUCCESS"},
+        {"name":"Deploy","conclusion":"","detailsUrl":deploy}]));
+    ship(json!(["Deploy"]));
+    f.until("merged", json!(1));
+}
 #[cfg(unix)]
 #[test]
 fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
@@ -1143,6 +1417,25 @@ fn a_conflicting_pull_request_fetches_the_remote_target_branch() {
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), theirs.trim());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_delivery_to_a_missing_branch_says_which_setting_names_it() {
+    let f = on_github();
+    f.git(&["-C", "../hub.git", "branch", "-m", "main", "trunk"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let done = f.pass();
+    let why = done["delivery"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("origin has no branch main. Set `into` in `ship`"),
+        "{why}"
+    );
+
+    // Doing what it says is enough.
+    f.program(json!({"ship":{"every_minutes":0,"into":"trunk"}}));
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+}
+
 #[test]
 fn a_failed_delivery_keeps_the_loop_from_resting() {
     let f = Factory::new();
@@ -1201,11 +1494,14 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     f.pass();
     assert_eq!(calls("\"merge\""), 0);
 
-    // A failure there is the next thing somebody is asked to fix.
+    // It fails there without the change too, so that is the next thing somebody
+    // is asked to fix. Nobody looks for a cause again before it changes.
     ci("FAILURE");
-    let done = f.pass();
-    assert_eq!(done["delivery"]["stage"], "failing");
+    let done = f.until("stage", json!("failing"));
     assert_eq!(done["delivery"]["why"], "Windows failed on GitHub");
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(1), &json!(0)));
+    assert_eq!(f.pass()["delivery"]["stage"], "failing");
+    assert_eq!((f.tried(), calls("rerun")), (2, 1));
     let sent = || {
         let rows = f.asked(false);
         rows.iter()
@@ -1283,6 +1579,23 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
     assert_eq!(calls("graphql"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    // A stranger's branch has the same name, and its request was there first.
+    let theirs = json!({"number":3,"url":"https://github.com/acme/app/pull/3","state":"OPEN",
+        "title":"Mine","body":"","mergeCommit":null,"isCrossRepository":true});
+    fs::write(f.root().join("request"), theirs.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(done["delivery"]["number"], 7);
+    let calls = fs::read_to_string(f.root().join("calls")).unwrap();
+    assert!(!calls.contains("\"edit\""), "{calls}");
 }
 
 #[cfg(unix)]
@@ -1470,6 +1783,31 @@ fn an_issue_without_an_area_is_sorted_once_by_a_worker() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_edited_back_to_a_sorted_text_is_not_sorted_again() {
+    let mut asked = issue(12, "An empty list fails", &[]);
+    let f = with_issues(&[asked.clone()]);
+    f.program(json!({"issues":"agent ready","attempts":1}));
+    f.sorts("mean");
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 1);
+
+    asked["bodyText"] = json!("It should give one.");
+    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T13:00:00Z");
+    f.issues(&[asked.clone()]);
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 2);
+
+    asked["bodyText"] = json!("More about it.");
+    asked["lastEditedAt"] = json!("2026-01-01T14:00:00Z");
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T14:00:01Z");
+    f.issues(&[asked]);
+    f.turns(3);
+    assert_eq!(f.requests("area").len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_that_fits_nowhere_waits_for_an_area() {
     let f = with_issues(&[issue(12, "Paint the door", &[])]);
     f.sorts("none");
@@ -1581,7 +1919,7 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
     let f = with_issues(&[asked.clone()]);
     f.verdict("refuse", REASON);
     assert_eq!(f.round()["refusals"][0]["issue"], 12);
-    let left = "No change for it landed. Edit it to try again.";
+    let left = "No change for it landed. Edit it, then set the label again.";
     assert_eq!(f.waits(12), left);
     // Closed, opened again and labeled again, it is still the same text. That
     // is known for longer than the change is in the log.
@@ -1599,8 +1937,14 @@ fn a_refused_issue_is_left_alone_until_its_text_changes() {
     assert_eq!(f.still_open(), [12]);
     assert!(!f.root().join("request").exists());
 
+    // An edit alone is not enough, so the message names both steps.
     asked["bodyText"] = json!("It should give zero.");
-    asked["lastEditedAt"] = json!("2026-01-01T12:30:00Z");
+    asked["lastEditedAt"] = json!("2026-01-01T13:30:00Z");
+    f.issues(&[asked.clone()]);
+    f.pass();
+    let told = "Edited after the label was set. Set it again.";
+    assert_eq!(f.waits(12), told);
+    asked["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-01-01T14:00:00Z");
     f.issues(&[asked]);
     f.turns(3);
     assert_eq!(f.asked_for("It should give zero."), 1);
@@ -1707,6 +2051,24 @@ fn a_worker_closes_no_issue_wherever_its_words_name_one() {
 
 #[cfg(unix)]
 #[test]
+fn a_worker_calls_nobody_on_github_with_its_words() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    // A bot would take this for a wish of the operator.
+    f.change(
+        FIXED,
+        "Ask @claude about an empty list. It gives zero now, so (@claude) can release it.",
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let request = f.request();
+    assert_eq!(request["title"], "Ask @ claude about an empty list");
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    for text in [request["body"].as_str().unwrap(), &said] {
+        assert!(!text.contains("@claude"), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_text_that_is_too_long_waits_and_the_longest_fits_in_a_request() {
     let f = with_issues(&[]);
     let ends_at = |longest: usize| {
@@ -1745,7 +2107,10 @@ fn a_check_that_fails_on_github_is_fixed_before_the_next_issue() {
     f.ci("FAILURE");
     f.round();
     f.json(&["improve", "pause"]);
-    assert_eq!(f.pass()["delivery"]["stage"], "failing");
+    // Nobody looks for a cause here of what failed there before.
+    fs::write(f.root().join("red"), "Linux\n").unwrap();
+    f.until("stage", json!("failing"));
+    assert_eq!(f.tried(), 1);
     f.json(&["improve", "continue"]);
     f.turns(3);
     let asked = f.asked(false);
@@ -1784,13 +2149,15 @@ fn a_check_that_fails_on_github_goes_to_the_area_its_log_names() {
         ("far.py:1 does not fit code_.py:2", "mean"),
         ("old/far.py:3 and far.py.old:3", "mean"),
         ("KeyError", "mean"),
+        ("in /home/runner/work/app/app/far.py, line 1", "far"),
+        ("in D:\\a\\app\\app\\far.py, line 1", "far"),
     ] {
         fs::write(root.join("said"), said).unwrap();
         let mut old = progress();
         old["areas"] = json!({});
         old["delivery"]["asked"] = json!(0);
         fs::write(&file, old.to_string()).unwrap();
-        assert_eq!(f.pass()["delivery"]["stage"], "failing");
+        f.until("stage", json!("failing"));
         let now = progress();
         for id in ["far", "mean"] {
             let urgent = now["areas"][id]["ideas"][0]["urgent"] == true;

@@ -22,6 +22,9 @@ request = json.load(sys.stdin)
 with (root / "goals").open("a") as log:
     print(json.dumps([request["goal"], request["files"]]), file=log)
 if "answer.json" in request["files"]:
+    deadline = time.monotonic() + 20
+    while (root / "think").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
     edits = {"answer.json": json.dumps(dict(answer="Two jobs are ready.", action="queue"))}
 else:
     (root / "started").touch()
@@ -361,11 +364,30 @@ fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
         "a".repeat(16 * 1024)
     );
     assert_eq!(factory.raw(&oversized).0, 431);
+    let repeated = format!(
+        "POST /api/pair HTTP/1.1\r\n{host}Origin: http://127.0.0.1:{}\r\n\
+         Content-Type: text/plain\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+        factory.port
+    );
+    assert_eq!(factory.raw(&repeated).0, 400);
     // A client that connects and says nothing must not hold anyone else up.
     let _silent: Vec<_> = (0..8)
         .map(|_| TcpStream::connect(("127.0.0.1", factory.port)).unwrap())
         .collect();
     assert_eq!(factory.get("/api/state", "").0, 401);
+}
+
+#[test]
+fn a_request_that_stalls_halfway_is_told_so() {
+    let factory = Factory::new(&[]);
+    // The signal is lost after the first byte of the body.
+    let (status, said) = factory.raw(&format!(
+        "POST /api/note HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+         Content-Type: application/json\r\nContent-Length: 12\r\n\r\n{{",
+        factory.port
+    ));
+    assert_eq!(status, 408, "{said}");
+    assert!(said.contains("took too long"), "{said}");
 }
 
 #[test]
@@ -873,6 +895,68 @@ fn a_stranger_who_keeps_writing_is_recorded_once() {
 }
 
 #[test]
+fn a_chat_hears_when_its_message_could_not_be_recorded() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    // A folder in its place makes every write of the record fail.
+    let seen = factory.root().join(".spool/chat/telegram.seen");
+    fs::remove_file(&seen).unwrap();
+    fs::create_dir(&seen).unwrap();
+    let said = chat.ask("pause");
+    assert!(said.contains("nothing was done"), "{said}");
+
+    // It did not act, and sending it again works once the disk does.
+    fs::remove_dir(&seen).unwrap();
+    assert!(!chat.ask("status").contains("is paused"));
+    assert!(chat.ask("pause").contains("Paused"));
+}
+
+#[test]
+fn a_chat_unlinked_while_the_leader_thinks_never_gets_the_answer() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--leader", "solo", "--live", "--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+    let token = factory.join();
+
+    let think = factory.root().join("think");
+    fs::write(&think, "").unwrap();
+    chat.write("7", Chat::now(), "What is next?");
+    factory.until("question", || factory.root().join("goals").exists());
+    assert!(chat.ask("unlink").contains("no longer linked"));
+    fs::remove_file(&think).unwrap();
+    factory.until("answer", || {
+        let (status, leader) = factory.get("/api/leader", &token);
+        status == 200 && leader["asking"].is_null()
+    });
+
+    // A whole second answer takes longer than sending the first one would.
+    let ask = json!({"message":"And after that?"});
+    assert_eq!(factory.post("/api/leader", &token, ask).0, 200);
+    let replies = chat.replies();
+    assert_eq!(replies.len(), 2, "the link and the unlink: {replies:?}");
+}
+
+#[test]
 fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let mut factory = Factory::new(&[]);
     // Start again with the stand-in service and the operator's permissions.
@@ -971,6 +1055,12 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(noted.contains("Noted. The next agent call on fix-auth"));
     let notes = factory.json(&["queue", "notes", "fix-auth"]);
     assert_eq!(notes["notes"][0]["text"], "Keep the newline on GitHub");
+    // A note may start on the line below the job. It asks no agent.
+    let noted = chat.ask("note fix-auth\nLeave the tests alone");
+    assert!(noted.contains("Noted. The next agent call on fix-auth"));
+    let notes = factory.json(&["queue", "notes", "fix-auth"]);
+    assert!(notes.to_string().contains("Leave the tests alone"));
+    assert!(!factory.root().join("goals").exists());
     assert!(chat.ask("pause").contains("Paused"));
     assert!(chat.ask("status").contains("is paused"));
     assert_eq!(chat.ask("resume"), "Resumed");

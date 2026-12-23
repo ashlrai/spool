@@ -443,37 +443,31 @@ impl History {
 
     /// None until some action delivered a checked result of this kind lately.
     pub(crate) fn costs(&self, pool: &Pool, family: &str, at: u64) -> Option<Costs> {
-        let rows = self.recent(family, at);
-        let sum = |v: &[&Try]| {
-            let passed = v.iter().filter(|t| t.passed).count() as u64;
-            (v.iter().map(|t| t.ms).sum::<u64>(), passed)
-        };
-        let all: Vec<&Try> = rows.values().flatten().copied().collect();
-        let (ms, passed) = sum(&all);
-        let average = ms.checked_div(passed)?;
+        let stats: Vec<_> = self
+            .recent(family, at)
+            .into_iter()
+            .map(|(id, v)| {
+                let ms: u64 = v.iter().map(|t| t.ms).sum();
+                let passed = v.iter().filter(|t| t.passed).count() as u64;
+                (id, v.len() as u64, passed, ms)
+            })
+            .collect();
+        let total_ms: u64 = stats.iter().map(|s| s.3).sum();
+        let total_passed: u64 = stats.iter().map(|s| s.2).sum();
+        let average = total_ms.checked_div(total_passed)?;
         // Every action starts with one average result, so that one lucky or
         // unlucky try decides nothing. A failed try costs one more, because
         // somebody has to do the job again. Giving up at once is not quick.
-        let mut costs: Map<u64> = rows
-            .iter()
-            .map(|(id, v)| {
-                let (ms, passed) = sum(v);
-                let failed = v.len() as u64 - passed;
-                (id.clone(), (average * (1 + failed) + ms) / (1 + passed))
-            })
-            .collect();
+        let (mut costs, mut evidence) = (Map::new(), Map::new());
+        for (id, tries, passed, ms) in stats {
+            let failed = tries - passed;
+            costs.insert(id.clone(), (average * (1 + failed) + ms) / (1 + passed));
+            evidence.insert(id, json!({"tries":tries,"verified":passed,"ms":ms}));
+        }
         let best = *costs.values().min()?;
         for id in pool.actions.keys() {
             costs.entry(id.clone()).or_insert(best);
         }
-        let evidence = rows
-            .iter()
-            .map(|(id, v)| {
-                let (ms, passed) = sum(v);
-                let row = json!({"tries":v.len(),"verified":passed,"ms":ms});
-                (id.clone(), row)
-            })
-            .collect::<Map<_>>();
         Some(Costs {
             ms: costs,
             evidence: json!({"average_ms":average,"actions":evidence}),

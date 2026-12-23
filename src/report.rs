@@ -106,7 +106,35 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
     }
 }
 
+fn escape(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Names and errors must not forge rows or send commands to the terminal.
+fn printable(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(escape(text)),
+        Value::Array(items) => Value::Array(items.iter().map(printable).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| (escape(key), printable(item)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
 pub fn table(report: &Value) -> String {
+    let report = &printable(report);
     let now = report["as_of"].as_u64().unwrap();
     let mut rows: Vec<_> = report["windows"].as_object().unwrap().iter().collect();
     let deadline = |row: &Value| {
@@ -123,6 +151,7 @@ pub fn table(report: &Value) -> String {
     });
     let empty = rows.is_empty();
     let mut unread = false;
+    let mut unobserved = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let mut text = format!(
         "{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
@@ -132,15 +161,16 @@ pub fn table(report: &Value) -> String {
         let error = row["error"].as_str();
         let expired = row["expired"] == true;
         let valid = error.is_none() && !expired;
-        let (used, left) = match row["observed_remaining_bps"].as_u64() {
+        let bps = row["observed_remaining_bps"].as_u64();
+        let units = row["remaining"].as_u64().unwrap();
+        let (used, left) = match bps {
             Some(bps) if valid => (percent(10000 - bps), percent(bps)),
             _ => ("-".into(), "-".into()),
         };
-        let event = if valid {
-            deadline(row).map(|at| countdown(at.saturating_sub(now)))
-        } else {
-            None
-        };
+        let event = valid
+            .then(|| deadline(row))
+            .flatten()
+            .map_or_else(|| "-".into(), |at| countdown(at.saturating_sub(now)));
         let status = if let Some(
             reason @ ("disabled by provider" | "no eligible grant" | "grant check due"),
         ) = error
@@ -164,29 +194,24 @@ pub fn table(report: &Value) -> String {
             }
         } else if row["recovery"]["state"] == "pending" {
             "awaiting confirmation".to_owned()
-        } else if row["recovery"]["state"] == "confirmed" && row["remaining"] != 0 {
+        } else if row["recovery"]["state"] == "confirmed" && units != 0 {
             format!(
                 "{}, recovered",
                 age(now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now)))
             )
-        } else if row["remaining"] == 0
-            && row["observed_remaining_bps"]
-                .as_u64()
-                .is_some_and(|v| v > 0)
-        {
+        } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
             age(now.saturating_sub(at))
         } else {
             "local budget".to_owned()
         };
+        unobserved |= !expired && error.is_some_and(|e| e.contains("observation"));
         unread |= !expired
             && error.is_some_and(|e| e == "collector unavailable" || e.contains("observation"));
-        let units = row["remaining"].as_u64().unwrap();
         write!(
             text,
-            "\n{id:width$}  {used:>8}  {left:>8}  {units:>10}  {:>10}  {status}",
-            event.as_deref().unwrap_or("-")
+            "\n{id:width$}  {used:>8}  {left:>8}  {units:>10}  {event:>10}  {status}"
         )
         .unwrap();
     }
@@ -195,14 +220,19 @@ pub fn table(report: &Value) -> String {
     } else {
         text.push_str("\nPercentages come from providers. Units include local reservations.");
     }
-    // A refresh that just ran reports its own failures below.
-    let refreshed = report["collectors"]
+    // A refresh that just failed says so below.
+    let refresh_failed = report["collectors"]
         .as_object()
-        .is_some_and(|c| !c.is_empty());
-    if unread && !refreshed {
+        .is_some_and(|c| c.values().any(|ok| *ok == false));
+    if unread && !refresh_failed {
         text.push_str(
             "\nWindows without a current reading offer no units. Run spool usage --refresh,\n\
              or spool observe for windows no collector reads.",
+        );
+    } else if unobserved {
+        text.push_str(
+            "\nWindows without a current reading offer no units. Use spool observe\n\
+             for those no collector reads.",
         );
     }
     if let Some(groups) = report["groups"].as_object() {
@@ -268,6 +298,27 @@ mod tests {
         assert!(!pace.contains("solo-alias"));
         assert!(pace.contains("overlapping upper bounds"));
         assert!(pace.contains("health is unchecked"));
+    }
+
+    #[test]
+    fn usage_table_escapes_control_characters_in_names_and_errors() {
+        let name = "x\n\u{1b}[2J";
+        let text = table(&json!({
+            "as_of":100,
+            "windows":{(name):{"remaining":0,"error":"bad\u{9b}2J"}},
+            "groups":{(name):{"paused_until":160}},
+            "collectors":{(name):false},
+            "pace":{
+                "workers":{(name):{"limiting_windows":[name]}},"actions":{},
+                "mix":{"calls":{(name):1}}
+            }
+        }));
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{text:?}"
+        );
+        assert_eq!(text.matches(r"x\n\u{1b}[2J").count(), 6, "{text:?}");
+        assert!(text.contains(r"bad\u{9b}2J"), "{text:?}");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 mod draft;
@@ -327,6 +327,9 @@ impl Source<'_> {
     }
 
     fn contents(&self, ids: BTreeSet<&str>) -> Result<BTreeMap<String, Vec<u8>>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let mut asked = String::new();
         for id in &ids {
             asked.push_str(id);
@@ -639,6 +642,24 @@ fn weight(dir: &Path) -> u64 {
         .sum()
 }
 
+/// When a file last changed, and its size. Nothing if it is not there.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(at: &Path) -> Stamp {
+    let about = at.symlink_metadata().ok()?;
+    // Unlike the time of the last write, nobody can set this one back. It also
+    // tells of a new mode.
+    #[cfg(unix)]
+    let time = {
+        use std::os::unix::fs::MetadataExt;
+        let seconds = about.ctime().try_into().ok()?;
+        SystemTime::UNIX_EPOCH + std::time::Duration::new(seconds, about.ctime_nsec() as u32)
+    };
+    #[cfg(not(unix))]
+    let time = about.modified().ok()?;
+    Some((time, about.len()))
+}
+
 /// A folder kept between runs, for a group that builds something first.
 pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
@@ -669,11 +690,14 @@ impl Kept {
                 _ => {}
             }
             fs::create_dir_all(&dir)?;
-            let was: Files = if list.exists() {
-                read(&list)?
-            } else {
-                Files::new()
-            };
+            // Without a list that can be read, it is laid out again from nothing.
+            let (mut was, laid): (Files, Map<Stamp>) = read(&list).unwrap_or_default();
+            // So is a file that a check changed or took away since.
+            was.retain(|path, _| {
+                let at = stamp(&dir.join(path));
+                keep.iter().any(|k| Path::new(path).starts_with(k))
+                    || at.is_some() && laid.get(path) == Some(&at)
+            });
             Self::clear(&dir, Path::new(""), &was, keep)?;
             return Ok(Self {
                 dir,
@@ -731,7 +755,9 @@ impl Kept {
             now.insert(path.clone(), (format!("own-{}", hash(body)?), mode));
         }
         source.lay(&self.dir, &self.was, &now, own)?;
-        save(&self.list, &now)?;
+        let stamps = now.keys().map(|p| (p, stamp(&self.dir.join(p))));
+        let laid: BTreeMap<_, _> = stamps.collect();
+        save(&self.list, &(&now, laid))?;
         self.was = now;
         Ok(())
     }
@@ -764,6 +790,8 @@ fn plan_checks<'a>(
     habits: &Map<Habit>,
 ) -> Result<Vec<Check<'a>>> {
     let mut checks = vec![];
+    // Groups often share files. Each is read once.
+    let mut seen: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for &group in chosen {
         let (build, from) = (plan.builder(group), plan.from(group));
         let base = from.map(|g| g.common(files));
@@ -801,8 +829,15 @@ fn plan_checks<'a>(
         // With a build, each of them gets all that is shared anyway.
         let ids = shared.values().filter(|_| !group.built());
         let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
-        let ids = ids.map(|id| id.0.as_str()).collect();
-        let text = room.source.contents(ids)?;
+        let ids: BTreeSet<&str> = ids.map(|id| id.0.as_str()).collect();
+        let new = ids.iter().copied();
+        let new: BTreeSet<&str> = new.filter(|id| !seen.contains_key(*id)).collect();
+        seen.extend(room.source.contents(new)?);
+        // Only its own, so that no other group changes what leads where.
+        let text: BTreeMap<String, Vec<u8>> = ids
+            .iter()
+            .map(|id| ((*id).to_owned(), seen[*id].clone()))
+            .collect();
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
@@ -982,11 +1017,8 @@ pub(crate) fn run_all(
         tools,
     };
     let habits_at = memory.join("habits.json");
-    let habits: Map<Habit> = if habits_at.exists() {
-        read(&habits_at)?
-    } else {
-        Map::new()
-    };
+    // They only save time. Damaged ones are learned again.
+    let habits: Map<Habit> = read(&habits_at).unwrap_or_default();
     let mut checks = plan_checks(&room, &plan, &chosen, &files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
         let known = quick || checks.iter().any(|c| c.id == *id);

@@ -184,7 +184,8 @@ class ReleaseTests(unittest.TestCase):
         # It signs the engine by writing down everything it was given.
         tauri.write_text("""#!/bin/sh
 printf '%s\\n' "$*" "$APPLE_SIGNING_IDENTITY" "$APPLE_CERTIFICATE" "$APPLE_CERTIFICATE_PASSWORD" \\
-  "$APPLE_API_ISSUER" "$APPLE_API_KEY" "$(cat "$APPLE_API_KEY_PATH")" "$APPLE_API_KEY_PATH" \\
+  "$APPLE_API_ISSUER" "$APPLE_API_KEY" "$(cat "$APPLE_API_KEY_PATH")" \\
+  "${APPLE_API_PRIVATE_KEY-unset}" "$APPLE_API_KEY_PATH" \\
   > src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS/spool
 exit "$RESULT"
 """, encoding="utf-8")
@@ -205,7 +206,7 @@ exit "$RESULT"
             keys = [(app / "spool").read_text(encoding="utf-8").splitlines()[-1]]
             release.sign({**env, **secrets}, desktop, engine)
         *given, key = engine.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(given, ["bundle --ci --bundles app", "Developer ID Application", *secrets.values()])
+        self.assertEqual(given, ["bundle --ci --bundles app", "Developer ID Application", *secrets.values(), "unset"])
         for key in (*keys, key):
             self.assertFalse(Path(key).parent.exists())
         self.assertEqual(self.said.getvalue().count("keeps its local signature"), 2)
@@ -541,6 +542,28 @@ exit "$RESULT"
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
         self.assertEqual(len(self.uploaded), 15)
+
+    def test_an_interrupt_or_a_malformed_reply_leaves_no_draft_in_the_way_of_a_retry(self):
+        def interrupt(*args, **_):
+            result = self.fake_gh(*args)
+            if args[:3] == ("gh", "release", "create"):
+                raise KeyboardInterrupt
+            return result
+
+        def malformed(*args, **_):
+            result = self.fake_gh(*args)
+            return "" if self.uploaded is not None and args[2].endswith(f"/git/ref/tags/{TAG}") else result
+
+        for stop, error in ((interrupt, KeyboardInterrupt), (malformed, ValueError)):
+            with self.subTest(error=error):
+                with patch.object(release, "run", side_effect=stop), self.assertRaises(error):
+                    release.draft(TAG, SHA, self.root)
+                self.assertIsNone(self.uploaded)
+                shutil.rmtree(self.root / "release-assets")
+                release.draft(TAG, SHA, self.root)
+                self.assertEqual(len(self.uploaded), 15)
+                self.uploaded = None
+                shutil.rmtree(self.root / "release-assets")
 
     def test_a_failed_cleanup_does_not_hide_why_the_upload_failed(self):
         self.cut_off = True

@@ -222,7 +222,12 @@ pub(super) fn dispatch(
     if verify_claim(&path, &scope, &run, msg)? {
         ensure!(
             opts.resume || matches!(mode, Some(Mode::Restore(_))),
-            "team response already claimed"
+            "team response already claimed; {}",
+            if checkpoint.is_dir() {
+                "repeat the command with --resume to continue its original turn"
+            } else {
+                "its saved turn is missing, so check whether its worker ran, then send the request again under a new --id"
+            }
         );
     }
     if matches!(mode, Some(Mode::Restore(_))) {

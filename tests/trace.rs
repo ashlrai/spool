@@ -277,6 +277,65 @@ fn a_step_that_lasts_longer_than_any_call_is_not_kept() {
 }
 
 #[test]
+fn a_dropped_first_step_does_not_set_the_clock() {
+    let f = Factory::new();
+    f.steps(&[
+        json!("sleep 0.3"),
+        json!({"n":1,"kind":"editing","at":500,"end":400}),
+        step(2, "thinking", 0, 10, json!({})),
+    ]);
+    f.work("app", "one");
+    let steps = f.call("one")["steps"].clone();
+    let steps = steps.as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert!(steps[0]["at"].as_u64().unwrap() >= 150, "{steps:?}");
+}
+
+#[test]
+fn a_name_that_reorders_text_is_not_kept() {
+    let f = Factory::new();
+    f.steps(&[
+        json!(r#"{"n":1,"kind":"reading","at":0,"end":1,"target":"src/\u202esr.exe"}"#),
+        json!(r#"{"n":2,"kind":"reading","at":1,"end":2,"target":"src/\u05d0.rs"}"#),
+    ]);
+    f.work("app", "one");
+    let steps = f.call("one")["steps"].clone();
+    assert_eq!(steps.as_array().unwrap().len(), 2);
+    assert_eq!(steps[0]["target"], Value::Null);
+    // A name in a script that runs from right to left is an ordinary name.
+    assert_eq!(steps[1]["target"], "src/\u{5d0}.rs");
+}
+
+#[test]
+fn a_blank_step_name_or_digest_is_not_kept() {
+    let f = Factory::new();
+    f.steps(&[
+        step(1, "reading", 0, 100, json!({"target":""})),
+        step(2, "reading", 100, 200, json!({"target":"   "})),
+        step(
+            3,
+            "testing",
+            200,
+            300,
+            json!({"target":"cargo test","failed":true,"digest":""}),
+        ),
+        step(
+            4,
+            "testing",
+            300,
+            400,
+            json!({"target":"cargo clippy","failed":true,"digest":""}),
+        ),
+    ]);
+    f.work("app", "one");
+    let steps = f.call("one")["steps"].clone();
+    assert_eq!(steps[0]["target"], Value::Null);
+    assert_eq!(steps[1]["target"], Value::Null);
+    assert_eq!(steps[2]["digest"], Value::Null);
+    assert_eq!(f.summary()["waste"], json!([]));
+}
+
+#[test]
 fn the_summary_says_where_time_went_and_what_was_done_again() {
     let f = Factory::new();
     let read = |n, at| step(n, "reading", at, at + 100, json!({"target":"src/a.rs"}));
@@ -458,6 +517,20 @@ fn a_note_reads_the_steps_of_a_call_once() {
     let note = &f.goals()[1];
     let reads = (1..=9).filter(|n| note.contains(&format!("\"read {n}\"")));
     assert_eq!(reads.count(), 1, "{note}");
+}
+
+#[test]
+fn a_note_names_the_agent_when_an_undone_edit_has_no_name() {
+    let f = Factory::new();
+    fs::write(f.root().join("answer"), "wrong\n").unwrap();
+    let more = json!({"target":"a\nb","undone":true});
+    f.steps(&[step(1, "editing", 0, 100, more)]);
+    f.work("app", "one");
+    f.work("app", "two");
+    let note = &f.goals()[1];
+    let line = "\n- 1 edit by ann had to be taken back, 100 ms.";
+    assert!(note.contains(line), "{note}");
+    assert!(!note.contains("\"\""), "{note}");
 }
 
 #[test]

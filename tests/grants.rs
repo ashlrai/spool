@@ -342,6 +342,59 @@ fn settle_and_status_say_the_same_about_a_run_that_does_not_exist() {
 }
 
 #[test]
+fn settling_a_copied_run_folder_leaves_the_slot_of_the_original_alone() {
+    let f = Fixture::new("credit");
+    f.begin();
+    f.update(f.ledger(), |l| {
+        l["pending"]["original"] =
+            json!({"groups":["shared"],"step":1,"role":"writer","total_units":1});
+    });
+    let dir = f.temp.path().join(".spool/runs/copy");
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({"id":"original","input_sha256":"","pool_sha256":"","policy_sha256":"",
+        "action":"","status":"running","units":1,"events":[],"candidate_sha256":null,
+        "replies":{}})
+    .to_string();
+    fs::write(dir.join("record.json"), &record).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["settle", "copy", "--workers-stopped"])
+        .current_dir(f.temp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(text.contains("belongs to another run"), "{text}");
+    let ledger: Value = serde_json::from_slice(&fs::read(f.ledger()).unwrap()).unwrap();
+    assert_eq!(ledger["pending"]["original"]["total_units"], 1);
+    assert_eq!(fs::read_to_string(dir.join("record.json")).unwrap(), record);
+}
+
+#[test]
+fn a_record_of_another_run_does_not_free_the_slot_of_a_call() {
+    let f = Fixture::new("credit");
+    f.begin();
+    let dir = f.temp.path().join(".spool/runs/job");
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({"id":"other","input_sha256":"","pool_sha256":"","policy_sha256":"",
+        "action":"","status":"running","units":1,"events":[],"candidate_sha256":null,
+        "replies":{}});
+    fs::write(dir.join("record.json"), record.to_string()).unwrap();
+    let hold = |until: u64| {
+        f.update(f.ledger(), |l| {
+            l["pending"]["job"] = json!({"groups":["shared"],"step":1,"role":"writer",
+                "total_units":1,"until":until});
+        });
+        assert_eq!(f.usage()["pending"]["job"]["total_units"], 1);
+    };
+    // Nobody waits for the call, but its agent may still work.
+    hold(f.next);
+    // Its time is over, but a Spool still waits for it.
+    let lock = fs::File::create(dir.join("lock")).unwrap();
+    lock.lock().unwrap();
+    hold(1);
+}
+
+#[test]
 fn settling_a_run_whose_folder_was_deleted_frees_its_slot_without_a_refund() {
     let f = Fixture::new("credit");
     f.begin();

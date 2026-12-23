@@ -43,60 +43,56 @@ struct Writer<'a> {
 }
 
 #[derive(Default)]
-struct LastUse<'a> {
-    groups: BTreeMap<&'a str, u64>,
-    windows: BTreeMap<&'a str, u64>,
+struct LastUse {
+    groups: Map<u64>,
+    windows: Map<u64>,
 }
 
 // A balance with a distant reset can be spent sooner if every consumer
 // loses access before that reset. Include teams and temporarily unavailable
 // workers here: a busy slot or an empty renewable window can recover.
-// A spent account cap or expiring grant cannot.
-fn last_use<'a>(pool: &'a Pool, source: Source<'_>, workers: &Map<Pace>, at: u64) -> LastUse<'a> {
-    let consumers = pool.actions.values().filter(|a| {
-        let (groups, windows) = demand(pool, &a.readers, &a.writer);
-        let mut keys = a.readers.iter().chain([&a.writer]);
-        keys.all(|id| workers.contains_key(id))
-            && groups
+// A spent account cap or expiring grant cannot. Neither can a renewable
+// window whose full limit is below the cost of one attempt.
+fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse {
+    let source = Source::Report(data);
+    let consumers = pool
+        .actions
+        .values()
+        .filter(|a| {
+            let mut keys = a.readers.iter().chain([&a.writer]);
+            keys.all(|id| workers.contains_key(id))
+        })
+        .map(|a| demand(pool, &a.readers, &a.writer))
+        .filter(|(groups, windows)| {
+            groups
                 .iter()
                 .all(|(id, d)| source.group(pool, id, at).0 >= d.units)
-            && windows.iter().all(|(id, units)| {
-                !matches!(pool.windows[id], Window::Expires { .. })
-                    || source.window(pool, id, at).0 >= *units
-            })
-    });
+                && windows.iter().all(|(id, units)| {
+                    let most = match pool.windows[id] {
+                        Window::Expires { .. } => source.window(pool, id, at).0,
+                        _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
+                    };
+                    most >= *units
+                })
+        });
     let mut last = LastUse::default();
-    for action in consumers {
+    for (groups, windows) in consumers {
         // A team stops at the first expiry among all its members.
-        let members: Vec<_> = action
-            .readers
-            .iter()
-            .chain([&action.writer])
-            .map(|id| &pool.resources[id])
-            .collect();
-        let windows: BTreeSet<_> = members
-            .iter()
-            .flat_map(|w| pool.groups[&w.group].windows.iter().chain(&w.windows))
-            .collect();
         let until = windows
-            .iter()
-            .filter_map(|&key| match pool.windows[key] {
+            .keys()
+            .filter_map(|id| match pool.windows[id] {
                 Window::Expires { expires_at, .. } => Some(expires_at),
                 _ => None,
             })
-            .chain(
-                members
-                    .iter()
-                    .filter_map(|w| pool.groups[&w.group].expires_at),
-            )
+            .chain(groups.keys().filter_map(|id| pool.groups[id].expires_at))
             .min()
             .unwrap_or(u64::MAX);
-        for worker in members {
-            let end = last.groups.entry(&worker.group).or_default();
+        for id in groups.into_keys() {
+            let end = last.groups.entry(id).or_default();
             *end = (*end).max(until);
         }
-        for key in windows {
-            let end = last.windows.entry(key).or_default();
+        for id in windows.into_keys() {
+            let end = last.windows.entry(id).or_default();
             *end = (*end).max(until);
         }
     }
@@ -162,7 +158,7 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
             include(&mut window_costs, key, units);
         }
     }
-    let last = last_use(pool, source, workers, at);
+    let last = last_use(pool, data, workers, at);
     let mut groups: BTreeMap<_, _> = group_costs
         .into_iter()
         .map(|(id, cost)| {

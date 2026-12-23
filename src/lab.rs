@@ -348,6 +348,16 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
     Ok(Round { train, test, floor })
 }
 
+// Checks and probes can be slow, so refuse a used directory before them.
+fn check_fresh(out: &Path) -> Result<()> {
+    ensure!(
+        !out.exists(),
+        "{} is already there. Name another output directory.",
+        out.display()
+    );
+    Ok(())
+}
+
 pub fn experiment(
     pool: &Pool,
     state: &Path,
@@ -356,6 +366,7 @@ pub fn experiment(
     out: &Path,
     incumbent: Option<Policy>,
 ) -> Result<Value> {
+    check_fresh(out)?;
     let round = load_round(pool, path, &mut BTreeSet::new())?;
     trial(pool, state, permissions, round, out, incumbent, false)
 }
@@ -415,7 +426,6 @@ fn trial(
     let mut candidate = base.clone();
     for (family, arms) in &scores {
         let mut best = base.routes.get(family).unwrap_or(&pool.default);
-        ensure!(arms.contains_key(best), "unknown incumbent action");
         for (arm, score) in arms {
             if score.better(&arms[best]) {
                 best = arm;
@@ -433,17 +443,22 @@ fn trial(
             let choice = e.choose(None, Some(policy), false)?;
             e.execute(&format!("{prefix}-test-{i}-{arm}"), Some(choice))
         };
-        let (a, b) = if i % 2 == 0 {
-            (run(&base, "a")?, run(&candidate, "b")?)
+        // Two runs of one action compare nothing, so one record serves both arms.
+        let before = base.routes.get(&t.mission.family).unwrap_or(&pool.default);
+        let (a, b) = if candidate.routes.get(&t.mission.family) == Some(before) {
+            (run(&base, "a")?, None)
+        } else if i % 2 == 0 {
+            (run(&base, "a")?, Some(run(&candidate, "b")?))
         } else {
             let b = run(&candidate, "b")?;
-            (run(&base, "a")?, b)
+            (run(&base, "a")?, Some(b))
         };
-        total.add(&a, &b)?;
+        let b = b.as_ref().unwrap_or(&a);
+        total.add(&a, b)?;
         by_family
             .entry(t.mission.family.clone())
             .or_default()
-            .add(&a, &b)?;
+            .add(&a, b)?;
         pairs.push(
             json!({"family":t.mission.family,"task":t.id,"input_sha256":a.input_sha256,
             "control":{"run":a.id,"action":a.action,"status":a.status,"units":a.units},
@@ -711,6 +726,7 @@ pub fn cycle(
     out: &Path,
     incumbent: Option<Policy>,
 ) -> Result<Value> {
+    check_fresh(out)?;
     let spec: Cycle = read(path)?;
     ensure!(
         spec.version == 1 && !spec.rounds.is_empty() && !spec.work.is_empty(),

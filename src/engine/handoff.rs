@@ -65,6 +65,7 @@ struct RepeatedSnapshot<'a> {
 // Compare the complete checked files, not the reply or its subset of edits.
 // Only the most recent failure can trigger a change of route. A quota stop
 // or a reply waiting for verification has no failed check and cannot count.
+// An attempt without a usable answer has none either and hides no earlier one.
 fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'_>>> {
     if step < 3 {
         return Ok(None);
@@ -79,18 +80,22 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
             }
         })
     };
-    let (Some(digest), Some((latest, _))) = (failed(step - 1), saved_writer(rec, step - 1)?) else {
+    let Some(last) = (1..step).rev().find(|&n| failed(n).is_some()) else {
+        return Ok(None);
+    };
+    let previous = (1..last).rev().find(|&n| failed(n).is_some());
+    let (Some(digest), Some((latest, _))) = (failed(last), saved_writer(rec, last)?) else {
         return Ok(None);
     };
     let mut writers = BTreeSet::from([latest]);
     let mut repeated = false;
     let mut consecutive = false;
-    for n in 1..step - 1 {
+    for n in 1..last {
         if failed(n) == Some(digest)
             && let Some((writer, _)) = saved_writer(rec, n)?
         {
             repeated |= !writers.insert(writer);
-            consecutive |= n == step - 2 && writer == latest;
+            consecutive |= Some(n) == previous && writer == latest;
         }
     }
     Ok(repeated.then_some(RepeatedSnapshot {
@@ -217,6 +222,8 @@ impl Engine<'_> {
         // A fresh review can serve any authorized writer requiring this
         // exact team. A solo successor cannot justify a reader charge.
         let mut teams = Vec::new();
+        let before = rec.units;
+        let mut checked = Map::new();
         if review && !missing.is_empty() && !unread(rec) {
             let limit = missing
                 .iter()
@@ -274,8 +281,6 @@ impl Engine<'_> {
                 let mut projected = Ledger::load(self.state)?;
                 let at = now();
                 let readers_fit = !flexible || projected.stage_at(pool, &missing, at).is_ok();
-                let before = rec.units;
-                let mut checked = Map::new();
                 for &writer in &teams {
                     if !readers_fit {
                         break;
@@ -460,6 +465,15 @@ impl Engine<'_> {
             // when its team action could not. Dispatch each writer at most once.
             seen.insert(key);
             let keys = std::slice::from_ref(key);
+            // It was away a moment ago, when its team asked for a review. Only
+            // a call since then takes long enough to probe it again.
+            if rec.units == before
+                && checked.contains_key(key)
+                && health::require(&checked, self.permissions, keys.iter()).is_err()
+            {
+                pending.push(vec![key]);
+                continue;
+            }
             let handoff = (name != &rec.action).then(|| {
                 json!({
                     "step":step, "initial_action":rec.action, "action":name, "writer":key,

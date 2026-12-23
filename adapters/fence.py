@@ -314,14 +314,10 @@ def main():
     args = parser.parse_args()
     if args.serve == bool(args.program) or args.serve and not args.write:
         parser.error("name a program after --, or a folder with --serve")
-    mac, reason = sys.platform == "darwin", None
-    if not mac and not shutil.which("bwrap"):
-        reason = "Install bubblewrap. Its program bwrap keeps this one inside its folders."
-    elif not all(map(os.path.exists, args.write)):
-        reason = "A folder to write in is missing."
-    if reason:
-        print(reason, file=sys.stderr)
-        sys.exit(69)
+    if sys.platform != "darwin" and not shutil.which("bwrap"):
+        parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
+    if not all(map(os.path.exists, args.write)):
+        parser.exit(69, "A folder to write in is missing.\n")
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]

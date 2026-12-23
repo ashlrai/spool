@@ -20,6 +20,7 @@ import time
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 DEADLINE = 18
+CLEANUP = 2  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
@@ -119,6 +120,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None):
         # Only the supported active-session metadata command needs the
         # operator's default Claude directory. HOME and cwd stay disposable.
         require(args == ["agents", "--json", "--setting-sources", ""])
+        profile = Path(profile).resolve()
         env["CLAUDE_CONFIG_DIR"] = str(profile)
     argv = [str(exe), *args]
     if MAC and Path("/usr/bin/sandbox-exec").is_file():
@@ -229,13 +231,17 @@ def inspect(tool, exe, folder, deadline):
         args = [*prefix, *commands, "--help"]
         return help_fields(run(exe, args, folder, deadline), " ".join((tool, *commands)))
 
-    def optional(*commands):
-        try:
-            return help_for(*commands)
-        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
-            return set(), set()
-
     flags, commands = help_for()
+
+    def optional(*path):
+        # Never request nested help for a command the top-level help omits.
+        try:
+            if path[0] in commands:
+                return help_for(*path)
+        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
+            pass
+        return set(), set()
+
     evidence = []
     active = None
 
@@ -245,42 +251,39 @@ def inspect(tool, exe, folder, deadline):
         return found
 
     if tool == "codex":
-        command_flags, _ = optional("exec") if "exec" in commands else (set(), set())
+        command_flags, _ = optional("exec")
         local = record(bool(command_flags), "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
         record("output-last-message" in command_flags, "codex_output_last_message")
-        if "agents" in commands:
-            cloud |= record("cloud" in optional("agents")[0], "codex_agents_cloud")
-        if "cloud" in commands:
-            cloud |= record("exec" in optional("cloud")[1], "codex_cloud_legacy")
+        cloud |= record("cloud" in optional("agents")[0], "codex_agents_cloud")
+        cloud |= record("exec" in optional("cloud")[1], "codex_cloud_legacy")
     elif tool == "claude":
         local = record("print" in flags, "claude_print")
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
         record("remote-control" in flags | commands, "claude_remote_control")
-        if "agents" in commands:
-            agent_flags, _ = optional("agents")
-            if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
-                try:
-                    profile = Path.home() / ".claude"
-                    if not profile.is_symlink() and profile.is_dir():
-                        body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                                   limit=256 * 1024, profile=profile)
-                        active = active_count(body)
-                except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
-                    pass
+        agent_flags, _ = optional("agents")
+        if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
+            try:
+                profile = Path.home() / ".claude"
+                if not profile.is_symlink() and profile.is_dir():
+                    body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
+                               limit=256 * 1024, profile=profile)
+                    active = active_count(body)
+            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
         cloud = record("cloud" in flags, "devin_cloud")
-        if "cloud" in commands and record("drs" in optional("cloud")[1], "devin_drs"):
+        if record("drs" in optional("cloud")[1], "devin_drs"):
             record("blueprint-list" in optional("cloud", "drs")[1], "devin_blueprints")
     else:
         local = record("single" in flags, "grok_single")
         # Older versions treat unrecognized words as prompt text. Only
         # request nested help when the command table explicitly lists cloud.
-        cloud = record(int(version.split(".")[0]) >= 2 and "cloud" in commands
+        cloud = record(int(version.split(".")[0]) >= 2
                        and "send" in optional("cloud")[1], "grok_cloud")
     return {"state": "ok", "cli_version": version, "local": local, "cloud": cloud,
             "evidence": sorted(evidence), "active_local": active}
@@ -291,8 +294,14 @@ def probe(tool, deadline):
         exe = executable(tool)
         if exe is None:
             return empty("missing")
-        with tempfile.TemporaryDirectory(prefix="spool-cloud-") as tmp:
-            return inspect(tool, exe, Path(tmp).resolve(), deadline)
+        tmp = tempfile.TemporaryDirectory(prefix="spool-cloud-")
+        try:
+            return inspect(tool, exe, Path(tmp.name).resolve(), deadline)
+        finally:
+            try:
+                tmp.cleanup()
+            except OSError:
+                pass  # A CLI's leftover child must not lose the result.
     except (Invalid, UnicodeError):
         return empty("unrecognized")
     except (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.SubprocessError):
@@ -301,7 +310,7 @@ def probe(tool, deadline):
 
 def report():
     deadline = time.monotonic() + DEADLINE
-    work = {tool: background(probe, tool, deadline) for tool in IDENTITIES}
+    work = {tool: background(probe, tool, deadline - CLEANUP) for tool in IDENTITIES}
     providers = {}
     for tool, task in work.items():
         try:

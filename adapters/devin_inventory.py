@@ -45,7 +45,7 @@ def parse_plan(text):
     plans = [
         line.strip()[5:].strip().lower()
         for line in plain.splitlines()
-        if line.strip().lower().startswith("plan:")
+        if re.match(r"\s*plan\s*:", line, re.I)
     ]
     positive = re.search(r"^[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", plain, re.I | re.M)
     negative = re.search(
@@ -225,5 +225,7 @@ if __name__ == "__main__":
             require(args in ([], ["--channels"]))
         report, _ = inventory(included_only=bool(args))
         print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
+    except (TimeoutError, subprocess.TimeoutExpired):
+        sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
     except Exception:
         sys.exit("Devin inventory unavailable")

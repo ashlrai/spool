@@ -477,7 +477,7 @@ impl View {
         // does not, because each text in it can be a choice of its own. Nor does
         // a field, because that text is what somebody typed.
         let mut told = vec![part.name.clone(), part.value.clone().unwrap_or_default()];
-        let list = ["List", "Table", "Outline", "Menu", "TabGroup"].contains(&part.role.as_str());
+        let list = part.lists() || ["Menu", "TabGroup"].contains(&part.role.as_str());
         let holds = list || part.takes_text();
         if part.name.is_empty() && !holds && (part.role == "Row" || part.usable()) {
             told.clear();
@@ -617,7 +617,16 @@ impl View {
     /// are. Beside means in the same small part of the window, or close by.
     pub fn matching(&self, text: &str) -> Vec<&str> {
         let text = text.to_lowercase();
-        let has = |l: &Line| l.text.to_lowercase().contains(&text);
+        // A line escapes quotes and cuts long text, so what it shows counts in full.
+        let has = |l: &Line| {
+            let fits = |t: &str| t.to_lowercase().contains(&text);
+            fits(&l.text)
+                || fits(&l.part.name)
+                || l.part
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| fits(v) && l.text.contains(&quote(v, self.longest)))
+        };
         let mut keep = vec![false; self.lines.len()];
         for (i, line) in self.lines.iter().enumerate().filter(|(_, l)| has(l)) {
             let inside = self.lines[i + 1..]
