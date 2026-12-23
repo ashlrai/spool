@@ -114,6 +114,16 @@ def gone(path, name):
         return False
 
 
+def laid(build):
+    """When a check last took this build. Without a list, it was interrupted."""
+    for beside in (".json", ".lock"):
+        try:
+            return os.lstat(build + beside).st_mtime
+        except OSError:
+            pass
+    return 0
+
+
 def opened():
     """What this user's other programs have open. None when that cannot be told."""
     if WINDOWS:
@@ -307,7 +317,9 @@ class Storage:
                         if ASIDE.fullmatch(build.name):
                             yield Row("checks", build.path, dead=True)
                         elif build.name.isdigit():
-                            yield Row("checks", build.path, build=True)
+                            # Several were in use at once. The first is enough again.
+                            extra = build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                            yield Row("checks", build.path, build=True, dead=extra)
                 yield Row("checks", cache.path, stays=True)
 
     def caches(self):

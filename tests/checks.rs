@@ -361,7 +361,17 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     let gone = memory.with_file_name("gone");
     fs::create_dir_all(gone.join("built")).unwrap();
     fs::rename(&old, gone.join("built/retired")).unwrap();
+    // Of builds that were in use at once, only the first stays when it is quiet again.
+    let busy = gone.join("built/busy");
+    for n in ["0", "1"] {
+        fs::create_dir_all(busy.join(n)).unwrap();
+        let list = fs::File::create(busy.join(n).with_extension("json")).unwrap();
+        let hours = std::time::Duration::from_secs(3 * 3600);
+        list.set_modified(std::time::SystemTime::now() - hours)
+            .unwrap();
+    }
     assert!(repo.check(&["--all"]).0);
+    assert!(busy.join("0").exists() && !busy.join("1").exists());
     let left = fs::read_dir(gone.join("built/retired")).unwrap();
     let left: Vec<_> = left.map(|item| item.unwrap().file_name()).collect();
     assert_eq!(left, ["0.lock"]);
