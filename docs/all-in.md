@@ -69,9 +69,15 @@ not give everything, and in the app it is in the mode at the bottom left and on 
 A call is not cut off in the middle, so a long one can take a little of your part. If
 nobody can read what is left of an account, Spool cannot keep a part of it, and with
 `80%` that account gets no work. A model of your own is never held back, and an API key
-loses nothing, so with `leftover` it is not used.
+loses nothing, so with `leftover` it is not used. [The leader](lead.md) still answers you
+with `leftover`, because you ask it yourself. A share such as `80%` holds for it too.
 
 ## Who gets the next job
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+</picture>
 
 1. A plan or credit before [a model of your own](#models-of-your-own).
 2. Whoever may have something left when its plan starts over. A plan that is [used up

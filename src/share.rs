@@ -186,8 +186,9 @@ impl Ledger {
         let Some((choice, _)) = self.choice(pool, &r.group, at) else {
             return Ok(());
         };
+        // Whoever asks the leader uses the plan themselves. That is no spare work.
         ensure!(
-            !self.closed(pool, &r.group, at),
+            self.first || !self.closed(pool, &r.group, at),
             "{} gives only what would be lost, and now nothing would",
             r.group
         );

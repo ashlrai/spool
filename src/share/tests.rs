@@ -181,6 +181,11 @@ fn only_what_would_be_lost_is_given_until_the_reset() {
         why,
         "claude gives only what would be lost, and now nothing would"
     );
+    // Whoever asks the leader gets an answer, but no share is broken for it.
+    l.first = true;
+    assert_eq!(calls(&pool, &l, "opus", NOW).0, 8);
+    chosen(&pool, &mut l, "80%", None);
+    assert_eq!(calls(&pool, &l, "opus", NOW).0, 6);
 }
 
 #[test]

@@ -38,8 +38,8 @@ shows what is left in **Resources → Usage**, and whether it lasts at the pace 
 An old reading is pale there.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/usage-dark.webp">
-  <img src="images/usage.webp" alt="The Usage page of the app. Two spools show what is left of a plan, one for its window of a few hours and one for its week, and when each starts over.">
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
 </picture>
 
 A **window** is one limit, such as a week. The percentage comes from the provider. A
@@ -256,8 +256,10 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
   a day before the credit ends. For the exact time, write it in UNIX seconds. If there are
   several credits, name the one that ends first. It may be missing if nothing is left.
 - `--monthly` says that a new one comes when this one ends, or with the next month if no end
-  is known. `--next` is how much it is, if it differs. When it has come, its row in the pool
-  says so until you enter it.
+  is known. `--next` is how much it is, if it differs. From that day on your
+  [inbox](inbox.md) asks once a day whether it is there. **Yes** is the same as
+  `spool credit anthropic --came`: Spool counts on that amount for another 30 days. Enter
+  what the page says if it is something else.
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until
   then no call goes there, also if there is credit.
 
