@@ -639,10 +639,20 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         peer.state = State::Ready;
         drop(board);
         self.changed.notify_all();
-        while self.wanted(n, REST, |board| board.lend(n)) {
+        loop {
+            // Written down before anything of it can begin here after all.
+            let mut order = None;
+            let lend = |board: &mut Board<'a, 'b>| {
+                let lent = board.lend(n);
+                order = lent.then(|| self.work(board, n));
+                lent
+            };
+            if !self.wanted(n, REST, lend) {
+                return Ok(());
+            }
             // Whoever waited for a turn with one of these does something else.
             self.changed.notify_all();
-            let (work, builds) = self.work(n)?;
+            let (work, builds) = order.context("missing order")??;
             line.say(&serde_json::to_value(&work)?)?;
             let Some(answer) = line.answer(over)? else {
                 return Ok(());
@@ -671,19 +681,17 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             peer.state = State::Ready;
             peer.warm.extend(builds);
         }
-        Ok(())
     }
 
     /// What a computer was given just now, with the files it needs for that, and the
     /// groups that it builds.
-    fn work(&self, n: usize) -> Result<(Work, BTreeSet<String>)> {
+    fn work(&self, board: &Board, n: usize) -> Result<(Work, BTreeSet<String>)> {
         let mut work = Work {
             plan: String::from_utf8(self.text.to_vec())?,
             again: self.choice.again,
             ..Work::default()
         };
         let mut built = BTreeSet::new();
-        let board = self.board();
         let lent = board.away.lent.iter().filter(|l| l.peer == n);
         for task in lent.map(|l| &l.task) {
             built.extend(builds(task).map(|group| group.id.clone()));
@@ -714,10 +722,12 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             None => self.plan.groups.iter().find(|g| first(g) == id),
         };
         let mut board = self.board();
+        let here = board.away.here.get(id).copied().unwrap_or_default();
         let peer = &mut board.away.peers[n];
-        // How long a first build took says nothing about the next one.
+        // The next time is shorter than the one with a first build. So that one counts
+        // only if it was already sooner than here.
         let new = group.is_none_or(|g| g.built() && !peer.warm.contains(&g.id));
-        if let Some(seconds) = seconds.filter(|_| passed && !new) {
+        if let Some(seconds) = seconds.filter(|s| passed && (!new || *s <= here)) {
             peer.note(id, seconds, false);
         }
         if let Some(check) = check.filter(|_| passed) {
