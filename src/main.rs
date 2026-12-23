@@ -26,6 +26,7 @@ mod kit;
 mod lab;
 mod lead;
 mod leftover;
+mod map;
 mod mcp;
 mod meter;
 mod models;
@@ -225,7 +226,7 @@ enum Command {
     },
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
-        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks"])]
+        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks","map"])]
         kind: String,
     },
     /// Read usage from a provider's page in Chrome.
@@ -367,6 +368,8 @@ enum Command {
     },
     /// List workers, jobs and what is left of each plan.
     Status(overview::Options),
+    /// Ask what there is, how it hangs together and how it goes.
+    Map(map::Options),
     /// List the factories of this computer, the one at work first.
     Factories(factories::Options),
     /// Ask a worker you choose about this factory. Reads JSON on stdin.
@@ -449,6 +452,11 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Schema { kind } = cmd {
         use schemars::schema_for;
+        if kind == "map" {
+            let mut words = map::schema();
+            words["how"] = json!(map::words());
+            return Ok(words);
+        }
         let schema = match kind.as_str() {
             "pool" => schema_for!(Pool),
             "mission" => schema_for!(Mission),
@@ -679,6 +687,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Offers(options) => return offers::run(&pool, state, options),
         Command::Status(options) => return overview::run(&pool, state, options),
+        Command::Map(options) => return map::run(&pool, state, &options),
         Command::Lead(options) => return lead::run(&pool, state, options),
         Command::Doctor { permissions } => {
             return health::doctor(&pool, state, &permissions);
@@ -1014,6 +1023,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.

@@ -22,7 +22,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Work", "queue service run plan patch batch resume settle"),
     (
         "Watch",
-        "status inbox activity factories trace analytics remote",
+        "status map inbox activity factories trace analytics remote",
     ),
     ("Talk", "lead team teammates ask words"),
     (
@@ -183,7 +183,7 @@ fn meant(cmd: &Command, path: &str, typed: &str) -> Option<String> {
 
 /// Whether two letters at most are missing, wrong or too many. Clap also
 /// offers names that only sound a little like it.
-fn typo(name: &str, typed: &str) -> bool {
+pub fn typo(name: &str, typed: &str) -> bool {
     let mut left = name.to_owned();
     let extra = typed.chars().filter(|letter| {
         let at = left.find(*letter);
@@ -434,6 +434,11 @@ spool settle first --workers-stopped
 spool status
 spool status --all-in --refresh
 spool status first
+spool map
+spool map account:claude
+spool map jobs --failed --since 1h --by codex
+spool map job:first account:claude
+spool map --ask "jobs --failed --since 1h" --ask accounts
 spool inbox
 spool inbox answer held-first 1
 spool inbox answer question-0a1b2c3d4e5f "Keep the old name"
@@ -668,6 +673,7 @@ mod tests {
 
         // A comma can be part of a sentence or the name of a file.
         let whole = [
+            "ask",
             "choice",
             "context",
             "feed",
