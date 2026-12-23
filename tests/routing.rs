@@ -620,10 +620,15 @@ fn models_of_ones_own_work_one_at_a_time_on_each_computer() {
 }
 
 #[test]
-fn a_model_of_ones_own_without_any_result_loses_the_small_jobs_too() {
-    for (tries, by) in [(4, "own"), (5, "plan")] {
+fn a_model_of_ones_own_loses_the_small_jobs_only_if_it_does_none_well() {
+    // Being slow is no reason, and neither are a few failures.
+    for (tries, seconds, passed, by) in [
+        (5, 600, true, "own"),
+        (4, 1, false, "own"),
+        (5, 1, false, "plan"),
+    ] {
         let f = spare(&["plan", "own"]);
-        let mut earlier = vec![("own", 1, false); tries];
+        let mut earlier = vec![("own", seconds, passed); tries];
         earlier.push(("plan", 1, true));
         f.remember(&earlier);
         f.add_small("one");
@@ -633,12 +638,13 @@ fn a_model_of_ones_own_without_any_result_loses_the_small_jobs_too() {
 }
 
 #[test]
-fn a_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
-    let f = spare(&["plan", "own"]);
+fn the_best_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
+    let f = spare(&["other", "own", "quick"]);
+    f.remember(&[("other", 15, true), ("own", 1, true), ("quick", 10, true)].repeat(2));
     fs::write(f.root().join("twice"), "").unwrap();
     f.add_small("one");
-    f.json(&["queue", "work", "--all-in"]);
-    assert_eq!(f.calls(), "one own\none plan\n");
+    f.json(&["queue", "work", "--all-in", "--learn"]);
+    assert_eq!(f.calls(), "one own\none quick\n");
     assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
 }
 
@@ -654,9 +660,7 @@ fn a_job_in_hand_goes_to_a_model_of_ones_own_only_when_no_plan_is_left() {
         f.json(&["queue", "add", "m.json", "--id", "busy"]);
         let args = ["queue", "work", "--jobs", "2", "--all-in"];
         let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
-        f.until(&["queue", "status", "busy"], |job| {
-            job["calling"].is_object()
-        });
+        f.until(&["queue", "status", "busy"], |_| f.calls() == "busy plan\n");
         if !plan_left {
             // What it does now it may finish.
             f.json(&["pool", "--off", "plan"]);
