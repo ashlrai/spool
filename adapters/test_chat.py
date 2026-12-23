@@ -580,6 +580,15 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(list(box.read()), [])
         self.assertEqual(len(mail.searches), 0)
 
+    def test_ignored_mail_advances_the_stored_cursor(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        ignored = self.letter(box, Auto_Submitted="auto-replied")
+        mail = self.mailbox(8, 6, {5: ignored})
+        with patch.object(box, "inbox", return_value=mail):
+            rows = list(box.read())
+        self.assertEqual(rows, [dict(event="cursor", cursor="8:5")])
+        self.assertEqual(box.after, 5)
+
     def test_closing_stdin_stops_retrying_a_failed_open(self):
         class Fake:
             opens = 0

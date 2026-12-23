@@ -550,6 +550,8 @@ class Email:
                 row = self.parse(raw)
                 if row:
                     yield dict(row, cursor=self.position())
+                else:
+                    yield dict(event="cursor", cursor=self.position())
         except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
         finally:
