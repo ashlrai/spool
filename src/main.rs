@@ -490,7 +490,10 @@ fn app(cli: Cli) -> Result<Value> {
         return offers::check(original);
     }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Check(options) => {
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            return checks::run(options, &cli.pool, person);
+        }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
         Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action, &cli.pool),
@@ -608,7 +611,8 @@ fn app(cli: Cli) -> Result<Value> {
             hands_outcomes,
             ..
         }) => {
-            trace::print(state, id, *hands_outcomes)?;
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            trace::print(state, id, *hands_outcomes, person)?;
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {
@@ -1176,6 +1180,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Check(_)) if person => Some(checks::text),
         Some(Command::Improve {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),

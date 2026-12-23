@@ -121,6 +121,86 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     );
 }
 
+#[test]
+fn a_person_reads_what_happened_in_a_run_and_a_program_gets_every_event() {
+    let dir = tempfile::tempdir().unwrap();
+    run(dir.path(), false, &["up", "demo"]);
+    let pool = dir.path().join("demo/pool.json");
+    let with = |args: &[&'static str]| [&["--pool", pool.to_str().unwrap()], args].concat();
+
+    let (code, raw) = run(dir.path(), false, &with(&["trace", "next"]));
+    assert_eq!(code, 0, "{raw}");
+    let events: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(events[0]["event"], "plan");
+    let (_, asked) = run(dir.path(), true, &with(&["trace", "next", "--json"]));
+    assert_eq!(asked, raw);
+
+    let (code, shown) = run(dir.path(), true, &with(&["trace", "next"]));
+    assert_eq!(code, 0, "{shown}");
+    let place = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {shown}"))
+    };
+    let order = [
+        place("next: verified, "),
+        place("0s       Chose "),
+        place("The check failed before anything was changed, as it should\n"),
+        place(" to read. It answered after "),
+        place(" to write. It answered after "),
+        place("The check passed"),
+    ];
+    assert!(order.is_sorted(), "{shown}");
+    assert!(!shown.contains('{') && !shown.contains("sha256"), "{shown}");
+}
+
+#[test]
+fn a_person_reads_why_a_check_failed_and_a_program_gets_the_same_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    let list = json!({"version":1,"groups":[
+        {"id":"words","run":["sh","-c","echo first; echo 'say \"why\"'; exit 1"],"needs":["**"]},
+        {"id":"fine","run":["true"],"needs":["**"]}]});
+    fs::write(dir.path().join("checks.json"), list.to_string()).unwrap();
+    git(&["add", "."]);
+    let check = |terminal, args: &[&str]| {
+        let memory = ["check", "--memory", memory.path().to_str().unwrap()];
+        run(dir.path(), terminal, &[&memory, args].concat())
+    };
+    let (code, shown) = check(true, &[]);
+    assert_eq!(code, 1, "{shown}");
+    let (before, after) = shown.split_once("\nwords failed:\n\n").expect(&shown);
+    assert!(
+        before.contains("Status") && before.contains("failed"),
+        "{shown}"
+    );
+    assert!(
+        after.starts_with("  first\n  say \"why\"\n\nAll that it said is in "),
+        "{shown}"
+    );
+    assert!(!shown.contains('{'), "{shown}");
+    for (terminal, args) in [(true, &["--json"][..]), (false, &[])] {
+        let (code, raw) = check(terminal, args);
+        assert_eq!(code, 1, "{raw}");
+        // Beside it is what stderr says, before or after.
+        let from = &raw[raw.find("{\n").unwrap()..];
+        let mut values = serde_json::Deserializer::from_str(from).into_iter::<Value>();
+        let said = values.next().unwrap().unwrap();
+        assert_eq!(said["failed"][0]["id"], "words");
+    }
+}
+
 /// Presses a key once the picture is there. Prints all that was written, whether the
 /// terminal is as it was, and how Spool ended.
 const PICTURE: &str = r#"

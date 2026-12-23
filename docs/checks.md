@@ -106,11 +106,11 @@ told to with `noatime`. Then every check gets every file, and the result says so
 
 ## How a pass is remembered
 
-A pass belongs to the command, the versions in `tools` and the content of the
-files the check could use. As long as these stay the same, it counts: in every
-branch and worktree, and after you go back to an older version. It is kept for 30
-days. A failure is never remembered. A check that failed first and passed alone
-is reported as unsteady and has to pass again.
+A pass belongs to the command, the versions in `tools` and the content of the files the
+check could use. As long as these stay the same, it counts: in every branch and
+worktree, and after you go back to an older version. It is kept for 30 days. A failure
+is never remembered. In a terminal the end of what it said comes last. A check that
+failed first and passed alone is reported as unsteady and has to pass again.
 
 ## Install packages once
 

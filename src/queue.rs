@@ -731,6 +731,10 @@ impl Queue<'_> {
         let mut view = serde_json::to_value(e)?;
         // The map answers for it. In a list of thousands it would only take time.
         view.as_object_mut().map(|row| row.remove("spent"));
+        // The last shift left it, and without one nobody is busy.
+        if !active && e.why.as_deref() == Some(work::BUSY) {
+            view.as_object_mut().map(|row| row.remove("why"));
+        }
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -1220,6 +1224,8 @@ impl Queue<'_> {
         let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
         e.set(Status::Queued, None);
+        // What stopped it is repaired, as far as anybody knows.
+        e.why = None;
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
@@ -1320,7 +1326,8 @@ fn brief(report: &mut Value, omitted: usize) {
         report["more"] = json!("spool queue status --all");
     }
     // That can be a line for each agent, so a list only says where it is.
-    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+    let told = |job: &Value| job["status"] == "blocked" || job["reason"] == "execution_error";
+    if older == 0 && jobs.iter().any(told) {
         report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.

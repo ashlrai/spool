@@ -28,7 +28,7 @@ the [map](map.md).
   one folder for an account: a copy of it would count the same plan again.
 - In a pipe a command prints one JSON object, and in a terminal text for people.
   `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
-  terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
+  terminal. There `spool trace RUN` and `usage --watch` print one object per line. Where a
   command has `--table`, it prints the text in a pipe. `spool docs` and `spool changelog`
   print Markdown there, and JSON only with `--json`.
 - A report that grows with the work is short. It has what is open and the last 20 that
