@@ -67,6 +67,15 @@ def windows_fetch(timeout):
         raise
 
 
+def alarm_in_use():
+    if signal.getsignal(signal.SIGALRM) != signal.SIG_DFL:
+        return True
+    try:
+        return signal.getitimer(signal.ITIMER_REAL) != (0, 0)
+    except (AttributeError, OSError):
+        return True
+
+
 def refuse(status):
     """Explain a refusal, sent as the HTTP status or as the envelope code."""
     if status in (401, 403):
@@ -274,7 +283,7 @@ def observe(argv):
             )
         mappings[period] = target
 
-    if args.fetch and WINDOWS:
+    if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
     elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
