@@ -286,8 +286,7 @@ impl Factory {
         let jobs = || -> Result<Value> {
             let ledger = Ledger::load(&state)?;
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &ledger, &hash(&pool)?, None)
-                .map(|(jobs, _)| jobs)
+            queue::activity(&state, &ledger, &hash(&pool)?, None).map(|(jobs, _)| jobs)
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.
