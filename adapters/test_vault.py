@@ -290,6 +290,21 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
 
+    def test_a_request_with_multiple_host_headers_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Host: evil.example\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"Host" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_an_answer_with_conflicting_body_lengths_is_refused(self):
         reply = self.ask(f"/{self.host}/lengths", Authorization=TICKET)
         self.assertEqual((reply.status, b"length" in reply.read()), (502, True))

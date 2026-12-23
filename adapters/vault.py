@@ -216,7 +216,8 @@ class Door(BaseHTTPRequestHandler):
     def through(self):
         # A web page must not reach this by pointing its own name here.
         port = self.server.server_address[1]
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        hosts = self.headers.get_all("Host", ())
+        if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, "unexpected Host header")
         if "websocket" in self.headers.get("Upgrade", "").lower():
             raise Refused(501, "WebSockets are not supported")
