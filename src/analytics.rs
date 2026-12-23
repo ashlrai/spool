@@ -1,7 +1,7 @@
 //! Read-only summaries of dispatches. The private reply map, source trees,
 //! mission text, command arguments and conversation history are never decoded.
 use crate::{
-    init, queue,
+    flow, init, queue,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::now,
 };
@@ -681,6 +681,16 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
     let mut report = report.finalize()?;
+    // Always the last day, because they say what is slow now.
+    let (way, places) = (flow::report(state), flow::places::report(state)?);
+    let says = [&way, &places]
+        .into_iter()
+        .filter_map(|part| part["says"].as_str());
+    let says = says.collect::<Vec<_>>().join(" ");
+    if !says.is_empty() {
+        report["says"] = says.into();
+    }
+    (report["way"], report["places"]) = (way, places);
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

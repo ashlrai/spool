@@ -52,6 +52,59 @@ calls, so a run last saved more than a day before the first day is not even read
 The names of your workers, accounts and models are in the report. Goals, code and
 replies are not.
 
+## See what a change waits for
+
+The report begins with the last day, whatever `--days` says:
+
+```
+A change takes 65 min from the idea to main. The longest part is waiting for the
+pull request before it, 20 min. The places of the agents were at work for 37% of the
+last day. Most of the rest, 31%: no job was waiting.
+```
+
+**Way** follows the changes that the [loop](improve.md) brought to their branch. A change
+that was refused or taken back is not in it.
+
+- **Mean** is the average, and those of all parts add up to the whole. Many changes skip
+  a part, such as another try, so its **P50** can be zero.
+- **Share** is the part's share of all that time, and **Slowest** has the three jobs that
+  waited longest there.
+- **Day before** says the same about the 24 hours before.
+
+| Part | From | To |
+| --- | --- | --- |
+| `idea` | Your idea, an issue or a check that failed on GitHub comes in | It becomes a job |
+| `place` | The job is in the queue | An agent begins. Checks before that count too |
+| `agent` | The agent begins | Its answer is there |
+| `proof` | The answer is there | Its own test ran |
+| `again` | That test failed | The last try is tested |
+| `judge` | The test passed | A judge accepted it, where one has to |
+| `landing` | It is accepted | It is on Spool's branch |
+| `sending` | It is on that branch | It is sent to GitHub |
+| `repair` | It is sent | It is sent or checked there for the last time |
+| `computer` | It is sent for the last time | Nothing but time in which no check ran and one waited for a computer |
+| `github` | A computer is there | It is merged |
+
+Without `ship` the way ends at `landing`. Suggestions of a judge have no `idea` time,
+because they are for whenever there is room.
+
+**Places** adds up what each place of each account did while the queue was at work. The
+places of an account are its `slots`. A place that stands idle has one reason:
+
+| Reason | What it means |
+| --- | --- |
+| `no_job`, `no_fitting_job` | Nothing waited, or nothing that may go there |
+| `waits_for_quicker` | With `--learn` a job waited for a busy agent that would still be done sooner |
+| `too_many_jobs` | As many jobs ran as `--jobs` allows |
+| `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
+| `starts`, `lost` | A job held the place without a call: before its first one, or after one that nobody heard from again |
+| `paused`, `other` | The queue was paused, or Spool knows no reason |
+
+One waiting job is missing at one place only, however many could have taken it.
+
+Both begin with the version that writes them down, in `queue/arrived.jsonl` and
+`queue/places.json`. Nothing of it leaves this computer.
+
 ## See where the time goes
 
 ```sh

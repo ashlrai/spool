@@ -1,0 +1,399 @@
+//! What the places of the agents did in each hour: at work, or idle and why. A
+//! shift looks every two seconds and only keeps the sums, because afterwards
+//! nobody can tell why a free place got no job.
+use super::DAY;
+use crate::{
+    spec::{Map, Pool, read},
+    store::{Ledger, now, save},
+};
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const FILE: &str = "queue/places.json";
+const LOOK: Duration = Duration::from_secs(2);
+const SAVE: Duration = Duration::from_secs(60);
+/// Hours kept, a week and today.
+const HOURS: u64 = 8 * 24;
+
+pub(crate) const WORKS: &str = "works";
+/// What a place does, by the word in the file.
+const DOES: [(&str, &str); 14] = [
+    (WORKS, "at work"),
+    ("starts", "held for a job that runs its first check"),
+    ("lost", "held by a call that nobody heard from again"),
+    ("no_job", "no job was waiting"),
+    ("no_fitting_job", "no waiting job may go there"),
+    ("limit", "its allowance is used up"),
+    ("off", "turned off"),
+    (
+        "unreadable",
+        "nobody could read what is left of its allowance",
+    ),
+    ("unreachable", "signed out or out of reach"),
+    ("full_disk", "the disk where it works is full"),
+    (
+        "too_many_jobs",
+        "as many jobs ran as the queue may run at once",
+    ),
+    ("waits_for_quicker", "the job waited for a quicker agent"),
+    ("paused", "the queue was paused"),
+    ("other", "for no reason that Spool knows"),
+];
+
+/// Milliseconds by hour, account and what its places did.
+type Hours = BTreeMap<u64, Map<Map<u64>>>;
+
+/// A job that waits: which accounts may do it, if that is known, and whether it
+/// could start and waits on purpose.
+pub(crate) struct Waiting {
+    pub(crate) groups: Option<Vec<String>>,
+    pub(crate) on_purpose: bool,
+}
+
+pub(crate) struct Places {
+    path: PathBuf,
+    hours: Hours,
+    /// Since the last look: account, what, and how many places.
+    now: Vec<(String, &'static str, u64)>,
+    looked: Instant,
+    saved: Instant,
+}
+
+impl Places {
+    pub(crate) fn new(state: &Path) -> Self {
+        let path = state.join(FILE);
+        Self {
+            // A damaged file costs only the past.
+            hours: read(&path).unwrap_or_default(),
+            path,
+            now: vec![],
+            looked: Instant::now(),
+            saved: Instant::now(),
+        }
+    }
+
+    pub(crate) fn due(&self) -> bool {
+        self.now.is_empty() || self.looked.elapsed() >= LOOK
+    }
+
+    /// Count the time since the last look, and go on with what they do now.
+    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
+        let hour = now() / 3600;
+        let ms = self.looked.elapsed().as_millis() as u64;
+        self.looked = Instant::now();
+        for (group, what, places) in std::mem::replace(&mut self.now, now_do) {
+            let row = self
+                .hours
+                .entry(hour)
+                .or_default()
+                .entry(group)
+                .or_default();
+            *row.entry(what.into()).or_default() += ms * places;
+        }
+        if self.saved.elapsed() >= SAVE {
+            self.keep();
+        }
+    }
+
+    /// What cannot be written now comes along the next time.
+    fn keep(&mut self) {
+        self.saved = Instant::now();
+        let first = (now() / 3600).saturating_sub(HOURS);
+        self.hours.retain(|hour, _| *hour > first);
+        _ = save(&self.path, &self.hours);
+    }
+}
+
+impl Drop for Places {
+    fn drop(&mut self) {
+        self.turn(vec![]);
+        self.keep();
+    }
+}
+
+/// What keeps every worker of an account from a call, whatever waits.
+fn held(pool: &Pool, ledger: &Ledger, group: &str, at: u64) -> Option<&'static str> {
+    let own = &pool.groups[group];
+    let spent = ledger.spent.get(group).copied().unwrap_or(0);
+    let mut why = None;
+    for (id, worker) in pool.resources.iter().filter(|(_, r)| r.group == group) {
+        let units = u64::from(worker.units);
+        let left = |id: &String| match ledger.usage.remaining(pool, id, at) {
+            Ok(left) if left >= units => None,
+            Ok(_) => Some("limit"),
+            Err(_) => Some("unreadable"),
+        };
+        let unread = |id: &&String| ledger.unavailable.contains(*id);
+        let one = if worker.disabled || ledger.off.contains(id) {
+            Some("off")
+        } else if worker.computer().is_some_and(|c| ledger.full.contains(c)) {
+            Some("full_disk")
+        } else if ledger.paused_until(group, at).is_some()
+            || own.limit.saturating_sub(spent) < units
+            || own.expires_at.is_some_and(|end| end <= at)
+        {
+            Some("limit")
+        } else if pool.limits(worker).any(|id| unread(&id)) {
+            Some("unreadable")
+        } else {
+            pool.limits(worker).find_map(left)
+        };
+        // One of them can still work. What another lacks says more than a switch.
+        match one {
+            None => return None,
+            Some("off") if why.is_some() => {}
+            one => why = one,
+        }
+    }
+    why
+}
+
+/// What a shift sees when it looks.
+pub(crate) struct Look<'a> {
+    pub(crate) pool: &'a Pool,
+    /// With the jobs under way in it.
+    pub(crate) ledger: &'a Ledger,
+    /// The accounts that this shift may use, and those that do not answer.
+    pub(crate) accounts: BTreeSet<&'a String>,
+    pub(crate) silent: BTreeSet<&'a String>,
+    /// The runs that somebody here works on.
+    pub(crate) running: BTreeSet<&'a String>,
+    pub(crate) waiting: Vec<Waiting>,
+    pub(crate) paused: bool,
+    /// No other job may start before one ends.
+    pub(crate) full: bool,
+}
+
+/// What every place does now.
+pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
+    let Look {
+        pool,
+        ledger,
+        mut waiting,
+        ..
+    } = look;
+    let at = now();
+    let mut all: BTreeMap<(String, &'static str), u64> = BTreeMap::new();
+    let mut free: Vec<(Option<&str>, &String, u64)> = vec![];
+    for id in look.accounts {
+        let mut busy = 0;
+        for (run, call) in &ledger.pending {
+            let what = match call.role.as_str() {
+                "projection" => "starts",
+                _ if look.running.contains(run) => WORKS,
+                _ => "lost",
+            };
+            let places = call.groups.iter().filter(|g| *g == id).count() as u64;
+            busy += places;
+            if places > 0 {
+                *all.entry((id.clone(), what)).or_default() += places;
+            }
+        }
+        let left = u64::from(pool.groups[id].slots).saturating_sub(busy);
+        if left > 0 {
+            free.push((held(pool, ledger, id, at), id, left));
+        }
+    }
+    // A job takes one place. So the accounts that could have it come first, and
+    // of what is left the others only miss what they could have done.
+    free.sort();
+    for (held, id, places) in free {
+        let none = if waiting.is_empty() {
+            "no_job"
+        } else {
+            "no_fitting_job"
+        };
+        for taken in 0..places {
+            let fits = |w: &Waiting| w.groups.as_ref().is_none_or(|g| g.contains(id));
+            let job = waiting
+                .iter()
+                .position(fits)
+                .map(|n| waiting.swap_remove(n));
+            let why = match (job, held) {
+                _ if look.paused => "paused",
+                // The rest of its places would have had nothing to do anyway.
+                (None, _) if taken > 0 => "no_job",
+                (None, _) => none,
+                (_, Some(held)) => held,
+                _ if look.silent.contains(id) => "unreachable",
+                _ if look.full => "too_many_jobs",
+                (Some(job), _) if job.on_purpose => "waits_for_quicker",
+                _ => "other",
+            };
+            *all.entry((id.clone(), why)).or_default() += 1;
+        }
+    }
+    all.into_iter()
+        .map(|((id, what), n)| (id, what, n))
+        .collect()
+}
+
+/// What the places did in the last day, by account.
+pub(crate) fn report(state: &Path) -> Result<Value> {
+    let path = state.join(FILE);
+    if !path.try_exists()? {
+        return Ok(Value::Null);
+    }
+    let mut hours: Hours = read(&path)?;
+    let hours = hours.split_off(&((now() - DAY) / 3600 + 1));
+    let mut sum = Map::<u64>::new();
+    let mut accounts = Map::<Map<u64>>::new();
+    for (group, row) in hours.into_values().flatten() {
+        for (what, ms) in row {
+            *sum.entry(what.clone()).or_default() += ms;
+            *accounts
+                .entry(group.clone())
+                .or_default()
+                .entry(what)
+                .or_default() += ms;
+        }
+    }
+    let rows = |did: &Map<u64>| {
+        let whole = did.values().sum::<u64>().max(1);
+        let known = DOES
+            .iter()
+            .filter_map(|(id, what)| Some((id, what, *did.get(*id)?)));
+        let mut rows: Vec<_> = known.collect();
+        rows.sort_by_key(|(id, _, ms)| (**id != WORKS, std::cmp::Reverse(*ms)));
+        let row = |(id, what, ms): &(&&str, &&str, u64)| json!({"does":id, "what":what, "ms":ms, "share_bps":ms * 10_000 / whole});
+        rows.iter().map(row).collect::<Vec<_>>()
+    };
+    let whole = sum.values().sum::<u64>();
+    if whole == 0 {
+        return Ok(Value::Null);
+    }
+    let all = rows(&sum);
+    let work = sum.get(WORKS).copied().unwrap_or(0) * 100 / whole;
+    let mut says = format!("The places of the agents were at work for {work}% of the last day.");
+    if let Some(most) = all.iter().find(|row| row["does"] != WORKS) {
+        let share = most["share_bps"].as_u64().unwrap_or(0) / 100;
+        let what = most["what"].as_str().unwrap_or_default();
+        says += &format!(" Most of the rest, {share}%: {what}.");
+    }
+    let accounts = accounts
+        .iter()
+        .map(|(id, did)| json!({"account":id, "ms":did.values().sum::<u64>(), "places":rows(did)}));
+    Ok(json!({"says":says, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Reservation;
+
+    fn pool() -> Pool {
+        let worker = |group: &str| json!({"group":group, "command":["true"], "units":1, "context_bytes":8192});
+        let group = |slots: u8| json!({"billing":"local", "slots":slots, "limit":10});
+        serde_json::from_value(json!({"version":1, "default":"a",
+            "resources":{"a":worker("a"), "b":worker("b"), "c":worker("c")},
+            "groups":{"a":group(3), "b":group(2), "c":group(1)},
+            "actions":{"a":{"writer":"a"}, "b":{"writer":"b"}, "c":{"writer":"c"}}}))
+        .unwrap()
+    }
+
+    fn call(group: &str, role: &str) -> Reservation {
+        Reservation {
+            groups: vec![group.into()],
+            step: 1,
+            role: role.into(),
+            total_units: 1,
+            until: None,
+        }
+    }
+
+    fn waits(groups: &[&str], on_purpose: bool) -> Waiting {
+        let groups = groups.iter().map(|g| (*g).to_owned()).collect();
+        Waiting {
+            groups: Some(groups),
+            on_purpose,
+        }
+    }
+
+    #[test]
+    fn every_place_is_at_work_or_says_why_not() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        let here = "here".to_owned();
+        ledger.pending.insert(here.clone(), call("a", "writer"));
+        ledger.pending.insert("gone".into(), call("a", "writer"));
+        let see = |ledger: &Ledger, waiting: Vec<Waiting>, full: bool| {
+            let all = now_do(Look {
+                pool: &pool,
+                ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::new(),
+                running: BTreeSet::from([&here]),
+                waiting,
+                paused: false,
+                full,
+            });
+            let all = all.iter().map(|(id, what, n)| format!("{id} {n} {what}"));
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            see(&ledger, vec![], false),
+            [
+                "a 1 lost",
+                "a 1 no_job",
+                "a 1 works",
+                "b 2 no_job",
+                "c 1 no_job"
+            ]
+        );
+        // One job is missing at one place only, however many could have it.
+        ledger.off.insert("c".into());
+        let two = || vec![waits(&["b", "c"], true), waits(&["c"], false)];
+        assert_eq!(
+            see(&ledger, two(), false),
+            [
+                "a 1 lost",
+                "a 1 no_fitting_job",
+                "a 1 works",
+                "b 1 no_job",
+                "b 1 waits_for_quicker",
+                "c 1 off"
+            ]
+        );
+        // Whoever has used up what it has is no reason while nothing waits.
+        ledger.off.clear();
+        ledger.spent.insert("b".into(), 10);
+        let one = || vec![waits(&["b"], false)];
+        assert_eq!(
+            see(&ledger, one(), true)[3..],
+            ["b 1 limit", "b 1 no_job", "c 1 no_fitting_job"]
+        );
+        ledger.spent.clear();
+        assert_eq!(
+            see(&ledger, one(), true)[3..],
+            ["b 1 no_job", "b 1 too_many_jobs", "c 1 no_job"]
+        );
+    }
+
+    #[test]
+    fn a_shift_keeps_the_time_of_every_place_by_the_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        assert_eq!(report(dir.path()).unwrap(), Value::Null);
+        let mut places = Places::new(dir.path());
+        places.turn(vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)]);
+        places.looked -= Duration::from_secs(10);
+        drop(places);
+        // The next shift goes on with the same file.
+        let mut places = Places::new(dir.path());
+        places.turn(vec![("b".into(), WORKS, 4)]);
+        places.looked -= Duration::from_secs(10);
+        drop(places);
+        let said = report(dir.path()).unwrap();
+        assert_eq!(said["ms"].as_u64().unwrap() / 1000, 80);
+        assert_eq!(
+            said["says"],
+            "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
+        );
+        assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+    }
+}

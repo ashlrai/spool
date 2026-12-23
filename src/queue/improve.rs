@@ -14,7 +14,7 @@ use super::{
     tree::{Tree, Trial},
     *,
 };
-use crate::{checks, transport};
+use crate::{checks, flow, transport};
 pub(super) use issues::unlinked;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -327,6 +327,9 @@ struct Track {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Idea {
     text: String,
+    /// When it came, unless it is only a suggestion for whenever there is time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
     /// A judge's suggestion is another model's text.
     judge: bool,
     /// The number of the issue it comes from.
@@ -375,6 +378,13 @@ struct Change {
     /// When it came to this state.
     at: u64,
     state: State,
+    /// When somebody had the idea, when it became a job, and when a judge accepted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idea: Option<u64>,
+    #[serde(default)]
+    asked: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,8 +416,31 @@ struct Change {
 
 impl Change {
     fn turn(&mut self, state: State) {
+        if (self.state, state) == (State::Judging, State::Landing) {
+            self.approved = Some(now());
+        }
         self.state = state;
         self.at = now();
+    }
+
+    /// Write down how long each part of its way took. `sent` is the request that
+    /// brought it to the branch `to`, if it did not only land here.
+    fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
+        // One from before this was measured says nothing.
+        if self.asked == 0 {
+            return Ok(());
+        }
+        let way = flow::Way {
+            job: &self.job,
+            area: &self.area,
+            to,
+            idea: self.idea,
+            asked: self.asked,
+            approved: self.approved,
+            landed: self.at,
+            sent,
+        };
+        flow::arrived(state, &way)
     }
 }
 
@@ -761,7 +794,8 @@ impl Round<'_> {
             .entry(area.clone())
             .or_default()
             .asked_at = now();
-        let issue = next.idea.and_then(|i| i.issue);
+        let idea = next.idea.unwrap_or_default();
+        let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
         self.progress.log.push(Change {
             job: job.clone(),
@@ -769,6 +803,9 @@ impl Round<'_> {
             angle: next.angle.into(),
             at: now(),
             state: State::Writing,
+            idea: idea.at,
+            asked: now(),
+            approved: None,
             issue,
             judge: None,
             again: false,
@@ -1084,6 +1121,10 @@ impl Round<'_> {
                     change.turn(State::Landed);
                     change.commit = commit;
                     change.lines = Some(lines);
+                    if self.program.ship.is_none() {
+                        // Nothing here waits for a number.
+                        _ = change.arrived(self.q.state, &self.tree.branch, None);
+                    }
                 }
                 Trial::Passed => change.turn(State::Overtaken),
                 Trial::Broke(first, failing) if *first == index => {
@@ -1376,6 +1417,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                     let ideas = &mut p.progress.areas.entry(area).or_default().ideas;
                     let idea = Idea {
                         text,
+                        at: Some(now()),
                         ..Idea::default()
                     };
                     ideas.insert(0, idea);

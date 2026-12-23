@@ -2,7 +2,7 @@
 //! one pull request, are merged once its checks pass, and are released. A change
 //! that fails there is looked for, and left out.
 use super::{Change, Idea, Program, State, Tree, line, unlinked};
-use crate::{accounts, checks, store, transport};
+use crate::{accounts, checks, flow::Sent, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -139,6 +139,15 @@ pub struct Delivery {
     at: u64,
     /// What was sent.
     commit: String,
+    /// When this request was sent, and each time its checks began once more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<u64>,
+    /// Seconds since then in which its checks only waited for a computer, and
+    /// since when they do.
+    #[serde(default)]
+    queued: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued_at: Option<u64>,
     /// When somebody was last asked to fix a check that failed there.
     #[serde(default)]
     asked: u64,
@@ -179,6 +188,16 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    /// Count the time in which GitHub had no computer for its checks.
+    fn wait(&mut self, queued: bool) {
+        let now = store::now();
+        if queued {
+            self.queued_at.get_or_insert(now);
+        } else if let Some(since) = self.queued_at.take() {
+            self.queued += now.saturating_sub(since);
+        }
+    }
+
     pub fn open(&self) -> bool {
         matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some()
     }
@@ -258,6 +277,11 @@ fn result(check: &Value) -> &str {
 fn running(check: &Value) -> bool {
     matches!(result(check), "" | "PENDING" | "EXPECTED")
 }
+/// No check runs, and one waits for a computer.
+fn queued(checks: &[Value]) -> bool {
+    let is = |status: &str| checks.iter().any(|c| c["status"] == status);
+    is("QUEUED") && !is("IN_PROGRESS")
+}
 fn failed(check: &Value) -> bool {
     !running(check) && !matches!(result(check), "SUCCESS" | "NEUTRAL" | "SKIPPED")
 }
@@ -313,6 +337,8 @@ pub struct Hub<'a> {
     ship: &'a Ship,
     tree: &'a Tree,
     log: &'a [Change],
+    /// Where the loop keeps its own files.
+    dir: &'a Path,
 }
 
 impl Hub<'_> {
@@ -890,6 +916,29 @@ impl Hub<'_> {
         text
     }
 
+    /// Write down how long the changes in this merge were under way.
+    fn arrived(&self, d: &mut Delivery, merge: &str) -> Result<()> {
+        d.wait(false);
+        let times = std::mem::take(&mut d.sent);
+        // One that was open before this was measured says nothing.
+        ensure!(!times.is_empty(), "nobody knows when it was sent");
+        let sent = Sent {
+            times: &times,
+            queued: d.queued,
+            merged: store::now(),
+        };
+        let state = self.dir.ancestors().nth(2).context("missing state")?;
+        for (_, text) in self.tree.made(&format!("{merge}^1..{merge}"))? {
+            let job = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Spool-Job: "));
+            if let Some(change) = self.log.iter().find(|c| Some(c.job.as_str()) == job) {
+                change.arrived(state, &self.ship.into, Some(sent))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Take in that the pull request was merged, if it was.
     fn merged(&self, d: &mut Delivery, now: &Value) -> Result<bool> {
         if now["state"] != "MERGED" {
@@ -900,6 +949,7 @@ impl Hub<'_> {
             .context("missing merge commit")?;
         self.fetch(&self.ship.into)?;
         self.tree.take(&self.there())?;
+        _ = self.arrived(d, commit);
         d.stage = Stage::Idle;
         d.merged += 1;
         d.why = None;
@@ -942,6 +992,7 @@ impl Hub<'_> {
         let all = now["statusCheckRollup"]
             .as_array()
             .context("missing checks")?;
+        d.wait(queued(all));
         let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
         let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
         let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
@@ -1154,6 +1205,7 @@ pub fn step(
         ship,
         tree,
         log: &progress.log,
+        dir,
     };
     let mut d = progress.delivery.clone();
     let before = json!(d);
@@ -1236,6 +1288,7 @@ pub fn step(
                     text: line(&said, 1800),
                     judge: true,
                     urgent: true,
+                    at: Some(store::now()),
                     ..Idea::default()
                 };
                 progress
@@ -1267,6 +1320,10 @@ pub fn step(
             }
             watch.next = None;
         }
+    }
+    if d.at != progress.delivery.at {
+        d.sent.push(d.at);
+        (d.queued, d.queued_at) = (0, None);
     }
     let changed = json!(d) != before;
     progress.delivery = d;

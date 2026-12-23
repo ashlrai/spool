@@ -151,10 +151,14 @@ impl Observation {
         result
     }
 
+    pub(crate) fn ready(&self) -> bool {
+        self.state == "available"
+    }
+
     fn require(&self, id: &str) -> Result<()> {
         ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
         ensure!(
-            self.state == "available",
+            self.ready(),
             "probe {}: {id} ({})",
             self.state,
             self.evidence
