@@ -791,11 +791,13 @@ class GoRepairTests(unittest.TestCase):
                    if "example.org/" in line and " v1." in line
                    for name, version, *_ in [line.removeprefix("require ").split()]]
         command = args[1:]
+        module = manifest.splitlines()[0].split()[1]
         if command == ["mod", "edit", "-json"]:
-            out = json.dumps({"Require": [{"Path": name, "Version": version, "Indirect": indirect}
+            out = json.dumps({"Module": {"Path": module},
+                              "Require": [{"Path": name, "Version": version, "Indirect": indirect}
                                           for name, version, indirect in entries]}).encode()
         elif command == ["list", "-mod=readonly", "-m", "all"]:
-            out = ("example.org/project\n" + "".join(f"{name} {version}\n"
+            out = (module + "\n" + "".join(f"{name} {version}\n"
                    for name, version, _ in entries)).encode()
             if self.drift == "graph" and "v1.0.1" in manifest:
                 out = out.replace(b"leaf v1.0.0", b"leaf v1.0.2")
@@ -862,6 +864,19 @@ class GoRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.command(self.repo, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_go_does_not_credit_self_imports_or_imports_of_nested_selected_modules(self):
+        (self.root / "go.mod").write_text(
+            self.manifest.replace("module example.org/project", "module example.org/good/project")
+            .replace("example.org/leaf", "example.org/good/leaf"), encoding="utf-8")
+        (self.root / "app.go").write_text(
+            'package project\nimport "example.org/good/project/local"\nimport "example.org/good/leaf/sub"\n',
+            encoding="utf-8")
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qam", "Use packages from nested modules"])
+        self.assertEqual(self.single()["reached"], "not imported")
+        rows = {row["package"]: row for row in news.go_repair_all(self.root)["repairs"]}
+        self.assertEqual(rows["example.org/good"]["reached"], "not imported")
 
     def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
         for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),

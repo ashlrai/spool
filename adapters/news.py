@@ -1157,7 +1157,7 @@ def committed_imports(root, ecosystem):
     return found, complete
 
 
-def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None):
+def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None, own_module=None):
     names = set(names)
     if not names:
         return {}
@@ -1165,11 +1165,13 @@ def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None
     method = IMPORT_SCANS[ecosystem][1]
     if ecosystem == "Go":
         by_module = {}
-        modules = set(modules) if modules is not None else names
+        modules = set(modules if modules is not None else names)
+        if own_module:
+            modules.add(own_module)
         for target, location in found.items():
             while target and target not in modules:
                 target = target.rpartition("/")[0]
-            if target:
+            if target and target != own_module:
                 by_module.setdefault(target, location)
         found = by_module
     evidence = {}
@@ -1278,7 +1280,7 @@ def go_direct(clone, relative):
     if go_repair_files(root) != [manifest, sums]:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
     return ({name: version[1:] for name, version in direct.items() if selected.get(name) == version},
-            len(required), selected)
+            len(required), selected, (mod.get("Module") or {}).get("Path"))
 
 
 def go_sum_rows(raw):
@@ -1338,14 +1340,15 @@ def go_repair(project, name, advisory, fixed):
         raise ValueError("expected a Go module, advisory ID and exact fixed version")
     fixed = fixed.removeprefix("v")
     with repair_checkout(project) as (clone, relative):
-        versions, _, selected = go_direct(clone, relative)
+        versions, _, selected, own_module = go_direct(clone, relative)
         version = versions.get(name)
         if version is None:
             raise ValueError("Go repair needs a selected direct module in go.mod")
         if advisory not in osv_matches([(name, version)], "Go")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "Go").get(name)
-        evidence = pinned_import_evidence(clone / relative, [name], "Go", modules=selected)[name]
+        evidence = pinned_import_evidence(clone / relative, [name], "Go",
+                                          modules=selected, own_module=own_module)[name]
         report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
@@ -1362,9 +1365,9 @@ def go_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        versions, total, selected = go_direct(clone, relative)
+        versions, total, selected, own_module = go_direct(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "Go")
-        add_import_evidence(root, findings, "Go", modules=selected)
+        add_import_evidence(root, findings, "Go", modules=selected, own_module=own_module)
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
         repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
