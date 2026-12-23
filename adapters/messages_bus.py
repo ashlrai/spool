@@ -173,8 +173,14 @@ def main(argv=None):
             sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
         except OSError:
             pass
-        print("Output closed before the result was written (state: %s). Check the local receipt."
-              % result["state"], file=sys.stderr)
+        try:
+            print("Output closed before the result was written (state: %s). Check the local receipt."
+                  % result["state"], file=sys.stderr)
+        except OSError:
+            try:
+                sys.stderr.close()
+            except OSError:
+                pass
     return code
 
 
