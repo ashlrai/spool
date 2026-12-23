@@ -447,6 +447,7 @@ spool inbox always held --off
 spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
+spool activity --still
 spool factories
 spool factories --name "Night shift"
 spool trace first

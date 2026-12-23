@@ -51,11 +51,33 @@ What it adds up to is under [Where the time goes](analytics.md#see-where-the-tim
 ## From the command line
 
 ```sh
-spool activity --minutes 60
+spool activity
 ```
 
-This lists every call that is still open, and the last 20 that ended in that time.
-`--all` lists every one, and `--minutes 10080` reaches back a week.
+In a terminal this shows your factory as a picture made of characters, and it goes on
+while agents work:
+
+- **At the left** stand your accounts, each with a spool of its own. The thread on it is
+  as thick as what is left of its tightest limit.
+- **Each job at work is a thread** in the color of its account. It runs to the spool in
+  the middle and is wound up, more of it the longer the job takes. A bright spot on it is
+  a step its agent just began. While the checks of a job run, its thread is thin and still.
+- **At the right** goes the main thread, with now at the spool and an hour ago at the
+  edge. A job that passed its checks is a knot in it, one that failed a frayed end.
+
+Nothing in it moves unless an agent works. It is six seconds behind, and `--minutes 240`
+lets it reach back four hours. `q` leaves it and lists the same as words, Ctrl-C only
+leaves. `--still` prints one picture, also into a file.
+
+It takes the colors your terminal has, and none with `NO_COLOR`. An agent, a pipe and a
+terminal that can only print get the list at once, and so do you with `--all`:
+
+```sh
+spool activity --minutes 60 --all
+```
+
+The list has every call that is still open and every one that ended in that time. Without
+`--all` it has the last 20 that ended. `--minutes 10080` reaches back a week.
 
 | Outcome | What happened |
 | --- | --- |
