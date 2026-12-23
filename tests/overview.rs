@@ -24,6 +24,26 @@ elif name in ("verify","guard"):
         sys.exit(1)
 elif "--probe" in sys.argv:
     (root / (name + ".probe")).touch()
+    if (root / "probe-width").exists():
+        want = int((root / "probe-width").read_text())
+        marker = root / (name + ".wide")
+        marker.touch()
+        high = 0
+        quiet = 0
+        try:
+            while quiet < 300:
+                seen = len(list(root.glob("*.wide")))
+                if seen > high:
+                    high = seen
+                    (root / ("width-" + str(seen))).touch()
+                    quiet = 0
+                else:
+                    quiet += 1
+                if seen >= want:
+                    break
+                time.sleep(0.001)
+        finally:
+            marker.unlink()
     if name == "main" and (root / "probe-cost").exists():
         left = int((root / "remaining").read_text()) - 100
         (root / "remaining").write_text(str(left))
@@ -1126,4 +1146,29 @@ fn a_call_that_broke_off_waits_for_its_agent_and_then_for_the_queue() {
     let view = f.cli(&["status"]);
     assert_eq!(view["next"], "start_consumer");
     assert_eq!(view["queue"]["counts"], json!({"uncertain":1}));
+}
+
+#[test]
+fn live_status_overlaps_forty_probes_in_one_round() {
+    let mut f = Fleet::new();
+    let template = f.pool["resources"]["cpu"].clone();
+    let mut resources = json!({});
+    let mut actions = json!({});
+    for i in 0..40 {
+        let id = format!("w{i:02}");
+        let mut worker = template.clone();
+        let mut command = worker["command"].as_array().unwrap().clone();
+        command[4] = json!(id.clone());
+        worker["command"] = json!(command);
+        resources[id.as_str()] = worker;
+        actions[id.as_str()] = json!({"writer":id.clone()});
+    }
+    f.pool["default"] = json!("w00");
+    f.pool["resources"] = resources;
+    f.pool["actions"] = actions;
+    f.write("probe-width", "40");
+    let view = f.cli(&["status", "--live"]);
+    assert_eq!(view["workers"].as_object().unwrap().len(), 40);
+    assert_eq!(view["workers"]["w39"]["state"], "ready");
+    assert!(f.root().join("width-40").exists());
 }

@@ -227,7 +227,7 @@ pub fn inspect<'a>(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    for batch in ids.chunks(4) {
+    for batch in ids.chunks(40) {
         thread::scope(|scope| {
             let jobs: Vec<_> = batch
                 .iter()
