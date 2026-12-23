@@ -322,6 +322,18 @@ class Integrations(unittest.TestCase):
         requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
         self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
 
+    def test_mcp_listing_stops_once_rows_exceed_the_limit(self):
+        full = [SERVER] * 160
+        pages = [page(i + 4, *full, cursor=str(i)) for i in range(8)]
+        pages.append(page(12, *full))
+        child = wire(response(2, apps=[APP]), response(3, marketplaces=[]), *pages)
+        found = {}
+        with self.assertRaises(ValueError):
+            scan.server(child, found)
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 7)
+
     def test_mcp_status_reads_a_large_catalog_in_one_call(self):
         rows = [dict(SERVER, name="n" + str(i)) for i in range(160)]
         child = wire(

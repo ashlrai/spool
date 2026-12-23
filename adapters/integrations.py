@@ -331,6 +331,7 @@ def server(child, found):
     for _ in range(MAX_PAGES):
         page = request("mcpServerStatus/list", params)
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
+        require(len(rows) + len(page["data"]) <= MAX_ROWS)
         # One bad row fails the whole listing, so check before asking for more.
         rows.extend(map(mcp, page["data"]))
         cursor = page["nextCursor"]
