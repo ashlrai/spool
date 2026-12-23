@@ -180,7 +180,8 @@ def app(row):
 
 
 def mcp(row):
-    require(isinstance(row["name"], str) and isinstance(row["tools"], dict))
+    require(isinstance(row["name"], str))
+    require(row.get("toolsError") is not None or isinstance(row.get("tools"), dict))
     state = row.get("runtimeStatus")
     # OAuth or bearer-token presence alone does not attest to a valid login.
     auth = "signed_out" if row.get("authStatus") == "notLoggedIn" else "unknown"

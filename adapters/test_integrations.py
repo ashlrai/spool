@@ -272,6 +272,22 @@ class Integrations(unittest.TestCase):
             scan.mcp(dict(SERVER, tools={})), scan.item("slack", tools=0, reachable=True)
         )
 
+    def test_failed_tool_lookup_does_not_discard_the_mcp_catalog(self):
+        row = dict(SERVER, toolsError=PRIVATE)
+        del row["tools"]
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, row),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(
+            found["codex_mcp"],
+            {"state": "ok", "items": [scan.item("slack", reachable=True)], "other": 0},
+        )
+
     def test_mcp_repeated_cursor_bad_pages_and_failed_method_never_publish_partial_data(self):
         for frames in [
             [page(4, SERVER, cursor="same"), page(5, SERVER, cursor="same")],
