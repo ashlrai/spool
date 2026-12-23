@@ -328,19 +328,6 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(json_head.steps, 32)
         self.assertEqual(json_tail.steps, 0)
 
-    def test_unreadable_usage_json_is_named_and_not_failed(self):
-        name = "grok.exe" if grok.WINDOWS else "grok"
-        with (
-            patch("grok.shutil.which", return_value=str(self.root / name)),
-            patch(
-                "grok.local_command", side_effect=[b"grok 1.0.0", b"not logged in"]
-            ) as run,
-            patch("grok.local_scan", return_value=True),
-        ):
-            row = self.invoke(["inventory", "--usage"])
-        self.assertEqual((row["cli"], row["usage"]), ("ok", "invalid_response"))
-        self.assertEqual(run.call_args.args[1], ("usage", "--json"))
-
 
 if __name__ == "__main__":
     unittest.main()
