@@ -143,6 +143,10 @@ async fn dispatch(
         Request::Restart { page, seen } => {
             restart::leave(&webview, &bridge, page, seen).map(|()| Value::Null)
         }
+        Request::TextSize { percent } => webview
+            .set_zoom(f64::from(percent.clamp(80, 150)) / 100.0)
+            .map(|()| Value::Null)
+            .map_err(Into::into),
         request => bridge.handle(&token, request),
     })
     .await

@@ -398,6 +398,7 @@ impl Bridge {
             | Request::MenuBar { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
+            | Request::TextSize { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -424,6 +425,8 @@ impl Bridge {
                 ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
+            // The window does it, see main.rs. Without one there is nothing to enlarge.
+            Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Factories {}
             | Request::OpenFactory { .. }

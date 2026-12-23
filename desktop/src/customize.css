@@ -36,6 +36,7 @@
 .customizeBody .segmented button{flex:1;justify-content:center}
 .choice{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:13px}
 .choice .segmented{width:196px;align-self:center}
+.textSize .segmented{width:auto}
 .dyes button{width:28px;height:28px;border-radius:50%;background:var(--dye);box-shadow:inset 0 0 0 1px #0000001f}
 .dyes button[aria-pressed=true]{box-shadow:0 0 0 2px var(--paper),0 0 0 4px var(--dye)}
 .dyes span{margin-left:auto;font-size:13px;color:var(--soft)}

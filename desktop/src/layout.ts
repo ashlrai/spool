@@ -25,6 +25,9 @@ export const panelNames:Record<Panel,string>={work:'Recent work',allowances:'Res
 export const accents=['indigo','woad','verdigris','cochineal','walnut','graphite'] as const
 export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
+/** In percent of the usual size. */
+export const textSizes=[[90,'Small'],[100,'Normal'],[115,'Large'],[135,'Very large']] as const
+export type TextSize=typeof textSizes[number][0]
 export const groupings={kind:'Kind',maker:'Maker',none:'Nothing'} as const
 type Order<T>={order:T[];hidden:T[]}
 export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;wide:number|null;accent:Accent;roomy:boolean;

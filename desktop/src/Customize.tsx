@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react'
 import { arranged } from './accounts'
-import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { views } from './model'
 import type { Page } from './types'
 import { IconButton } from './ui'
@@ -46,6 +46,11 @@ function Choice<T extends string>({name,options,value,run}:{name:string;options:
   return <div className="choice"><span>{name}</span><div className="segmented" role="group" aria-label={name}>
     {(Object.keys(options) as T[]).map(id=><button key={id} aria-pressed={value===id} onClick={()=>run(id)}>{options[id]}</button>)}</div></div>
 }
+/** For the whole app at once, and each page keeps its order. */
+export function TextSizes({app}:{app:App}){
+  return <div className="segmented" role="group" aria-label="Text size">{textSizes.map(([size,name])=>
+    <button key={size} aria-pressed={app.textSize===size} title={size===100?undefined:'Everything at '+size+'%'} onClick={()=>app.setTextSize(size)}>{name}</button>)}</div>
+}
 /** How the sidebar shows the resource pool: in its own menu and in Customize. */
 export function PoolSettings({app,state}:{app:App;state:LayoutState}){
   const {pool}=state.layout,{rows,ids,groupOf,set}=arranged(app,state)
@@ -71,6 +76,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
         <div className="dyes" role="group" aria-label="Accent color">{accents.map(id=>
           <button key={id} data-dye={id} aria-pressed={layout.accent===id} aria-label={dyes[id]} title={dyes[id]} onClick={()=>change({accent:id})}/>)}
           <span>{dyes[layout.accent]}</span></div>
+        <TextSizes app={app}/>
         <div className="segmented" role="group" aria-label="Spacing">
           <button aria-pressed={layout.roomy} onClick={()=>change({roomy:true})}>Roomy</button>
           <button aria-pressed={!layout.roomy} onClick={()=>change({roomy:false})}>Compact</button></div>

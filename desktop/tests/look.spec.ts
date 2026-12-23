@@ -496,6 +496,28 @@ test('a number shows which way it changed, and a press gives way',async({page})=
   await page.mouse.up()
 })
 
+test('the text has four sizes, which the window draws, the settings offer and the keys change',async({page})=>{
+  const {asked}=await boot(page),sizes=()=>asked.flatMap(r=>r.op==='textSize'?[r.percent]:[])
+  await page.keyboard.press('Control+,')
+  const size=page.getByRole('dialog').getByRole('group',{name:'Text size'})
+  await expect(size.getByRole('button',{name:'Normal',exact:true})).toHaveAttribute('aria-pressed','true')
+  // The window has that size when it opens.
+  expect(sizes()).toEqual([])
+  await size.getByRole('button',{name:'Large',exact:true}).click()
+  await expect.poll(sizes).toEqual([115])
+  await page.keyboard.press('Escape')
+  // It ends at the last one.
+  for(const key of ['=','=','-'])await page.keyboard.press('Control+'+key)
+  await expect.poll(sizes).toEqual([115,135,115])
+  await page.keyboard.press('Control+=')
+  await page.keyboard.press('Control+,')
+  await expect(size.getByRole('button',{name:'Very large'})).toHaveAttribute('aria-pressed','true')
+  // It is asked for again as soon as the app opens.
+  asked.length=0
+  await page.reload()
+  await expect.poll(sizes).toEqual([135])
+})
+
 test('the place you are in opens into the page',async({page})=>{
   await boot(page)
   const off=()=>page.locator('.navList').evaluate(list=>{

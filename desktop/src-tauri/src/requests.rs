@@ -217,6 +217,10 @@ pub enum Request {
     },
     /// Open the page of System Settings that says what Spool may read.
     PrivacySettings {},
+    /// How large the window draws everything, in percent.
+    TextSize {
+        percent: u16,
+    },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
         on: Option<bool>,
