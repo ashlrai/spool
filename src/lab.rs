@@ -865,10 +865,8 @@ mod tests {
             let loaded = load_task(&path, path.clone())?;
             let e = engine(&pool, &state, &permissions, &loaded);
             for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
-                let files = Map::from([(
-                    "solution.py".into(),
-                    task[field].as_str().unwrap().into(),
-                )]);
+                let files =
+                    Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
                 assert_eq!(e.check(&files)?, expected, "{}: {field}", task["id"]);
             }
         }
