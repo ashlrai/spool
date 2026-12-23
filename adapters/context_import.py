@@ -103,13 +103,15 @@ def safe_text(text):
         require(not (any(c.isdigit() for c in value) and len(set(value)) >= 16), "sensitive_content")
 
 
-def source_file(path, limit):
-    require(path.is_absolute(), "source_path")
+def resolve_exact(path, reason):
     try:
-        resolved = path.resolve(strict=True)
+        require(path.is_absolute() and path.resolve(strict=True) == path, reason)
     except OSError:
-        raise Refused("source_path")
-    require(resolved == path, "source_path")
+        raise Refused(reason)
+
+
+def source_file(path, limit):
+    resolve_exact(path, "source_path")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
     require(0 < info.st_size <= limit, "source_size")
@@ -272,13 +274,10 @@ def selected_text(args, raw):
 
 
 def check_output(path):
-    require(path.is_absolute() and path.suffix == ".json"
+    require(path.suffix == ".json"
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
-    try:
-        parent = path.parent.resolve(strict=True)
-    except OSError:
-        raise Refused("output_path")
-    require(parent == path.parent and parent.is_dir(), "output_path")
+    resolve_exact(path.parent, "output_path")
+    require(path.parent.is_dir(), "output_path")
 
 
 def write_packet(path, packet):
