@@ -25,12 +25,12 @@ NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
-    "codex": ("login", rf"codex-cli {VERSION}"),
-    "claude": ("auth", rf"{VERSION} \(Claude Code\)"),
-    "devin": ("auth", rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
-    "agy": ("login", VERSION),
+    "codex": (("login", "status"), rf"codex-cli {VERSION}"),
+    "claude": (("auth", "status"), rf"{VERSION} \(Claude Code\)"),
+    "devin": (("auth", "status"), rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
+    "agy": (("login", "--status"), VERSION),
     # The first line of its list of models tells it, and asks no model.
-    "grok": ("models", rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
+    "grok": (("models",), rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
 # Nested shells often repeat PATH entries. Every provider would search them again.
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
@@ -104,14 +104,10 @@ def environment(folder, status):
     return env
 
 
-def status_args(tool):
-    group = COMMANDS[tool][0]
-    return (group,) if tool == "grok" else (group, "--status" if tool == "agy" else "status")
-
-
 def run(exe, tool, args, folder, deadline):
-    group = COMMANDS[tool][0]
-    status = args == status_args(tool)
+    status_args = COMMANDS[tool][0]
+    group = status_args[0]
+    status = args == status_args
     require(status or args in (("--version",), ("--help",), (group, "--help")))
     until = min(deadline, time.monotonic() + (5 if status else 3))
     require(until > time.monotonic())
@@ -259,7 +255,8 @@ def inspect(tool, deadline):
         return result("missing", "missing")
     if tool not in COMMANDS:
         return result(evidence="unsupported")
-    group, version = COMMANDS[tool]
+    args, version = COMMANDS[tool]
+    group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
         identity = exe.stat()
@@ -276,7 +273,6 @@ def inspect(tool, deadline):
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not advertised(command("--help")[1], tool, group):
             return result(evidence="unsupported")
-        args = status_args(tool)
         if not advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:]):
             return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": re.search(VERSION, said).group()}
