@@ -796,6 +796,95 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
+fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
+    let repo = Repo::new(
+        json!([{
+            "id":"test","run":["npm","test"],"needs":["**"],
+            "first":["npm","ci"],"first_needs":["package-lock.json"],"keep":["node_modules"]
+        }]),
+        &[
+            ("package-lock.json", "{}\n"),
+            ("code", "before\n"),
+            ("test.sh", "test -f node_modules/item\n"),
+        ],
+    );
+    let memory = repo.0.path().join("memory");
+    let count = repo.0.path().join("installs");
+    repo.program(
+        "npm",
+        &format!(
+            "#!/bin/sh\ncase $* in\n\
+             ci) echo x >> '{}'; rm -rf node_modules; mkdir node_modules; touch node_modules/item ;;\n\
+             test) exec sh test.sh ;;\n\
+             *) exit 1 ;;\nesac\n",
+            count.display()
+        ),
+    );
+    let (ok, said) = repo.check(&["--memory", memory.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    assert_eq!(installs(&repo), 1);
+
+    let old = repo.0.path().join("old");
+    let work = repo.0.path().join("work");
+    for dir in [&old, &work] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(old.join("code"), "before\n").unwrap();
+    fs::write(work.join("code"), "after\n").unwrap();
+    let places = repo.0.path().join("places");
+    fs::write(
+        work.join("test.sh"),
+        format!(
+            "pwd >> '{}'\n\
+             test -f node_modules/item && test ! -e node_modules/dirty || exit 0\n\
+             touch node_modules/dirty\n\
+             grep -qx after code\n",
+            places.display()
+        ),
+    )
+    .unwrap();
+    let prove = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&work)
+            .env("PATH", repo.path())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .args(["prove", "--project"])
+            .arg(repo.root())
+            .args(["--memory"])
+            .arg(&memory)
+            .args(["--at", "HEAD", "--original"])
+            .arg(&old)
+            .args([
+                "--test-file",
+                "test.sh",
+                "--",
+                "sh",
+                "-c",
+                "npm ci && npm test",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["status"], "proven", "{said}");
+    };
+    prove();
+    if cfg!(target_os = "macos") {
+        assert_eq!(installs(&repo), 0);
+        let places = fs::read_to_string(&places).unwrap();
+        let runs: Vec<_> = places.lines().collect();
+        assert_eq!(runs.len(), 2, "{places}");
+        assert_ne!(runs[0], runs[1]);
+    } else {
+        assert_eq!(installs(&repo), 2);
+    }
+
+    fs::write(work.join("package-lock.json"), "{\"changed\":true}\n").unwrap();
+    prove();
+    assert_eq!(installs(&repo), 2);
+}
+
+#[test]
 fn a_first_plan_tries_independent_checks_together_and_keeps_their_order() {
     let repo = Repo::plain(&[
         (
