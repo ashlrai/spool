@@ -107,7 +107,7 @@ const HARMLESS: &[&[&str]] = &[
     &[
         "sh",
         "-c",
-        r#"set -C || exit 71; test -r probe || exit 72; IFS= read -r v <probe || exit 72; printf '%s\n' "$v" >made || exit 73; p="${TMPDIR:-/tmp}/spool-probe-$$"; printf '%s\n' "$v" >"$p" || exit 74; rm -f -- "$p" || exit 74; exit 7"#,
+        r#"set -C || exit 71; test -r probe || exit 72; IFS= read -r v <probe || exit 72; printf '%s\n' "$v" >made || exit 73; p="${TMPDIR:-/tmp}/spool-probe-$$"; printf '%s\n' "$v" >"$p" || exit 74; rm -f -- "$p" 2>/dev/null; exit 7"#,
     ],
 ];
 

@@ -527,6 +527,30 @@ fn a_sandbox_probe_handles_a_temp_folder_starting_with_a_dash() {
 
 #[test]
 #[cfg(unix)]
+fn a_sandbox_probe_does_not_require_rm() {
+    use std::os::unix::fs::symlink;
+
+    let mut lab = Lab::new();
+    let bin = lab.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink("/bin/sh", bin.join("sh")).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let python = std::env::split_paths(&paths)
+        .map(|dir| dir.join(PYTHON))
+        .find(|path| path.is_file())
+        .unwrap();
+    symlink(&python, bin.join(PYTHON)).unwrap();
+    let limited = "import os, subprocess, sys; os.environ['PATH'] = sys.argv[1]; sys.exit(subprocess.run(sys.argv[2:]).returncode)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", limited, &bin]);
+    assert_eq!(
+        lab.spool(&["run", "m.json", "--id", "run"])["status"],
+        "verified"
+    );
+    assert_eq!(lab.asked(), 1);
+}
+
+#[test]
+#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
