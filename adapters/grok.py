@@ -298,7 +298,9 @@ def inventory(usage):
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
             env = {"HOME": cwd, "PATH": os.pathsep.join(entries)}
             if WINDOWS:
-                env.update(USERPROFILE=cwd, SYSTEMROOT=os.environ["SYSTEMROOT"])
+                systemroot = os.environ.get("SYSTEMROOT")
+                require(systemroot and os.path.isabs(systemroot))
+                env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot)
 
             def run(*args):
                 return local_command(binary, args, cwd, env, deadline)
