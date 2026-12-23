@@ -393,7 +393,7 @@ impl<'a> Desk<'a> {
             ));
         }
         // Many small ones can be one large one.
-        let before: Vec<_> = earlier(sent, book).collect();
+        let before: Vec<Sent> = earlier(sent, book).cloned().collect();
         let lines = sent.lines
             + before
                 .iter()

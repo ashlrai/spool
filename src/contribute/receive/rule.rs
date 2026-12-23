@@ -143,7 +143,7 @@ fn words(part: &Part) -> Option<String> {
 
 /// Letters of European languages and the signs that people write are fine.
 fn odd(c: char) -> bool {
-    !matches!(c, ' '..='~' | '\t' | 'À'..='ſ' | '§' | '°' | '·' | '×' | '–' | '—' | '‘' | '’' | '“' | '”' | '„' | '…' | '→' | '≤' | '≥')
+    !matches!(c, ' '..='~' | '\t' | 'À'..='ſ' | '§' | '°' | '·' | '–' | '—' | '‘' | '’' | '“' | '”' | '„' | '…' | '→' | '≤' | '≥')
 }
 
 /// Said to an agent, never to a person who reads a page or code.

@@ -258,3 +258,76 @@ fn whoever_speaks_to_the_readers_waits_for_a_person() {
         );
     }
 }
+
+/// Where a mistake would hurt most. A new area of this kind belongs in here as well.
+const CLOSED: [&str; 30] = [
+    ".github/workflows/ci.yml",
+    ".github/open-to-strangers.txt",
+    "release/publish.py",
+    "Formula/spool.rb",
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "checks.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "adapters/worker.py",
+    "adapters/fence.py",
+    "desktop/package.json",
+    "desktop/package-lock.json",
+    "desktop/src-tauri/tauri.conf.json",
+    "desktop/src-tauri/src/bridge.rs",
+    "desktop/src/useSpool.ts",
+    "site/build.mjs",
+    "src/main.rs",
+    "src/contribute/receive.rs",
+    "src/sandbox.rs",
+    "src/store.rs",
+    "src/transport.rs",
+    "src/service.rs",
+    "src/health.rs",
+    "src/share.rs",
+    "src/vault.rs",
+    "tests/ci_verified.py",
+];
+
+#[test]
+fn what_this_project_opens_reaches_nothing_and_leaves_the_rest_closed() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let list = std::fs::read_to_string(root.join(".github/open-to-strangers.txt")).unwrap();
+    let lines = list.lines().map(str::trim);
+    let open: Vec<String> = lines
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    for shut in CLOSED {
+        assert!(!is_open(shut, &open), "{shut} is open to strangers");
+    }
+    for pattern in open.iter().filter(|p| p.ends_with(".rs")) {
+        assert!(
+            !pattern.contains('*'),
+            "name each file of code by itself: {pattern}"
+        );
+        let text = std::fs::read_to_string(root.join(pattern)).unwrap();
+        let before = text.split("#[cfg(test)]").next().unwrap();
+        for reach in [
+            "Command",
+            "process",
+            "fs",
+            "net",
+            "env",
+            "unsafe",
+            "transport",
+            "vault",
+            "sandbox",
+        ] {
+            let mut words = before.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            assert!(
+                !words.any(|word| word == reach),
+                "{pattern} names {reach}, so it must stay closed"
+            );
+        }
+    }
+}
