@@ -24,6 +24,7 @@ mod integrations;
 mod kit;
 mod lab;
 mod lead;
+mod leftover;
 mod mcp;
 mod meter;
 mod models;

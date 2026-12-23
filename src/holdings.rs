@@ -93,7 +93,7 @@ fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
 }
 
 /// `claude` and `week` of `claude-week`.
-fn parts(window: &str) -> (&str, &str) {
+pub(crate) fn parts(window: &str) -> (&str, &str) {
     if window == "fable" {
         // The week of one model of Claude, which its name does not say.
         return ("claude-fable", "week");
@@ -111,7 +111,7 @@ fn is(window: &str, mark: &str) -> bool {
 }
 
 /// Whether it ends and does not start over.
-fn is_credit(pool: &Pool, window: &str) -> bool {
+pub(crate) fn is_credit(pool: &Pool, window: &str) -> bool {
     matches!(pool.windows[window], Window::Expires { .. })
         || matches!(parts(window).1, "grant" | "credit")
 }
@@ -124,9 +124,11 @@ pub(crate) fn pretty(id: &str) -> String {
 }
 
 /// How long a limit runs, where its kind or its name tells.
-fn length(pool: &Pool, id: &str) -> Option<u64> {
-    if let Window::Periodic { seconds, .. } = pool.windows[id] {
-        return Some(seconds);
+pub(crate) fn length(pool: &Pool, id: &str) -> Option<u64> {
+    match pool.windows[id] {
+        Window::Periodic { seconds, .. } => return Some(seconds),
+        Window::Expires { .. } => return None,
+        _ => {}
     }
     match parts(id).1 {
         "short" | "session" => Some(5 * HOUR),
@@ -178,10 +180,31 @@ fn title(groups: &[&String], id: &str, length: Option<u64>) -> String {
     }
 }
 
+/// The same in a sentence, such as `Claude's week`.
+pub(crate) fn called(pool: &Pool, id: &str) -> String {
+    let what = match length(pool, id).map(|seconds| seconds / HOUR) {
+        _ if is_credit(pool, id) => "credit",
+        Some(5) => "five-hour limit",
+        Some(24) => "day",
+        Some(168) => "week",
+        _ if parts(id).1 == "month" => "month",
+        _ => return id.into(),
+    };
+    let Some((n, part)) = known(parts(id).0) else {
+        return id.into();
+    };
+    let name = KNOWN[n].name.trim_end_matches(" subscription");
+    let name = name.trim_end_matches(" organization");
+    match part {
+        "" => format!("{name}'s {what}"),
+        part => format!("{name} {}'s {what}", pretty(part)),
+    }
+}
+
 struct View<'a> {
     pool: &'a Pool,
     ledger: &'a Ledger,
-    /// What `meter::snapshot` said, and when.
+    /// What `meter::snapshot` said, with the forecasts of `leftover`, and when.
     usage: &'a Value,
     at: u64,
     has: &'a dyn Fn(&str) -> bool,
@@ -553,27 +576,15 @@ impl View<'_> {
             _ if state == "unread" => "It was never read.",
             _ => "",
         };
-        // What is gone by its average pace so far, once enough of the time has passed.
-        let length = length(self.pool, id);
-        let gone = || {
-            let (end, read, left) = (end?, read.unwrap_or(self.at), left?);
-            let past = length?.checked_sub(end.checked_sub(read)?)?;
-            (past >= length? / 20)
-                .then(|| (read as f64 + left * past as f64 / (100.0 - left)).min(end as f64) as u64)
-        };
-        let gone = if state == "current" && !waits && !credit {
-            gone()
-        } else {
-            None
-        };
+        let forecast = Some(&row["forecast"]).filter(|f| state == "current" && f.is_object());
+        let gone = forecast.map(|f| f["used_up_at"].as_u64());
         let end = end.filter(|_| !waits && !matches!(window, Window::Rolling { .. }));
         json!({
-            "id":id,"name":title(groups, id, length),"state":state,"percent_left":left,
+            "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
             "resets_at":end.filter(|_| !credit),"ends_at":end.filter(|_| credit),
             "read_at":read,"tried_at":row["unavailable_at"],
-            "lasts_until_reset":gone.map(|gone| Some(gone) == end),
-            "runs_out_at":gone.filter(|gone| Some(*gone) != end),
+            "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
             "help":matches!(state, "old" | "started_over" | "unread").then(|| self.help(id)),
         })
