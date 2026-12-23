@@ -52,7 +52,7 @@ struct Receipt {
     events: Vec<Event>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Event {
     seq: usize,
     run: String,
@@ -61,7 +61,7 @@ struct Event {
     detail: Detail,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Detail {
     pool_sha256: Option<String>,
@@ -106,11 +106,11 @@ struct Route {
     model: Option<String>,
 }
 
-struct Call<'a> {
+struct Call {
     route: Route,
-    sent: &'a Detail,
-    ended: Option<&'a Event>,
-    check: Option<&'a Detail>,
+    family: Option<String>,
+    ended: Option<Event>,
+    check: Option<Detail>,
     at: u64,
     writer: bool,
     units: Option<u64>,
@@ -222,7 +222,7 @@ impl Receipt {
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
-    fn calls(&self, id: &str, pool: Option<&Pool>) -> Result<Vec<Call<'_>>> {
+    fn calls(&self, id: &str, pool: Option<&Pool>) -> Result<Vec<Call>> {
         ensure!(self.id == id && digest(&self.pool_sha256));
         ensure!(matches!(
             self.status.as_str(),
@@ -293,7 +293,7 @@ impl Receipt {
                         }
                         calls.push(Call {
                             route,
-                            sent: d,
+                            family: d.family.clone(),
                             ended: None,
                             check: None,
                             at: event.at,
@@ -326,7 +326,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
-                    call.ended = Some(event);
+                    call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
                             call.tokens = d.tokens;
@@ -356,7 +356,7 @@ impl Receipt {
                     let (index, step) = writer.take().context("unbound check")?;
                     ensure!(step == d.step);
                     let call = &mut calls[index];
-                    call.check = Some(d);
+                    call.check = Some(d.clone());
                     verified = d.passed.context("invalid check")?;
                     if verified {
                         ensure!(
@@ -542,7 +542,6 @@ impl Report {
 
     fn include(
         &mut self,
-        id: &str,
         calls: Vec<Call>,
         previous: bool,
         lead: bool,
@@ -555,7 +554,7 @@ impl Report {
         }
         self.coverage.records += 1;
         let serial = self.coverage.records;
-        self.spend.add(id, &calls, &mut self.coverage.truncated);
+        self.spend.add(&calls, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);
@@ -696,7 +695,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(report.include(&id, calls, previous, lead, qualification))
+            Ok(report.include(calls, previous, lead, qualification))
         })();
         match result {
             Ok(true) => {}

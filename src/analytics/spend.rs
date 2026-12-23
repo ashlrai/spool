@@ -80,11 +80,11 @@ pub(super) struct Spend {
 }
 
 impl Spend {
-    pub(super) fn add(&mut self, run: &str, calls: &[Call], full: &mut bool) {
+    pub(super) fn add(&mut self, calls: &[Call], full: &mut bool) {
         let (mut all, mut gap) = (Sums::new(), false);
         for call in calls {
             // It still works, so nobody knows yet.
-            let Some(end) = call.ended else {
+            let Some(end) = &call.ended else {
                 gap = true;
                 continue;
             };
@@ -97,7 +97,7 @@ impl Spend {
             };
             let end = &end.detail;
             let mut base = Sums::from([("calls", 1)]);
-            if let Some(check) = call.check.filter(|_| call.verified) {
+            if let Some(check) = call.check.as_ref().filter(|_| call.verified) {
                 base.insert("finished", 1);
                 base.extend(check.added.map(|n| ("added_lines", n)));
                 base.extend(check.removed.map(|n| ("removed_lines", n)));
@@ -167,7 +167,7 @@ impl Spend {
             }
             for (table, key) in [
                 (&mut self.accounts, call.route.group.as_ref()),
-                (&mut self.jobs, call.sent.family.as_ref()),
+                (&mut self.jobs, call.family.as_ref()),
                 (&mut self.outcomes, Some(&outcome.to_owned())),
             ] {
                 if let Some(row) = key.and_then(|key| row(table, key.clone(), full)) {
@@ -178,12 +178,12 @@ impl Spend {
             add(&mut self.total, &whole);
             add(&mut all, &whole);
         }
-        let family = calls.first().and_then(|call| call.sent.family.clone());
-        if let Some(family) = family.filter(|_| !gap)
-            && let Some(row) = row(&mut self.known, family, full)
+        if let Some(call) = calls.first().filter(|_| !gap)
+            && let (Some(family), Some(end)) = (&call.family, &call.ended)
+            && let Some(row) = row(&mut self.known, family.clone(), full)
         {
             add(row, &all);
-            self.runs.insert(run.to_owned(), all);
+            self.runs.insert(end.run.clone(), all);
         }
     }
 
