@@ -361,9 +361,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             .flatten()
             .is_some_and(|t| !t.bus.outgoing(&opts.id)),
         Action::Replies { .. } => !delivered(pool, &state, scope, &opts.id),
-        Action::Check { pending: true, .. } => {
-            delivery::pending(pool, &state, &opts.id).is_err()
-        }
+        Action::Check { pending: true, .. } => delivery::pending(pool, &state, &opts.id).is_err(),
     };
     if held {
         return Ok(hold("local_hold"));
