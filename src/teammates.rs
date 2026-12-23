@@ -30,15 +30,18 @@ const FAILED: &str =
 
 const QUERY: &str = "query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title url state headRefName isCrossRepository createdAt
-      commits(last: 5) { nodes { commit { committedDate parents { totalCount } } } }
-      comments(last: 20) { nodes { createdAt bodyText url authorAssociation } } } }
+    pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pull } }
     issues(first: 40, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title url state
+      number title url state createdAt bodyText authorAssociation
       comments(last: 20) { nodes { createdAt bodyText url authorAssociation } } } }
     BRANCHES
   }
+  PULLS
+}
+fragment pull on PullRequest {
+  number title url state headRefName isCrossRepository createdAt bodyText authorAssociation
+  commits(last: 5) { nodes { commit { committedDate parents { totalCount } } } }
+  comments(last: 20) { nodes { createdAt bodyText url authorAssociation } }
 }";
 
 /// One of them, as a pool names it. The key is its name in one word.
@@ -199,7 +202,13 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     let refs = branches.iter().enumerate().map(|(n, branch)| {
         format!("b{n}: refs(refPrefix: \"refs/heads/{branch}/\", first: 100) {{ nodes {{ name target {{ ... on Commit {{ committedDate }} }} }} }}\n")
     });
-    let query = QUERY.replace("BRANCHES", &refs.collect::<String>());
+    // Where many work, those that changed last are all of the last hour.
+    let pulls = branches.iter().enumerate().map(|(n, branch)| {
+        format!("p{n}: search(query: \"repo:{project} is:pr head:{branch}/ sort:updated-desc\", type: ISSUE, first: 10) {{ nodes {{ ...pull }} }}\n")
+    });
+    let query = QUERY
+        .replace("BRANCHES", &refs.collect::<String>())
+        .replace("PULLS", &pulls.collect::<String>());
     let fields = [
         format!("owner={owner}"),
         format!("name={name}"),
@@ -208,10 +217,12 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     let mut argv = vec!["gh", "api", "graphql"];
     argv.extend(fields.iter().flat_map(|field| ["-f", field]));
     let out = Hub::call(dir, &argv, &[]).ok().filter(|out| out.success);
-    let said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
-    let found = &said["data"]["repository"];
-    ensure!(found.is_object(), FAILED);
-    Ok(found.clone())
+    let mut said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
+    let mut found = said["data"]["repository"].take();
+    let pulls = found["pullRequests"]["nodes"].as_array_mut();
+    let own = (0..branches.len()).map(|n| &said["data"][format!("p{n}")]);
+    pulls.context(FAILED)?.extend(own.flat_map(nodes).cloned());
+    Ok(found)
 }
 
 /// What one of them left in a repository, and what it has open there.
@@ -250,15 +261,17 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
             let at = &last["commit"]["committedDate"];
             sign(at, format!("Pushed to #{number}"), &url, None);
         }
-        if pull["state"] == "OPEN" {
-            open.push(work(pull));
+        let work = work(pull);
+        if pull["state"] == "OPEN" && !open.contains(&work) {
+            open.push(work);
         }
     }
     for (kind, row) in ["pullRequests", "issues"]
         .iter()
         .flat_map(|kind| nodes(&found[*kind]).map(move |row| (*kind, row)))
     {
-        for comment in nodes(&row["comments"]) {
+        // The first words there are those of whoever opened it.
+        for comment in std::iter::once(row).chain(nodes(&row["comments"])) {
             let said = comment["bodyText"].as_str().unwrap_or_default();
             let trusted = comment["authorAssociation"].as_str();
             let trusted = matches!(trusted, Some("OWNER" | "MEMBER" | "COLLABORATOR"));
@@ -270,7 +283,11 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
                 let start = said.trim_start().get(..with.len());
                 start.is_some_and(|start| start.eq_ignore_ascii_case(with))
             };
-            let what = if begins(TAKES) { "Took" } else { "Wrote in" };
+            let what = match begins(TAKES) {
+                _ if std::ptr::eq(comment, row) => "Opened",
+                true => "Took",
+                false => "Wrote in",
+            };
             let asks =
                 begins(WAITS).then(|| line(said.trim_start().lines().next().unwrap_or(""), 300));
             sign(at, format!("{what} #{number}"), &text(comment, "url"), asks);

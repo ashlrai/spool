@@ -1,7 +1,7 @@
 //! A yes that lasts: what a plan would lose goes to a list of projects, week after week,
 //! until the person takes it back. What came of it is kept here and asked of GitHub.
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
-use super::{DAY, GitHub, Options, SPOOL, consent, helpers, visit};
+use super::{DAY, GitHub, OPEN_PR_LIMIT, Options, SPOOL, TRIED, consent, helpers, visit};
 use crate::{
     holdings::{self, called},
     queue::{self, Queue},
@@ -24,6 +24,8 @@ const YES: &str = "leftovers.json";
 const DONE: &str = "contributions.json";
 /// What `spool service` calls it.
 const NAME: &str = "contribute";
+/// After so many seconds the next round begins, with the pool as it is then.
+const ROUND: &str = "3600";
 const WEEK: u64 = 7 * DAY;
 /// So many of them are kept, the newest.
 const KEPT: usize = 500;
@@ -140,7 +142,7 @@ pub(super) fn start(
     };
     fs::create_dir_all(state)?;
     save(&state.join(YES), &yes)?;
-    let command = ["contribute", "--for-seconds", "0"].map(String::from);
+    let command = ["contribute", "--for-seconds", ROUND].map(String::from);
     let begun = keep(service::Action::Start {
         name: Some(NAME.into()),
         command: command.to_vec(),
@@ -187,8 +189,13 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     };
     let folder = tempfile::tempdir()?;
     let login = GitHub::new(folder.path(), &projects[0]).login()?;
-    let mut failed = None;
+    let (mut failed, tried) = (None, state.join(TRIED));
     for project in projects {
+        let key = project.to_ascii_lowercase();
+        let mut rests: Map<String> = load(state, TRIED)?.unwrap_or_default();
+        if rests.get(&key).and_then(|until| until.parse().ok()) > Some(now()) {
+            continue;
+        }
         while !over() {
             // It can change at any time, and what holds now counts.
             let Some(yes) = load::<Yes>(state, YES)? else {
@@ -223,6 +230,15 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
             match visit(&options, (&project, &login), 1, pool, state, &helpers) {
                 // Another job can be there only if this one was done, or tried.
                 Ok(out) if out["attempted"] == 0 => {
+                    // To copy it and to run its check costs time, and little changes in an hour.
+                    let rest = match out["status"].as_str() {
+                        Some("limit_reached") => 0,
+                        Some("no_jobs" | OPEN_PR_LIMIT) => 3600,
+                        _ => DAY,
+                    };
+                    rests = load(state, TRIED)?.unwrap_or_default();
+                    rests.insert(key, (now() + rest).to_string());
+                    save(&tried, &rests)?;
                     last = out;
                     break;
                 }

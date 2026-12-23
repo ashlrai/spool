@@ -38,6 +38,8 @@ const RULES: [&str; 4] = [
 const STEERS: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md"];
 /// Why there is no change when the time ran out, and not the agent or the issue failed.
 const LIMIT: &str = "limit_reached_during_the_call";
+/// Issues that an agent of this person tried, and until when a project rests.
+const TRIED: &str = "contribute.json";
 const OPEN_PR_LIMIT: &str = "open_pr_limit";
 const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
@@ -109,6 +111,28 @@ fn repository(text: &str) -> Result<String, String> {
         .filter(|(owner, name)| part(owner) && part(name))
         .map(|_| text.into())
         .ok_or_else(|| "expected OWNER/REPO".into())
+}
+
+/// Whether GitHub says that everybody can read the repository this folder comes from. No
+/// answer means no.
+pub(crate) fn public(dir: &Path) -> bool {
+    let origin = transport::project_git(dir, &["remote", "get-url", "origin"], &[], None);
+    let origin = origin.ok().filter(|out| out.success);
+    let Some(origin) = origin.and_then(|out| String::from_utf8(out.stdout).ok()) else {
+        return false;
+    };
+    let argv = [
+        "gh",
+        "repo",
+        "view",
+        "--json",
+        "visibility",
+        "--jq",
+        ".visibility",
+        "--",
+    ];
+    let said = Hub::call(dir, &[&argv[..], &[origin.trim()]].concat(), &[]);
+    said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
 }
 
 /// The project on GitHub, asked and told as the person with their own sign-in.
@@ -441,6 +465,7 @@ fn helpers<'a>(pool: &'a Pool, options: &Options) -> Result<Vec<&'a String>> {
     let all = pool.resources.iter().filter(|(id, r)| {
         health::authorize(pool, &plans, id).is_ok()
             && takes_part(&r.group)
+            && !pool.groups[&r.group].shared
             && r.computer() == Some(crate::fleet::LOCAL)
             && r.tool().is_some()
             // Its short forms count too.
@@ -1033,7 +1058,7 @@ fn visit(
         check,
     };
 
-    let kept = state.join("contribute.json");
+    let kept = state.join(TRIED);
     let mut tried: Map<String> = if kept.exists() {
         spec::read(&kept)?
     } else {
