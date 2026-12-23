@@ -61,7 +61,7 @@ type Try={says?:string;failed?:string}
 function Ask({app,entry:e,same,tried,give,small,draft}:{app:App;entry:Entry;same:Entry[];tried?:Try;give:(all:Entry[],said:Said,says?:string)=>void;small:boolean;draft:Record<string,string>}){
   // Where words are the real answer, there is room for them from the start.
   const [typing,setTyping]=useState<boolean|'now'>(!!e.text&&e.answers.length<2||!!draft[e.id]),[text,setText]=useState(draft[e.id]??'')
-  const [question,rest]=parts(app,e),[mark,name]=about(app,e,19),H=small?'h3':'h1',s=app.snapshot
+  const [question,rest]=parts(app,e),[mark,name]=about(app,e,20),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
   const first=e.answers.find(a=>!a.open),own=s?.inbox?.always.find(k=>k.kind===e.kind&&!k.on),label=(text:string)=>s&&e.kind!=='question'?named(text,s):text
   const best=small?'btn':'btn primary',send=()=>{if(text.trim()&&!busy)give([e],{text:text.trim()})}
@@ -146,6 +146,10 @@ export function Calm({app}:{app:App}){
   return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p></>
 }
 
+/** The question that the menu bar asks for. Its page may open only after that. */
+let wanted=''
+export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-want'))}
+
 /** What waits for this person, one question at a time, and nothing at all while nothing waits.
  *
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
@@ -170,6 +174,11 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}
+  useEffect(()=>{
+    if(first)return
+    const take=()=>{if(wanted)setAt(wanted);wanted=''}
+    take();window.addEventListener('spool-want',take);return()=>window.removeEventListener('spool-want',take)
+  },[first])
   const next=()=>pick(order[(order.indexOf(e)+1)%order.length].id)
   useLayoutEffect(()=>{before.current=order.map(e=>e.id)})
   useLayoutEffect(()=>{
@@ -200,8 +209,8 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
     {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
       {rest.length>0&&<><div className="tableWrap"><table className="results asks"><tbody>{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
-        <td>{about(app,x,19)[0]??<Mark size={19}/>}</td><td><button className="rowButton">{parts(app,x)[0]}</button></td>
-        <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,19)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
+        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton">{parts(app,x)[0]}</button></td>
+        <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,20)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
         <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</tbody></table></div>{more(rest.length)}</>}</section>}
     <Own app={app} offer={left>0}/></>
 }
