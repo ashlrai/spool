@@ -1,6 +1,6 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeftRight, ArrowRight, Cpu, HardDrive, MemoryStick, RefreshCw } from 'lucide-react'
-import { absolute, duration, elapsed, pretty } from './model'
+import { absolute, count, duration, elapsed, pretty } from './model'
 import { hostName } from './names'
 import { bytes, Storage } from './Storage'
 import { Dot, Empty, Host } from './ui'
@@ -18,16 +18,18 @@ export type ComputeSample = {
   commit_limit_bytes:Value; commit_used_bytes:Value; memory_pressure:Pressure; pressure:Pressure
 }
 type Forecast = {bytes_per_hour:number; full_at:number|null}|null
-type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast}
-export type ComputeReport = {version:1; as_of:number; pool_sha256:string; machines:Record<string,Machine>}
+type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast
+  idle_models?:string[]}
+type Share = {cores_in_use:number; cores_allowed:number; cores_left:number; work_waits:boolean}
+export type ComputeReport = {version:1; as_of:number; pool_sha256:string; machines:Record<string,Machine>; spool?:Share}
 type Props = {
   app:App
   data:ComputeReport|null; snapshot:Snapshot; busy:boolean; monitoring:boolean
-  onRefresh:()=>void; onSettings:()=>void
+  onRefresh:()=>void; onSettings:()=>void; onCores:(cores:number)=>void
 }
 
 const systems = {macos:'macOS',windows:'Windows',linux:'Linux'}
-const tones = {normal:'good',elevated:'warn',critical:'bad',unknown:'dim'}
+export const pressureTones = {normal:'good',elevated:'warn',critical:'bad',unknown:'dim'} as const
 const tracks = [
   {id:'cpu',label:'CPU busy',icon:Cpu},
   {id:'ram',label:'RAM used',icon:MemoryStick},
@@ -63,7 +65,7 @@ function fresh(m:Machine,now:number){
 function state(m:Machine,now:number){
   if(m.scan_failed)return {label:'Check failed',tone:'warn'}
   if(!m.sample)return {label:'Not checked',tone:'dim'}
-  return {label:pretty(m.sample.pressure),tone:fresh(m,now)?tones[m.sample.pressure]:'dim'}
+  return {label:pretty(m.sample.pressure),tone:fresh(m,now)?pressureTones[m.sample.pressure]:'dim'}
 }
 
 function position(rows:ComputeSample[],i:number){
@@ -192,8 +194,8 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
       <span className="computeNarrow">RAM <b>{bytes(row.ram_total_bytes)}</b></span>
       <span className="computeNarrow">Swap allocated <b>{bytes(row.swap_total_bytes)}</b></span>
       <span className="computeNarrow">Disk capacity <b>{bytes(row.disk_total_bytes)}</b></span>
-      <span>Memory pressure <b className={tones[row.memory_pressure]}>{pretty(row.memory_pressure)}</b></span>
-      <span>Disk pressure <b className={tones[row.disk_pressure??'unknown']}>{pretty(row.disk_pressure??'unknown')}</b></span>
+      <span>Memory pressure <b className={pressureTones[row.memory_pressure]}>{pretty(row.memory_pressure)}</b></span>
+      <span>Disk pressure <b className={pressureTones[row.disk_pressure??'unknown']}>{pretty(row.disk_pressure??'unknown')}</b></span>
       {forecast?.full_at!=null&&<span>Disk full in <b className="warn">{duration(forecast.full_at-rows[end].observed_at)}</b> at {bytes(forecast.bytes_per_hour)} an hour</span>}
       {row.compressed_bytes!=null&&<span>Compressed <b>{bytes(row.compressed_bytes)}</b></span>}
       {row.commit_used_bytes!=null&&<span>Commit <b>{bytes(row.commit_used_bytes)} / {bytes(row.commit_limit_bytes)}</b></span>}
@@ -202,7 +204,21 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
   </div>
 }
 
-export function Compute({app,data,snapshot,busy,onRefresh,onSettings,monitoring}:Props){
+/** What Spool itself takes of this computer, and how much of it a person allows. */
+function Work({share,busy,onCores}:{share:Share;busy:boolean;onCores:(cores:number)=>void}){
+  const {cores_in_use:used,cores_allowed:allowed,cores_left:left}=share
+  const all=allowed+left,usual=all-Math.floor(all/4)
+  return <section className="intro" aria-label="What Spool uses">
+    <div><p className="lead">Spool uses {used} of {count(allowed,'core')}{left>0&&`, ${left}\u00a0${left===1?'stays':'stay'}\u00a0yours`}</p>
+      <p>For checks and builds here.{share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p></div>
+    <select aria-label="Cores that Spool may use" disabled={busy} value={allowed===usual?0:allowed} onChange={e=>onCores(Number(e.target.value))}>
+      {Array.from({length:all},(_,i)=>i+1).map(n=>
+        <option key={n} value={n===usual?0:n}>{count(n,'core')}{n===usual&&', as usual'}</option>)}
+    </select>
+  </section>
+}
+
+export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,monitoring}:Props){
   const [focus,setFocus]=useState<string>('local')
   const report=data?.pool_sha256===snapshot.pool_sha256?data:null
   const machines=useMemo(()=>Object.entries(report?.machines??{})
@@ -213,8 +229,10 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,monitoring}
   const selected=machines.find(item=>item.id===focus)??machines[0]
   const agents=(m:Machine)=>{const n=m.workers.filter(id=>Object.hasOwn(snapshot.workers,id)).length;return n+(n===1?' agent':' agents')}
   return <div className="view computeView">
+    <h1>Compute</h1>
+    {report?.spool&&<Work share={report.spool} busy={busy} onCores={onCores}/>}
     <div className="intro">
-      <div><h1>Compute</h1><p>{read?'Read '+elapsed(read,now)+'.':'Not read yet.'} {!monitoring&&
+      <div><p>{read?'Read '+elapsed(read,now)+'.':'Not read yet.'} {!monitoring&&
         <button className="link" onClick={onSettings}>Monitor connected computers</button>}</p></div>
       <button className="btn" onClick={onRefresh} disabled={busy}>
         <RefreshCw size={15} className={busy?'spin':''}/>{busy?'Checking…':'Check computers'}
@@ -255,6 +273,7 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,monitoring}
         </p>}
         {selected.rows.length?<History rows={selected.rows} latest={fresh(selected.m,now)} forecast={selected.m.disk_forecast}/>:
           !selected.m.scan_failed&&<p className="caption">Not checked yet.</p>}
+        {selected.m.idle_models?.map(words=><p key={words} className="caption">{words}</p>)}
       </section>
     </>}
     <Storage key={[app.session?.token,snapshot.pool_sha256,app.session?.access.allIn,app.session?.access.trusted].join('/')}
