@@ -494,10 +494,12 @@ def stop(child):
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, sig)
         until = time.monotonic() + 0.5
-        while time.monotonic() < until:
+        delay = 0.01
+        while (remaining := until - time.monotonic()) > 0:
             if not group_exists():
                 return
-            time.sleep(0.01)
+            time.sleep(min(delay, remaining))
+            delay *= 4
     child.wait()
 
 

@@ -410,6 +410,33 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
             [(1234, 0), (1234, usage.signal.SIGTERM), (1234, 0)],
         )
 
+    def test_stop_backs_off_while_waiting_for_a_group_to_exit(self):
+        now = 0.0
+        sleeps = []
+
+        def sleep(seconds):
+            nonlocal now
+            sleeps.append(seconds)
+            now += seconds
+
+        alive = [True]
+
+        def killpg(pid, sig):
+            if sig == usage.signal.SIGKILL:
+                alive[0] = False
+            elif sig == 0 and not alive[0]:
+                raise ProcessLookupError
+
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(killpg=Mock(side_effect=killpg)),
+            time=Mock(monotonic=lambda: now, sleep=sleep),
+        ):
+            usage.stop(Mock(pid=1234))
+        self.assertLessEqual(len(sleeps), 5)
+        self.assertAlmostEqual(sum(sleeps), 0.5)
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch", why=NO_READING)
