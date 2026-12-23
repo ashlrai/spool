@@ -135,6 +135,18 @@ class OfferReaderTests(unittest.TestCase):
             with self.subTest(weekly=cell), self.assertRaises(ValueError):
                 D["parse"](panel, START)
 
+    def test_whitespace_only_duet_label_does_not_hide_the_weekly_meter(self):
+        for blank in (" ", "\u00a0", "\u202f"):
+            for row in (1, 2):
+                for cell in (1, 2):
+                    with self.subTest(blank=ascii(blank), row=row, cell=cell):
+                        panel = labels()
+                        panel["rows"][row][cell] = blank
+                        result = D["parse"](panel, START)
+                        self.assertEqual(result["remaining_bps"], 3000)
+                        self.assertEqual(result["weekly_expires_at"], 1798185540)
+                        self.assertEqual(result["duet"], {})
+
     def test_an_unused_day_of_duet_does_not_hide_its_weekly_credit(self):
         week = D["parse"](labels(), START)["duet"]["duet-week"]
         for used in ("$0 / $20 USD used", "0% used"):

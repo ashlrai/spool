@@ -73,6 +73,7 @@ def parse(panel, now):
         require(all(type(v) is str and len(v) <= 85 for v in row))
         row = [plain_spaces(v) for v in row]
         require(all(v.isprintable() for v in row))
+        row = [v.strip() for v in row]
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
         # A blank Duet or Fable cell must not hide the separate weekly meter.
