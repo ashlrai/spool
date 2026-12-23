@@ -534,6 +534,20 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
     if let Some(uses) = events.find_map(|e| name::noted(&e["detail"])) {
         out["uses"] = uses;
     }
+    // Several calls when one handed over to the next.
+    let (calls, _) = crate::activity::trace(record, false);
+    out["elapsed_ms"] = json!(
+        calls
+            .iter()
+            .filter_map(|c| c.elapsed_ms)
+            .reduce(u64::saturating_add)
+    );
+    out["tokens"] = json!(
+        calls
+            .iter()
+            .filter_map(|c| c.tokens)
+            .reduce(u64::saturating_add)
+    );
     Ok(out)
 }
 

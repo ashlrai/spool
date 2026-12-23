@@ -697,7 +697,9 @@ mod tests {
         let hear: Hear = Box::new(move |said| heard.send(said.to_vec()).unwrap());
         let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
         let file = path(dir.path(), 0, "ann");
-        let all_read = super::record(from, file.clone(), secrets, hear);
+        let path = file.clone();
+        let words = false;
+        let all_read = super::record(from, Ear { path, hear, words }, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
         writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
         // Neither what is hidden nor what would break a line is kept.
@@ -747,7 +749,12 @@ mod tests {
                 let (from, mut to) = std::io::pipe().unwrap();
                 let file = path(dir.path(), 0, "ann");
                 let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
-                let all_read = super::record(from, file.clone(), secrets, Box::new(|_| ()));
+                let ear = super::Ear {
+                    path: file.clone(),
+                    hear: Box::new(|_| ()),
+                    words: false,
+                };
+                let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');
                 to.write_all(&sent).unwrap();
                 drop(to);
