@@ -2,7 +2,7 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    feedback, hands, health,
+    cores, feedback, hands, health,
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
@@ -1247,6 +1247,15 @@ impl Engine<'_> {
         Ok(verdict)
     }
 
+    /// Room for a check on this computer. Those of Spool only read the answer,
+    /// except for the proof of a change, which runs tests. Without a change it
+    /// ends before that. A factory in a temp folder leaves all others alone.
+    fn turn(&self, files: &Map<String>, command: &[String]) -> Option<cores::Turn> {
+        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
+        let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
+        ((!own || proof) && !crate::storage::trial(self.state)).then(|| cores::take(None))
+    }
+
     fn test_command(
         &self,
         files: &Map<String>,
@@ -1254,6 +1263,8 @@ impl Engine<'_> {
         timeout_ms: u64,
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<(crate::transport::Output, Option<&'static str>)> {
+        // It can take a while, so it is no part of the time for the check.
+        let _turn = self.turn(files, command);
         self.verify_inputs()?;
         let once = || {
             let dir = crate::storage::Folder::new()?;
@@ -1501,6 +1512,13 @@ impl Engine<'_> {
         sandbox::prove(self.pool)?;
         let sandboxed = self.pool.check_inside.is_some();
         if !rec.events.iter().any(|e| e["event"] == "baseline") {
+            // Until then its agent has nothing to do. In all-in mode another one
+            // can take over later, so its place is free while this waits.
+            let turn = || self.turn(&self.files, &self.mission.verify);
+            let _turn = match queue.filter(|_| self.permissions.all_in) {
+                Some(queue) => queue.between_calls(&rec.id, turn),
+                None => turn(),
+            };
             let Verdict {
                 passed,
                 hints,
