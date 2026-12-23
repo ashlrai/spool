@@ -73,10 +73,6 @@ experiment. Those are for when you decide.
 They are there for what your plans leave. A local model gets a job when every plan that
 could do it is used up, resting or off. If a plan is only busy, the job waits for it.
 
-Small jobs of [the loop](improve.md) that only have to leave less code go to the local
-model first. Small means at most 48 KiB to read. If the model is busy, a plan takes them.
-With `--learn` it gets no more of them once it did five within two weeks and none well.
-
 On each computer one model works at a time. It gets nothing while that computer runs on its
 battery, its memory is short or its processors are 90 percent busy.
 
