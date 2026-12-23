@@ -395,6 +395,13 @@ class Readiness(unittest.TestCase):
                      (0, "Logged in (via Devin).")]
             with patch.object(access, "run", side_effect=steps):
                 self.assertEqual(access.inspect("devin", 100), told("devin", IN))
+            self.stub("agy")
+            steps = [(0, VERSIONS["agy"]),
+                     (0, "Usage of agy.exe:\nAvailable subcommands:\n  login  Sign in"),
+                     (0, "Usage: agy.exe login [flags]\nFlags:\n  --status  Check"),
+                     (0, "Signed in as PRIVATE")]
+            with patch.object(access, "run", side_effect=steps):
+                self.assertEqual(access.inspect("agy", 100), told("agy", IN))
 
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
