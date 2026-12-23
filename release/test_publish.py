@@ -350,9 +350,9 @@ class PublishTests(unittest.TestCase):
         site = self.site()
         self.assertEqual((site["version"], site["date"], site["notarized"]),
                          (new, self.rows[0]["published_at"][:10], False))
-        self.assertEqual({target: app["url"] for target, app in site["apps"].items()},
-                         {target: f"https://example.com/v{new}/{publish.names(f'v{new}', target)[1]}"
-                          for target in publish.PLATFORMS})
+        self.assertEqual(list(site["apps"]), list(publish.PLATFORMS))
+        for target, app in site["apps"].items():
+            self.assertIn(f"/v{new}/Spool-v{new}-{target}", app["url"])
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
         self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
                          ["git fetch --quiet --tags origin main",
@@ -400,6 +400,23 @@ class PublishTests(unittest.TestCase):
                 git(repo, "tag", f"v{self.now}")
             else:
                 self.assertEqual(git(repo, *looked[1:]), found)
+
+    def test_a_mac_gets_the_disk_image_where_both_have_one(self):
+        macs = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+        for with_image in ((), macs[:1], macs):
+            release = self.draft("v9.8.7", False)
+            release["assets"] = [asset for asset in release["assets"] if not asset["name"].endswith(".dmg")]
+            release["assets"] += [dict(name=name, size=7, browser_download_url=f"https://example.com/v9.8.7/{name}")
+                                  for name in (f"Spool-v9.8.7-{target}.dmg" for target in with_image)]
+            with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+                publish.website(release)
+            endings = {target: ending for target, (_, ending) in publish.PLATFORMS.items()}
+            if with_image == macs:
+                endings |= dict.fromkeys(macs, ".dmg")
+            self.assertEqual({target: app["url"] for target, app in self.site()["apps"].items()},
+                             {target: f"https://example.com/v9.8.7/Spool-v9.8.7-{target}{ending}"
+                              for target, ending in endings.items()})
+            self.assertEqual({self.site()["apps"][mac]["size"] == 7 for mac in macs}, {with_image == macs})
 
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()

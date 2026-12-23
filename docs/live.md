@@ -48,7 +48,8 @@ Claude Code, Codex, Grok, Antigravity and [agents that speak the Agent Client
 Protocol](providers.md#use-any-other-agent) tell their steps, on Windows only Antigravity.
 Devin, model servers and programs that print only text say nothing until they answer, so
 you see one step, waiting. A worker of your own can [tell its steps
-too](protocol.md#tell-what-a-call-is-doing).
+too](protocol.md#tell-what-a-call-is-doing). A [session in the
+cloud](hosted.md#sessions-in-the-cloud) shows its steps on the page of its maker.
 
 Spool keeps the kind of a step, its times and the name of a file or program, and how many
 tokens of which model the call used. After some programs, such as `git` and `cargo`, it

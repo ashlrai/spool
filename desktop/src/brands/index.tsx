@@ -10,7 +10,7 @@ export function Brand({ id, size = 22 }: { id: string; size?: number }) {
   const side = Number.isFinite(size) && size > 0 ? size : 22
   if (!key) {
     const Icon = id === 'search' ? Search
-      : /^(?:instinct|imessage)\b/i.test(id) ? MessageSquare
+      : /^imessage\b/i.test(id) ? MessageSquare
       : /^(?:nvidia[ -])?noca\b/i.test(id) ? Monitor
       : /^(?:local|here|mini|studio|peer|loopback|openai-compatible|nvidia)\b/i.test(id) ? Cpu
       : Bot
