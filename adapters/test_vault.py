@@ -184,6 +184,13 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
         self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")
 
+    def test_a_longer_key_is_scrubbed_before_a_shorter_prefix(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "sk-real-0123"},
+            {"name": "LONG", "secret": "sk-real-0123456789"},
+        ])
+        self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
+
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
         self.assertEqual(self.service.seen["x-api-key"], SECRET)

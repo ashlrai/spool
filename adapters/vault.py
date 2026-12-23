@@ -76,7 +76,9 @@ def forms(secret):
 @functools.cache
 def table(pairs):
     """Every encoding of these keys. A reply used to rebuild this for each header."""
-    return tuple((form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode()))
+    entries = [(form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode())]
+    entries.sort(key=lambda item: len(item[0]), reverse=True)
+    return tuple(entries)
 
 
 class Scrub:
