@@ -1046,3 +1046,24 @@ fn an_unhealthy_panel_runs_no_checks() {
         assert!(!root.join(out_dir).exists());
     }
 }
+
+#[test]
+fn an_experiment_without_training_tasks_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    fs::write(
+        root.join("spec.json"),
+        json!({"train":[],"test":["test.json"],"minimum_per_family":1}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("supply at least one training task"), "{err}");
+}

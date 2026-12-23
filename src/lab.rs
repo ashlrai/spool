@@ -394,9 +394,10 @@ fn check_health(pool: &Pool, state: &Path, permissions: &crate::Permissions) -> 
 // A cycle checks every round with this before its first round spends.
 fn check_samples(pool: &Pool, floor: usize, train: &[Task], test: &[Task]) -> Result<()> {
     ensure!(
-        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
+        floor > 0 && pool.actions.len() >= 2,
         "supply a sample floor and at least two actions"
     );
+    ensure!(!train.is_empty(), "supply at least one training task");
     let families: BTreeSet<_> = train
         .iter()
         .chain(test)
