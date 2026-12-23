@@ -132,7 +132,13 @@ pub(crate) fn record(engine: &Engine<'_>, rec: &Record) -> Result<bool> {
     // and start cold, so only new checked recoveries can earn a preference.
     let history = dir.join("outcomes.json");
     if history.is_file() && Snapshot::rows(&dir).is_err() {
-        fs::rename(&history, dir.join("damaged.json"))?;
+        let mut kept = dir.join("damaged.json");
+        let mut n = 1;
+        while kept.exists() {
+            n += 1;
+            kept = dir.join(format!("damaged-{n}.json"));
+        }
+        fs::rename(&history, kept)?;
     }
     Snapshot::insert(
         &dir,

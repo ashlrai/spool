@@ -523,6 +523,21 @@ fn damaged_history_is_set_aside_so_new_recoveries_can_be_learned() {
 }
 
 #[test]
+fn damaging_history_again_keeps_the_copy_already_set_aside() {
+    let f = Fixture::new();
+    f.job("one", "one", 3, LEARN, "aab");
+    let dir = f.root.path().join(".spool/recovery");
+    let path = dir.join("outcomes.json");
+    fs::write(&path, "first").unwrap();
+    f.job("two", "two", 3, LEARN, "aab");
+    fs::write(&path, "second").unwrap();
+    f.job("three", "three", 3, LEARN, "aab");
+    let kept = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(kept("damaged.json"), "first");
+    assert_eq!(kept("damaged-2.json"), "second");
+}
+
+#[test]
 fn a_linked_history_folder_is_neither_read_nor_written() {
     let f = Fixture::new();
     f.train();
