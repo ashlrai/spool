@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
 import type { AtWork, Row } from './inventory'
 import { jobName } from './model'
-import { openTrace } from './Trace'
+import { openTrace, traceSays } from './Trace'
 import { RingThread, useWidth, WorkerMark } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
@@ -56,7 +56,7 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
   const {beads,more}=useBeads(all), by=useSeats([...beads.map(([key])=>key),...more?['more']:[]])
   const size=19*scale, seats=[...by].join()
-  const moving=all.length>0&&(s.queue.consumer_active||app.working)
+  const moving=all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)'), moved=[...loop.querySelectorAll<HTMLElement>('.bead')]
@@ -97,7 +97,7 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
             <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{n}</button>
         }
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
-        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. Show its steps'}
+        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><WorkerMark id={row.worker!} of="model" size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}

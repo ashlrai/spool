@@ -2325,6 +2325,29 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
 
 #[cfg(unix)]
 #[test]
+fn each_check_in_the_report_of_one_job_names_its_own_change() {
+    let f = four_are_ready("a.py", "never there", "");
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    // The first reason alone is longer than what is kept of a log.
+    let more = "It goes on.\n".repeat(150);
+    let (mut checks, mut failed) = (vec![], vec![]);
+    for name in ["b", "d"] {
+        let with = json!([format!("{name}.py"), "return 1"]);
+        checks.push(json!({"name":"Linux","with":with,"detailsUrl":link}));
+        let end = format!("FAIL: case_of_{name}\n  File \"check_{name}.py\", line 3\n{more}");
+        failed.push(json!({"id":name,"end":end}));
+    }
+    let report = serde_json::to_string_pretty(&json!({"failed":failed})).unwrap();
+    fs::write(f.root().join("said22"), report).unwrap();
+    f.checks(json!(checks));
+    assert_eq!(f.pass()["landed"], 4);
+    let done = f.until("merged", json!(1));
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    assert_eq!(count(&done), [2, 2, 0]);
+}
+
+#[cfg(unix)]
+#[test]
 fn whoever_wrote_the_line_that_a_log_names_is_left_out_at_once() {
     // As a compiler says it. No word of it is new in that file.
     let f = four_go_out("c", "error: no plain number here\n  --> .\\c.py:2:12");

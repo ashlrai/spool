@@ -168,11 +168,37 @@ fn sign(path: &Path) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn release_engine() -> &'static Path {
+    static ENGINE: OnceLock<PathBuf> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        // A development build can be larger than the installer's CLI asset limit.
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("release-engine");
+        let stripped = Command::new("strip")
+            .arg("-o")
+            .arg(&path)
+            .arg(env!("CARGO_BIN_EXE_spool"))
+            .output()
+            .unwrap();
+        assert!(
+            stripped.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stripped.stderr)
+        );
+        path
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn release_engine() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_spool"))
+}
+
 /// This engine as the next release would have it.
 fn next_engine() -> &'static Path {
     static ENGINE: OnceLock<PathBuf> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let mut data = fs::read(env!("CARGO_BIN_EXE_spool")).unwrap();
+        let mut data = fs::read(release_engine()).unwrap();
         let (old, new) = (OLD.as_bytes(), newer());
         for at in 0..data.len() - old.len() {
             if &data[at..at + old.len()] == old {
@@ -231,7 +257,7 @@ impl Computer {
             fs::write(&path, text.replace("ROOT", root)).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        computer.publish(OLD, Path::new(env!("CARGO_BIN_EXE_spool")));
+        computer.publish(OLD, release_engine());
         computer
     }
 
@@ -254,7 +280,7 @@ impl Computer {
     fn tool(&self, home: &str) -> PathBuf {
         let path = self.path(home).join(".local/bin/spool");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_spool"), &path).unwrap();
+        fs::copy(release_engine(), &path).unwrap();
         path
     }
 

@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
-import { displayName, elapsed, failing, nextStatus, running, views } from './model'
+import { countAtWork, displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -14,7 +14,7 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, railRange, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { numbered, placeOf, places, railRange, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
 import { Resize } from './Resize'
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
@@ -41,7 +41,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[q?.counts.running??0,'at work'],work:[q?.counts.queued??0,'waiting']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[s?countAtWork(s):0,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -152,6 +152,8 @@ function useLeft(now:number){
   },[])
   return seen&&now-seen>BREAK?seen:left
 }
+/** How large both sides are and where the leader floats, as far as this person chose it. */
+const placed=({leader,wide,tall,low,spot}:Layout)=>({...wide&&{'--wide':wide+'px'},...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'}}) as CSSProperties
 function Desktop(){
   const app=useSpool()
   const state=useLayout(),left=useLeft(app.now)
@@ -194,8 +196,8 @@ function Desktop(){
   return <Workers.Provider value={app.snapshot?.workers??{}}>
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
-      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
-        style={{...state.layout.leader&&{'--leader':state.layout.leader+'px'},...state.layout.wide&&{'--wide':state.layout.wide+'px'}} as CSSProperties}>
+      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+({right:'',left:' leaderLeft',bottom:' leaderBottom',float:' leaderFloat'})[state.layout.side]}
+        style={placed(state.layout)}>
         <Navigation app={app} state={state} customize={customize}/>
         <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
           save={wide=>state.change({wide})} folded={state.mini} fold={away=>state.change({rail:away?'mini':'open'})}/>

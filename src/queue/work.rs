@@ -8,6 +8,7 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
+    compute,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
     factories,
     flow::places::{self, Places},
@@ -1450,6 +1451,7 @@ fn consume(
                     } else {
                         Default::default()
                     };
+                    let crowded = compute::History::all_crowded(queue.state, pool, now());
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {
@@ -1457,6 +1459,7 @@ fn consume(
                         }
                         // After the jobs that already run, which may finish.
                         ledger.full = beside.disks.full();
+                        ledger.crowded = crowded.clone();
                         ledger.early = early.clone();
                         ledger.given = given.clone();
                         ledger
