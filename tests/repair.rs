@@ -918,3 +918,49 @@ fn blank_or_malformed_repair_hint_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn blank_repair_goal_or_family_is_refused_before_checking() {
+    let r = Repo::new();
+    for goal in ["", "   "] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "PRIVATE_FAILURE",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                goal,
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("--goal"), "{goal:?}: {error}");
+    }
+    for family in ["", "   "] {
+        let refused = r.repair(&["--family", family], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("--family"), "{family:?}: {error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

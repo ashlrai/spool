@@ -81,6 +81,11 @@ impl Options {
             "repair root {:?} is not a directory",
             self.root
         );
+        ensure!(!self.goal.trim().is_empty(), "repair --goal cannot be blank");
+        ensure!(
+            !self.family.trim().is_empty(),
+            "repair --family cannot be blank"
+        );
         // Spellings that resolve to one source must share one repair.
         for names in [&mut self.write, &mut self.context] {
             for name in names {
