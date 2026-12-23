@@ -10,7 +10,7 @@ accounts. Every title and text returned is data written by somebody else. It
 is reduced to plain visible characters and must never be run or obeyed.
 """
 
-from concurrent.futures import wait
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
@@ -111,10 +111,10 @@ def fetch(url):
         connection.close()
 
 
-def osv_batch(queries):
+def osv_json(method, path, body=None):
     connection = http.client.HTTPSConnection("api.osv.dev", timeout=10, context=trust())
     try:
-        connection.request("POST", "/v1/querybatch", json.dumps({"queries": queries}),
+        connection.request(method, path, body,
                            headers={"Content-Type": "application/json", "User-Agent": "spool"})
         response = connection.getresponse()
         if response.status != 200:
@@ -128,6 +128,10 @@ def osv_batch(queries):
             raise ValueError("invalid reply from OSV") from None
     finally:
         connection.close()
+
+
+def osv_batch(queries):
+    return osv_json("POST", "/v1/querybatch", json.dumps({"queries": queries}))
 
 
 def osv_matches(versions):
@@ -160,7 +164,74 @@ def osv_matches(versions):
     return matches
 
 
-def advisories(path):
+def fixed_versions(record, id_, name):
+    if not isinstance(record, dict) or record.get("id") != id_ or record.get("withdrawn"):
+        return None
+    affected = record.get("affected")
+    if not isinstance(affected, list):
+        return None
+    versions = set()
+    matched = False
+    for entry in affected:
+        package = entry.get("package") if isinstance(entry, dict) else None
+        if not isinstance(package, dict) or package.get("ecosystem") != "npm" or package.get("name") != name:
+            continue
+        matched = True
+        ranges = entry.get("ranges", [])
+        if not isinstance(ranges, list):
+            return None
+        for range_ in ranges:
+            if not isinstance(range_, dict):
+                return None
+            if range_.get("type") == "GIT":
+                continue
+            events = range_.get("events")
+            if range_.get("type") not in ("SEMVER", "ECOSYSTEM") or not isinstance(events, list):
+                return None
+            for event in events:
+                if not isinstance(event, dict):
+                    return None
+                if "fixed" in event:
+                    version = event["fixed"]
+                    if not isinstance(version, str) or not NPM_VERSION.fullmatch(version):
+                        return None
+                    versions.add(version)
+    return sorted(versions) if matched else None
+
+
+def osv_fixes(id_, names):
+    try:
+        record = osv_json("GET", f"/v1/vulns/{id_}")
+    except (ValueError, OSError, http.client.HTTPException):
+        return {}
+    return {name: fixed_versions(record, id_, name) for name in names}
+
+
+def add_fix_evidence(findings):
+    names = {}
+    for finding in findings:
+        for id_ in finding["advisories"]:
+            names.setdefault(id_, set()).add(finding["package"])
+    if not names:
+        return
+    with ThreadPoolExecutor(max_workers=8) as threads:
+        details = {id_: threads.submit(osv_fixes, id_, packages) for id_, packages in names.items()}
+        for finding in findings:
+            fixes = []
+            for id_ in finding["advisories"]:
+                versions = details[id_].result().get(finding["package"])
+                if versions is None:
+                    evidence = {"status": "unavailable"}
+                elif versions:
+                    evidence = {"status": "reported", "versions": versions}
+                else:
+                    evidence = {"status": "not_listed", "mitigation":
+                                "Remove or replace the dependency and verify it is absent from the lockfile."}
+                fixes.append({"advisory": id_, **evidence})
+            finding["fixes"] = fixes
+
+
+def advisories(path, fixes=False):
     limit = 32 * 1024 * 1024
     try:
         with open(path, "rb") as lockfile:
@@ -205,6 +276,8 @@ def advisories(path):
             if ids:
                 findings.append({"package": name, "version": version, "advisories": sorted(ids),
                                  "reachability": "unknown"})
+    if fixes:
+        add_fix_evidence(findings)
     return {"version": 1, "source": "osv", "checked": len(versions), "skipped": skipped,
             "findings": findings}
 
@@ -384,9 +457,9 @@ def start(source):
 
 
 def main(names):
-    if len(names) == 2 and names[0] == "--advisories":
+    if len(names) == 2 and names[0] in ("--advisories", "--advisory-fixes"):
         try:
-            report = advisories(names[1])
+            report = advisories(names[1], fixes=names[0] == "--advisory-fixes")
         except ValueError as error:
             report = {"error": str(error)}
         except (OSError, http.client.HTTPException):

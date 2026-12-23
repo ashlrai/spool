@@ -185,7 +185,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
   return <section className="pvDevin">
     <div className="pvHead">
       <h2><Brand id="devin" size={25}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
-      <div className="pvByline">{formatNum(rows.length)} models · {formatNum(devin.families.length)} families</div>
+      <div className="pvByline">{formatNum(rows.length)} models, {formatNum(devin.families.length)} families</div>
     </div>
     <div className="pvCatalog">
       <div className="pvFilters">
@@ -259,7 +259,7 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:
     <div className="pvLines">
       <div className="pvLine">
         <div className="pvTitle"><Monitor size={17}/><div><strong>Command line</strong>
-          <small>{cli}{grok?.cli_version?' · '+grok.cli_version:''}</small></div></div>
+          <small>{cli}{grok?.cli_version?' '+grok.cli_version:''}</small></div></div>
         {here&&onGrok&&<button className="link" onClick={onGrok}>Show weekly usage</button>}
       </div>
       {here?<div className="pvLine">

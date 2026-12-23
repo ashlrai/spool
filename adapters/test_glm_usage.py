@@ -210,8 +210,8 @@ class GlmTests(unittest.TestCase):
 
     def test_fixed_fetch_guidance_never_returns_exception_or_provider_details(self):
         for status, reason in (
-            (401, "authorized"),
-            (403, "authorized"),
+            (401, "Plan Overview"),
+            (403, "Plan Overview"),
             (429, "rate limited"),
             (500, "later"),
         ):
@@ -233,11 +233,21 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
-        for code, reason in ((401, "authorized"), (403, "authorized"), (429, "rate limited")):
+        for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):
                 data = {"code": code, "msg": PRIVATE, "success": False}
                 self.invoke(data, "--summary", reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
+
+    def test_a_plan_that_nobody_used_yet_has_all_of_it(self):
+        """Its times start with the first use, so there is no end to read before."""
+        row = dict(SHORT, percentage=0)
+        del row["nextResetTime"]
+        full = {"remaining_bps": 10000, "reset_at": NOW + 900}
+        self.invoke(envelope(row), expected={"5h": full})
+        self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
+        # A time that cannot be right says nothing about that.
+        self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
