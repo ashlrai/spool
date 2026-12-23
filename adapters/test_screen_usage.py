@@ -96,14 +96,19 @@ class Reading(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)["windows"]["week"]["remaining_bps"], 7200)
 
     def test_it_says_why_there_is_no_reading(self):
-        for how, why in (("signed out", "nobody is signed in to Devin CLI"), ("ends", "ended before it showed"),
+        for how, why in (("signed out", "Nobody is signed in to Devin CLI. Run devin auth login."), ("ends", "ended before it showed"),
                          ("other form", "in the form that Spool knows")):
             with self.subTest(how):
                 done = self.read(how, "devin", "--map", "weekly=week", seconds=2)
-                self.assertEqual((done.returncode, done.stdout), (75, ""))
-                self.assertIn(why, done.stderr)
+                self.assertEqual((done.returncode, done.stderr), (75, ""))
+                said = json.loads(done.stdout)
+                self.assertEqual(said.keys(), {"version", "reason"})
+                self.assertIn(why, said["reason"])
         (self.home / "spool-home/devin").rmdir()
-        self.assertIn("an empty folder that it trusts", self.read("fine", "devin", "--map", "weekly=week").stderr)
+        for place in ([], ["--host", "studio"]):
+            said = json.loads(self.read("fine", "devin", "--map", "weekly=week", *place).stdout)["reason"]
+            self.assertIn("an empty folder that it trusts", said)
+            self.assertEqual(said.startswith("On studio: "), bool(place))
 
     def test_the_box_of_grok(self):
         reset = int(datetime(2031, 1, 2, 20, 21).timestamp())

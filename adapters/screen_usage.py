@@ -8,7 +8,7 @@ types nothing else, answers no question, starts no job and works in no folder of
 Devin starts in the empty folder that it trusts, ~/spool-home/devin or --folder. With
 --host all this happens on that computer, with the ssh of this one.
 
-It prints one observation for `collectors` in pool.json. With exit code 75 it says why
+It prints one observation for `collectors` in pool.json. With exit code 75 it prints why
 it has none, and the last one counts until it is too old.
 """
 import argparse
@@ -130,7 +130,7 @@ class Screen:
 def grok(text, now):
     """The box of /usage: "Weekly limit (SuperGrok Heavy)", "8%", "Resets: December 27, 20:21"."""
     if re.search(r"Couldn't load usage|No billing data available", text):
-        raise Reason("Grok Build could not load its usage")
+        raise Reason("Grok Build could not load its usage. Try again later.")
     limit = re.search(r"Weekly limit\b.*?(\d{1,3})%.*?Resets: ([A-Z][a-z]+ \d{1,2}), (\d{1,2}:\d{2})(?!\d| ?[AP]M)", text, re.S)
     if not limit:
         return None
@@ -140,7 +140,7 @@ def grok(text, now):
         reset = datetime.strptime(f"{year} {limit[2]} {limit[3]}", "%Y %B %d %H:%M")
         if today < reset <= today + timedelta(days=8):
             return 100 - int(limit[1]), int(reset.timestamp())
-    raise Reason("Grok Build names a reset that is not within a week")
+    raise Reason("Grok Build names a reset that is not within a week.")
 
 
 def devin(text, now):
@@ -155,21 +155,21 @@ def devin(text, now):
 
 
 TOOLS = {
-    # The words of a tool, its folder, what it shows once it is ready, and what is typed then.
-    "grok": ("Grok Build", ["grok", "--no-auto-update", "dashboard"], "/", "Enter:create", grok),
-    "devin": ("Devin CLI", ["devin"], "~/spool-home/devin", None, devin),
+    # Its words, its folder, what it shows once /usage can be typed, and how to sign in.
+    "grok": ("Grok Build", ["grok", "--no-auto-update", "dashboard"], "/", "Enter:create", grok, "grok login"),
+    "devin": ("Devin CLI", ["devin"], "~/spool-home/devin", None, devin, "devin auth login"),
 }
 SIGNED_OUT = re.compile(r"How would you like to log in\?|Sign in to|You are not authenticated|Log in to", re.I)
 
 
 def read(tool, folder=None):
     """The share that is left and when it starts over."""
-    name, words, usual, ready, parse = TOOLS[tool]
+    name, words, usual, ready, parse, sign_in = TOOLS[tool]
     program, folder = shutil.which(words[0]), os.path.expanduser(folder or usual)
     if not program:
-        raise Reason(f"{name} is not installed on this computer")
+        raise Reason(f"{name} is not installed.")
     if not os.path.isdir(folder):
-        raise Reason(f"{name} needs an empty folder that it trusts, {usual} or --folder")
+        raise Reason(f"{name} needs an empty folder that it trusts: {usual}, or the one after --folder.")
     env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "TERM": "xterm-256color", "LC_ALL": "en_US.UTF-8",
            **(QUIET if tool == "grok" else {})}
     child, terminal = pty.fork()
@@ -191,7 +191,7 @@ def read(tool, folder=None):
                         raise
                     got = b""
                 if not got:
-                    raise Reason(f"{name} ended before it showed its limit")
+                    raise Reason(f"{name} ended before it showed its limit.")
                 answer = screen.feed(got.decode("utf-8", "replace"))
                 if answer:
                     os.write(terminal, answer.encode())
@@ -199,7 +199,7 @@ def read(tool, folder=None):
             # Nothing came for a moment, so the screen is whole.
             text = screen.text()
             if SIGNED_OUT.search(text):
-                raise Reason(f"nobody is signed in to {name}")
+                raise Reason(f"Nobody is signed in to {name}. Run {sign_in}.")
             found = parse(text, int(time.time()))
             if found:
                 return found
@@ -209,7 +209,7 @@ def read(tool, folder=None):
             elif typed == 1 and re.search(r"/usage\s+View usage", text):
                 os.write(terminal, b"\r")
                 typed = 2
-        raise Reason(f"{name} did not show its limit in the form that Spool knows")
+        raise Reason(f"{name} did not show its limit in the form that Spool knows.")
     finally:
         os.close(terminal)
         for sign in (signal.SIGHUP, signal.SIGKILL):
@@ -225,12 +225,13 @@ def elsewhere(host, words):
     """The same on another computer. This text goes there over ssh and stays nowhere."""
     order = f"export {PATHS}; exec python3 -I -S - {shlex.join(words)}"
     done = subprocess.run([*SSH, host, order], input=Path(__file__).read_bytes(), stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, timeout=SECONDS + 15, check=False)
+                          stderr=subprocess.DEVNULL, timeout=SECONDS + 15, check=False)
     if done.returncode == 255:
-        raise Reason(f"{host} does not answer")
+        raise Reason(f"{host} does not answer over ssh.")
+    said = json.loads(done.stdout)
     if done.returncode:
-        raise Reason(f"{done.stderr.decode('utf-8', 'replace').strip()[:200]} on {host}")
-    return json.loads(done.stdout)["windows"]
+        raise Reason(f"On {host}: {said['reason']}")
+    return said["windows"]
 
 
 def main():
@@ -256,9 +257,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Reason as why:
-        print(why, file=sys.stderr)
-        sys.exit(75)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        print("the limit could not be read", file=sys.stderr)
+    except (Reason, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        why = str(error) if isinstance(error, Reason) else "Its screen could not be read."
+        print(json.dumps({"version": 1, "reason": why}))
         sys.exit(75)
