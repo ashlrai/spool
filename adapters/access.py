@@ -223,12 +223,12 @@ def classify(tool, code, text):
 
 
 def advertised(text, usage, name=None):
-    if WINDOWS:
-        # Native builds can name themselves after the launched .exe file.
-        text = re.sub(r"(?im)^(usage:\s*[a-z]+)\.exe\b", r"\1", text)
     # Devin writes a heading in capitals since 3000.18, indented and without a colon.
     if usage.split()[0] == "devin":
         text = re.sub(r"(?m)^ *([A-Z]+)$", r"\1:", text)
+    if WINDOWS:
+        # Native builds can name themselves after the launched .exe file.
+        text = re.sub(r"(?im)^(usage:\s*[a-z]+)\.exe\b", r"\1", text)
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
     if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False

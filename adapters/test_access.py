@@ -377,6 +377,12 @@ class Readiness(unittest.TestCase):
                          (0, "Logged in (via Devin).")]
                 with patch.object(access, "run", side_effect=steps):
                     self.assertEqual(access.inspect("devin", 100), expected)
+            steps = [(0, VERSIONS["devin"]),
+                     (0, "  USAGE\n      devin.exe [--flags] [command]\n\n  SETUP\n      auth  Sign in"),
+                     (0, "  USAGE\n      devin.exe auth <command>\n\n  COMMANDS\n      status  Show status"),
+                     (0, "Logged in (via Devin).")]
+            with patch.object(access, "run", side_effect=steps):
+                self.assertEqual(access.inspect("devin", 100), told("devin", IN))
 
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
