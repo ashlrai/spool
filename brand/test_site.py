@@ -476,6 +476,11 @@ class Site(unittest.TestCase):
             self.assertIn(answer(path), PAGES)
         for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
             self.assertEqual(answer(path), path)
+        # What has its content in its name never changes. Outside of brackets Vercel reads these signs in its own way.
+        for name in ("site.0123abcd.js", "docs.0123abcd.css"):
+            self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
+        for rule in config["headers"]:
+            self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
         for before, skips in (("HEAD~1", False), ("HEAD", True), ("", False)):
             done = subprocess.run(["sh", "-c", config["ignoreCommand"]], cwd=REPO / "site", stderr=subprocess.DEVNULL,
