@@ -124,6 +124,9 @@ pub struct Run {
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,
+    /// Go on without this terminal or the program that started it, and return once it works.
+    #[arg(long)]
+    background: bool,
 }
 
 /// What to improve and what must stay true. Written by the operator.
@@ -1371,7 +1374,7 @@ impl Round<'_> {
 }
 
 /// The runner holds `lock`. Another process sees that and knows the loop is up.
-fn running(dir: &Path) -> bool {
+pub(crate) fn running(dir: &Path) -> bool {
     std::fs::File::open(dir.join("lock")).is_ok_and(|file| {
         matches!(
             file.try_lock_shared(),
@@ -1562,6 +1565,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
     let dir = state.join("improve").join(id);
+    let name = format!("improve-{id}");
     let opts = match action {
         Action::Status { all, .. } => {
             return view(&load(&dir)?, None, &dir, pool, running(&dir), all);
@@ -1601,6 +1605,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         Action::Run(opts) => opts,
     };
+    if opts.background {
+        return crate::again::background(state, &name, opts.for_seconds, false);
+    }
     let (program, repo) = Program::load(&opts.program, pool)?;
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
@@ -1638,8 +1645,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     let generation = queue.stop_generation()?;
+    crate::again::begin(state, &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let status = loop {
+        crate::again::alive();
         // A shift looks at both.
         if !queue.consumer_active()? {
             looker.look(pool, state, |_| 0);

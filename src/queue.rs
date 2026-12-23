@@ -79,6 +79,8 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
+    /// Start a shift or an improvement loop again that ended without being told to.
+    Again,
     /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
@@ -1357,6 +1359,10 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 _ => "The queue ends after the jobs that run.",
             });
             Ok(result)
+        }
+        Command::Again => crate::again::all(state),
+        Command::Work(opts) if opts.background => {
+            crate::again::background(state, crate::again::SHIFT, opts.for_seconds, opts.wait)
         }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);

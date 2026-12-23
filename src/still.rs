@@ -3,6 +3,7 @@
 //! of a loop where no shift runs. All that show it or act on it read what the last
 //! look wrote, see `events`.
 use crate::{
+    again,
     crashes::Crashes,
     queue::{Queue, improve},
     rests,
@@ -71,7 +72,19 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 8] = [
+    Kind {
+        name: ENDED,
+        says: "ended",
+        after: 0,
+        // By then it was started again more than once.
+        fails: 10 * MINUTE,
+        source: None,
+        helps: &[
+            Help::Run(&["queue", "again"]),
+            Help::Say("If it ends at once each time, repair what it says"),
+        ],
+    },
     Kind {
         name: QUEUE,
         says: "The queue stood still",
@@ -155,6 +168,7 @@ const KINDS: [Kind; 7] = [
         ],
     },
 ];
+pub(crate) const ENDED: &str = "ended";
 pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
 pub(crate) const LANDING: &str = "landing";
@@ -279,6 +293,8 @@ impl Event {
     fn what(&self, at: u64) -> String {
         let (says, time) = (kind(&self.kind).says, span(at.saturating_sub(self.since)));
         match (self.kind.as_str(), self.key.as_str()) {
+            (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
+            (ENDED, _) => format!("The improvement loop {says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
             (WORKER, name) => format!("{name} {says} for {time}"),
@@ -344,6 +360,7 @@ impl Looker {
             return;
         }
         self.next = Some(Instant::now() + EVERY);
+        again::look(state);
         // It never holds up the work it looks at. The next one tries again.
         let _ = self.see(pool, state, idle, now());
     }
@@ -356,7 +373,8 @@ impl Looker {
         at: u64,
     ) -> Result<()> {
         let ledger = Ledger::load(state)?;
-        let mut found = self.loops.look(state);
+        let mut found = again::events(state);
+        found.extend(self.loops.look(state));
         found.extend(resting(pool, &ledger));
         found.extend(self.crashes.look());
         let last = std::mem::take(&mut self.last);
@@ -520,14 +538,20 @@ pub(crate) fn lines(report: &Value) -> String {
 /// What stands still now, the most expensive first. Whoever acts on it takes those
 /// whose `turn` it is, each `id` once.
 pub(crate) fn events(state: &Path) -> Vec<Event> {
-    let Ok(last) = read::<Look>(&state.join(FILE)) else {
-        return vec![];
+    // Perhaps nobody is left who looks, so this is always as it is now.
+    let mut all = again::events(state);
+    for event in &mut all {
+        event.counts(0, now());
+    }
+    let Ok(mut last) = read::<Look>(&state.join(FILE)) else {
+        return all;
     };
+    last.events.retain(|event| event.kind != ENDED);
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
     if !shift && (late || !improve::still::any(state)) {
-        return vec![];
+        return all;
     }
     let mut hangs = Event {
         kind: QUEUE.into(),
@@ -537,7 +561,6 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
             "It goes on once that ends.",
         )
     };
-    let mut all = vec![];
     if hangs.counts(last.as_of, now()) {
         all.push(hangs);
     }
