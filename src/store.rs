@@ -578,7 +578,16 @@ impl Ledger {
     }
 
     pub fn balances(&self, pool: &Pool, at: u64) -> Value {
-        let mut rows = self.usage.report(pool, at);
+        self.balances_with(pool, at, None)
+    }
+
+    pub(crate) fn balances_with(
+        &self,
+        pool: &Pool,
+        at: u64,
+        trial: Option<&crate::quota::Usage>,
+    ) -> Value {
+        let mut rows = self.usage.report_with(pool, at, trial);
         if let Some(offer) = &self.claude_offer {
             for id in ["claude-week", "claude-short", "fable"] {
                 if pool.windows.contains_key(id)
@@ -765,7 +774,7 @@ impl Ledger {
             let count = staged.entry(&r.group).or_insert(0u32);
             let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
             let used = self.spent.get(&r.group).copied().unwrap_or(0);
-            self.check_stage(pool, key, at, &others, active, used)?;
+            self.check_stage(pool, key, at, &others, (active, used), None)?;
             self.charge(pool, key, at)?;
             *count += 1;
             self.spent
@@ -781,13 +790,13 @@ impl Ledger {
         key: &str,
         at: u64,
         others: &Occupancy,
-        active: u32,
-        used: u64,
+        (active, used): (u32, u64),
+        trial: Option<&crate::quota::Usage>,
     ) -> Result<()> {
         let r = &pool.resources[key];
         let g = &pool.groups[&r.group];
         ensure!(self.first || !self.off.contains(key), "{key} is turned off");
-        self.may_use(pool, key, at)?;
+        self.may_use(pool, key, at, trial)?;
         if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
             anyhow::bail!(why);
         }
@@ -881,7 +890,7 @@ impl Staging {
                 .spent
                 .entry(r.group.clone())
                 .or_insert_with(|| ledger.spent.get(&r.group).copied().unwrap_or(0));
-            ledger.check_stage(pool, key, at, others, active, *used)?;
+            ledger.check_stage(pool, key, at, others, (active, *used), Some(&self.usage))?;
             self.usage.charge_from(&ledger.usage, pool, key, at)?;
             ledger.check_kept(&self.usage, pool, key, at)?;
             *count += 1;

@@ -638,8 +638,13 @@ impl Usage {
     }
 
     pub fn report(&self, pool: &Pool, at: u64) -> Value {
+        self.report_with(pool, at, None)
+    }
+
+    pub(crate) fn report_with(&self, pool: &Pool, at: u64, trial: Option<&Self>) -> Value {
         let mut report = serde_json::Map::new();
         for (id, &window) in &pool.windows {
+            let usage = trial.filter(|u| u.0.contains_key(id)).unwrap_or(self);
             let mut row = json!(window);
             let expires_at = if let Window::Expires { expires_at, .. } = window {
                 Some(expires_at)
@@ -647,13 +652,13 @@ impl Usage {
                 None
             };
             row["expires_at"] = json!(expires_at);
-            let observation = self.0.get(id).and_then(|c| c.observation);
+            let observation = usage.0.get(id).and_then(|c| c.observation);
             if let Window::Observed {
                 max_age_seconds, ..
             } = window
             {
                 row["observed_at"] = json!(observation.map(|o| o.observed_at));
-                if let Some(receipt) = self
+                if let Some(receipt) = usage
                     .0
                     .get(id)
                     .and_then(|c| c.grant.as_ref())
@@ -678,14 +683,14 @@ impl Usage {
             if let Window::Observed { estimate, .. } = &mut read {
                 *estimate = false;
             }
-            match self.balance(id, read, at) {
+            match usage.balance(id, read, at) {
                 Ok(b) => {
                     row["used"] = json!(b.used);
                     row["remaining"] = json!(b.remaining);
                     row["reset_at"] = json!(b.reset_at);
                     row["expired"] = json!(b.expired);
                     row["error"] = Value::Null;
-                    if let Some(credit) = self.credit(id) {
+                    if let Some(credit) = usage.credit(id) {
                         row["credit"] = credit.report(at);
                         row["observed_remaining_bps"] = json!(credit.share());
                         row["valid_until"] = json!(credit.ends_at);

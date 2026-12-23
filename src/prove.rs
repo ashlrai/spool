@@ -268,8 +268,16 @@ fn with(
     last: Option<u64>,
 ) -> Result<std::result::Result<u64, &'static str>> {
     let began = Instant::now();
-    Ok(match passes(seconds, command, dir, last)? {
-        Some(true) => Ok(began.elapsed().as_secs()),
+    let mut passed = passes(seconds, command, dir, last)?;
+    let first = began.elapsed().as_secs();
+    let mut took = first;
+    if passed == Some(false) {
+        let retry = Instant::now();
+        passed = passes(seconds, command, dir, last)?;
+        took = first.max(retry.elapsed().as_secs());
+    }
+    Ok(match passed {
+        Some(true) => Ok(took),
         Some(false) => Err("tests-fail"),
         None => Err("tests-hang"),
     })
@@ -416,6 +424,20 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_retry_does_not_shorten_the_time_for_a_cold_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = [
+            "sh",
+            "-c",
+            "test -f warm && exit 0; touch warm; sleep 2; exit 1",
+        ]
+        .map(str::to_owned);
+        let took = with(None, &command, dir.path(), None).unwrap().unwrap();
+        assert!(took >= 2, "the cold attempt took longer than {took}s");
+    }
 
     #[cfg(unix)]
     #[test]
