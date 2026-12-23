@@ -1178,7 +1178,7 @@ fn execute(place: Place<'_>, opts: Options, assignment: Option<&str>) -> Result<
                 && saved.input_sha256 == e.input_hash()?,
             "leader snapshot, pool or permissions changed"
         );
-        let open = matches!(saved.status.as_str(), "running" | "paused" | "uncertain");
+        let open = saved.open();
         if open
             && let Some(check) = check
             && (snapshot.focused.is_none() || saved.replies.is_empty())

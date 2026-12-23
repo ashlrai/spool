@@ -550,7 +550,7 @@ else:
 
 #[cfg(unix)]
 #[test]
-fn a_first_job_without_an_answer_ends_and_frees_the_account() {
+fn a_first_job_without_an_answer_waits_and_frees_the_account() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let kit = home.join("kit");
@@ -558,7 +558,7 @@ fn a_first_job_without_an_answer_ends_and_frees_the_account() {
     install_devin_double(home);
     fs::write(home.join("broken"), "").unwrap();
     let run = ["run", "mission.json", "--live", "--all-in", "--id", "first"];
-    assert_eq!(invoke(&kit, &run, 1)["status"], "failed");
+    assert_eq!(invoke(&kit, &run, 1)["status"], "held");
     assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
 }
 

@@ -75,6 +75,7 @@ fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)
         "verified" if hold.is_none() => "verified",
         "failed" if hold.is_none() => "failed",
         "abandoned" if hold.is_none() => "abandoned",
+        "held" if hold.is_none() => "held",
         "uncertain" if hold.is_some() => {
             if idle(dir)? {
                 "uncertain"
@@ -177,7 +178,7 @@ fn project(
     let files = s.files()?;
     // The verifier includes this executable's path. A different installation
     // may read a turn without being able to continue its exact mission.
-    let resume = if matches!(state, "paused" | "interrupted")
+    let resume = if matches!(state, "paused" | "interrupted" | "held")
         && s.grants.is_empty()
         && !id.starts_with('-')
         && r.input_sha256 == hash(&(&s.mission()?, &files, &Map::<String>::new()))?
