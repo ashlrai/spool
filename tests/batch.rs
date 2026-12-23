@@ -940,6 +940,26 @@ fn actions_over_a_mission_budget_never_cause_polls_or_waits() {
 }
 
 #[test]
+fn oversized_missions_never_cause_polls_or_waits() {
+    let batch = Batch::with_passive_window(&[("oversized", "a")]);
+    fs::write(
+        batch.root().join("queue/oversized/code"),
+        "x".repeat(9000),
+    )
+    .unwrap();
+    let polls = batch.root().join("polls");
+    let start = Instant::now();
+    let result = batch.run(&["--refresh", "--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for an action that already had capacity"
+    );
+    assert_eq!(result["status"], "blocked");
+    assert!(!polls.exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn early_wake_and_unrelated_updates_share_one_wait_budget() {
     // One grant can fund only the first job. Waking partway through the wait
     // must leave just its unused portion for the second job.

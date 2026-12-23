@@ -199,6 +199,14 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
     out
 }
 
+fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), at: u64) -> bool {
+    let mut trial = ledger.clone();
+    trial.stage_at(pool, readers, at).is_ok()
+        && trial
+            .stage_at(pool, std::slice::from_ref(writer), at)
+            .is_ok()
+}
+
 // A passive observation can expire between collector polls. Check only the
 // shared ledger here, each time it is saved and on every whole second, when
 // windows reset. An unrelated write must not repeat probes or collectors.
@@ -212,14 +220,9 @@ fn wait_for_capacity<'a>(
     limit: Duration,
 ) -> Result<Duration> {
     let start = Instant::now();
-    let fits = |ledger: &Ledger, (readers, writer): (&[String], &String), at| {
-        let mut trial = ledger.clone();
-        trial.stage_at(pool, readers, at).is_ok()
-            && trial
-                .stage_at(pool, std::slice::from_ref(writer), at)
-                .is_ok()
-    };
-    let blocked: Vec<_> = candidates.filter(|&a| !fits(projection, a, at)).collect();
+    let blocked: Vec<_> = candidates
+        .filter(|&a| !fits(pool, projection, a, at))
+        .collect();
     let path = state.join("capacity.json");
     let mut last = None;
     loop {
@@ -235,7 +238,7 @@ fn wait_for_capacity<'a>(
         }
         last = seen;
         let ledger = Ledger::load(state)?;
-        if blocked.iter().any(|&a| fits(&ledger, a, at)) {
+        if blocked.iter().any(|&a| fits(pool, &ledger, a, at)) {
             break;
         }
     }
@@ -520,7 +523,13 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             for (i, _) in &chosen {
                 unchosen.remove(i);
             }
-            (candidates(&unchosen), handoffs(&paused, &manifest.started))
+            (
+                candidates(&unchosen)
+                    .into_iter()
+                    .filter(|&a| !fits(pool, &projection, a, at))
+                    .collect(),
+                handoffs(&paused, &manifest.started),
+            )
         } else {
             (vec![], vec![])
         };
