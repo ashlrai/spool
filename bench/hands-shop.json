@@ -1,0 +1,22 @@
+[
+  {
+    "id": "add-an-order",
+    "steps": [
+      {"args": ["type", "Name", "Ada"], "contains": ["= \"Ada\""]},
+      {"args": ["press", "Size", "Large"], "contains": ["= \"Large\""]},
+      {"args": ["press", "Add"], "contains": ["+   text \"Large for Ada\""]}
+    ]
+  },
+  {
+    "id": "read-the-size-menu",
+    "steps": [
+      {"args": ["press", "Size"], "contains": ["choices:", "\"Small\"", "\"Large\""]}
+    ]
+  },
+  {
+    "id": "read-the-embedded-page",
+    "steps": [
+      {"args": ["wait", "Order"], "contains": ["button \"Order\" @"]}
+    ]
+  }
+]
