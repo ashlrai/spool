@@ -68,7 +68,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
-| The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
+| The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
