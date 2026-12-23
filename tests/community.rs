@@ -1126,3 +1126,39 @@ fn prepare_does_not_read_the_pool_when_resources_repeat() {
     );
     assert!(!root.join("PRIVATE work").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn covered_patch_refuses_before_creating_a_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    let case = json!({"version":1,"challenge":"alias-2","values":seeds["alias-2"]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let readonly = root.join("PRIVATE readonly");
+    fs::create_dir(&readonly).unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    support::like_anyone(&mut command);
+    let out = command
+        .current_dir(root)
+        .args([
+            "community",
+            "check",
+            "case.json",
+            "--patch",
+            "--out",
+            "PRIVATE readonly/case.patch",
+        ])
+        .output()
+        .unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "challenge is already covered in this build. Run `spool community list` to find an open one."
+    );
+}

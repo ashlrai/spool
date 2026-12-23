@@ -252,17 +252,18 @@ impl Packet {
     fn emit(self, Output { patch, out }: Output) -> Result<Value> {
         let record = serde_json::to_value(&self)?;
         if let Some(path) = out {
+            let bytes = if patch {
+                self.diff()?
+            } else {
+                format!("{record}\n").into_bytes()
+            };
             // Keep JSON and patch bytes independent of shell redirection and
             // platform encoding. A retry never overwrites a reviewed file.
             // Errors from tempfile can include private workspace paths.
             let mut tmp = tempfile::NamedTempFile::new_in(folder(&path))
                 .ok()
                 .context(OUTPUT_FAILED)?;
-            if patch {
-                tmp.as_file_mut().write_all(&self.diff()?)?;
-            } else {
-                writeln!(tmp.as_file_mut(), "{record}")?;
-            }
+            tmp.as_file_mut().write_all(&bytes)?;
             tmp.as_file().sync_all()?;
             tmp.persist_noclobber(&path).map_err(|e| {
                 if e.error.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok()
