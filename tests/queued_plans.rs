@@ -326,13 +326,7 @@ fn changed_inputs_explain_how_to_recover_from_a_duplicate_plan_id() {
     let path = d.root().join("fix/solution.py");
     let original = fs::read_to_string(&path).unwrap();
     fs::write(path, format!("{original}# changed\n")).unwrap();
-    let error = d.refused(&[
-        "advance",
-        "fix/plan.json",
-        "--id",
-        "fix",
-        "--enqueue",
-    ]);
+    let error = d.refused(&["advance", "fix/plan.json", "--id", "fix", "--enqueue"]);
     assert!(
         error.contains("plan ID belongs to different inputs"),
         "{error}"
