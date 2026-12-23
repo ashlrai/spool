@@ -1,0 +1,97 @@
+/* The same layout, named once. Page sheets keep only what is theirs. */
+.panelBackdrop,.disclosure summary::-webkit-details-marker,.events summary::-webkit-details-marker,.anCoverage summary::-webkit-details-marker,.bsSpecs:empty,.bsReadings:empty,.modelsView summary::-webkit-details-marker,.awake summary::-webkit-details-marker,.rsGrid .rsLeft:empty,.rsSlim .rsList .rsBar,.traceCall>summary::-webkit-details-marker,.record>summary::-webkit-details-marker,.spentPanel summary::-webkit-details-marker,.cnUnread summary::-webkit-details-marker{display:none}
+.speaker b,.customizeBody h3,.rsGroup h2,.tpSpot b,.traceTotal p{font-size:13px}
+.turnMeta svg,.goodText{color:var(--good)}
+.thinking .spin,.pick>i .lucide-check,.amRoute:hover b,.amRoute:hover>svg,.anCompare th[aria-sort] button svg,.anName:hover,.bsPerson[aria-pressed=true],.modelWorker button:hover,.modelEvidence summary:hover,button.tmRow:not(:disabled):hover>svg:last-child,.modeMenu button[aria-pressed=true] svg,.md .mdTask>svg[aria-label=Done],.brandText,.account.later>small,.rsLeft>button:not(.link):hover>span{color:var(--brand)}
+.held .link,.body>.checkRow+.checkRow,.amRoute:first-of-type,.amSteps,.modelEvidence>div:first-of-type,.md+.link,.noteBar .caption,.phone p+p,.unreadNote+.unreadNote{margin-top:8px}
+.held p,.picks header small,.pick small,.bsSummary b,.tmWork .modalActions .secondary,.account>small,.tpSpool small{font-size:12px}
+.suggestions,dialog.picker[open],.bsStream,.ties{display:flex;flex-direction:column}
+.suggestions button:hover,.anCoverage summary:hover,.tmTabs button:hover,.tmRoster>b,.nowCall:hover .jobName,.reading>nav button:hover,.tpSpool:hover small,.splitList b,.traceCall>summary:hover,.record>summary:hover{color:var(--ink)}
+.composer:focus-within,.tpSpot[aria-pressed=true]{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
+.whoButton:hover,.whoButton[aria-expanded=true],.pick:hover,.pick.on,.orderRow.clickable:not(:disabled):hover,.amCell:hover,.barsDraw>.on,.modeMenu button:not(.link):hover:not(:disabled),.story button:hover,.awake summary:hover,.chatRow:hover,.poolFirst button:hover,.account:hover,.poolList .moving,.rsStates button:hover,.steps li[aria-selected=true],.spentPanel summary:hover{background:var(--hover)}
+.whoButton span,.speaker span:not(.workerMark),.checkRow:has(input:disabled) b,.detail>span,.routeSummary>span,.commands button svg,.amCell.dim,.anCompare .anCol-rate span,.anDetails dt,.bsDevice .bsMain,.bsReadings dt,.md h6,.chatSteps li::marker,.cnEntry>svg,.cnOrigin,.cnLocation,.amPeerHead h3 svg,.modelSources summary>svg{color:var(--soft)}
+.whoButton>.lucide,.modelWorker button>svg,.tmRow>svg,.tpSpot.tp-off b{color:var(--quiet)}
+[data-theme] .picker::backdrop,.pool .ring:hover{background:none}
+.turnTo .quick,.tpSpot em+i{margin-left:8px}
+.disclosure summary,.modelEvidence summary,.modelSources summary{list-style:none;cursor:pointer}
+dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{outline:none}
+.modalActions>.secondary,.tmRelayRow .caption{margin-right:auto}
+.body>*+*,.amPeerResult,.md *+:is(h3,h4,h5,h6),.phonePair .btn{margin-top:16px}
+.detail+.detail,.orderRow+.orderRow,.routeSummary+.routeSummary,.md>:is(ul,ol):first-child,.md li>:first-child,.body.phone>*{margin-top:0}
+.orderRow .inlineName,.modelsView .intro>div,.modelsView .sectionHead>*,.modelRow>*,.modelSources summary>*,.modelConfirm>*,.modelEvidence>div>*{min-width:0;overflow-wrap:anywhere}
+.commands .focused,.diff .hunk{background:var(--haze);color:var(--brand)}
+.commands kbd,.anCoverage summary span,.bsSection span{margin-left:auto}
+.diff .remove,.modelError{background:var(--bad-bg);color:var(--bad)}
+.events details,.customize>header,.rsList .rsGroup>header{border-bottom:1px solid var(--rule)}
+.events details[open] summary>svg,.anCompare .anOpen .anExpand svg,.anCoverage[open] summary svg:last-child,.traceCall[open]>summary>svg,.record[open]>summary>svg,.spentPanel details[open]>summary>svg{transform:rotate(90deg)}
+.amCell[aria-pressed=true],.bsCount:hover,.bsCount[aria-expanded=true],.tmPending:hover,.modeMenu button[aria-pressed=true],.arrange li.dragging{background:var(--tint)}
+.amCell:focus-visible,.bsRows:focus-visible,.reading>nav button:focus-visible,.poolFirst button:focus-visible,.account:focus-visible,.rsGrip:focus-visible,.cnEntry:focus-visible{outline-offset:-2px}
+.amDetails p,.rsGroup>.link{margin:8px 0}
+.amRoute span,.factoryName .field,.nowJob>.jobName{flex:1}
+.amSteps [aria-expanded=true] svg:last-child,.bsCount[aria-expanded=true] svg:last-child,.modelsView details[open]>summary>svg:last-child,.cnUnread[open] summary svg:last-child{transform:rotate(180deg)}
+.amInstructions [role=alert],.amPeer p[role=alert],.bsReplies .caption.warn,.warnText,.phoneStep>.warn,.chatRow small.warnText,.account .warn,.accountTip h4 b.warn,.accountTip p.warn,.shelf strong.warn,.shelf li small.warn{color:var(--warn)}
+.amAlternative>span,.tmThread .caption,.laneNames .inlineName,.wasteName>span{min-width:0}
+.amAlternative img,.bsBar .segmented,.bsChoices label>small,.bsReview .caption svg,.tmThread .link{flex-shrink:0}
+.amPeerHead,.amPeerHead h3,.amPeerActions,.amPeerState,.rsWho{display:flex;align-items:center;gap:8px;min-width:0}
+.amPeerHead,.amPeerActions,.analytics .intro,.bsHeader,.bsFocus,.bsHeading,.bsBar,.bsSection,.bsMain,.bsLine,.bsSpecs,.bsStreamFoot,.modelsView .intro,.modelsView .sectionHead,.modelButtons,.modelConfirm,.modelPolicy,.modelError,.modelFooter,.modelEvidence>div,.modelEntry,.proposalCommand .between,.tmControls{flex-wrap:wrap}
+.amPeer dt,.proposalRow .tmIdentity,.proposalIdentity>span,.benefitTop .subtle,.benefitStats small,.agentLabel small{font-size:12px;color:var(--soft)}
+.analytics,.bsHeading .secondary,.bsWhen,.bsDelivery time,.tmWorkScope{font-variant-numeric:tabular-nums}
+.anResults section>p,.tmWork .tmBody{font-size:12.5px}
+.anCompare tbody tr:hover:not(:has(.anMore)),.anCompare .anOpen,.bsEvent:hover,.modelSources summary:hover,.modelSources details[open]>summary,button.tmRow:not(:disabled):hover,.rsList .rsRow:hover{background:var(--float)}
+.anIdentity .anExpand:hover,.modeButton:hover,.modeButton[aria-expanded=true]{background:var(--hover);color:var(--ink)}
+.anBreakdown span,.tmDate,.limit>:nth-child(n+2){text-align:right}
+.bsSymbol.blue,.bsChoices label:has(input:checked),.tmRequest[data-selected=true],.cnEntry:hover,.cnRelated>button:hover{background:var(--haze)}
+.bsPerson>span,.tmTitle b,.tmTitle small,.tmIdentity span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bsPerson:hover,.rsStates button[aria-pressed=true]{background:var(--tint);color:var(--brand)}
+.bsDelivery .bsMain,.bsPicker .search,.modelEvidence[open],.tmOrigin details[open],.chats>.chatList,.chats>form,.chats>.phonePair,.chats>.phoneStep{width:100%}
+.bsDelivery time,.modelEvidence>div time{font-size:11.5px;color:var(--soft)}
+.bsShared .bsLine,.limit>.strand,.rsState>span:not(.status){grid-column:1/-1}
+.bsDirectory .bsExplanation,.bsNone,.bsChoices label+label,.modelRoute+.modelRoute,.modelSources details+details,.modelEntry+.modelEntry,.proposalRow+.proposalRow,.proposalFiles details+details,.tmRow+.tmRow,.tmRequest+.tmRequest,.arrange li+li,.story li+li,.chatList li+li,.rsList .rsRow+.rsRow,.traceCall,.record,.spentPanel details+details{border-top:1px solid var(--rule)}
+.bsPicker,.bsSummary,.traceTotal{display:grid;gap:10px}
+.factoryRow,.factoryRow .iconButton,.shell .leader,.rsGroup{position:relative}
+.modelChoice .status,.modelChoice .secondary,.stepName code{font-size:11.5px}
+.modelChoice .status,.routes td *{white-space:normal}
+.modelSources summary:focus-visible,.tmRow:focus-visible,.md pre:focus-visible,.chatRow:focus-visible{outline-offset:-3px}
+.modelEntry code,.chats>*{max-width:100%}
+.proposals>.link,.tmRelay>.btn{justify-self:start}
+.proposalRow .tmControls,.tmSharing .tmControls,.tmFocus .tmRelayRow{justify-content:flex-end}
+.proposalDialog .btn.bad,.tmDialog .bad,.tmDialog .tmForget{color:var(--bad)}
+.proposalIdentity,.proposalTransfer h3,.proposalWarning,.proposalFiles summary>span,.tmOrigin,.tmOrigin h3,.dyes,p.noteTo{display:flex;align-items:center;gap:8px}
+.proposalPins .proposalProof,.lanePanel+.caption,.story+.btn,.steps .btn,.timeSpent>.caption{margin-top:10px}
+.pvSeen,.pvWorkers .inlineName span{white-space: nowrap}
+.pvSearch input::-webkit-search-cancel-button,.pvFeedback:empty{display: none}
+.pvRows button:not(:first-child),.pvLine + .pvLine,.pvLines > .caption{border-top: 1px solid var(--rule)}
+.tmHeader,.tmNotice,.tmTabs,.tmPending,.tmControls,.tmIdentity,.tmRoute,.tmRoster,.tmClient h2,.tmProvider,.tmGrant{display:flex;align-items:center;gap:9px}
+.tmHeader .caption,.md li+li,.md li>:is(ul,ol),.md :is(h3,h4,h5,h6)+*,.phoneStep p,.mini .poolList section+section{margin-top:4px}
+.tmRow>svg:last-child,.poolFirst button>:first-child{justify-self:center}
+.tmWorkLine>label:has(input:enabled),.tmOrigin summary{cursor:pointer}
+.tmWorkLine input,.arrange .iconButton svg{width:15px;height:15px}
+.barsSay span,.phoneTabs button{display:inline-flex;align-items:center;gap:8px}
+.barsTicks span,.stepAxis time{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.modeMenu b,.modeMenu small,.phoneList b,.phoneList small{display:block}
+.grantCard h2,.phoneTabs{display:flex}
+.md>*+*,.md li>*+*,.md blockquote>*+*,.poolList section+section{margin-top:12px}
+.md figcaption span,.tpSpot b,.tpSpot small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.noteTo .good,.chatBack{display:inline-flex;align-items:center;gap:4px}
+.chatHead,.accountTip header{display:flex;align-items:center;gap:12px}
+.account>small::first-letter,.ksName:not(:placeholder-shown){text-transform:uppercase}
+.account.resting>:first-child:not(.ring),.rsBar.old,.rs-off .rsWho>.spoolBrand,.rs-off .rsBar,.rs-off .spoolGauge,.spoolGauge.old{opacity:.45}
+.limit>:first-child,.mixList .rowButton span,.target span{overflow:hidden;text-overflow:ellipsis}
+.old .strand i,.pool .ring.old .left{opacity:.5}
+.accountTip ul,.rsGroup ul,.rack ul{list-style:none;margin:0;padding:0}
+@container(max-width:440px){
+  .anCompare td.anCol-rate span,.barsTicks span:nth-last-child(even){display:none}
+}
+@container providers (max-width: 427px){
+  .pvFilters,.pvLine{grid-template-columns: minmax(0,1fr)}
+  .pvHost,.pvHost select{width: 100%}
+}
+@container team (max-width:590px){
+  .tmControls .push,.tmRow>svg:first-child,.tmDate{display:none}
+}
+@container team (max-width:390px){
+  .tmTabs button>svg,.tmHeader .tmSymbol{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  .lanePlot .call,.spoolThread rect,.stepTrack>i.open{transition:none}
+}

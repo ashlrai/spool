@@ -7,11 +7,8 @@
 .notice.warn p{flex-basis:260px}
 .notice b{color:var(--warn);font-weight:550}
 /* The name is the button, and it takes a press anywhere on its row. */
-.factoryRow{position:relative}
 .factoryRow>button{display:block;text-align:left;overflow-wrap:anywhere}
 .factoryRow>button::before{content:"";position:absolute;inset:0}
 .factoryRow>span{display:flex;align-items:center;gap:12px;color:var(--soft)}
-.factoryRow .iconButton{position:relative}
 .factoryRow .dot{margin-right:8px;vertical-align:1px}
 .factoryName{display:flex;align-items:flex-end;gap:8px}
-.factoryName .field{flex:1}
