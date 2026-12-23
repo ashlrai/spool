@@ -28,7 +28,7 @@ The check of “Parser errors” broke. Try again?
   The check itself did not run through, so nobody knows whether the change is good.
   job parser-errors, for 5h 2m, 1 job waits
     Try again  spool inbox answer held-parser-errors 1
-               The next free agent goes on with it.
+               The next agent with room goes on with it.
     Cancel it  spool inbox answer held-parser-errors 2
                Nobody does this work, and nothing of it is used.
   If you do nothing, the work waits.

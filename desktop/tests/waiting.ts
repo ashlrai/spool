@@ -13,8 +13,8 @@ const nameOf=(job:string)=>'“'+job[0].toUpperCase()+job.slice(1).replaceAll('-
 const broke=(work:string)=>'The check of '+work+' broke. Try again?',unknown='The check itself did not run through, so nobody knows whether the change is good.'
 const waits='If you do nothing, the work waits.',given='Nobody does this work, and nothing of it is used.'
 const held=(job:string,ago:number):Entry=>({id:'held-'+job,kind:'held',job,ask:broke(nameOf(job)),why:unknown,waiting:1,since:now-ago,nothing:waits,best:'It comes first because the change may be good already.',
-  answers:[{id:'retry',label:'Try again',then:'The next free agent goes on with it.',away:true},{id:'cancel',label:'Cancel it',then:given,away:true}],
-  all:{ask:broke('3 jobs'),why:unknown,answers:[{label:'Try again',then:'The next free agent goes on with them.'},{label:'Cancel them',then:given}]}})
+  answers:[{id:'retry',label:'Try again',then:'The next agent with room goes on with it.',away:true},{id:'cancel',label:'Cancel it',then:given,away:true}],
+  all:{ask:broke('3 jobs'),why:unknown,answers:[{label:'Try again',then:'The next agent with room goes on with them.'},{label:'Cancel them',then:given}]}})
 /** One of nearly each kind, in the order of the engine. */
 export const several:Entry[]=[
   {id:'signin-codex-local',kind:'signin',ask:'Sign in to Codex on this computer.',why:'Nobody is signed in there, so its agents cannot work.',provider:'codex',host:'local',waiting:4,since:now-2*hour,nothing:'If you do nothing, its agents rest and others do the work.',
