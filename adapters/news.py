@@ -675,6 +675,23 @@ def ts_type_reference(tokens, index):
     return type_query or property_reference or (index > 0 and tokens[index - 1] == "typeof")
 
 
+def ts_require_signature(tokens, index, declaration):
+    if index and tokens[index - 1] == "function":
+        return True
+    if not declaration:
+        return False
+    depth, index = 1, index + 2
+    while tokens[index]:
+        if tokens[index] == "(":
+            depth += 1
+        elif tokens[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return tokens[index + 1] == ":"
+        index += 1
+    return False
+
+
 def js_imports(source, typescript=False, declaration=False):
     tokens, lines = [], []
     line, end, complete = 1, 0, True
@@ -714,6 +731,8 @@ def js_imports(source, typescript=False, declaration=False):
             continue
         type_reference = False
         if next_ == "(":
+            if typescript and keyword == "require" and ts_require_signature(tokens, index, declaration):
+                continue
             type_reference = typescript and ts_type_reference(tokens, index)
             target, close = tokens[index + 2:index + 4]
             if close != ")" and not (keyword == "import" and close == ","):

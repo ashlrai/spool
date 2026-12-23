@@ -391,6 +391,19 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual(evidence["reachability_location"], {"file": "types.d.ts", "line": 1})
         self.assertIs(evidence["reachability_type_reference"], True)
 
+    def test_typescript_require_signatures_do_not_hide_absent_imports(self):
+        (self.root / "ambient.d.ts").write_text(
+            "declare function require(id: string): unknown;\n"
+            "interface Loader { require(id: string, map: (id: string) => string): unknown; }\n"
+            "type Present = typeof import('present');\n",
+            encoding="utf-8",
+        )
+        self.command(self.root, ["git", "add", "--", "ambient.d.ts"])
+        evidence = news.npm_import_evidence(self.root, ["absent", "present"])
+        self.assertEqual(evidence["absent"]["reached"], "not imported")
+        self.assertEqual(evidence["present"]["reached"], "imported")
+        self.assertEqual(evidence["present"]["reachability_location"], {"file": "ambient.d.ts", "line": 3})
+
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"
         project.mkdir()
