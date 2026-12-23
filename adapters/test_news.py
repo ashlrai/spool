@@ -899,11 +899,25 @@ class GoRepairTests(unittest.TestCase):
         (self.root / "app.go").write_text(
             'package project\nimport "example.org/good/project/local"\nimport "example.org/good/leaf/sub"\n',
             encoding="utf-8")
+        local = self.root / "local"
+        local.mkdir()
+        (local / "local.go").write_text("package local\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "local/local.go"])
         self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                  "commit", "-qam", "Use packages from nested modules"])
         self.assertEqual(self.single()["reached"], "not imported")
         rows = {row["package"]: row for row in news.go_repair_all(self.root)["repairs"]}
         self.assertEqual(rows["example.org/good"]["reached"], "not imported")
+
+    def test_go_falls_back_to_selected_parent_for_missing_local_package(self):
+        (self.root / "go.mod").write_text(
+            self.manifest.replace("module example.org/project", "module example.org/good/project"), encoding="utf-8")
+        (self.root / "app.go").write_text(
+            'package project\nimport "example.org/good/project/remote"\n', encoding="utf-8")
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qam", "Import a missing local package"])
+        self.assertFalse((self.root / "remote").exists())
+        self.assertEqual(self.single()["reachability_location"], {"file": "app.go", "line": 2})
 
     def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
         for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),

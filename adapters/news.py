@@ -1167,13 +1167,26 @@ def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None
     if ecosystem == "Go":
         by_module = {}
         modules = set(modules if modules is not None else names)
-        if own_module:
-            modules.add(own_module)
         for target, location in found.items():
-            while target and target not in modules:
+            import_path = target
+            while target:
+                if target == own_module:
+                    suffix = import_path[len(target):].removeprefix("/")
+                    if not suffix:
+                        break
+                    parts = suffix.split("/")
+                    if all(re.fullmatch(r"[\w.~+-]+", part) and part not in (".", "..") for part in parts):
+                        package = root.joinpath(*parts)
+                        try:
+                            if package.resolve() == package and package.is_dir():
+                                break
+                        except (OSError, RuntimeError):
+                            complete = False
+                            break
+                elif target in modules:
+                    by_module.setdefault(target, location)
+                    break
                 target = target.rpartition("/")[0]
-            if target and target != own_module:
-                by_module.setdefault(target, location)
         found = by_module
     evidence = {}
     for name in names:
