@@ -150,7 +150,7 @@ def limits(raw):
             raise QuotaError(NO_READING)
     require(data.get("success", True) is True)
     rows = data["data"]["limits"]
-    require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+    require(isinstance(rows, list) and len(rows) <= 32)
     return rows
 
 

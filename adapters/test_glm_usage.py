@@ -536,6 +536,11 @@ class GlmTests(unittest.TestCase):
             )
         self.assertEqual(make_parser.call_count, 0)
 
+    def test_empty_limits_list_reports_no_model_quota(self):
+        for args in ((), ("--summary",), MAPS):
+            with self.subTest(args=args):
+                self.invoke(envelope(), *args, reason="No model quota")
+
 
 if __name__ == "__main__":
     unittest.main()
