@@ -408,6 +408,21 @@ fn a_sandbox_whose_temp_folder_is_a_file_uses_no_units() {
 
 #[test]
 #[cfg(unix)]
+fn a_sandbox_probe_does_not_overwrite_a_file_in_the_temp_folder() {
+    let mut lab = Lab::new();
+    let victim = lab.root().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    // Place a symlink at the probe's path before exec'ing sh with the same PID.
+    let trap = "import os, sys; os.symlink(sys.argv[1], os.path.join(os.environ['TMPDIR'], f'spool-probe-{os.getpid()}')); os.execvp(sys.argv[2], sys.argv[2:])";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", trap, &victim]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("have a temp folder it can write in"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
+#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
