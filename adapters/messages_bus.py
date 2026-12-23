@@ -101,9 +101,10 @@ def bridge(args):
 
     check(args.action == "submit" and args.confirm == args.target
           and re.fullmatch(DIGEST, args.expect), "review_required")
-    check(available(name), "shortcuts_unavailable")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
+    # List Shortcuts only for a message that can still be claimed.
+    check(available(name), "shortcuts_unavailable")
     # The engine writes the claim under its lock before returning the packet.
     # An interrupted or mismatching claim must never reach Shortcuts.
     try:

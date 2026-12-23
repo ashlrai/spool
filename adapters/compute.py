@@ -143,19 +143,23 @@ def linux_cpu(raw, selected=None):
     return None
 
 
-def linux_memory(raw):
+def linux_counters(raw, names, unit, size):
+    # Bytes for each name, in order. Stop reading once all are found.
     values = {}
     for line in raw.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[0] in ("MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:") \
-                and parts[-1] == "kB" and parts[1].isdigit():
-            values[parts[0].rstrip(":")] = int(parts[1]) * 1024
-            if len(values) == 4:
+        if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
+            values[parts[0]] = int(parts[1])
+            if len(values) == len(names):
                 break
-    total = values.get("SwapTotal")
-    free = values.get("SwapFree")
+    return [pages(values.get(name), size) for name in names]
+
+
+def linux_memory(raw):
+    ram, available, total, free = linux_counters(
+        raw, ("MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"), ["kB"], 1024)
     used = total - free if total is not None and free is not None and free <= total else None
-    return dict(ram_total_bytes=values.get("MemTotal"), ram_available_bytes=values.get("MemAvailable"),
+    return dict(ram_total_bytes=ram, ram_available_bytes=available,
                 swap_total_bytes=total, swap_used_bytes=used)
 
 
@@ -186,14 +190,8 @@ class Linux:
 
     def snapshot(self):
         cpu = optional(lambda: linux_cpu(proc("stat"), self.selected))
-        counters = {}
-        for line in (optional(proc, "vmstat") or "").splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[0] in ("pswpin", "pswpout") and parts[1].isdigit():
-                counters[parts[0]] = pages(int(parts[1]), self.page)
-                if len(counters) == 2:
-                    break
-        return cpu, counters.get("pswpin"), counters.get("pswpout")
+        vmstat = optional(proc, "vmstat") or ""
+        return (cpu, *linux_counters(vmstat, ("pswpin", "pswpout"), [], self.page))
 
     def memory(self):
         values = linux_memory(optional(proc, "meminfo") or "")

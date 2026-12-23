@@ -565,7 +565,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             // between creation and dispatch a missing receipt fails closed.
             save(&path, &manifest)?;
             attempted_at = now();
-            let completed = thread::scope(|scope| {
+            siblings_finished = chosen.len() > 1 || !paused.is_empty();
+            thread::scope(|scope| -> Result<()> {
                 let bound = &manifest;
                 let handles: Vec<_> = chosen
                     .into_iter()
@@ -574,24 +575,16 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         (i, scope.spawn(move || task.execute(Some(c), bound)))
                     })
                     .collect();
-                handles
-                    .into_iter()
-                    .map(|(i, h)| {
-                        Ok((
-                            i,
-                            h.join()
-                                .map_err(|_| anyhow::anyhow!("batch worker panicked"))??,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })?;
-            siblings_finished = completed.len() > 1 || !paused.is_empty();
-            for (i, result) in completed {
-                if result["status"] == "paused" {
-                    paused.insert(i);
+                for (i, h) in handles {
+                    results[i] = h
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("batch worker panicked"))??;
+                    if results[i]["status"] == "paused" {
+                        paused.insert(i);
+                    }
                 }
-                results[i] = result;
-            }
+                Ok(())
+            })?;
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);

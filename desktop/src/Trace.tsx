@@ -3,7 +3,7 @@ import { AppWindow, Brain, ChevronRight, FileText, FlaskConical, Hourglass, Mess
 import { absolute, duration, formatNum, ms, pretty, time as clock } from './model'
 import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
 import './trace.css'
-import type { App } from './useSpool'
+import { useSeconds, type App } from './useSpool'
 import type { ActivityCall, Step, StepKind, TimeSplit, Trace, TraceCall } from './types'
 
 // In the order of every bar. Kinds that belong together share a hue.
@@ -186,7 +186,7 @@ function attempts(all:Trace[],now:number){
 export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:boolean;focus?:string}){
   const [events,setEvents]=useState<Trace[]>()
   const [failure,setFailure]=useState('')
-  const {call,now}=app
+  const {call}=app,now=useSeconds()
   useEffect(()=>{
     let alive=true
     let timer:ReturnType<typeof setTimeout>

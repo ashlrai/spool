@@ -7,7 +7,9 @@ guidelines when redistributing or reusing marks.
 
 The files use the original geometry and view boxes from Gil Barbara's Logos
 collection, distributed through @iconify-json/logos 1.2.21. Each entry from
-icons.json is wrapped in a standalone SVG container.
+icons.json is wrapped in a standalone SVG container. Windows and the penguin
+have one color here, so that all three take the color of the text beside them.
+For that the penguin's black shapes stay, and its light ones are left open.
 
 Project         https://github.com/gilbarbara/logos
 License         CC0-1.0
