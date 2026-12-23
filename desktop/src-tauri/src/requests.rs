@@ -29,6 +29,16 @@ pub struct Factory {
     pub follow_models: bool,
 }
 
+/// Where leftovers go, and how much of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Yes {
+    pub projects: Vec<String>,
+    pub most: u8,
+    pub open: u8,
+    pub accounts: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Maintenance {
@@ -242,6 +252,10 @@ pub enum Request {
     MayUse {
         accounts: Vec<String>,
         how: String,
+    },
+    /// Without a yes it ends.
+    Leftovers {
+        yes: Option<Yes>,
     },
     Analytics {
         days: u16,

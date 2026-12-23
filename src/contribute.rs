@@ -68,7 +68,7 @@ pub struct Options {
     #[arg(long, value_delimiter = ',')]
     accounts: Vec<String>,
     /// Take at most so many percent of a plan in seven days.
-    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u8).range(1..=100))]
+    #[arg(long, default_value_t = 50, value_parser = percent)]
     most: u8,
     /// One round of what you said yes to. `spool service` starts it.
     #[arg(long, hide = true, conflicts_with_all = ["weekly", "stop", "results"])]
@@ -96,6 +96,12 @@ pub struct Options {
     /// The command that checks a change. Without it Spool looks for the usual one.
     #[arg(last = true, value_name = "COMMAND")]
     check: Vec<String>,
+}
+
+fn percent(text: &str) -> Result<u8, String> {
+    let number = text.strip_suffix('%').unwrap_or(text).parse().ok();
+    let number = number.filter(|percent| (1..=100).contains(percent));
+    number.ok_or_else(|| "expected a percentage from 1 to 100".into())
 }
 
 fn repository(text: &str) -> Result<String, String> {
