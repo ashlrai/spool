@@ -192,8 +192,6 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const UNCHANGED: &str = "it changes nothing, or a file it may not change";
-/// How long a worker may take to end all that it started, in seconds.
-const LAST_WORDS: u64 = 60;
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.

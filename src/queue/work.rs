@@ -904,6 +904,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
     crate::store::patient(opts.for_seconds);
+    // One look at calls whose shift is gone, so a place elsewhere can come back.
+    change(queue.state, |_| Ok(()))?;
     let (seconds, most) = (opts.for_seconds, opts.at_most);
     crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
     factories::remember(pool_path, pool);
