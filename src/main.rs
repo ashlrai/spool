@@ -1069,7 +1069,13 @@ fn serve() -> std::process::ExitCode {
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     let run = matches!(
         cli.command,
-        Some(Command::Run { .. } | Command::Resume { .. } | Command::Status(_) | Command::Lead(_))
+        Some(
+            Command::Run { .. }
+                | Command::Resume { .. }
+                | Command::Status(_)
+                | Command::Lead(_)
+                | Command::Batch(_)
+        )
     );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));

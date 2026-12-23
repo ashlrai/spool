@@ -182,6 +182,7 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         "verified",
         "blocked",
         "paused",
+        "held",
         "failed",
         "abandoned",
         "uncertain",

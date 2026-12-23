@@ -533,10 +533,10 @@ fn uncertain_successor_is_never_replayed_on_wait_or_resume() {
 fn a_held_batch_job_resumes_after_a_worker_answers() {
     let mut batch = Batch::new(&[("lost", "a"), ("recovery", "b")]);
     batch.jobs.pop();
-    let first = batch.run(&[], 0);
+    let first = batch.run(&[], 1);
     assert_eq!(first["jobs"][0]["status"], "held");
     fs::write(batch.root().join("found"), "").unwrap();
-    assert_eq!(batch.run(&["--resume"], 0), first);
+    assert_eq!(batch.run(&["--resume"], 1), first);
     assert_eq!(batch.calls(), "a writer\n");
 
     let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -556,6 +556,14 @@ fn a_held_batch_job_resumes_after_a_worker_answers() {
     assert_eq!(done["jobs"][0]["status"], "verified");
     assert_eq!(done["units"], 2);
     assert_eq!(batch.calls(), "a writer\nb writer\na writer\n");
+}
+
+#[test]
+fn a_held_job_is_not_a_successful_batch() {
+    let batch = Batch::new(&[("lost", "a")]);
+    let result = batch.run(&[], 1);
+    assert_eq!(result["status"], "held");
+    assert_eq!(result["jobs"][0]["status"], "held");
 }
 
 #[test]
