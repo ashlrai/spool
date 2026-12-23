@@ -38,6 +38,7 @@ mod quota;
 mod remote;
 mod report;
 mod sandbox;
+mod service;
 mod show;
 mod spec;
 mod storage;
@@ -76,6 +77,9 @@ struct Cli {
     /// Print JSON in a terminal too. A pipe always gets it.
     #[arg(long, global = true)]
     json: bool,
+    /// For `spool service`. Finish what runs and end once stdin closes.
+    #[arg(long, global = true, hide = true)]
+    kept: bool,
 }
 
 #[derive(Args)]
@@ -256,6 +260,11 @@ enum Command {
     Queue {
         #[command(subcommand)]
         command: queue::Command,
+    },
+    /// Keep commands going until you stop them, also after a restart.
+    Service {
+        #[command(subcommand)]
+        action: service::Action,
     },
     /// See how much of each plan is left and when it resets.
     Usage {
@@ -445,6 +454,15 @@ fn app(cli: Cli) -> Result<Value> {
     {
         return upkeep::standalone(opts, &cli.pool);
     }
+    let wakes = matches!(
+        cmd,
+        Command::Service {
+            action: service::Action::Run { .. }
+        }
+    );
+    if wakes && !service::await_pool(&cli.pool) {
+        return Ok(Value::Null);
+    }
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
         format!(
@@ -454,6 +472,9 @@ fn app(cli: Cli) -> Result<Value> {
     ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
     hands::ready(&path);
+    if cli.kept {
+        service::follow(&cmd);
+    }
     let cmd = match cmd {
         Command::Hands(options) => return hands::run(options, &path, state),
         other => other,
@@ -550,6 +571,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
+    }
+    if let Command::Service { action } = cmd {
+        return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
         let mut report = activity::run(state, &options)?;

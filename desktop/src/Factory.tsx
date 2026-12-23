@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
-import { commandLine, count, displayName, meterName, soloWriters, waitingJobs, workerName } from './model'
+import { commandLine, count, displayName, meterName, running, soloWriters, waitingJobs, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
@@ -29,15 +29,15 @@ export function Settings({app}:{app:App}){
   const [redeem,setRedeem]=useState(!!ws.access.redeemFree)
   const [rolling,setRolling]=useState(ws.access.rolling)
   const supported=s?.recovery_windows??[]
-  const disabled=app.pendingOp||app.working||app.sending||app.refreshing
+  const disabled=app.pendingOp||app.working||app.sending||app.refreshing, kept=!!s?.queue.kept
   return <Modal app={app} title="Factory settings">
     <div className="body">
       {!!s?.updates&&<button className="noticeRow" onClick={()=>app.navigate('updates')}>{s.updates===1?'1 update waits':s.updates+' updates wait'} for you.<ArrowRight size={15}/></button>}
       <div className="miniHeader"><Layers3 size={19}/><b>{displayName(ws)}</b></div>
       <code className="wrap">{ws.file}</code>
       <p>A pool file names the programs that Spool runs. Trust it only if you control the file and those programs. When it changes, you are asked again.</p>
-      <CheckRow title="Trust this pool" detail="Lets Spool run its agents and checks, read usage and show the details of jobs." checked={trusted} onChange={setTrust}/>
-      <CheckRow title="All-in mode" checked={trusted&&allIn} disabled={!trusted} onChange={setAllIn}
+      <CheckRow title="Trust this pool" detail="Lets Spool run its agents and checks, read usage and show the details of jobs." checked={trusted} disabled={kept} onChange={setTrust}/>
+      <CheckRow title="All-in mode" checked={trusted&&allIn} disabled={!trusted||kept} onChange={setAllIn}
         detail="Also uses your subscriptions, credits and other computers. Each job keeps its limits. An API that charges for each call stays out."/>
       <CheckRow title="Monitor connected computers" checked={trusted&&monitor} disabled={!trusted} onChange={setMonitor}
         detail="Reads processor, memory and disk every 20 seconds while Spool is open. With all-in, on your other computers too."/>
@@ -52,12 +52,12 @@ export function Settings({app}:{app:App}){
       {ws.grokBinding&&<p>{trusted?'Regular checks of Grok are set in Usage → Grok.':'Saving also stops the regular checks of Grok.'}</p>}
       {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Regular checks of API credits are set in Usage → Grants.':'Saving also stops the regular checks of API credits.'}</p>}
       {trusted&&allIn&&supported.length>0&&<section className="formSection">
-        <div className="between"><h3>Early resets</h3><button className="link" onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
+        <div className="between"><h3>Early resets</h3><button className="link" disabled={kept} onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
           {rolling.length===supported.length?'Clear':'Select all'}</button></div>
         <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
-        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
+        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
-      {app.working&&<p>Stop the active queue before switching its access.</p>}
+      {(app.working||kept)&&<p>Stop the active queue before switching its access.</p>}
       <section className="formSection"><h3>This app</h3><MenuBar app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
@@ -278,12 +278,13 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
 }
 
 export function WorkControls({app}:{app:App}){
-  const [jobs,setJobs]=useState(3), [seconds,setSeconds]=useState(0)
-  const s=app.snapshot!, q=s.queue, busy=app.working||q.consumer_active
+  const [jobs,setJobs]=useState(3), [time,setTime]=useState('0'), keep=time==='keep'
+  const s=app.snapshot!, q=s.queue, busy=app.working||running(s)
   if(busy)return <Modal app={app} title="Stop the queue">
     <div className="body">
       <RadioItem icon={Server} title="Stop after this step" description="Agents at work give their answer, and Spool saves how far each job is. It goes on from there next time." onClick={()=>app.control('checkpoint')}/>
       <RadioItem icon={Gauge} title="Finish the jobs at work" description="They go on until they are done. No other job starts." onClick={()=>app.control('drain')}/>
+      {q.kept&&<p>Then it stays off, also after a restart, until you start it again.</p>}
       <p>To hold back new jobs for a while and keep the queue running, choose Pause new work on the Queue page.</p>
     </div>
   </Modal>
@@ -292,15 +293,17 @@ export function WorkControls({app}:{app:App}){
     <div className="modalActions"><button className="btn primary" onClick={()=>app.control('resume')}>Allow new work</button></div>
   </Modal>
   return <Modal app={app} title="Run queue">
-    <form onSubmit={e=>{e.preventDefault();void app.work(jobs,seconds)}}>
+    <form onSubmit={e=>{e.preventDefault();void app.work(jobs,keep?0:Number(time),keep)}}>
       <div className="body">
         <p>Agents take the jobs that wait, and go on with those that stopped in the middle. Each change counts only once it passes the check of its job.</p>
         <Detail label="Waiting">{count(waitingJobs(s),'job')}{q.ready_plans>0&&' and '+count(q.ready_plans,'plan')}</Detail>
         <Detail label="Agents">{s.all_in?'All that are ready: subscriptions, credits, other computers and local models':'Local models only'}</Detail>
-        <div className="inputRow"><label className="field">Accept work<select value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>
+        <div className="inputRow"><label className="field">Accept work<select value={time} onChange={e=>setTime(e.target.value)}>
           <option value={0}>Until no job can start</option><option value={900}>For 15 minutes</option><option value={3600}>For 1 hour</option>
-          <option value={14400}>For 4 hours</option><option value={28800}>For 8 hours</option><option value={86400}>For 24 hours</option></select></label>
+          <option value={14400}>For 4 hours</option><option value={28800}>For 8 hours</option><option value={86400}>For 24 hours</option>
+          <option value="keep">Until I stop it</option></select></label>
           <label className="field">Jobs at a time<input type="number" required min={1} max={16} value={jobs} onChange={e=>setJobs(Number(e.target.value))}/></label></div>
+        {keep&&<p>The queue goes on while Spool is closed, and after a restart once you sign in. All that time this computer stays awake.</p>}
         <p>{s.all_in?'This can use up allowances of your accounts. ':''}No job gets more than its own budget.</p>
       </div>
       <div className="modalActions"><button type="button" className="btn" onClick={()=>app.open({type:'access'})}>Review access</button>

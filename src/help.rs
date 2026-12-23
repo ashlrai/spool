@@ -1,7 +1,7 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, models, overview, show};
+use crate::{Cli, Permissions, models, overview, service, show};
 use anyhow::Result;
 use clap::error::{ContextKind, ErrorKind};
 use clap::{Command, CommandFactory, FromArgMatches};
@@ -18,7 +18,7 @@ use std::{
 /// first. Clap has one heading for all commands.
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init access doctor"),
-    ("Work", "queue run plan patch batch resume settle"),
+    ("Work", "queue service run plan patch batch resume settle"),
     ("Watch", "status activity trace analytics remote"),
     ("Talk", "lead team words"),
     (
@@ -187,10 +187,22 @@ fn mistake(err: &clap::Error, args: &[OsString]) -> Value {
 /// The command line. Help and mistakes are answered right here and leave only
 /// an exit code.
 pub fn parse() -> Result<Cli, ExitCode> {
-    use ErrorKind::{DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion};
     let args: Vec<_> = env::args_os().collect();
     let person = std::io::stdout().is_terminal() && !args.iter().any(|arg| arg == "--json");
-    let read = |cmd: Command| Cli::from_arg_matches(&cmd.try_get_matches_from(&args)?);
+    let cli = understand(&args, person)?;
+    // This one is run later, when nobody is there to read what is wrong with it.
+    if let Some(crate::Command::Service {
+        action: service::Action::Start { command, .. },
+    }) = &cli.command
+    {
+        understand(&service::typed(command), person)?;
+    }
+    Ok(cli)
+}
+
+fn understand(args: &[OsString], person: bool) -> Result<Cli, ExitCode> {
+    use ErrorKind::{DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion};
+    let read = |cmd: Command| Cli::from_arg_matches(&cmd.try_get_matches_from(args)?);
     let err = match read(Cli::command()).or_else(|_| read(helpful(person))) {
         Ok(cli) => return Ok(cli),
         Err(err) => err,
@@ -201,7 +213,7 @@ pub fn parse() -> Result<Cli, ExitCode> {
         // This leaves the colors out where nobody would see them.
         let _ = Command::new("spool").override_help(text).print_help();
     } else {
-        let wrong = mistake(&err, &args);
+        let wrong = mistake(&err, args);
         let text = if person {
             show::wrap(&answer(&wrong))
         } else {
@@ -318,6 +330,11 @@ spool queue retry first
 spool queue note first "Keep the old name working"
 spool queue notes first
 spool queue revise first --id first-again "Keep the old name as an alias"
+spool service start queue work --all-in --live --learn --jobs 6
+spool service start improve run improve.json
+spool service status
+spool service stop improve
+spool service stop
 spool run mission.json --id first
 spool run mission.json --id first --all-in --live
 spool plan mission.json --all-in

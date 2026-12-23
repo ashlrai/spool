@@ -208,14 +208,14 @@ export function useSpool(){
     try{await call({op:'switch',worker:id,on})}finally{await pull()}
     tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new work.'))
   })
-  async function work(jobs:number,duration:number){
+  async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
     try{
-      const op=call<{finished:number}>({op:'work',jobs,seconds:duration})
+      const op=call<{finished:number}>({op:'work',jobs,seconds:duration,keep})
       void pull()
       const result=await op
-      tell('Queue stopped · '+result.finished+' finished')
+      tell(keep?'The queue runs until you stop it.':'Queue stopped · '+result.finished+' finished')
     }catch(e){report(e)}finally{setWorking(false);workingRef.current=false;await pull()}
   }
   function saveRouting(list:string[]){

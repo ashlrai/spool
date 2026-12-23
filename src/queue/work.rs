@@ -942,6 +942,14 @@ fn consume(
             if active.is_empty() {
                 waiting_for_peer.clear();
             }
+            if !stopping && ENDED.load(Ordering::Acquire) > 0 {
+                stopping = true;
+                // Say so where everyone looks, unless somebody deleted it all.
+                if queue.dir.exists() {
+                    let _edit = queue.edit()?;
+                    queue.drain(false)?;
+                }
+            }
             stopping = stopping
                 || cancelled.load(Ordering::Acquire)
                 || queue.stopping()?

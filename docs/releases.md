@@ -149,10 +149,10 @@ come from. That is up to you.
 
 ## Remove Spool
 
-First, stop what is running with `spool queue stop` next to its `pool.json`. If agents may
-use your keys, let Spool forget them while it is still there: `spool vault list` names
-them, `spool vault remove NAME` forgets one. If Spool reads usage in Chrome,
-[remove that](browser.md) too. Then delete these:
+First, stop what is running with `spool service stop` and `spool queue stop` next to its
+`pool.json`. If agents may use your keys, let Spool forget them while it is still there:
+`spool vault list` names them, `spool vault remove NAME` forgets one. If Spool reads usage
+in Chrome, [remove that](browser.md) too. Then delete these:
 
 | What | Mac | Linux | Windows |
 | --- | --- | --- | --- |
@@ -162,10 +162,12 @@ them, `spool vault remove NAME` forgets one. If Spool reads usage in Chrome,
 | Its pool and settings | `Spool` and `ai.ashlr.spool` in `~/Library/Application Support` | The same two in `~/.local/share` | The same two in `%APPDATA%` |
 | Accounts, key names, words | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
 | Checks that passed | `~/Library/Caches/spool` | `~/.cache/spool` | `%LOCALAPPDATA%\spool` |
+| What starts when you sign in | `ai.ashlr.spool.*` in `~/Library/LaunchAgents` | `spool-*` in `~/.config/systemd/user` | `Spool …` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 
-The jobs and results of a pool of your own are in `.spool`, beside its `pool.json`. Nothing
-of Spool starts by itself. Your other computers keep the
-[worker you put there](three-macs.md#put-the-worker-on-each).
+The last one is there only while you [keep something running](queue.md#keep-it-running), and
+`spool service stop` takes it away. Nothing else of Spool starts by itself. The jobs and
+results of a pool of your own are in `.spool`, beside its `pool.json`. Your other computers
+keep the [worker you put there](three-macs.md#put-the-worker-on-each).
 
 ## Publish what is on main
 

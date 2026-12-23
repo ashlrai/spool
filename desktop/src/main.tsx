@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
-import { currentJobs, displayName, elapsed, needsYou, nextStatus, views } from './model'
+import { currentJobs, displayName, elapsed, failing, needsYou, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -67,12 +67,12 @@ function Tabs({app,state}:{app:App;state:LayoutState}){
 }
 function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
-  const active=app.working||!!s?.queue.consumer_active
+  const active=app.working||!!s&&running(s)
   return <header className="topbar">
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
-      <Dot tone={active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
+      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
