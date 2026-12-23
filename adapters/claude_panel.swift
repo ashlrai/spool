@@ -490,93 +490,79 @@ struct UsageTab: Equatable {
         window == next.window && tab == next.tab && url == next.url
     }
 
-    func reloadScript(dedicated: Bool = false) throws -> String {
+    private func windowScript(dedicated: Bool, _ body: String) throws -> String {
         try check(!loading)
-        return """
-        tell application id "com.google.Chrome"
-            if not running then return false
-            with timeout of 2 seconds
-                considering case, diacriticals, hyphens, punctuation and white space
-                    set w to window id \(window)
-                    if mode of w is not "normal" or not visible of w or minimized of w then return false
-                    \(dedicated || site != .claude ? "if (count of tabs of w) is not 1 then return false" : "")
-                    if (id of active tab of w as text) is not "\(tab)" then return false
-                    reload (first tab of window id \(window) whose id is "\(tab)" and URL is "\(url)" and loading is false)
-                    return true
-                end considering
-            end timeout
-        end tell
-        """
+        return chromeScript("false", """
+            set w to window id \(window)
+            if mode of w is not "normal" or not visible of w or minimized of w then return false
+            \(dedicated ? "if (count of tabs of w) is not 1 then return false" : "")
+            \(body)
+            return true
+            """)
+    }
+
+    func reloadScript(dedicated: Bool = false) throws -> String {
+        try windowScript(dedicated: dedicated || site != .claude, """
+            if (id of active tab of w as text) is not "\(tab)" then return false
+            reload (first tab of window id \(window) whose id is "\(tab)" and URL is "\(url)" and loading is false)
+            """)
     }
 
     func raiseScript() throws -> String {
-        try check(!loading)
-        return """
-        tell application id "com.google.Chrome"
-            if not running then return false
-            with timeout of 2 seconds
-                considering case, diacriticals, hyphens, punctuation and white space
-                    set w to window id \(window)
-                    if mode of w is not "normal" or not visible of w or minimized of w then return false
-                    if (count of tabs of w) is not 1 then return false
-                    set t to active tab of w
-                    if (id of t as text) is not "\(tab)" or URL of t is not "\(url)" or loading of t then return false
-                    set index of w to 1
-                    return true
-                end considering
-            end timeout
-        end tell
-        """
+        try windowScript(dedicated: true, """
+            set t to active tab of w
+            if (id of t as text) is not "\(tab)" or URL of t is not "\(url)" or loading of t then return false
+            set index of w to 1
+            """)
     }
 }
 
+func chromeScript(_ fallback: String, timeout: Int = 2, _ body: String) -> String {
+    """
+    tell application id "com.google.Chrome"
+        if not running then return \(fallback)
+        with timeout of \(timeout) seconds
+            considering case, diacriticals, hyphens, punctuation and white space
+    \(body)
+            end considering
+        end timeout
+    end tell
+    """
+}
+
 extension UsageSite {
-    var findUsageTab: String { """
-        tell application id "com.google.Chrome"
-            if not running then return {}
-            with timeout of 2 seconds
-                if (count of windows) > 32 then return {}
-                set found to {}
-                considering case, diacriticals, hyphens, punctuation and white space
-                    repeat with w in windows
-                        if mode of w is "normal" then
-                            set t to active tab of w
-                            set address to URL of t
-                            if \(urls.map { "address is \"\($0)\"" }.joined(separator:" or ")) then
-                                if not visible of w or minimized of w then return {}
-                                if (count of found) is not 0 then return {}
-                                set found to {(id of w as text), (id of t as text), address, loading of t, (count of tabs of w)}
-                            end if
-                        end if
-                    end repeat
-                end considering
-                if (count of found) is 0 then return {"absent"}
-                return found
-            end timeout
-        end tell
-        """ }
+    var findUsageTab: String { chromeScript("{}", """
+        if (count of windows) > 32 then return {}
+        set found to {}
+        repeat with w in windows
+            if mode of w is "normal" then
+                set t to active tab of w
+                set address to URL of t
+                if \(urls.map { "address is \"\($0)\"" }.joined(separator:" or ")) then
+                    if not visible of w or minimized of w then return {}
+                    if (count of found) is not 0 then return {}
+                    set found to {(id of w as text), (id of t as text), address, loading of t, (count of tabs of w)}
+                end if
+            end if
+        end repeat
+        if (count of found) is 0 then return {"absent"}
+        return found
+        """) }
 
     // Only --open --reload can request this, after a successful empty lookup.
     // Navigate the one blank tab returned by Chrome, never a user's front tab.
-    var createUsageWindow: String { """
-        tell application id "com.google.Chrome"
-            if not running then return {}
-            with timeout of 3 seconds
-                considering case, diacriticals, hyphens, punctuation and white space
-                    if (count of windows) >= 32 then return {}
-                    set existing to id of every window
-                    set w to make new window with properties {mode:"normal"}
-                    if (id of w) is in existing then return {}
-                    if mode of w is not "normal" or (count of tabs of w) is not 1 then return {}
-                    set t to active tab of w
-                    if URL of t is not in {"chrome://newtab/", "chrome://new-tab-page/", "about:blank", ""} then return {}
-                    set newID to id of t
-                    set URL of tab id newID of w to "\(urls[0])"
-                    return {(id of w as text), (newID as text)}
-                end considering
-            end timeout
-        end tell
-        """ }
+    var createUsageWindow: String { chromeScript("{}", timeout: 3, """
+        if (count of windows) >= 32 then return {}
+        set existing to id of every window
+        set w to make new window with properties {mode:"normal"}
+        if (id of w) is in existing then return {}
+        if mode of w is not "normal" or (count of tabs of w) is not 1 then return {}
+        set t to active tab of w
+        if URL of t is not in {"chrome://newtab/", "chrome://new-tab-page/", "about:blank", ""} then return {}
+        set newID to id of t
+        set URL of tab id newID of w to "\(urls[0])"
+        return {(id of w as text), (newID as text)}
+        """) }
 }
 
 struct ChromeUsage {
