@@ -324,7 +324,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
-        "collectors":usage["collectors"],"accounts":accounts,
+        "collectors":usage["collectors"],"accounts":accounts,"may_use":ledger.for_all(at),
         "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),

@@ -46,6 +46,8 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
   /** The workers it holds for, where that is not all of them. */
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
+/** How much Spool may use. `own` is a choice for this account alone, and `lost_until` when what is given now would be lost. */
+export type MayUse = {how:'all'|'share'|'leftover'; percent?:number; until?:number; own?:boolean; lost_until?:number; says?:string}
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
   /** What helps, where it is signed out or nobody ever read a number of it. */
   needs_key?:string; fix?:'key'|'credit'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'|'agent'
@@ -53,7 +55,7 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   teammate?:Teammate; uses?:string
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
   cost?:{says:string;jobs?:number}
-  free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
+  may_use?:MayUse; free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
 /** A model of an account, with every way to ask for it. The engine takes only these. */
@@ -92,7 +94,7 @@ export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac
 export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  may_use?:MayUse; accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
@@ -209,6 +211,7 @@ export type Operation =
   | {op:'resumed'}
   | {op:'updateItself';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
+  | {op:'mayUse';accounts:string[];how:string}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}
   | {op:'traceSummary';days:number}

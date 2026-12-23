@@ -61,6 +61,7 @@ mod report;
 mod rests;
 mod sandbox;
 mod service;
+mod share;
 mod show;
 mod sign_ins;
 mod spec;
@@ -278,8 +279,15 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// How much Spool may use: all, up to a share such as 80%, or leftover, which is
+        /// only what would be lost. claude=80% is for one account. Repeat for more.
+        #[arg(long = "use", value_name = "HOW", value_delimiter = ',')]
+        uses: Vec<share::Order>,
+        /// Go back after that, such as 18:00 or 6h.
+        #[arg(long, requires = "uses", value_name = "TIME")]
+        until: Option<String>,
         /// Connect one more agent. Repeat for more.
-        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
@@ -823,6 +831,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Pool {
             off,
             on,
+            uses,
+            until,
             connect,
             project,
             may_cost_money,
@@ -831,7 +841,9 @@ fn app(cli: Cli) -> Result<Value> {
             if let Some(project) = project {
                 return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
-            if !off.is_empty() || !on.is_empty() {
+            let chose = !uses.is_empty();
+            if !off.is_empty() || !on.is_empty() || chose {
+                let until = until.map(|time| share::end(&time, now())).transpose()?;
                 for id in off.iter().chain(&on) {
                     let r = pool
                         .resources
@@ -850,16 +862,29 @@ fn app(cli: Cli) -> Result<Value> {
                     l.off.extend(off);
                     // Whoever switches one on wants it to work now.
                     l.rests.retain(|id, _| !on.contains(id));
-                    Ok(())
+                    share::choose(&pool, l, &uses, until)
                 })?;
             }
-            let l = Ledger::load(state)?;
+            let (l, at) = (Ledger::load(state)?, now());
+            let uses: Map<_> = pool
+                .groups
+                .keys()
+                .filter_map(|id| Some((id.clone(), l.told(&pool, id, at)?)))
+                .collect();
+            if chose {
+                let rows = uses
+                    .iter()
+                    .map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
+                let rows = rows.collect::<Vec<_>>().join("\n");
+                return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
+                    "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));
+            }
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
                     "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
-                "resources":workers,"actions":pool.actions,"default":pool.default,"ledger":l}),
+                "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
             );
         }
         Command::Cycle {
