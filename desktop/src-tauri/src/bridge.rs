@@ -29,6 +29,8 @@ pub mod glance;
 #[path = "bridge/grok.rs"]
 mod grok;
 use grok::Meter;
+#[path = "bridge/inbox.rs"]
+mod inbox;
 #[path = "bridge/keys.rs"]
 mod keys;
 #[path = "bridge/mission.rs"]
@@ -672,6 +674,12 @@ impl Bridge {
             Request::Notes { id } => {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
+            }
+            Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::Always { kind, on } => {
+                ws.trusted()?;
+                let args = ["inbox", "always", identifier(&kind)?, "--off"];
+                call(&args[..if on { 3 } else { 4 }])
             }
             Request::Revise { id, new_id, text } => {
                 ws.trusted()?;
