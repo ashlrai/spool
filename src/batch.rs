@@ -284,8 +284,16 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         );
         if let Some(a) = &job.action {
             ensure!(
-                policy.is_none() && pool.actions.contains_key(a),
-                "invalid action or action combined with policy"
+                policy.is_none(),
+                "job {} cannot set action {} with --policy",
+                job.id,
+                a
+            );
+            ensure!(
+                pool.actions.contains_key(a),
+                "unknown action {} for job {}",
+                a,
+                job.id
             );
         }
         let path = base.join(&job.mission);

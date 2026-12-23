@@ -1146,3 +1146,54 @@ fn paused_job_polls_collectors_once_without_waiting() {
         "polled\n"
     );
 }
+
+#[test]
+fn preflight_names_the_job_and_action_on_bad_action_or_policy_conflict() {
+    let mut batch = Batch::new(&[("one", "a"), ("two", "missing")]);
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unknown action missing for job two"),
+        "{stderr}"
+    );
+
+    let pool = batch.inspect("pool");
+    let policy = json!({"version":1,"pool_sha256":pool["pool_sha256"],"routes":{"repair":"b"}});
+    fs::write(batch.root().join("policy.json"), policy.to_string()).unwrap();
+    batch.jobs[1]["action"] = json!("b");
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "batch",
+            "queue/jobs.json",
+            "--id",
+            "tasks",
+            "--policy",
+            "policy.json",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("job one cannot set action a with --policy"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
