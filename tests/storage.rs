@@ -734,7 +734,11 @@ fn a_full_disk_keeps_to_the_next_sweep_while_another_is_at_work() {
     place.add("mine", "here");
     let mut shift = place.work(&["--for-seconds", "120"]);
     let sweeps = || {
-        place.sweeps().iter().filter(|line| line.starts_with("local ")).count()
+        place
+            .sweeps()
+            .iter()
+            .filter(|line| line.starts_with("local "))
+            .count()
     };
     until("sweep", || sweeps() == 1);
     // The disk is read every minute, but the next sweep is due in five.
