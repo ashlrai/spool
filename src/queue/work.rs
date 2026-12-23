@@ -34,8 +34,8 @@ pub struct Options {
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
-    /// Prefer agents that lately delivered checked results of a kind of job sooner, wait for a
-    /// busy one when it would still be first and, in all-in mode, rank solo retries.
+    /// Prefer agents that lately did this kind of job well and soon, wait for a busy one when it
+    /// would still be first and, in all-in mode, give the best one what failed its check.
     #[arg(long)]
     learn: bool,
     /// Confirm one return per subscription period across two fresh polls. Repeat per window.
@@ -244,7 +244,7 @@ impl Task {
         } = self;
         // The improvement loop puts what was measured in its own goals, and a
         // reviewer judges only the change.
-        if !matches!(mission.family.as_str(), "improve" | "review") {
+        if !matches!(mission.family.split('-').next(), Some("improve" | "review")) {
             mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
         }
         let engine = Engine {
@@ -318,16 +318,10 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         _ => None,
     };
     e.set(status, reason);
-    // A telemetry storage error cannot void a verified repair or cause replay.
-    if options.learn && matches!(status, Status::Verified | Status::Failed) {
-        e.evidence_recorded = outcomes::proof(engine.pool, engine, rec).is_some();
-        if options.permissions.all_in {
-            match outcomes::recovery::record(engine, rec) {
-                Ok(true) => e.recovery_recorded = Some(true),
-                Ok(false) => {}
-                Err(_) => e.reason = Some("recovery_write_failed".into()),
-            }
-        }
+    if matches!(status, Status::Verified | Status::Failed) {
+        // A result that cannot be kept neither voids a repair nor repeats it.
+        let _ = outcomes::keep(engine, &e.id, rec);
+        e.evidence_recorded = options.learn && outcomes::proof(engine.pool, engine, rec).is_some();
     }
     Ok(())
 }
@@ -402,11 +396,17 @@ struct Slot<'a> {
 }
 
 // Counted from the claim, so a job in its second try soon looks overdue.
-fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -> Option<Running> {
+fn running(
+    slot: &Slot,
+    history: &outcomes::History,
+    pool: &Pool,
+    ledger: &Ledger,
+    at: u64,
+) -> Option<Running> {
     Some(Running {
         groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
         past: at.saturating_sub(slot.entry.updated_at) * 1000,
-        usual: history.usual(&slot.family, slot.entry.action.as_ref()?, at)?,
+        usual: history.usual(pool, &slot.family, slot.entry.action.as_ref()?, at)?,
     })
 }
 
@@ -584,6 +584,7 @@ fn prepare(
         };
         if let Some(costs) = cache.history.costs(pool, &task.mission.family, at) {
             engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
+            choice.best = engine.best(&costs);
             let desk = &mut cache.desk;
             if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
                 let mut next = e.clone();
@@ -598,9 +599,6 @@ fn prepare(
             }
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
-        choice.learn_retries = opts.learn
-            && opts.permissions.all_in
-            && pool.actions[&choice.action].readers.is_empty();
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
         task.entry.why = Some(choice.why.clone());
@@ -1181,14 +1179,13 @@ fn consume(
                         }
                         cache.blocked.remove(&e.id);
                         if !learned {
-                            // Without readable runs, the usual order decides.
-                            let live = opts.permissions.live;
-                            let _ = cache.history.refresh(queue.state, &digest, live, at);
+                            // Without readable results, the usual order decides.
+                            let _ = cache.history.refresh(queue.state);
                             learned = true;
                         }
                         cache.desk.running = active
                             .iter()
-                            .filter_map(|slot| running(slot, &cache.history, &ledger, at))
+                            .filter_map(|slot| running(slot, &cache.history, pool, &ledger, at))
                             .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),

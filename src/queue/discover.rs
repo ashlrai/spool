@@ -394,45 +394,6 @@ impl Grant {
     }
 }
 
-// Only a grant bound to this exact queue run can identify the unexpanded
-// template. Keep older jobs on their original, input-specific retry scope.
-pub(crate) fn retry_scope(engine: &Engine<'_>, rec: &Record) -> Result<Option<String>> {
-    let Some(id) = rec.id.strip_prefix("q-").filter(|id| reserved(id)) else {
-        return Ok(None);
-    };
-    let queue = Queue::new(engine.state);
-    let entry = queue.get(id)?;
-    ensure!(entry.matches_record(rec), "discovery receipt changed");
-    let Some(grant) = Grant::bound(&queue, &entry, engine.mission.budget)? else {
-        return Ok(None);
-    };
-    ensure!(
-        entry.binding == Some(work::job_binding(&entry, engine.permissions, true)?),
-        "discovery binding changed"
-    );
-    // The pin covers the original command, guards, hints, declared checker
-    // dependencies and pool. Whole missions in a profile stay separate.
-    let template = match grant.target {
-        Target::File(_) => None,
-        Target::Mission { index, .. } => Some(index),
-    };
-    let context: Vec<_> = engine
-        .files
-        .iter()
-        .filter(|(name, _)| !engine.mission.writable.contains(name))
-        .collect();
-    let grants: BTreeSet<_> = engine.permissions.allow.iter().collect();
-    hash(&(
-        "discovery-template-v1",
-        grant.id,
-        grant.pin,
-        template,
-        context,
-        grants,
-    ))
-    .map(Some)
-}
-
 #[derive(Default)]
 struct Capacity {
     granted: u64,

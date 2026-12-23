@@ -18,7 +18,7 @@ use std::{fmt::Write, fs, path::Path};
 mod folder;
 mod keeper;
 pub(crate) use folder::Folder;
-pub(crate) use keeper::Keeper;
+pub(crate) use keeper::{Keeper, trial};
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
