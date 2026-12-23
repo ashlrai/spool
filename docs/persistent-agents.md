@@ -28,11 +28,12 @@ Let nothing merge without them.
 | [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
 | [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
 | [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues |  |
-| [Muse](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) | Ask it first if it can work with GitHub. Meta does not say |  |
+| [Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
+| [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
 
 Where the last column is empty, no change in this repository says that it comes from that
-agent. Of these pages, only those of the dot and of Devin Bot speak of GitHub or pull
-requests. Instinct did it here.
+agent. Of these pages, only those of the dot and of Devin Bot speak of pull requests, and
+Meta's names GitHub. OpenClaw's skill for GitHub opens them with `gh`. Instinct did it here.
 
 An agent that is not in the table can join the same way. It needs a command line, a computer
 that stays on, and a GitHub account that may open pull requests in your repository. It can
