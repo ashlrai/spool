@@ -363,9 +363,14 @@ def public_reference(spec):
 
 def directory(path, create=False):
     root = Path(path)
+    created = False
     try:
         if create:
-            root.mkdir(mode=0o700, exist_ok=True)
+            try:
+                root.mkdir(mode=0o700)
+                created = True
+            except FileExistsError:
+                pass
         info = root.lstat()
     except OSError:
         raise Problem("invalid_state") from None
@@ -374,7 +379,7 @@ def directory(path, create=False):
         require(not getattr(os.path, "isjunction", lambda _: False)(root), "invalid_state")
     else:
         require(info.st_uid == os.getuid() and not info.st_mode & 0o022, "invalid_state")
-    if create:
+    if created:
         sync_directory(root.parent)
     return root
 

@@ -462,6 +462,21 @@ print(commands[tuple(sys.argv[2:])])
                 save.assert_not_called()
                 self.assertEqual(read.call_count, 6)
 
+    def test_existing_state_directory_is_not_synced_again_on_launch(self):
+        _, launch, _ = self.params()
+        with (
+            patch("grok.exchange", side_effect=self.provider),
+            patch("grok.sync_directory", wraps=grok.sync_directory) as sync,
+        ):
+            self.invoke(launch)
+            self.assertEqual(
+                [call.args[0] for call in sync.call_args_list].count(self.state.parent), 1
+            )
+            sync.reset_mock()
+            for _ in range(3):
+                self.assertEqual(self.invoke(launch)["state"], "already_submitted")
+            sync.assert_not_called()
+
     def test_reviewed_receipt_survives_template_change_without_dispatching_again(self):
         _, launch, check = self.params()
         with patch("grok.exchange", side_effect=self.provider):
