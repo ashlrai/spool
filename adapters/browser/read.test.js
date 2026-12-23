@@ -393,23 +393,23 @@ test("Claude usage counts meters once instead of rescanning the dialog per meter
     element("h2", {}, [], "Usage"),
     list,
   ]);
-  let meterScans = 0, unsafeScans = 0;
-  const origList = list.querySelectorAll;
-  list.querySelectorAll = function (selector) {
-    if (selector.includes("meter")) meterScans++;
-    if (selector.includes("input")) unsafeScans++;
-    return origList.call(this, selector);
+  // Count each search the read starts on the dialog or on a node above a meter.
+  let scans = 0;
+  const count = (node, method, skip) => {
+    const orig = node[method];
+    node[method] = function (selector) {
+      if (selector !== skip) scans++;
+      return orig.call(this, selector);
+    };
   };
-  let cardMeterScans = 0;
-  const origCard = cards[0].querySelectorAll;
-  cards[0].querySelectorAll = function (selector) {
-    if (selector.includes("meter")) cardMeterScans++;
-    return origCard.call(this, selector);
-  };
+  count(dialog, "querySelectorAll", '[role="dialog"]');
+  for (const node of cards.flatMap(c => [c, c.children[0]])) count(node, "querySelector");
   assert.deepEqual(run("claude", [dialog]), [week]);
-  assert.equal(meterScans, 1);
-  assert.equal(unsafeScans, 0);
-  assert.equal(cardMeterScans, 1);
+  assert.equal(scans, 1);
+  scans = 0;
+  assert.deepEqual(run("claude", [dialog], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  assert.equal(scans, 1);
 
   const shared = element("div", {}, [
     element("div", { role: "meter", "aria-valuetext": week[1] }),

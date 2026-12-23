@@ -4,6 +4,9 @@ function readDashboard(source, account, labels, offers) {
   const dialog = '[role="dialog"]';
   const meter = 'div[role="meter"]';
   const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
+  const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+  const busy = '[aria-busy="true"]';
+  const group = 'div[role="group"]';
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
   const clean = text => text.trim().replace(/\s+/g, " ");
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
@@ -50,9 +53,9 @@ function readDashboard(source, account, labels, offers) {
 
   // Read fixed labels, never the dialog body. A weekly reset row and a
   // matching banner are two views of the same benefit.
-  function bonus(panel, rows) {
-    const groups = title => [...panel.querySelectorAll('div[role="group"]')].filter(g =>
-      g.getAttribute("aria-label") === title && g.closest(dialog) === panel && rendered(g) && !g.querySelector(unsafe));
+  function bonus(panel, rows, nodes, under) {
+    const groups = title => nodes.filter(g => g.matches(group) &&
+      g.getAttribute("aria-label") === title && g.closest(dialog) === panel && rendered(g) && !under.has(g));
     const item = groups("Weekly reset"), promos = groups("2x usage and a free reset");
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
@@ -78,13 +81,22 @@ function readDashboard(source, account, labels, offers) {
         !requested.every(label => names.includes(label))) return null;
     if (offers) labels = [...new Set([...requested, "This week"])];
     // Never examine chat text, including on /new. Start only at an open dialog.
-    const matches = [...document.querySelectorAll(dialog)].filter(d =>
-      rendered(d) && [...d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].some(h =>
-        rendered(h) && h.closest(dialog) === d && !h.querySelector(unsafe) && text(h) === "Usage"));
-    if (matches.length !== 1 || matches[0].closest('[aria-busy="true"]') ||
-        matches[0].querySelector('[aria-busy="true"]')) return null;
-    const panel = matches[0];
-    const meters = panel.querySelectorAll(meter);
+    // One pass per dialog finds every node the read may look at. The ancestors
+    // of an unsafe control are kept, so no meter climbs with a search of its own.
+    const pass = [heading, busy, meter, unsafe, group].join(",");
+    const looks = [...document.querySelectorAll(dialog)].filter(rendered).map(d => {
+      const nodes = [...d.querySelectorAll(pass)];
+      const under = new Set();
+      for (const u of nodes) {
+        if (u.matches(unsafe)) for (let p = u.parentElement; p && p !== d; p = p.parentElement) under.add(p);
+      }
+      return { d, nodes, under };
+    });
+    const matches = looks.filter(({ d, nodes, under }) => nodes.some(h =>
+      h.matches(heading) && rendered(h) && h.closest(dialog) === d && !under.has(h) && text(h) === "Usage"));
+    if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
+    const { d: panel, nodes, under } = matches[0];
+    const meters = nodes.filter(n => n.matches(meter));
     if (meters.length > 32) return null;
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
     const counts = new Map();
@@ -101,7 +113,7 @@ function readDashboard(source, account, labels, offers) {
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || counts.get(p) !== 1 || p.querySelector(unsafe)) break;
+        if (!p || p === panel || counts.get(p) !== 1 || under.has(p)) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
@@ -124,7 +136,7 @@ function readDashboard(source, account, labels, offers) {
     if (found.size !== labels.length) return null;
     const rows = requested.map(label => found.get(label));
     if (!offers) return rows;
-    const offer = bonus(panel, labels.map(label => found.get(label)));
+    const offer = bonus(panel, labels.map(label => found.get(label)), nodes, under);
     return offer && { rows, offer };
   }
 
