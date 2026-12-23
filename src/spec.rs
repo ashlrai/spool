@@ -7,6 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod names;
+use names::no_parent;
+pub(crate) use names::{source_path, windows_component};
+
 pub type Map<T> = BTreeMap<String, T>;
 pub const MAX: usize = 2 * 1024 * 1024;
 
@@ -46,54 +50,6 @@ fn foreign(error: serde_json::Error) -> anyhow::Error {
         ),
         None => error.into(),
     }
-}
-
-// Windows also recognizes reserved basenames with extensions or trailing
-// spaces. Verbatim paths and ordinary applications must agree on each file.
-pub(crate) fn windows_component(name: &str) -> bool {
-    if name.is_empty()
-        || name.ends_with([' ', '.'])
-        || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(|c| c < ' ')
-    {
-        return false;
-    }
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    !matches!(
-        stem.as_str(),
-        "AUX" | "CON" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
-    ) && !["COM", "LPT"].into_iter().any(|prefix| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|suffix| suffix.chars().count() == 1 && "123456789¹²³".contains(suffix))
-    })
-}
-
-pub(crate) fn source_path(name: &str) -> bool {
-    // Backslash and controls are never a folder here. On Windows they already
-    // fail `windows_component`; on Unix a name with them is still one file,
-    // and later joins must not treat it as a path of another system.
-    if name.is_empty() || name.contains('\\') || name.chars().any(char::is_control) {
-        return false;
-    }
-    #[cfg(windows)]
-    if !name.split('/').all(windows_component) {
-        return false;
-    }
-    name.split('/')
-        .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
-}
-
-/// A mission path may not walk up with `..`. An absolute checker beside the
-/// mission is still allowed: some projects keep one checker for several roots.
-fn no_parent(path: &Path) -> bool {
-    !path
-        .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 pub fn identifier(id: &str) -> Result<()> {
@@ -383,6 +339,9 @@ pub struct Mission {
     /// part of the mission, its hash or its evidence.
     #[serde(skip)]
     pub last_time: String,
+    /// Milliseconds a call of each worker may take, see `outcomes`.
+    #[serde(skip)]
+    pub limits: Map<u64>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
