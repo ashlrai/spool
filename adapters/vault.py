@@ -228,7 +228,6 @@ class Door(BaseHTTPRequestHandler):
         lengths = self.headers.get_all("Content-Length", ())
         if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
             raise Refused(400, "the Content-Length header is not valid")
-        length = lengths[0] if lengths else None
         # This notes the key as used, so every other refusal comes first.
         headers, pairs = unlock(self.keys, host, kept)
         upstream = connect(host)
@@ -239,8 +238,8 @@ class Door(BaseHTTPRequestHandler):
                 upstream.putheader(name, value)
             if chunked:
                 upstream.putheader("Transfer-Encoding", "chunked")
-            elif length:
-                upstream.putheader("Content-Length", str(int(length)))
+            elif lengths:
+                upstream.putheader("Content-Length", str(int(lengths[0])))
             upstream.endheaders()
             gone = False
 
