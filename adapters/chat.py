@@ -469,11 +469,12 @@ class Email:
                 pass
             self.leave(self.box)
             self.box = None
-        box = None
+        box, signed_in = None, False
         try:
             box = imaplib.IMAP4_SSL(self.imap, 993, ssl_context=trust(),
                                     timeout=20)
             box.login(self.me, self.secret)
+            signed_in = True
             # Read only: a note to Spool must not change what is unread.
             if box.select("INBOX", readonly=True)[0] != "OK":
                 self.leave(box)
@@ -483,8 +484,8 @@ class Email:
         except (imaplib.IMAP4.error, OSError) as e:
             if box:
                 self.leave(box)
-            # A dropped or refused connection says nothing about the password.
-            if not box or isinstance(e, (imaplib.IMAP4.abort, OSError)):
+            # A dropped, refused, or post-login error says nothing about the password.
+            if not box or signed_in or isinstance(e, (imaplib.IMAP4.abort, OSError)):
                 raise Trouble("offline") from None
             # These codes mean later. The password may be fine.
             if re.search(r"\[(UNAVAILABLE|INUSE|LIMIT)\]", str(e).upper()):

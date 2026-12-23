@@ -987,6 +987,24 @@ class ChatTests(unittest.TestCase):
         reply = box.letter("me@gmail.com", "Two jobs left.", "")
         self.assertEqual(reply["Subject"], "Spool")
 
+    def test_an_imap_error_during_inbox_select_is_offline_and_not_a_bad_password(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                raise chat.imaplib.IMAP4.error("mailbox error")
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            self.trouble("offline", chat.Email(EMAIL).inbox)
+        self.assertEqual(mail.left, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
