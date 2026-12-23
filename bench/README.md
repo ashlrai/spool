@@ -60,6 +60,8 @@ Fixtures are synthetic, use no account and make no network requests. Weekly coll
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
 of sixty items, a confirmation dialog and a second window that reflects the
 current status. Drag **Sample order** onto **Drop here** to update the status.
+Choose **Order → Reset summary** to clear the status in both windows without
+clearing the form.
 The fixture uses synthetic data and needs no account or network.
 Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
 and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use

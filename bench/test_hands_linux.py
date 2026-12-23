@@ -85,6 +85,27 @@ class ShopTests(unittest.TestCase):
         self.assertIsNot(shop.second, second)
         self.assertEqual(shop.second.get_child().get_text(), "Selected Item 60")
 
+    def test_order_menu_resets_the_summary_in_both_windows(self):
+        shop = self.shop
+        bar = shop.window.get_child().get_children()[0]
+        self.assertIsInstance(bar, self.gtk.MenuBar)
+        order, = bar.get_children()
+        reset, = order.get_submenu().get_children()
+        self.assertEqual(order.get_accessible().get_name(), "Order")
+        self.assertEqual(reset.get_accessible().get_name(), "Reset summary")
+        reset.activate()
+        self.assertEqual(shop.status.get_text(), "No order")
+
+        shop.name.set_text("Ada")
+        shop.add.clicked()
+        shop.dialog.response(self.gtk.ResponseType.OK)
+        shop.details.clicked()
+        self.assertEqual(shop.second.get_child().get_text(), "Small for Ada")
+        reset.activate()
+        self.assertEqual(shop.status.get_text(), "No order")
+        self.assertEqual(shop.second.get_child().get_text(), "No order")
+        self.assertEqual(shop.name.get_text(), "Ada")
+
     def test_drag_source_and_drop_target_copy_only_the_sample_order(self):
         from gi.repository import Gdk
 
