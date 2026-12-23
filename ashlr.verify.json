@@ -92,6 +92,7 @@
     "desktop/tests/factory.spec.ts",
     "desktop/tests/fleet.spec.ts",
     "desktop/tests/grok-usage.spec.ts",
+    "desktop/tests/leader.spec.ts",
     "desktop/tests/look.spec.ts",
     "desktop/tests/maintenance.spec.ts",
     "desktop/tests/menubar.spec.ts",

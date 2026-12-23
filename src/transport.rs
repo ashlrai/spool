@@ -189,6 +189,10 @@ pub fn worker(
     };
     let work = Folder::new()?;
     let mut command = command(&argv, work.path(), &env)?;
+    if request.is_none() {
+        // Some tools list their models in the same breath.
+        command.env("SPOOL_MODELS", "1");
+    }
     // Its own folder also holds its temporary files, so it needs no second one.
     work.lend(&mut command)?;
     if let Some(hands) = hands {
