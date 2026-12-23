@@ -1792,9 +1792,15 @@ def receive(folder):
     """The other end of `pack`: one line of JSON, then each of the files."""
     global PARCEL
     parcel = parse(sys.stdin.buffer.readline())
-    require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in parcel["files"]) + 256 * MIB, "disk_full")
-    for name, size in parcel["files"]:
-        require(re.fullmatch("[A-Za-z0-9._-]+", name), "invalid_metadata")
+    files = parcel.get("files") if isinstance(parcel, dict) else None
+    require(isinstance(files, list), "invalid_metadata")
+    for item in files:
+        require(isinstance(item, list) and len(item) == 2
+                and isinstance(item[0], str) and item[0] not in (".", "..")
+                and re.fullmatch("[A-Za-z0-9._-]+", item[0])
+                and type(item[1]) is int and 0 < item[1] <= 192 * MIB, "invalid_metadata")
+    require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in files) + 256 * MIB, "disk_full")
+    for name, size in files:
         with (folder / name).open("xb") as file:
             while size:
                 chunk = sys.stdin.buffer.read(min(size, MIB))

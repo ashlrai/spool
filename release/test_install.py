@@ -1519,6 +1519,31 @@ class UpdateTests(unittest.TestCase):
             keeper.ask(100)
         self.assertEqual(json.loads(keeper.record.read_bytes())["notes"], ["A plain change"])
 
+    def test_receive_rejects_invalid_parcel_file_entries(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        cases = (
+            b"[]\n",
+            b'{"files": "not-a-list"}\n',
+            b'{"files": [["..", 4]]}\n',
+            b'{"files": [[".", 4]]}\n',
+            b'{"files": [["asset", -1]]}\n',
+            b'{"files": [["asset", 0]]}\n',
+            b'{"files": [["asset", true]]}\n',
+        )
+        for raw in cases:
+            with self.subTest(raw=raw), patch.object(updater, "PARCEL", None), \
+                 patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+        good = b'{"files": [["asset.bin", 4]]}\nabcd'
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(good))):
+            updater.receive(folder)
+            self.assertEqual(updater.PARCEL["folder"], folder)
+        self.assertEqual((folder / "asset.bin").read_bytes(), b"abcd")
+
 
 if __name__ == "__main__":
     unittest.main()
