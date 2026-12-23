@@ -652,11 +652,14 @@ impl<'a> Project<'a> {
         } else {
             draft.note = BLIND;
         }
-        // Only a build is used again, and only one of the same.
-        if !passed || !group.built() || others.iter().any(|d| d.group.shares(group)) {
-            let _ = Kept::remove(&kept.dir);
-        }
-        if !passed {
+        // As an empty target does, or a test of an installed copy.
+        let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
+        let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
+        let own = |p: &String| match python {
+            true => code(p),
+            false => !p.starts_with('.') && !start(p),
+        };
+        let drop = if !passed {
             let log = fs::read(room.log(&if built { name } else { first(group) }))?;
             let said = String::from_utf8_lossy(&log);
             let git = said.to_lowercase().contains("not a git repository");
@@ -665,24 +668,19 @@ impl<'a> Project<'a> {
                 false if built => "It fails here, even with every file".into(),
                 false => format!("{} fails here", group.first.join(" ")),
             };
-            return Ok(Some((why, end(&said))));
-        }
-        // As an empty target does, or a test of an installed copy.
-        let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
-        let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
-        let own = |p: &String| match python {
-            true => code(p),
-            false => !p.starts_with('.') && !start(p),
+            Some((why, end(&said)))
+        } else if reads && files.keys().any(own) && !seen.iter().any(own) {
+            Some(("It passes without opening any of the code here".into(), String::new()))
+        } else {
+            None
         };
-        if reads && files.keys().any(own) && !seen.iter().any(own) {
-            // No plan will use what it built.
+        // Only a build of a kept check is used again, and only one of the same.
+        if drop.is_some() || !group.built() || others.iter().any(|d| d.group.shares(group)) {
             let _ = Kept::remove(&kept.dir);
-            let why = "It passes without opening any of the code here";
-            return Ok(Some((why.into(), String::new())));
         }
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
-        Ok(None)
+        Ok(drop)
     }
 }
 
