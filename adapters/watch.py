@@ -45,6 +45,13 @@ def locate(path, kind):
         raise Refused("missing", kind) from None
 
 
+def contained(parent, name, kind):
+    candidate = parent / name
+    require(candidate.resolve().is_relative_to(parent))
+    require((found := locate(candidate, kind)).is_relative_to(parent))
+    return candidate, found
+
+
 def event(name, **fields):
     print(json.dumps(dict(version=1, event=name, **fields), separators=(",", ":")), flush=True)
 
@@ -130,20 +137,15 @@ class Mission:
             spec = decode(raw)
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
-        root = self.path.parent / spec["root"]
-        require(root.resolve().is_relative_to(self.path.parent))
-        self.root = pins.roots[root] = locate(root, "source_root")
-        require(self.root.is_relative_to(self.path.parent))
+        root, self.root = contained(self.path.parent, spec["root"], "source_root")
+        pins.roots[root] = self.root
         if not self.root.is_dir():
             raise Refused("missing", "source_root")
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:
-            check_path = self.path.parent / check
-            require(check_path.resolve().is_relative_to(self.path.parent))
-            target = locate(check_path, "verify_file")
-            require(target.is_relative_to(self.path.parent))
-            pins.pin(check_path, "verify_file")
+            # Pin the named path; contained() already checked its resolved target.
+            pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
         files = spec["files"]
         require(isinstance(files, list) and 1 <= len(files) <= 512)
         self.sources = []
