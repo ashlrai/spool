@@ -1,5 +1,6 @@
 use super::*;
 use crate::{requests::CaseFormat, session::keep};
+use sha2::{Digest, Sha256};
 use std::fs;
 
 fn request(data: Value) -> Request {
@@ -1354,10 +1355,21 @@ esac"#,
     start(r#"{"status":"running","error":null}"#)?;
     let asked = fs::read_to_string(root.path().join("asked"))?;
     let (_, line) = asked.trim().split_once("pool.json ").unwrap();
+    let (line, allowed) = line.split_once(" --allowed-pool ").unwrap();
     assert_eq!(
         line,
         "service start queue work --jobs 2 --for-seconds 0 --live --learn"
     );
+    // `Source::allowed` in the engine reads this file.
+    let allowed: Value = serde_json::from_slice(&fs::read(allowed)?)?;
+    let version = [
+        ws.file.as_os_str().as_encoded_bytes(),
+        &[0],
+        &fs::read(&ws.file)?,
+    ];
+    let token = format!("{:x}", Sha256::digest(version.concat()));
+    assert_eq!(allowed["workspace"]["token"], token);
+    assert_eq!(allowed["workspace"]["access"]["trusted"], true);
     let failed = start(r#"{"status":"failed","error":"no space left"}"#);
     assert!(failed.unwrap_err().to_string().contains("no space left"));
     Ok(())

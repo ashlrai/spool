@@ -70,7 +70,10 @@ use std::{
     io::Write as _,
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -646,12 +649,13 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
 }
 
 /// Do that for as long as a shift goes on.
-pub(crate) fn follow(pool: &Pool, state: &Path, path: &Path, over: &AtomicBool) {
+pub(crate) fn follow(pool: &Mutex<&Pool>, state: &Path, path: &Path, over: &AtomicBool) {
     let mut next = Instant::now();
     while !over.load(Ordering::Acquire) {
         if Instant::now() >= next {
             // No reason to end the shift. What went wrong stays in the list.
-            let _ = by_itself(pool, state, path);
+            let now = *pool.lock().expect("pool of the shift");
+            let _ = by_itself(now, state, path);
             next = Instant::now() + Duration::from_secs(30);
         }
         thread::sleep(Duration::from_millis(100));

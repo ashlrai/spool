@@ -48,8 +48,11 @@ the same job again changes nothing. A changed job needs a new ID.
 
 You can edit `pool.json` at any time. The jobs that wait stay and get an agent from the
 new pool. One that is under way keeps what its agents wrote and goes on. If its agent is
-no longer there, somebody else goes on who may do the job. A running `queue work` ends
-when it sees the edit, so start it again.
+no longer there, somebody else goes on who may do the job. A running `queue work` takes
+the edit up by itself, and a call that runs ends as it began. While the file cannot be
+read, nothing new starts. If you started the queue in the app, it waits until you allow
+the new version there. One that also [looks for work](discovery.md) ends, because the
+budget of a campaign is for one pool.
 
 ## Keep going for hours
 

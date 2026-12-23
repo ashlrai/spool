@@ -960,6 +960,16 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
 }
 
 #[test]
+fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
+    let factory = Factory::new(&["--start", "--allowed-pool", "nobody-allowed-it.json"]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":0}));
+    assert_eq!(status, 409, "{said}");
+    let why = said["error"].as_str().unwrap();
+    assert!(why.contains("Allow the new version in the app"), "{said}");
+}
+
+#[test]
 fn an_unknown_leader_is_refused_with_the_workers_there_are() {
     let factory = Factory::new(&[]);
     let refused = |workers: &str| {
