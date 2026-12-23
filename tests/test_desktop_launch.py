@@ -97,6 +97,7 @@ class DesktopTests(unittest.TestCase):
                     unpack.return_value = (None, *binaries, {})
                     smoke.smoke(kind, self.root, hosted_runner=True)
                     self.assertEqual(unpack.call_args.args[:2], (kind, self.root))
+                    self.assertEqual(unpack.call_args.args[3], "cpu")
                     self.assertFalse(unpack.call_args.args[2].exists())
                     if kind == "deb":
                         command = popen.call_args.args[0]
@@ -108,6 +109,16 @@ class DesktopTests(unittest.TestCase):
                         self.assertTrue(popen.call_args.kwargs["start_new_session"])
                     else:
                         self.assertEqual(launch.call_args.args[2:4], binaries)
+
+    def test_intel_package_opens_from_the_cross_target_folder(self):
+        native = Path("/tmp/native-release")
+        with patch.object(smoke.bundle, "NATIVE", Path("/checkout/desktop/src-tauri")), \
+                patch.object(smoke.bundle.install, "host", return_value="aarch64-apple-darwin"):
+            self.assertEqual(smoke.packaged("app", "aarch64-apple-darwin", None),
+                             Path("/checkout/desktop/src-tauri/target/release"))
+            self.assertEqual(smoke.packaged("app", "x86_64-apple-darwin", None),
+                             Path("/checkout/desktop/src-tauri/target/x86_64-apple-darwin/release"))
+            self.assertEqual(smoke.packaged("app", "x86_64-apple-darwin", native), native)
 
     def test_x11_requires_private_display_and_session_bus(self):
         auth = self.root / "tmp/Xauthority"

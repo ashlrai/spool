@@ -15,7 +15,11 @@ export type Workspace = {name:string; file:string; token:string; access: Access;
 /** What is different in a pool file since this person allowed it: agents, accounts and plans by their ID. */
 export type Changed = Partial<Record<'added'|'removed'|'commands'|'higher'|'other',string[]>>
 /** The numbers are null if this Spool cannot read the pool, also while a newer one works with it. */
-export type FactoryRow = {id:string; name:string; pool:string; open:boolean; state:'working'|'resting'|'unreadable'; running:number|null; waiting:number|null; finished_at:number|null; says?:string}
+/** A pool that Spool cannot read: not yet, or because it was denied. `folder` is one that macOS asks about. */
+export type Barred = {id:string; name:string; folder:string|null; denied:boolean}
+/** What comes of opening a factory. */
+export type Opened = Workspace|{barred:Barred}|null
+export type FactoryRow = {id:string; name:string; pool:string; open:boolean; state:'working'|'resting'|'unreadable'|'unread'; running:number|null; waiting:number|null; finished_at:number|null; says?:string}
 export type NativeUsage<S extends 'grok'|GrantSource> = {
   version:1; source:S; pool_sha256:string; binding_sha256:string; window:string; native:boolean
   status:'ready'|'observed'|'unavailable'|'not_due'|(S extends GrantSource?'inactive':never)
@@ -79,6 +83,8 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    // New jobs wait while a program is updated. until is when that wait ends.
+    hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed.
@@ -165,14 +171,14 @@ export type DeviceLink =
 export type InboxThread = {root:string; agent:string; pool:string; session:string; draftId?:string}
 
 export type Operation =
-  | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'}
+  | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'|'privacySettings'}
   | {op:'openFactory'|'dismissFactory';id:string}
   | {op:'nameFactory';id:string;name:string}
   | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
   | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
   | {op:'resumed'}
-  | {op:'updateItself';on:boolean}
+  | {op:'updateItself';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

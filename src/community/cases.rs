@@ -42,43 +42,34 @@ use Rule::*;
 
 const RULES: [Rule; 8] = [Alias, Busy, Checks, Grant, Pause, Tie, Turn, Weekly];
 
+/// Name, first and last size, and the largest value of each number. They all
+/// start at one. The size after the last has no example in the range of this kind.
+const ABOUT: [(&str, u64, u64, Numbers); 8] = [
+    ("alias", 1, 32, [8, 8, 32, 64]),
+    ("busy", 2, 6, [8, 8, 32, 64]),
+    ("checks", 2, 50, [150, 4, 150, 150]),
+    ("grant", 2, 4, [8, 8, 32, 64]),
+    ("pause", 1, 150, [32, 8, 149, 32]),
+    ("tie", 1, 16, [8, 8, 32, 64]),
+    ("turn", 1, 173, [250, 250, 8, 8]),
+    ("weekly", 1, 30, [8, 8, 32, 64]),
+];
+
 impl Rule {
     fn name(self) -> &'static str {
-        match self {
-            Alias => "alias",
-            Busy => "busy",
-            Checks => "checks",
-            Grant => "grant",
-            Pause => "pause",
-            Tie => "tie",
-            Turn => "turn",
-            Weekly => "weekly",
-        }
+        ABOUT[self as usize].0
     }
 
     /// The first and the last size. The one after the last has no example in
     /// the range of this kind.
     fn sizes(self) -> (u64, u64) {
-        match self {
-            Alias => (1, 32),
-            Busy => (2, 6),
-            Checks => (2, 50),
-            Grant => (2, 4),
-            Pause => (1, 150),
-            Tie => (1, 16),
-            Turn => (1, 173),
-            Weekly => (1, 30),
-        }
+        let (_, first, last, _) = ABOUT[self as usize];
+        (first, last)
     }
 
     /// The largest value of each number. They all start at one.
     fn range(self) -> Numbers {
-        match self {
-            Alias | Busy | Grant | Tie | Weekly => [8, 8, 32, 64],
-            Checks => [150, 4, 150, 150],
-            Pause => [32, 8, 149, 32],
-            Turn => [250, 250, 8, 8],
-        }
+        ABOUT[self as usize].3
     }
 
     fn covers(self, values: Numbers) -> bool {
@@ -196,55 +187,46 @@ impl Challenge {
     }
 
     pub(super) fn title(self) -> String {
-        let n = self.n;
-        match self.rule {
-            Alias => format!("Shared limit · A gets {n}"),
-            Busy => format!("Busy slot · {n}-unit gap"),
-            Checks => format!("Changed file · {n} checks run"),
-            Grant => format!("Expiring credit · B loses {n}"),
-            Pause => format!("Paused account · A waits {n} min longer"),
-            Turn => format!("Slower worker · {n} min more a try"),
-            Tie => format!("Deadline tie · B loses {n}"),
-            Weekly => format!("Weekly plan · B gets {n}"),
-        }
+        const TEXT: [(&str, &str); 8] = [
+            ("Shared limit · A gets ", ""),
+            ("Busy slot · ", "-unit gap"),
+            ("Changed file · ", " checks run"),
+            ("Expiring credit · B loses ", ""),
+            ("Paused account · A waits ", " min longer"),
+            ("Deadline tie · B loses ", ""),
+            ("Slower worker · ", " min more a try"),
+            ("Weekly plan · B gets ", ""),
+        ];
+        let (head, tail) = TEXT[self.rule as usize];
+        format!("{head}{}{tail}", self.n)
     }
 
     fn description(self) -> &'static str {
-        match self.rule {
-            Alias => {
-                "A worker inherits a limit and names it again. Check that each call spends it once."
-            }
-            Busy => "One worker loses its only slot. Check which whole call still fits this hour.",
-            Checks => {
-                "A change has to run every check that leads to it, and no other. Find which ones these are."
-            }
-            Pause => {
-                "Spent units come back one call at a time. Find when a paused account can start its next job."
-            }
-            Turn => {
-                "The plan that ends first is used up first, unless its worker is too slow. Find where the job changes hands."
-            }
-            Grant => {
-                "An extra unit of early credit changes how many calls another worker can make."
-            }
-            Tie => {
-                "Two writers have equal targets. A one-second difference can change who goes first."
-            }
-            Weekly => {
-                "Access ends in two hours. Check how Spool budgets the final calls on a weekly plan."
-            }
-        }
+        const TEXT: [&str; 8] = [
+            "A worker inherits a limit and names it again. Check that each call spends it once.",
+            "One worker loses its only slot. Check which whole call still fits this hour.",
+            "A change has to run every check that leads to it, and no other. Find which ones these are.",
+            "An extra unit of early credit changes how many calls another worker can make.",
+            "Spent units come back one call at a time. Find when a paused account can start its next job.",
+            "Two writers have equal targets. A one-second difference can change who goes first.",
+            "The plan that ends first is used up first, unless its worker is too slow. Find where the job changes hands.",
+            "Access ends in two hours. Check how Spool budgets the final calls on a weekly plan.",
+        ];
+        TEXT[self.rule as usize]
     }
 
     fn change(self) -> &'static str {
-        match self.rule {
-            Alias | Pause | Weekly => "Add one shared unit",
-            Busy => "Occupy B's only slot",
-            Checks => "Change a second file",
-            Grant => "Add one credit unit for A",
-            Tie => "Delay B's credit expiry by one second",
-            Turn => "Add one minute to each try of A",
-        }
+        const TEXT: [&str; 8] = [
+            "Add one shared unit",
+            "Occupy B's only slot",
+            "Change a second file",
+            "Add one credit unit for A",
+            "Add one shared unit",
+            "Delay B's credit expiry by one second",
+            "Add one minute to each try of A",
+            "Add one shared unit",
+        ];
+        TEXT[self.rule as usize]
     }
 
     fn counts(self) -> Option<[String; 2]> {
@@ -320,7 +302,7 @@ impl Challenge {
             }
             Turn => {
                 return format!(
-                    "Workers A and B both have room, and A's plan ends first. A passed its last c \
+                    "Workers A and B are both free, and A's plan ends first. A passed its last c \
                      tries at this kind of job in a minutes each, and B its last d tries in b \
                      minutes each (a and b are 1..250, c and d are 1..8). Let m be the mean of all \
                      these tries, (a*c + b*d)/(c + d). Spool counts one more try of m minutes for \
