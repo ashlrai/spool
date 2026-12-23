@@ -138,7 +138,10 @@ def publish(folder, name, payload, previous, guard):
         # A later writer can replace either name. Never clean up its entry.
         item = lookup(folder, stage)
         if item and stamp(item) == cleanup:
-            os.unlink(stage, dir_fd=folder)
+            try:
+                os.unlink(stage, dir_fd=folder)
+            except FileNotFoundError:
+                pass
 
 
 def setup(worker_sha256, expected, payload_hex):
