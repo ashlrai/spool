@@ -108,6 +108,8 @@ last item beyond the short view, and adding and replacing an order summary.
 The opt-in native test also checks that the Shop's second window shows
 updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
+It also checks that Hands can wait for delayed page content loaded from
+local HTML, without a server.
 Run it on a Mac with Hands allowed:
 
 ```sh
