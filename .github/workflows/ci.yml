@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ github.ref }}
+  # A release waits for its own commit, so nothing that comes after it stops that run.
+  group: verify-${{ startsWith(github.event.head_commit.message, 'Spool v') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
