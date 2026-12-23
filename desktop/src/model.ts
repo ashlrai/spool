@@ -26,9 +26,15 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
+/** Who an agent on GitHub says it is: behind its account, as in "@somebody dot", or in front of its branch, as in "dot/spool-12". */
+export const calledOn=(id:string)=>id.startsWith('@')?id.split(' ')[1]:/^(.+?)\//.exec(id)?.[1]
 /** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin Air, and "studio-qwen" is Qwen Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
+  const said=calledOn(id)
+  if(said)return ownName(said)
+  // Somebody on GitHub can have the name of an agent in theirs.
+  if(id.startsWith('@'))return id
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }
@@ -118,10 +124,14 @@ export function sortedWindows(s:Snapshot,now:number){
 export function currentJobs(s:Snapshot){
   return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
 }
+/** The jobs of the queue, and what sessions do on their makers' own computers. */
+export const allWork=(s:Snapshot)=>[...s.queue.jobs,...s.queue.away??[]]
+/** How much of it goes on. The queue counts only its own. */
+export const countAtWork=(s:Snapshot)=>(s.queue.counts.running??0)+(s.queue.away??[]).filter(j=>j.status==='running').length
 const found=new WeakMap<Snapshot,Job[]>()
 /** Every agent asks for them, so thousands of jobs are looked through once for each snapshot. */
 function runningJobs(s:Snapshot){
-  const jobs=found.get(s)??currentJobs(s).filter(j=>j.status==='running')
+  const jobs=found.get(s)??[...currentJobs(s),...s.queue.away??[]].filter(j=>j.status==='running')
   found.set(s,jobs)
   return jobs
 }
@@ -157,6 +167,7 @@ const answers:Record<string,string>={
 }
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
+  if(j.away)return j.away.status
   if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
@@ -253,7 +264,8 @@ export function stateForMore(s:Snapshot,w:Worker){
   // With all-in, a shift reads what it needs before it starts an agent.
   if(late)return s.all_in&&s.windows[late[1]]?.reads?'Not checked':'No reading'
   if(why&&!why.includes('requires --live'))return why.startsWith('collector')?'No reading':'Blocked'
-  if(w.target&&!targetReady(s,w))return 'Unverified'
+  // The loop asks the maker of a session by itself, right before it starts one.
+  if(w.target&&!targetReady(s,w))return w.target.kind==='hosted_session'?'Not checked':'Unverified'
   return 'Ready'
 }
 /** When a limited worker can go on, if anything says so. */
@@ -286,7 +298,7 @@ export function leaderRouting(s:Snapshot,chosen:string[]|null){
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

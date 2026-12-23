@@ -210,7 +210,12 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         jobs.sort_by_key(|job| number(&job["updated_at"]));
         jobs
     };
-    let running = jobs(&["running"]);
+    // The queue holds no session that works on its maker's computers.
+    let away = queue["away"].as_array().into_iter().flatten();
+    let away: Vec<_> = away.filter(|job| job["status"] == "running").collect();
+    let at_work = count("running") + away.len() as u64;
+    let mut running = [jobs(&["running"]), away].concat();
+    running.sort_by_key(|job| number(&job["updated_at"]));
     let work = running.iter().map(|job| {
         let (id, names) = (text(&job["id"]), agents(report, job));
         let names: Vec<_> = names.into_iter().map(worker_name).collect();
@@ -283,7 +288,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         .iter()
         .sum();
     let paused = queue["paused"] == true;
-    let mut line = match count("running") {
+    let mut line = match at_work {
         0 => "Nothing is running".into(),
         n => format!("{n} running"),
     };
@@ -327,7 +332,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         ]);
     }
     View {
-        running: count("running"),
+        running: at_work,
         waits: needed,
         tip,
         rows: menu(page("queue", line), rows),
@@ -484,6 +489,25 @@ mod tests {
                 "",
                 "Open Spool",
                 "Quit Spool",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_on_its_makers_computers_counts_like_a_job_here() {
+        let away = |id: &str, status: &str, at: u64| json!({"id":id,"status":status,"updated_at":at,"writer":"claude-cloud","away":{}});
+        let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
+            "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
+            "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
+        let view = view(&report, &Value::Null, false);
+        assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
+        let rows: Vec<_> = view.rows[2..5].iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(
+            rows,
+            [
+                "Running",
+                "improve-main-mean-1 · Claude · Cloud · 10m",
+                "a_job · Codex · 1m",
             ]
         );
     }
