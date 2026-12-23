@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { calm, demo, offered, stuck } from './demo'
+import { calm, demo, keeps, offered, stuck } from './demo'
 import { views } from '../src/model'
 import type { Snapshot } from '../src/types'
 
@@ -26,12 +26,9 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  // What the pool at the left and the list of who answers are drawn with.
-  Frame:{icon:1}, Account:{icon:1}, 'Choose who answers':{icon:1},
-  Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -62,6 +59,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Trace',dialog,then('fix-the-rounding','Trace')],
   ['Patch',dialog,then('fix-the-rounding','Patch')],
   ['Tool',dialog,then('Everything','Ollama')],
+  ['Leftovers',dialog,then('Usage','Give them to a project')],
   ['New key',dialog,then('Everything','Add a key or an account')],
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],

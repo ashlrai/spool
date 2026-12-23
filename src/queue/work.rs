@@ -900,12 +900,12 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         (guard, stops)
     };
-    let (seconds, most) = (opts.for_seconds, opts.at_most);
-    crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
     // Whoever runs a newer Spool beside this one can write what it wants.
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
     crate::store::patient(opts.for_seconds);
+    let (seconds, most) = (opts.for_seconds, opts.at_most);
+    crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
     factories::remember(pool_path, pool);
     if opts.for_seconds != 0 && std::io::stderr().is_terminal() {
         eprintln!(
@@ -1270,7 +1270,9 @@ fn consume(
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
-            pause = !ends && (pause || timed && !stopping && crate::upkeep::pause(began));
+            let new =
+                || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
+            pause = !ends && (pause || timed && !stopping && new());
             stopping = stopping || ends || pause;
             if stopping && active.is_empty() {
                 break;

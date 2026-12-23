@@ -78,7 +78,18 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 10] = [
+    Kind {
+        name: NEWEST,
+        says: "Spool went back to its former version",
+        after: 0,
+        // It goes on well, but the cause is still in there.
+        fails: 0,
+        source: Some("src/queue/work.rs"),
+        helps: &[Help::Say(
+            "Look for the cause in what changed between the two versions",
+        )],
+    },
     Kind {
         name: CLOSED,
         says: "macOS could start no new program",
@@ -186,6 +197,7 @@ const KINDS: [Kind; 9] = [
 ];
 pub(crate) const ENDED: &str = "ended";
 pub(crate) const CLOSED: &str = "closed";
+pub(crate) const NEWEST: &str = "newest";
 pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
 pub(crate) const LANDING: &str = "landing";
@@ -307,7 +319,7 @@ impl Event {
 
     /// Whether it holds up nobody else.
     fn alone(&self) -> bool {
-        [WORKER, CRASH].contains(&self.kind.as_str())
+        [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
     }
 
     /// For a person.
@@ -321,6 +333,7 @@ impl Event {
         match (self.kind.as_str(), self.key.as_str()) {
             (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
             (ENDED, _) => format!("The improvement loop {says} {time} ago"),
+            (NEWEST, _) => format!("{says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
             (WORKER, name) => {
@@ -402,6 +415,8 @@ impl Looker {
         }
         self.next = Some(Instant::now() + EVERY);
         again::look(state);
+        // One that cannot tell now does so at the next look.
+        let _ = improve::newest::look(pool, state);
         // It never holds up the work it looks at. The next one tries again.
         let _ = self.see(pool, state, idle, now());
     }
@@ -419,6 +434,7 @@ impl Looker {
         found.extend(resting(pool, &ledger));
         found.extend(self.crashes.look());
         found.extend(crashes::guard());
+        found.extend(improve::newest::event(state));
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
@@ -489,6 +505,11 @@ impl Look {
                 .and_then(Path::file_stem);
             let place = place.map(|stem| format!("-{}", stem.to_string_lossy()));
             let name = event.kind.clone() + &place.unwrap_or_default();
+            let name = if event.kind == NEWEST {
+                format!("{name}-{}", event.key)
+            } else {
+                name
+            };
             if self
                 .ideas
                 .get(&name)
@@ -499,6 +520,7 @@ impl Look {
             let (what, why, does) = (event.what(at), &event.why, &event.does);
             let mut text = match event.kind.as_str() {
                 CRASH => format!("{what} while a factory worked. Find the cause and repair it."),
+                NEWEST => format!("{what}: {why}. {does} Find the cause and repair it."),
                 _ => format!(
                     "A factory stood still, and what Spool does about that did not end it. \
                      {what}: {why}. {does} {} could have worked meanwhile. Find out how that \
@@ -614,6 +636,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
     // Perhaps nobody is left who looks, so this is always as it is now.
     let mut all = again::events(state);
     all.extend(crashes::guard());
+    all.extend(improve::newest::event(state));
     for event in &mut all {
         event.counts(0, now());
     }
@@ -621,7 +644,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
         return all;
     };
     last.events
-        .retain(|event| ![ENDED, CLOSED].contains(&event.kind.as_str()));
+        .retain(|event| ![ENDED, CLOSED, NEWEST].contains(&event.kind.as_str()));
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.

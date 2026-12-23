@@ -48,6 +48,11 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
 /** How much Spool may use. `own` is a choice for this account alone, and `lost_until` when what is given now would be lost. */
 export type MayUse = {how:'all'|'share'|'leftover'; percent?:number; until?:number; own?:boolean; lost_until?:number; says?:string}
+/** One job that an agent did for another project. */
+export type Contribution = {at:number; repo:string; issue:number; title:string; account:string; agent:string; model:string; url?:string; state:string}
+export type Yes = {projects:string[]; most:number; open:number; accounts:string[]}
+export type Leftovers = {yes:Yes|null; runs:boolean; welcome:string|null;
+  landed:number; open:number; tried:number; took:Record<string,number>; latest:Contribution[]}
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
   /** What helps, where it is signed out or nobody ever read a number of it. */
   needs_key?:string; fix?:'key'|'credit'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'|'agent'
@@ -96,7 +101,7 @@ export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac
 export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  may_use?:MayUse; accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
@@ -176,7 +181,7 @@ export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean}
 export type Sheet =
-  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'}
+  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'|'leftovers'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
   | {type:'node'; id:string; report:TopologyReport}
@@ -215,6 +220,7 @@ export type Operation =
   | {op:'updateItself';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'mayUse';accounts:string[];how:string}
+  | {op:'leftovers';yes?:Yes}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}
   | {op:'traceSummary';days:number}

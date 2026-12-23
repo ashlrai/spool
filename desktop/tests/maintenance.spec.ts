@@ -773,7 +773,7 @@ test('a maintenance receipt tells what was freed, and an older one does not gues
     lab:{scan_failed:true},old:{state:'applied',reclaimed_bytes:gb}}}
   await page.goto('/')
   await visit(page,'Updates')
-  await page.getByText(/Last run · 3 results/).click()
+  await page.getByText(/Last run, 3 results/).click()
   for(const text of ['1 GiB freed','Nothing to clean','Cleaning unavailable'])await expect(page.getByText(text)).toBeVisible()
 })
 
