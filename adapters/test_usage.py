@@ -1205,6 +1205,29 @@ assert sys.stdin.read() == ""
         self.assertEqual(len(parsed), 64)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_read_codex_reuses_compiled_model_and_effort_patterns(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level} for level in ("low", "medium", "high", "max")
+                ],
+            }
+            for i in range(20)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 21)
+        self.assertEqual(fullmatch.call_count, 0)
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(

@@ -401,6 +401,10 @@ def read_muse(child):
     return ask("usage/refresh", 2, {}), {}
 
 
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+_EFFORT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+
+
 def read_codex(child, *, want_models=True):
     send, ask = rpc_client(
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
@@ -419,11 +423,11 @@ def read_codex(child, *, want_models=True):
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
-                require(isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", model))
+                require(isinstance(model, str) and _MODEL.fullmatch(model))
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
-                require(all(isinstance(level, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", level) for level in (effort, *levels)))
+                require(all(isinstance(level, str) and _EFFORT.fullmatch(level) for level in (effort, *levels)))
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours.
                 uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
