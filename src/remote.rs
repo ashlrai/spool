@@ -1140,10 +1140,10 @@ impl Server {
         inbox::always((&pool, &self.state, &self.pool), kind, on)
     }
 
-    /// This program again, for work that outlives a request.
+    /// Spool again, for work that outlives a request. A newer one if it came.
     fn spool(&self, args: &[&str]) -> Result<Command> {
         self.reviewed()?;
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(crate::upkeep::program()?);
         command
             .current_dir(self.pool.parent().context("pool folder")?)
             .arg("--pool")

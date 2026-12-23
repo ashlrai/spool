@@ -88,6 +88,7 @@ class UpdateTests(unittest.TestCase):
         self.enterContext(patch.object(updater, "api", side_effect=self.api))
         self.enterContext(patch.object(updater, "fetch", side_effect=self.fetch))
         self.enterContext(patch.object(updater, "execute", side_effect=self.execute))
+        self.enterContext(patch.object(updater, "processes", side_effect=self.processes))
         self.enterContext(patch.object(updater.shutil, "which", return_value=str(self.home / "gh.exe")))
         if sys.platform != "darwin":
             self.enterContext(patch.object(updater, "mac_replace", side_effect=self.fake_swap))
@@ -147,9 +148,6 @@ class UpdateTests(unittest.TestCase):
             subject = {"name":name,"digest":{"sha256":bundle["sha"]}}
             body = {"statement":{"predicateType":updater.PREDICATE,"subject":[subject]}}
             return 0, json.dumps([{"verificationResult":body}]).encode()
-        if args[0] == "/usr/bin/pgrep":
-            self.assertEqual(args[1:], ["-x","spool-desktop"])
-            return (0 if self.busy else 1), b""
         if args[0] == "/usr/bin/ditto":
             self.assertTrue(args[-1].is_relative_to(self.home))
             if sys.platform == "darwin":
@@ -198,6 +196,11 @@ class UpdateTests(unittest.TestCase):
         destination.rename(temp)
         source.rename(destination)
         temp.rename(source)
+
+    def processes(self):
+        yield Path("/sbin/launchd")
+        if self.busy:
+            yield self.home / "Applications/Spool.app/Contents/MacOS/spool-desktop"
 
     def install(self, tag):
         self.release(tag)
@@ -639,7 +642,7 @@ class UpdateTests(unittest.TestCase):
             app.run("replace-local", None, **identity)
         self.signature = "Valid"
         for checks in ([True], [False, True], [False, False, True]):
-            with patch.object(updater, "desktop_running", side_effect=checks):
+            with patch.object(updater, "in_use", side_effect=checks):
                 with self.assertRaisesRegex(updater.Stop, "desktop_running"):
                     app.run("replace-local", None, **identity)
             self.assertEqual(app.record.read_bytes(), before)
@@ -904,28 +907,11 @@ class UpdateTests(unittest.TestCase):
         self.release("v1.1.0")
         check = self.app("1.1.0").run("check", None)
         self.assertEqual(check["status"], "available")
-        stage = self.app("1.1.0").run("stage", self.tag, expected_sha=self.commit)
+        stage = self.app("1.1.0").run("stage", self.tag)
         self.assertEqual(stage["staged_sha"], self.commit)
-        proof = self.app("1.1.0").run("preflight", self.tag, expected_sha=self.commit)
-        self.assertTrue(proof["verified"])
-        self.assertEqual(proof["installed"], "1.0.0")
-        result = self.app("1.1.0").run("install", self.tag, expected_sha=self.commit)
+        result = self.app("1.1.0").run("install", self.tag)
         self.assertEqual(result["installed_sha"], self.commit)
         self.assertEqual(self.app("1.1.0").run("check", None)["status"], "current")
-
-    def test_paired_activation_rechecks_the_staged_revision_and_bytes(self):
-        self.install("v1.0.0")
-        self.release("v1.1.0")
-        with self.assertRaisesRegex(updater.Stop, "revision_changed"):
-            self.app().run("stage", self.tag, expected_sha="f"*40)
-        stage = self.app().run("stage", self.tag, expected_sha=self.commit)
-        for action in ("preflight", "install"):
-            with self.assertRaisesRegex(updater.Stop, "revision_changed"):
-                self.app().run(action, self.tag, expected_sha="f"*40)
-        Path(stage["path"]).write_bytes(b"different")
-        with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
-            self.app().run("preflight", self.tag, expected_sha=self.commit)
-        self.assertEqual(self.app().run("status", None)["installed"], "1.0.0")
 
     def test_gh_is_required_and_gets_no_provider_environment(self):
         with patch.object(updater.shutil, "which", return_value=None):

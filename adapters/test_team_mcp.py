@@ -526,7 +526,7 @@ print(json.dumps(packet))
                 m.Native(SimpleNamespace(**dict(fields, **change)))
 
     @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
-    def test_native_timeout_output_cap_and_binary_replacement(self):
+    def test_native_timeout_output_cap_and_a_newer_program(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             exe = root / "spool"
@@ -539,10 +539,13 @@ print(json.dumps(packet))
                 native = m.Native(args)
                 with patch.object(m, "TIMEOUT", 0.35), self.assertRaises(ValueError):
                     native.call("spool_team_inbox", {}, threading.Event())
-            exe.write_text("replaced")
-            with patch.object(subprocess, "Popen") as run, self.assertRaises(ValueError):
-                native.call("spool_team_inbox", {}, threading.Event())
-            run.assert_not_called()
+            for mode, calls in ((0o700, 1), (0o600, 0)):
+                exe.unlink()
+                exe.write_text("newer")
+                exe.chmod(mode)
+                with patch.object(subprocess, "Popen", side_effect=ValueError) as run, self.assertRaises(ValueError):
+                    native.call("spool_team_inbox", {}, threading.Event())
+                self.assertEqual(run.call_count, calls)
 
 @unittest.skipUnless(ENGINE, "set SPOOL_BIN to run with a native Spool CLI")
 class Native(unittest.TestCase):

@@ -503,10 +503,10 @@ fn claim(state: &Path, service: Service, id: &str) -> Result<bool> {
 
 fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
     let service = settings.service;
-    let mut saved = fs::read_to_string(service.file(&server.state, "cursor")).ok();
+    let cursor = fs::read_to_string(service.file(&server.state, "cursor")).ok();
     let mut child = launch(
         server.options.chat_adapter.as_deref(),
-        &setup(settings, saved.clone(), false),
+        &setup(settings, cursor, false),
     )?;
     let output = child.stdout.take().context("missing adapter output")?;
     let line = Arc::new(Line {
@@ -534,16 +534,10 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                 Event::Trouble { state } => server.chat_state(service, &state),
                 Event::Invite { .. } => {}
                 Event::Cursor { cursor } => {
-                    if saved.as_deref() != Some(cursor.as_str()) && commit(&server, &mine, &cursor)
-                    {
-                        saved = Some(cursor);
-                    }
+                    let _ = commit(&server, &mine, &cursor);
                 }
                 Event::Message(message) => {
-                    if saved.as_deref() == Some(message.cursor.as_str())
-                        || commit(&server, &mine, &message.cursor)
-                    {
-                        saved = Some(message.cursor.clone());
+                    if commit(&server, &mine, &message.cursor) {
                         server.hear(&mine, message, &mut strangers);
                     } else if service.file(&server.state, "json").exists() {
                         // A later cursor would skip this message. Start again

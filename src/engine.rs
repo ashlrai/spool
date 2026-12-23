@@ -1085,13 +1085,7 @@ impl Engine<'_> {
                 })?,
             )
         };
-        if !pool.actions.contains_key(&name) {
-            let available: Vec<_> = pool.actions.keys().map(String::as_str).collect();
-            bail!(
-                "unknown action {name}. Choose one of: {}",
-                available.join(", ")
-            );
-        }
+        ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
             bail!(nobody(pool, self.mission, excluded));
@@ -1952,37 +1946,16 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
-            let prior = changed
-                .then(|| {
-                    rec.events.iter().find_map(|e| {
-                        (e["event"] == "check"
-                            && e["detail"]["passed"] == false
-                            && e["detail"]["snapshot_sha256"] == sha)
-                            .then(|| {
-                                e["detail"]["step"]
-                                    .as_u64()
-                                    .and_then(|s| u8::try_from(s).ok())
-                            })
-                            .flatten()
-                    })
-                })
-                .flatten();
-            let run_check = changed && prior.is_none();
             let check = || self.assess(&files);
             let Verdict {
                 passed,
                 hints,
                 crash,
-            } = if run_check {
+            } = if changed {
                 queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
-                // Exact original bytes already failed the frozen baseline,
-                // and an identical candidate already failed an earlier check.
-                let known = if let Some(prev) = prior {
-                    rec.hint_ids.get(&prev)
-                } else {
-                    rec.hint_ids.get(&0).filter(|_| !same)
-                };
+                // Exact original bytes already failed the frozen baseline.
+                let known = rec.hint_ids.get(&0).filter(|_| !same);
                 Verdict {
                     hints: known.cloned().unwrap_or_default(),
                     ..Verdict::new(false, None)
@@ -2008,8 +1981,8 @@ impl Engine<'_> {
             }
             let mut detail = json!({"step":step,"changed":changed,"passed":passed,
                 "snapshot_sha256":sha,"hint_count":hint_count});
-            // Unchanged or already-checked files are not checked again.
-            if run_check {
+            // Unchanged files are not checked again.
+            if changed {
                 detail["sandboxed"] = json!(sandboxed);
                 let (added, removed) = lines(&self.files, &files);
                 detail["added"] = json!(added);

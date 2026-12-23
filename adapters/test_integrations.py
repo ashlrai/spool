@@ -168,24 +168,6 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
             self.assertEqual(glob.call_count, 1)
 
-    @unittest.skipIf(os.name == "nt", "directory symlinks require elevation on Windows")
-    def test_python_sdks_deduplicate_symlinked_locations(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            lib = root / "lib" / "site-packages"
-            lib.mkdir(parents=True)
-            (lib / "openai-1.2.3.dist-info").mkdir()
-            (root / "lib64").symlink_to(root / "lib")
-            platlib = root / "lib64" / "site-packages"
-            paths = {"purelib": str(lib), "platlib": str(platlib)}
-            with (
-                patch("integrations.sysconfig.get_path", side_effect=paths.get),
-                patch("integrations.site.getusersitepackages", return_value=str(platlib)),
-                patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as glob,
-            ):
-                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
-            self.assertEqual(glob.call_count, 1)
-
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

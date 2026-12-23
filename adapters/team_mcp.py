@@ -309,12 +309,11 @@ def proposal_view(row, actor, proposal, fields):
     return row
 
 
-def binary_id(path):
-    info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and os.access(path, os.X_OK))
-    if os.name == "nt":
-        require(path.suffix.lower() == ".exe")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+def program(path):
+    """Whether this can be started. A client stays connected for days, and
+    meanwhile an update can put a newer one there."""
+    return (stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.X_OK)
+            and (os.name != "nt" or path.suffix.lower() == ".exe"))
 
 
 class Native:
@@ -323,8 +322,7 @@ class Native:
         require(Path(args.spool).is_absolute() and Path(args.pool).is_absolute())
         self.spool = Path(args.spool).resolve(strict=True)
         self.pool = Path(args.pool).resolve(strict=True)
-        require(self.pool.is_file())
-        self.identity = binary_id(self.spool)
+        require(self.pool.is_file() and program(self.spool))
         self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
@@ -335,7 +333,7 @@ class Native:
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
         argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
-        require(binary_id(self.spool) == self.identity and self.pool.resolve(strict=True) == self.pool
+        require(program(self.spool) and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,

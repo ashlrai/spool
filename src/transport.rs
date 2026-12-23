@@ -70,23 +70,16 @@ pub(crate) fn isolated_python(script: &str) -> Option<Command> {
 }
 
 fn runs(file: &Path) -> bool {
-    if !file.is_file() {
-        return false;
-    }
     #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
-            return false;
-        };
-        // SAFETY: path is a valid NUL-terminated C string.
-        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
-    }
+    let fits = |meta: std::fs::Metadata| {
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
+    };
     #[cfg(windows)]
-    {
-        file.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    }
+    let fits = |_| {
+        let ending = file.extension();
+        ending.is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    };
+    file.is_file() && file.metadata().is_ok_and(fits)
 }
 
 /// Where a program is, as the system would find it. Without that, Rust copies
@@ -296,7 +289,7 @@ pub(crate) fn swift(
         invoke(&argv, cwd, input, timeout_ms, limit, &env)
     };
     ensure!(
-        run(&[TOOLS, "--print-path"], &[], 2_000, 4096)?.success,
+        developer_tools(),
         "Apple's developer tools are missing. Run xcode-select --install"
     );
     run(
@@ -305,6 +298,13 @@ pub(crate) fn swift(
         timeout_ms,
         limit,
     )
+}
+
+/// Whether the programs in /usr/bin that belong to them do more than ask.
+pub(crate) fn developer_tools() -> bool {
+    let ask = [TOOLS.to_owned(), "--print-path".into()];
+    let env = ["HOME".into(), "DEVELOPER_DIR".into()];
+    invoke(&ask, &std::env::temp_dir(), &[], 2_000, 4096, &env).is_ok_and(|out| out.success)
 }
 
 // Unit tests are a Mac without the tools.

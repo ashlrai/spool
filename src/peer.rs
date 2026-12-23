@@ -12,14 +12,16 @@ use std::{fmt::Write, fs, path::Path};
 
 const SETUP: &str = include_str!("../adapters/peer_setup.py");
 const WORKER: &[u8] = include_bytes!("../adapters/worker.py");
+const FENCE: &[u8] = include_bytes!("../adapters/fence.py");
 const PATH: &str = "spool-home/worker.py";
 
 // Only versions published in this repository are eligible for replacement.
-// release/publish.py adds the worker of each release, so a change to
-// adapters/worker.py leaves this list alone.
+// release/publish.py adds the worker and the fence of each release, so a change
+// to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
     "c1b4bc46d040a6cc91a49b313184193b9cf99e9dfef8abb4df08df32ca012df8", // 59abb8f
+    "2c9bd2f37a72238133a164f4e605d3c19985517c3d1bc6a51e419023b8de0fe8", // 24c98b5b
     "d8d0638685d5130001c2c0050323e4a9600b339c72c0bcb139b0188d4efff9c2", // a7725b2
     "902526892298dcf50da6e9e1e811bc88a6c5610ff511778eed5624e088dd9db8", // b31a620
     "30008043e7c252302ffd47e08e77fd3b9fb93b1090749821905a7b26f990d4c2", // 04c76f6
@@ -64,7 +66,20 @@ const PREVIOUS: &[&str] = &[
     "2740a738b18a5dc0e7b0f988581e2274d9ce91ba39e08ab17982133974a78861", // 0b5f981
 ];
 
-#[derive(clap::Args)]
+/// The same for adapters/fence.py, which goes with the worker.
+const PREVIOUS_FENCES: &[&str] = &[
+    "5606660c0abab36b9cff7809a5aeecc4364d75e5e274f3c3719308b4213ef5c6", // bbfd027
+    "8e13f3449c7e1e80a19779500f33c2df623efdded34407cddd64088495e2d497", // 2e2b001
+    "3a792ba469142395abecf118ca4db5b4d2abf0116a6d282209520d1d08538c09", // 000b0cc
+    "af41f943e8f2c56874fe65aef954708991f655f6f3207623c731dd850d99ea0f", // 32baf95
+    "440053795536ecf812541c326046bcc209562648356004e7ea129fbcf5760ce5", // 8b8eb99
+    "0023b026f0cdcebac71e3624facdb93662d10256e44b0daf8d8b09eaead9dde1", // fdcbb13
+    "5d6fb91873c2473d992f4e502df83a054dda43a1ee24605816852035a8d72ee7", // a412920
+    "dafbad15bcdcc846a9036f8a7758da4dbc9cdd9b4425ba93f1a4f1a0aebd438f", // 7264cca
+    "3654828912b245d64b9e9aa6746122d981867d78979286e9edd7d3e822d62a23", // 295c417
+];
+
+#[derive(clap::Args, Default)]
 pub struct Options {
     /// One enabled SSH alias. By default only list local route metadata.
     #[arg(long)]
@@ -212,6 +227,7 @@ impl<'a> Report<'a> {
         self.held("missing");
         let mut found = self.review()? == expect;
         self.status = "update";
+        // The worker can be the one of today, and only its fence older.
         for old in PREVIOUS {
             if found {
                 break;
@@ -233,6 +249,7 @@ impl<'a> Report<'a> {
             ("missing", None) => "missing",
             ("unsafe", None) => "unsafe",
             ("current", Some(s)) if s == self.worker_sha256 => "current",
+            ("fence", Some(s)) if s == self.worker_sha256 => "update",
             ("different", Some(s)) if valid(s) && s != self.worker_sha256 => {
                 if PREVIOUS.contains(&s) {
                     "update"
@@ -255,19 +272,28 @@ impl<'a> Report<'a> {
 fn remote(pool: &Pool, report: &Report, install: bool) -> Result<Receipt> {
     let mut script = String::from(SETUP);
     let sha = &report.worker_sha256;
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        })
+    };
+    let fence = if install { hex(FENCE) } else { String::new() };
+    let own = digest(FENCE);
+    writeln!(
+        script,
+        "\nFENCE = ('{own}', {PREVIOUS_FENCES:?}, '{fence}')"
+    )?;
     if install {
         let before = report.installed_sha256.as_deref().unwrap_or("absent");
+        // The worker can be the right one while its fence is older.
         ensure!(
-            before == "absent" || PREVIOUS.contains(&before),
+            before == "absent" || before == sha || PREVIOUS.contains(&before),
             "unmanaged peer worker"
         );
-        write!(script, "\nmain('{sha}', '{before}', '")?;
-        for b in WORKER {
-            write!(script, "{b:02x}")?;
-        }
-        script.push_str("')\n");
+        writeln!(script, "main('{sha}', '{before}', '{}')", hex(WORKER))?;
     } else {
-        writeln!(script, "\nmain('{sha}', None, None)")?;
+        writeln!(script, "main('{sha}', None, None)")?;
     }
     fleet::invoke_script(pool, report.host, script.as_bytes(), &[], 30_000)
 }
@@ -338,6 +364,7 @@ fn process(
         ) {
             ("changed", None, None) => report.held("changed"),
             ("unsafe", None, None) => report.held("unsafe"),
+            ("busy", None, None) => report.held("busy"),
             (op, Some(sha), backup)
                 if op == success && sha == report.worker_sha256 && backup == old.as_deref() =>
             {
@@ -360,6 +387,31 @@ fn process(
 pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Value> {
     process(pool, path, state, &opts, |report, install| {
         remote(pool, report, install)
+    })
+}
+
+/// Renew what an earlier Spool put on this computer, without a review by hand.
+/// A worker that a person changed stays, and so does a computer without one.
+/// Says what `spool peer` would say.
+pub(crate) fn follow(pool: &Pool, host: &str) -> Result<&'static str> {
+    let opts = Options {
+        host: host.into(),
+        ..Options::default()
+    };
+    let mut report = Report::plan(pool, &opts)?;
+    if report.workers.is_empty() {
+        return Ok(report.status);
+    }
+    report.inspect(remote(pool, &report, false))?;
+    ensure!(report.status != "unavailable", "no answer");
+    if report.status != "update" {
+        return Ok(report.status);
+    }
+    Ok(match remote(pool, &report, true)?.status.as_str() {
+        "upgraded" => "upgraded",
+        "busy" => "busy",
+        // Somebody else was at it. The next look tells what came of it.
+        _ => "changed",
     })
 }
 
