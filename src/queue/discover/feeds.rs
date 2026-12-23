@@ -130,6 +130,20 @@ pub(in crate::queue) fn prepare<'a>(
             }
             Err(error) => return Err(error.into()),
         }
+        let clean = q
+            .dir
+            .join("discovery-clean")
+            .join(format!("{}.json", feed.scanner.opts.id));
+        match clean.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_file(),
+                "discovery clean cache {} for campaign {} is not a regular file; remove it or replace it with a regular file",
+                clean.display(),
+                feed.scanner.opts.id
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         feed.cap = Capacity::load(q, &feed.template, &feed.scanner.opts.id)?;
     }
     for (path, pin) in new {

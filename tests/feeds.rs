@@ -738,3 +738,27 @@ fn symlinked_discovery_dir_names_the_path_and_the_way_forward() {
         "{stderr}"
     );
 }
+
+#[test]
+fn non_file_discovery_clean_cache_is_rejected_before_checking() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let clean = d.0.path().join(".spool/queue/discovery-clean");
+    fs::create_dir_all(clean.join("a.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "a=one"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "discovery-clean/a.json for campaign a is not a regular file; remove it or replace it with a regular file"
+        ),
+        "{stderr}"
+    );
+    assert!(!d.exists(".spool/queue/discovery/a.json"));
+    assert!(!d.exists("checks"));
+}
