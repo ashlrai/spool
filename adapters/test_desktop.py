@@ -347,6 +347,16 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_world_writable_helper_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o666)
+            with patch("desktop.HELPER", helper):
+                self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_panel_reads_helper_status_once(self):
         reads = []
         real_stat, real_lstat = Path.stat, Path.lstat

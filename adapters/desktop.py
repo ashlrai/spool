@@ -94,11 +94,12 @@ def require(ok):
 
 
 def regular_file(path):
-    # lstat so a symlink cannot pass as a regular file beside this adapter.
+    # lstat so a symlink or world-writable file cannot run beside this adapter.
     try:
-        return stat.S_ISREG(path.lstat().st_mode)
+        mode = path.lstat().st_mode
     except OSError:
         return False
+    return stat.S_ISREG(mode) and not (mode & stat.S_IWOTH)
 
 
 def read_rows():
