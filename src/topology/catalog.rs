@@ -138,33 +138,22 @@ pub(super) struct Scan {
 }
 pub(super) fn scan(pool: &Pool, state: &Path, hosts: &[String], online: bool) -> Map<Scan> {
     fleet::parallel(hosts, |host| {
-        let cached = || Catalog::cached(state, pool, host);
-        if online {
-            match fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000) {
-                // A reading dated ahead would count as fresh on a later day.
-                Ok(row) if row.observed_at <= now() + 300 => {
-                    let cache_failed = row.store(state, pool, host).is_err();
-                    Scan {
-                        catalog: Some(row),
-                        failed: false,
-                        cache_failed,
-                    }
-                }
-                _ => Scan {
-                    catalog: cached().ok().flatten(),
-                    failed: true,
-                    cache_failed: false,
-                },
-            }
-        } else {
-            let result = cached();
-            let failed = result.is_err();
-            let catalog = result.ok().flatten();
-            Scan {
-                catalog,
-                failed,
-                cache_failed: false,
-            }
+        // A reading dated ahead would count as fresh on a later day.
+        if online
+            && let Ok(row) = fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000)
+            && row.observed_at <= now() + 300
+        {
+            return Scan {
+                cache_failed: row.store(state, pool, host).is_err(),
+                catalog: Some(row),
+                failed: false,
+            };
+        }
+        let result = Catalog::cached(state, pool, host);
+        Scan {
+            failed: online || result.is_err(),
+            catalog: result.ok().flatten(),
+            cache_failed: false,
         }
     })
 }
