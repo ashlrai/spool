@@ -169,6 +169,9 @@ const storage={...head,machines:each(host=>({leftovers:false,since:now-2*hour,gr
 
 const keys={keys:[['OPENAI_API_KEY','api.openai.com',9],['LINEAR_API_KEY','api.linear.app',null],['MAIL_TOKEN','mail.example.com',400]].map(([name,host,used])=>({name,hosts:[host],kept:'keychain',since:now-40*day,used_at:used===null?null:now-Number(used)*minute,given:'stand_in'})),
   accounts:[{account:'mailbox',owners:['opus','grok'],email:'agents@example.com',ssh_key:null,signed_in:['mail.example.com'],problem:null}]}
+const offers={...head,native:true,supported:true,state:'none',offer:null,more:([['You have a plan','Anthropic',''],['You have a plan','OpenAI','old'],['You maintain an open project','xAI','gone'],['You maintain an open project','Google','ends']] as const).map(([part,from,state],i)=>({
+  part,from,name:(i<2?'Credits with a plan of ':'A plan for maintainers from ')+from,for:'Everybody whose plan is seven days old',get:'$'+(i+1)*10+' of made-up credit each month, which expires with the billing cycle',
+  give:i%2?'What you send and what comes back, for training':'No data',read_at:now-(state==='old'?90:9)*24*hour,old:state==='old',until:state==='ends'?now+16*24*hour:null,gone:state==='gone'?['$30']:[]}))}
 const phone={policy:{start:true,leaders:['opus']},running:true,error:null,address:'https://workshop.example.net',pairing_expires_at:null,devices:[{id:'d1',name:'Phone',login:null,chat:false,paired_at:now-9*day,seen_at:now-300},{id:'d2',name:'Tablet',login:null,chat:false,paired_at:now-2*day,seen_at:now-day}]}
 const chatApps={serving:true,services:[['telegram','Telegram'],['discord','Discord'],['slack','Slack'],['email','Email']].map(([service,name],i)=>({service,name,link:i?'':'https://example.com/bot',state:i?'off':'on',problem:null,linked:i?[]:[{id:'c1',paired_at:now-day,seen_at:now-600,muted:false}]}))}
 const patch='diff --git a/src/dates.py b/src/dates.py\n--- a/src/dates.py\n+++ b/src/dates.py\n@@ -4,5 +4,7 @@ def parse(text):\n     day, month, year = text.split(".")\n-    return date(int(year), int(month), int(day))\n+    year = int(year)\n+    if year < 100:\n+        year += 2000\n+    return date(year, int(month), int(day))\n'
@@ -191,7 +194,7 @@ function answer(r:Operation):unknown{
     case 'chooseMission':return {id:'round-the-totals',token:sha(8),file:'/work/workshop/mission.json',poolHash:sha(3),inputHash:sha(9),root:'/work/workshop',family:'repair',goal:'Round each total once, after it is added up.',
       files:['src/totals.py','tests/test_totals.py'],writable:['src/totals.py'],resources:null,attempts:3,budget:3,guards:1,verify:['python3','-m','unittest','tests.test_totals'],verifyFiles:['tests/test_totals.py'],guardCommands:[['python3','-m','compileall','src']]}
     case 'proposalList':return {proposals:[]}
-    default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps} as Record<string,unknown>)[r.op]??null
+    default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps,offers} as Record<string,unknown>)[r.op]??null
   }
 }
 
