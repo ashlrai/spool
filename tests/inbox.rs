@@ -759,22 +759,18 @@ fn a_full_disk_waits_for_a_person_only_once_spool_cannot_help() {
     drop(shift);
 }
 
-/// What one of these tools said about its sign-in, a day ago.
-fn signed_out(f: &Factory, tool: &str) {
-    let mut providers = json!({});
-    let tools = "devin claude codex grok gemini agy cursor-cli opencode copilot goose qwen kimi \
-        kiro-cli cline droid pi aider";
-    for name in tools.split_whitespace() {
-        providers[name] = json!({"state":"missing","evidence":"missing"});
+/// The sign-in or key of this ended a day ago. `told` if the tool itself says so.
+fn signed_out(f: &Factory, tool: &str, told: bool) {
+    let since = now() - 24 * 3600;
+    let ended = json!({"since":since,"again":now() + 3600,"told":told});
+    // Where nobody worked yet, there is no ledger.
+    if !f.root().join(".spool/capacity.json").exists() {
+        f.json(&["pool", "--off", "a"]);
+        f.json(&["pool", "--on", "a"]);
     }
-    providers[tool] = json!({"state":"signed_out","evidence":"status"});
-    let report = json!({"version":1,"observed_at":now() - 24 * 3600,"platform":"linux",
-        "providers":providers});
-    let pool = f.json(&["status"])["pool_sha256"].clone();
-    // The name of this computer in the pool, as a digest.
-    let local = "25bf8e1a2393f1108d37029b3df5593236c755742ec93465bbafa9b290bddcf6";
-    let name = format!("access-{}-{local}.json", pool.as_str().unwrap());
-    f.write(&format!(".spool/inventory/{name}"), &report);
+    f.change(".spool/capacity.json", |ledger| {
+        ledger["signed_out"] = json!({"local":{tool:ended}});
+    });
 }
 
 #[test]
@@ -787,7 +783,7 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
     });
     f.add("one", json!({"allow_resources":["b"]}));
     f.became("one", "blocked", "no_eligible_route");
-    signed_out(&f, "claude");
+    signed_out(&f, "claude", true);
     let entry = f.entry("signin");
     assert_eq!(entry["id"], "signin-claude-local");
     assert_eq!(entry["ask"], "Sign in to Claude Code on this computer.");
@@ -810,6 +806,26 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
     assert!(!f.kinds().contains(&"signin".into()));
 }
 
+#[test]
+fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
+    let f = Factory::new(&["a", "b"]);
+    f.change("pool.json", |pool| {
+        pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "openai"]);
+    });
+    signed_out(&f, "openai", false);
+    let entry = f.entry("signin");
+    assert_eq!(entry["ask"], "Replace the key of OpenAI on this computer.");
+    assert_eq!(answers(&entry), ["done", "off"]);
+    let done = &entry["answers"][0];
+    assert_eq!(
+        (&done["label"], &done["done"]),
+        (
+            &json!("I replaced it"),
+            &json!("The next call shows whether OpenAI works on this computer.")
+        )
+    );
+}
+
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
 #[cfg(unix)]
 #[test]
@@ -818,7 +834,7 @@ fn an_answer_that_takes_a_while_says_how_it_goes() {
     f.change("pool.json", |pool| {
         pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "claude"]);
     });
-    signed_out(&f, "claude");
+    signed_out(&f, "claude", true);
     let tools = f.root().join("tools");
     fs::create_dir(&tools).unwrap();
     let python = "import sys; print(sys.executable)";

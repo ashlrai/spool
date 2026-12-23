@@ -142,6 +142,7 @@ export function jobSays(s:Snapshot,j:Job){
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
+      :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
       :'No agent may or can take it now. Resources says what each one waits for.'
     case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
       :j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
@@ -162,7 +163,7 @@ export type Wait={says:string;worker?:string;first?:{seconds:number;text:string}
 function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   switch(j.status){
     case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
-    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':'for an agent that may do this work'}
+    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':'for an agent that may do this work'}
     case 'uncertain':return {says:'since a call broke off'}
     case 'interrupted':return {says:'since the queue stopped in the middle'}
   }

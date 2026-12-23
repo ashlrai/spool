@@ -2,9 +2,7 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access,
-    fleet::{self, LOCAL},
-    hands, kit, queue, service, team, topology, upkeep,
+    fleet::LOCAL, hands, kit, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -437,60 +435,66 @@ impl<'a> See<'a> {
         out
     }
 
-    /// What each tool said last, if nobody is signed in to it: the tool, its
-    /// computer, since when, and the workers that need it. Only a person can
-    /// change that, so it stands until somebody asks the tool again.
-    fn signed_out(&self) -> Vec<(&'static str, String, u64, Vec<String>)> {
-        let mut out = vec![];
-        for (host, row) in access::scan(self.pool, self.state, &fleet::machines(self.pool), false) {
-            for tool in access::PROVIDERS {
-                let said = &row["providers"][tool];
-                if said["state"] == "signed_out" {
-                    let ids = said["workers"].as_array().into_iter().flatten();
-                    let ids = ids.filter_map(Value::as_str).map(Into::into).collect();
-                    let at = row["observed_at"].as_u64().unwrap_or(0);
-                    out.push((tool, host.clone(), at, ids));
-                }
+    /// One entry for all workers of a tool, or of a key, on a computer.
+    fn sign_ins(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let mut out = BTreeMap::<_, Vec<_>>::new();
+        for id in sign_ins::needed(self.pool, &ledger) {
+            // Those that are off need no sign-in.
+            if self.data["workers"][&id]["off"] == false
+                && let Some(place) = sign_ins::place(self.pool, &id)
+            {
+                out.entry(place).or_default().push(id);
             }
         }
-        out
-    }
-
-    fn sign_ins(&self) -> Vec<Entry> {
-        let workers = &self.data["workers"];
-        let mut out = vec![];
-        for (tool, host, at, mut ids) in self.signed_out() {
-            // Those that are off need no sign-in.
-            ids.retain(|id| workers[id]["off"] == false);
-            if ids.is_empty() {
-                continue;
-            }
+        let entry = |((host, tool), ids): ((&str, &str), Vec<String>)| {
             let waits = self.stuck().iter().filter(|(_, mission)| {
                 let mut ids = ids.iter();
                 ids.any(|id| mission.permits(id, &self.pool.resources[id]))
             });
-            let check = ["access", "--refresh", "--host", &host];
-            let (name, place) = (topology::title(tool), on(&host));
-            out.push(Entry {
-                waiting: waits.count(),
-                since: Some(at),
-                answers: vec![
-                    Answer::open("Sign in", "signin", &check),
-                    Answer::new("done", "I signed in", &check)
-                        .slow("Checking…", format!("{name} works again on {place}.")),
-                    Answer::new("off", "Do without it", &["pool", "--off", &ids.join(",")]),
-                ],
-                provider: Some(tool.into()),
-                host: Some(host.clone()),
-                ..Entry::new(
-                    "signin",
-                    &format!("{tool}-{host}"),
+            let ended = ledger.signed_out[host][tool];
+            let check = ["access", "--refresh", "--host", host];
+            let key = match tool {
+                "openai" => Some("OpenAI"),
+                "anthropic" => Some("Anthropic"),
+                "xai" => Some("xAI"),
+                _ => None,
+            };
+            let (name, place) = (key.unwrap_or(topology::title(tool)), on(host));
+            // Only some tools can say that somebody is signed in.
+            let done = if ended.told {
+                format!("{name} works again on {place}.")
+            } else {
+                format!("The next call shows whether {name} works on {place}.")
+            };
+            let (ask, why, label) = if key.is_some() {
+                (
+                    format!("Replace the key of {name} on {place}."),
+                    "It was refused, so its agents cannot work.",
+                    "I replaced it",
+                )
+            } else {
+                (
                     format!("Sign in to {name} on {place}."),
                     "Nobody is signed in there, so its agents cannot work.",
+                    "I signed in",
                 )
-            });
-        }
-        out
+            };
+            let sign_in = Answer::open("Sign in", "signin", &check);
+            let mut answers = Vec::from_iter(key.is_none().then_some(sign_in));
+            answers.push(Answer::new("done", label, &check).slow("Checking…", done));
+            let off = ["pool", "--off", &ids.join(",")];
+            answers.push(Answer::new("off", "Do without it", &off));
+            Entry {
+                waiting: waits.count(),
+                since: Some(ended.since),
+                answers,
+                provider: Some(tool.into()),
+                host: Some(host.into()),
+                ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
+            }
+        };
+        out.into_iter().map(entry).collect()
     }
 
     /// One entry for all jobs that the same would help.

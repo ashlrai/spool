@@ -1,9 +1,9 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, holdings, inbox, integrations, meter,
+    Permissions, health, holdings, inbox, integrations, meter,
     models::{name, pick},
-    pace, queue, report, show,
+    pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -198,7 +198,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut workers = Map::new();
     let mut available = Map::new();
     let mut disabled = Map::new();
-    let signed_out = access::signed_out(pool, state);
+    let signed_out = sign_ins::needed(pool, &ledger);
     let mut accounts = holdings::list(
         pool,
         &ledger,
