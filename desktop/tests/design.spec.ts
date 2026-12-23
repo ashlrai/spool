@@ -23,7 +23,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:15, weight:9, distance:29, press:2},
+  Frame:{size:14, weight:9, distance:27, press:2},
   Home:{size:12, weight:15, distance:27, press:2},
   'Nothing waits':{size:13, weight:14, distance:29, press:2},
   Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},

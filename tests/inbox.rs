@@ -600,7 +600,7 @@ fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
     let wrong = json!({"brief":"edit","edits":{"code":"wrong"}});
     for id in ["one", "two"] {
         f.add(id, json!({"budget":1}));
-        f.says(&[wrong.clone()]);
+        f.says(std::slice::from_ref(&wrong));
         f.work();
         assert_eq!(f.job(id)["status"], "failed");
     }

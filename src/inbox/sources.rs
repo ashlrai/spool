@@ -314,7 +314,7 @@ impl<'a> See<'a> {
                     _ => false,
                 }
         };
-        let added = self.jobs.iter().copied().filter(|row| ready(&row));
+        let added = self.jobs.iter().copied().filter(|row| ready(row));
         // Somebody turned an agent on since the last shift tried them.
         let barred = if working {
             None
