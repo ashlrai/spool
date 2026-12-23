@@ -22,6 +22,9 @@ with (root/'calls').open('a') as log:
 end = time.monotonic() + 15
 while (root/'hold').exists() and time.monotonic() < end:
     time.sleep(0.02)
+if (root/'twice').exists() and (root/'calls').read_text().count(job + ' ') == 1:
+    print(json.dumps(dict(brief='edit', edits={'code':'wrong'})))
+    sys.exit()
 if name == 'flaky':
     print('{"version":1,"status":"worker_stopped"}')
     sys.exit(68)
@@ -401,4 +404,122 @@ fn without_learning_the_usual_order_decides_and_says_so() {
         (&plan["action"], &plan["why"]),
         (&json!("slow"), &job["why"])
     );
+}
+
+/// Says when it looks at an answer and ends once the test allows it.
+const CHECK: &str = r#"
+import sys, time
+from pathlib import Path
+root, seen = Path(sys.argv[1]), Path('code').read_text().strip()
+(root/f'saw-{seen}').touch()
+end = time.monotonic() + 15
+while (root/f'hold-{seen}').exists() and time.monotonic() < end:
+    time.sleep(0.02)
+sys.exit(seen != 'fixed')
+"#;
+
+impl Fleet {
+    /// A job whose first answer is wrong, and whose check takes its time.
+    fn add_slow_check(&self, id: &str, attempts: u8) {
+        self.mission(id);
+        let script = self.root().join("check.py");
+        fs::write(&script, CHECK).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        self.change("m.json", |mission| {
+            mission["verify"] = json!([python, "-I", "-S", script, self.root()]);
+            mission["attempts"] = json!(attempts);
+        });
+        self.json(&["queue", "add", "m.json", "--id", id]);
+    }
+
+    fn change(&self, name: &str, edit: impl FnOnce(&mut Value)) {
+        let file = self.root().join(name);
+        let mut value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        edit(&mut value);
+        fs::write(file, value.to_string()).unwrap();
+    }
+
+    fn wait(&self, name: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !self.root().join(name).exists() {
+            assert!(Instant::now() < end, "{name} {}", self.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn an_agent_works_on_the_next_job_while_its_answer_is_checked() {
+    let f = Fleet::new(&["only"]);
+    f.add_slow_check("one", 1);
+    f.add("two");
+    fs::write(f.root().join("hold-fixed"), "").unwrap();
+    let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+    f.wait("saw-fixed");
+    let two = f.until(&["queue", "status", "two"], |job| {
+        job["status"] == "verified"
+    });
+    assert_eq!(two["units"], 1);
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "running");
+    fs::remove_file(f.root().join("hold-fixed")).unwrap();
+    assert!(work.wait().unwrap().success());
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+    assert_eq!(f.calls(), "one only\ntwo only\n");
+}
+
+#[test]
+fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
+    for how in ["--all-in", "--live"] {
+        let f = Fleet::new(&["mine", "other"]);
+        f.change("pool.json", |pool| {
+            for name in ["mine", "other"] {
+                pool["resources"][name]["probe"] = json!(true);
+            }
+        });
+        fs::write(f.root().join("twice"), "").unwrap();
+        f.add_slow_check("one", 2);
+        for hold in ["hold", "hold-wrong"] {
+            fs::write(f.root().join(hold), "").unwrap();
+        }
+        let args = [&WORK[..], &[how]].concat();
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        // Its first answer takes a while, so its next one is worth waiting for.
+        f.wait("calls");
+        thread::sleep(Duration::from_secs(2));
+        fs::remove_file(f.root().join("hold")).unwrap();
+        f.wait("saw-wrong");
+        // Somebody else takes the free place before the check ends.
+        fs::write(f.root().join("hold"), "").unwrap();
+        for id in ["two", "three"] {
+            f.mission(id);
+            f.change("m.json", |mission| {
+                mission["allow_resources"] = json!(["mine"]);
+                mission["attempts"] = json!(2);
+            });
+            f.json(&["queue", "add", "m.json", "--id", id]);
+            f.until(&["queue", "status", "two"], |job| {
+                job["calling"]["workers"][0] == "mine"
+            });
+        }
+        fs::remove_file(f.root().join("hold-wrong")).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
+        fs::remove_file(f.root().join("hold")).unwrap();
+        assert!(work.wait().unwrap().success());
+        for id in ["one", "two", "three"] {
+            let job = f.json(&["queue", "status", id]);
+            assert_eq!(
+                (&job["status"], &job["units"]),
+                (&json!("verified"), &json!(2)),
+                "{how} {job}"
+            );
+        }
+        // Whoever is in the middle of a job goes before a new one.
+        let calls = f.calls();
+        assert!(!calls.contains("other"), "{how} {calls}");
+        assert!(
+            calls.ends_with("\nthree mine\nthree mine\n"),
+            "{how} {calls}"
+        );
+    }
 }

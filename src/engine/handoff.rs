@@ -106,6 +106,14 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 }
 
 impl Engine<'_> {
+    /// Whether a writer could take a call if only nobody else kept it busy.
+    fn busy(&self, writer: &[String]) -> Result<bool> {
+        let mut ledger = Ledger::load(self.state)?;
+        let full = ledger.clone().stage_at(self.pool, writer, now()).is_err();
+        ledger.pending.clear();
+        Ok(full && ledger.stage_at(self.pool, writer, now()).is_ok())
+    }
+
     // A standalone successor has no required reviewers. Prefer the complete
     // handoff, then keep whole briefs in reader order, skipping oversized
     // ones. Count encoded JSON bytes, including separators and escapes.
@@ -466,14 +474,6 @@ impl Engine<'_> {
                 pending.push(vec![key]);
                 continue;
             }
-            if flexible
-                && Ledger::load(self.state)?
-                    .stage_at(pool, keys, now())
-                    .is_err()
-            {
-                pending.push(vec![key]);
-                continue;
-            }
             let handoff = (name != &rec.action).then(|| {
                 json!({
                     "step":step, "initial_action":rec.action, "action":name, "writer":key,
@@ -482,18 +482,31 @@ impl Engine<'_> {
                     "input_sha256":rec.input_sha256,
                 })
             });
-            let Some(mut replies) = self.dispatch(
-                attempt,
-                rec,
-                Dispatch::Writer { handoff },
-                keys,
-                (&request, &delivery),
-            )?
-            else {
-                return Ok(None);
-            };
-            if let Some(reply) = replies.pop() {
-                return Ok(Some(reply));
+            let (paid, until) = (rec.units, Instant::now() + attempt.patience(rec, key));
+            loop {
+                if !flexible
+                    || Ledger::load(self.state)?
+                        .stage_at(pool, keys, now())
+                        .is_ok()
+                {
+                    let handoff = handoff.clone();
+                    let how = Dispatch::Writer { handoff };
+                    let input = (&request[..], &delivery);
+                    let Some(mut replies) = self.dispatch(attempt, rec, how, keys, input)? else {
+                        return Ok(None);
+                    };
+                    if let Some(reply) = replies.pop() {
+                        return Ok(Some(reply));
+                    }
+                }
+                if rec.units > paid
+                    || Instant::now() >= until
+                    || !self.busy(keys)?
+                    || attempt.checkpoint_requested()?
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
             }
             if rejected(rec, key) {
                 had_rejection = true;

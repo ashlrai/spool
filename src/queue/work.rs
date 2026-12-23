@@ -459,6 +459,15 @@ fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry
             .map(|k| pool.resources[k].group.clone())
             .collect()
     };
+    if queue
+        .checking
+        .lock()
+        .expect("runs between calls")
+        .contains(&e.run)
+    {
+        // Another try may still come and is paid for. It takes the next place.
+        return;
+    }
     if !groups.contains(writer) {
         groups.push(writer.clone());
     }

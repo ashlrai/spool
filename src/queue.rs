@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -252,6 +253,8 @@ pub(crate) struct Queue<'a> {
     // finishes, even between the reader join and the writer's live probe.
     // These hints never debit capacity or outlive the active consumer.
     reviewing: std::sync::Mutex<Map<String>>,
+    // Runs whose last answer is only checked here just now.
+    checking: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl<'a> Queue<'a> {
@@ -260,7 +263,18 @@ impl<'a> Queue<'a> {
             state,
             dir: state.join("queue"),
             reviewing: Default::default(),
+            checking: Default::default(),
         }
+    }
+
+    /// Check an answer. Its agent has nothing to do meanwhile, so its place is
+    /// free for another job.
+    pub(crate) fn between_calls<T>(&self, run: &str, check: impl FnOnce() -> T) -> T {
+        let runs = || self.checking.lock().expect("runs between calls");
+        runs().insert(run.into());
+        let done = check();
+        runs().remove(run);
+        done
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
