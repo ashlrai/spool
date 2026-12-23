@@ -651,6 +651,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), {"caches"})
         self.assertFalse(folder.exists())
 
+    def test_a_folder_that_was_not_measured_says_what_to_check(self):
+        folder = self.target()
+        told = storage.Storage(60)
+        row = storage.Row("caches", str(folder), storage.tagged)
+        with patch.object(storage, "USER", storage.USER + 1):
+            self.assertIsNone(told.look(row))
+        self.assertFalse(told.complete)
+        self.assertEqual(told.refused, {str(folder): "was not measured in full, so it was left alone, check that "
+                                       "it and everything inside belong to this user, can be read and lie on one disk, "
+                                       "and clean again"})
+
     # Interruptions, two at once, and the limits.
 
     def test_an_interrupted_removal_is_finished_by_the_next_sweep(self):
