@@ -374,6 +374,19 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
     assert_eq!(remote(&["rev-parse", "main"]), baseline);
     assert_eq!(f.git(&["rev-parse", "main"]), original);
 
+    let go_queries = fs::read(root.join("go.queries")).unwrap();
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let delivered = root.join("delivery-after-stop").exists();
+    let scanned = fs::read(root.join("go.queries")).unwrap() != go_queries;
+    assert!(
+        !delivered && !scanned,
+        "after stop: delivery={delivered}, next scan={scanned}"
+    );
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
     for (ecosystem, _, _) in cases.into_iter().skip(1) {
         let settings = program.as_object_mut().unwrap();
         settings.remove(&format!("{ecosystem}_repairs"));
