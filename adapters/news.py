@@ -11,6 +11,7 @@ is reduced to plain visible characters and must never be run or obeyed.
 """
 
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -251,6 +252,17 @@ def add_fix_evidence(findings, ecosystem):
             finding["fixes"] = fixes
 
 
+def advisory_findings(versions, ecosystem):
+    findings = []
+    for offset in range(0, len(versions), 100):
+        batch = versions[offset:offset + 100]
+        for (name, version), ids in zip(batch, osv_matches(batch, ecosystem)):
+            if ids:
+                findings.append({"package": name, "version": version, "advisories": sorted(ids),
+                                 "reachability": "unknown"})
+    return findings
+
+
 def npm_versions(raw):
     try:
         lock = json.loads(raw)
@@ -429,13 +441,7 @@ def advisories(path, fixes=False):
         raise ValueError(f"{kind} lockfile is too large")
     versions, skipped = parse(raw)
     versions = sorted(versions)
-    findings = []
-    for offset in range(0, len(versions), 100):
-        batch = versions[offset:offset + 100]
-        for (name, version), ids in zip(batch, osv_matches(batch, ecosystem)):
-            if ids:
-                findings.append({"package": name, "version": version, "advisories": sorted(ids),
-                                 "reachability": "unknown"})
+    findings = advisory_findings(versions, ecosystem)
     if fixes:
         add_fix_evidence(findings, ecosystem)
     return {"version": 1, "source": "osv", "checked": len(versions), "skipped": skipped,
@@ -504,10 +510,8 @@ def npm_without_pin(files, name, group):
     return files
 
 
-def npm_repair(project, name, advisory, fixed):
-    if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
-        raise ValueError("expected an npm package, advisory ID and exact fixed version")
-    report = {"version": 1, "package": name, "advisory": advisory, "fixed": fixed, "tested_repairs": 0}
+@contextmanager
+def npm_checkout(project):
     project = Path(project).resolve()
     top = repair_command(project, ["git", "rev-parse", "--show-toplevel"], capture=True).stdout
     repo = Path(os.fsdecode(top.rstrip(b"\r\n"))).resolve()
@@ -519,43 +523,113 @@ def npm_repair(project, name, advisory, fixed):
         root = clone / relative
         if root.resolve() != root:
             raise ValueError("repair needs a project directory inside the committed repository")
-        before = npm_repair_files(root)
-        group, version = npm_pin(before, name)
-        scripts = before[0].get("scripts")
-        test = scripts.get("test") if isinstance(scripts, dict) else None
-        if not isinstance(test, str) or not test.strip():
-            raise ValueError("repair needs a package.json test script")
-        report["from"] = version
+        yield clone, relative
+
+
+def npm_repair(project, name, advisory, fixed):
+    if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
+        raise ValueError("expected an npm package, advisory ID and exact fixed version")
+    with npm_checkout(project) as (clone, relative):
+        before = npm_repair_files(clone / relative)
+        _, version = npm_pin(before, name)
+        require_npm_test(before)
         if advisory not in osv_matches([(name, version)], "npm")[0]:
             raise ValueError("OSV does not match this advisory to the pinned version")
         if fixed not in (osv_fixes(advisory, {name}, "npm").get(name) or []):
             raise ValueError("OSV does not list this fixed version for the package")
         if osv_matches([(name, fixed)], "npm")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        save = "--save-dev" if group == "devDependencies" else "--save-prod"
-        repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
-                              "--no-fund", "--save-exact", save, "--registry=https://registry.npmjs.org",
-                              "--", f"{name}@{fixed}"])
-        after = npm_repair_files(root)
-        if (npm_pin(after, name) != (group, fixed)
-                or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
-            raise ValueError("npm changed more than the selected dependency pin")
-        diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
-        changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-        expected = {os.fsencode((relative / name).as_posix()) for name in ("package.json", "package-lock.json")}
-        if set(changed.split(b"\0")) != expected | {b""}:
-            raise ValueError("npm changed files outside the dependency pin")
-        patch = repair_command(clone, diff, capture=True).stdout
-        if not patch or len(patch) > 1024 * 1024:
-            raise ValueError("expected a small repair diff")
-        repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
-        result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
-        report["test_exit"] = result.returncode
-        if result.returncode:
-            return {**report, "status": "tests_failed"}
-        if repair_command(clone, diff, capture=True).stdout != patch:
-            raise ValueError("the project tests changed the repair diff")
-        return {**report, "status": "tested", "tested_repairs": 1, "patch": patch.decode("utf-8")}
+        result = npm_test_pin(clone, relative, before, name, fixed)
+        return {"version": 1, "package": name, "advisory": advisory, "from": version, "fixed": fixed,
+                "tested_repairs": int(result["status"] == "tested"), **result}
+
+
+def require_npm_test(files):
+    scripts = files[0].get("scripts")
+    test = scripts.get("test") if isinstance(scripts, dict) else None
+    if not isinstance(test, str) or not test.strip():
+        raise ValueError("repair needs a package.json test script")
+
+
+def npm_test_pin(clone, relative, before, name, fixed):
+    root = clone / relative
+    group, _ = npm_pin(before, name)
+    save = "--save-dev" if group == "devDependencies" else "--save-prod"
+    repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
+                          "--no-fund", "--save-exact", save, "--registry=https://registry.npmjs.org",
+                          "--", f"{name}@{fixed}"])
+    after = npm_repair_files(root)
+    if (npm_pin(after, name) != (group, fixed)
+            or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
+        raise ValueError("npm changed more than the selected dependency pin")
+    diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
+    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+    expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
+    if set(changed.split(b"\0")) != expected | {b""}:
+        raise ValueError("npm changed files outside the dependency pin")
+    patch = repair_command(clone, diff, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+    result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
+    if result.returncode:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+
+
+def npm_repair_all(project):
+    with npm_checkout(project) as (clone, relative):
+        root = clone / relative
+        before = npm_repair_files(root)
+        manifest, lock = before
+        if "workspaces" in manifest or lock.get("lockfileVersion") != 3:
+            raise ValueError("repair needs a standalone npm project with a version 3 lockfile")
+        names = {name for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+                 if isinstance(manifest.get(group), dict) for name in manifest[group]}
+        versions = []
+        for name in sorted(names):
+            if not NPM_NAME.fullmatch(name):
+                continue
+            try:
+                _, version = npm_pin(before, name)
+            except ValueError:
+                continue
+            versions.append((name, version))
+        findings = advisory_findings(versions, "npm")
+        add_fix_evidence(findings, "npm")
+        repairs = [npm_repair_cause(root, finding) for finding in findings]
+        return {"version": 1, "source": "osv", "checked": len(versions), "skipped": len(names) - len(versions),
+                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+
+
+def npm_repair_cause(project, finding):
+    versions = sorted({version for fix in finding["fixes"] for version in fix.get("versions", [])})
+    if not versions:
+        status = ("fix_evidence_unavailable" if any(fix["status"] == "unavailable" for fix in finding["fixes"])
+                  else "no_fixed_version_listed")
+        return {**finding, "status": status}
+
+    attempts = []
+    name = finding["package"]
+    for fixed in versions:
+        try:
+            if osv_matches([(name, fixed)], "npm")[0]:
+                attempts.append({"fixed": fixed, "status": "affected"})
+                continue
+            with npm_checkout(project) as (clone, relative):
+                before = npm_repair_files(clone / relative)
+                require_npm_test(before)
+                result = npm_test_pin(clone, relative, before, name, fixed)
+        except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
+            attempts.append({"fixed": fixed, "status": "unavailable",
+                             "reason": str(error) if isinstance(error, ValueError) else "could not test the candidate"})
+            continue
+        if result["status"] == "tested":
+            return {**finding, "fixed": fixed, **result, "attempts": attempts}
+        attempts.append({"fixed": fixed, **result})
+    return {**finding, "status": "no_tested_repair", "attempts": attempts}
 
 
 def plain(text, limit):
@@ -750,9 +824,10 @@ def start(source):
 
 
 def main(names):
-    if len(names) == 5 and names[0] == "--npm-repair":
+    if ((len(names) == 5 and names[0] == "--npm-repair")
+            or (len(names) == 2 and names[0] == "--npm-repair-all")):
         try:
-            report = npm_repair(*names[1:])
+            report = npm_repair_all(names[1]) if len(names) == 2 else npm_repair(*names[1:])
         except (ValueError, RecursionError) as error:
             report = {"error": str(error)}
         except (OSError, http.client.HTTPException):

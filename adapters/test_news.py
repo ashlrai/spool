@@ -154,6 +154,72 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
         self.assertNotIn("patch", result)
 
+    def test_batch_repairs_pins_independently_and_reports_no_fix(self):
+        manifest, lock = news.npm_repair_files(self.root)
+        for name in ("other", "broken", "unfixed", "unknown"):
+            manifest["dependencies"][name] = "1.0.0"
+            lock["packages"][""]["dependencies"][name] = "1.0.0"
+            lock["packages"][f"node_modules/{name}"] = {
+                "version": "1.0.0", "resolved": f"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz",
+                "integrity": "sha512-old",
+            }
+        for path, data in ((self.manifest, manifest), (self.lock, lock)):
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        (self.root / "test.py").write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "pins = json.loads(Path('package.json').read_text())['dependencies']\n"
+            "sys.exit(sum(v == '1.0.1' for v in pins.values()) != 1 or pins['broken'] != '1.0.0')\n",
+            encoding="utf-8",
+        )
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qam", "Add more pins"])
+
+        def commands(root, args, **options):
+            if args[:2] != ["npm", "install"] or args[-1] == "example@1.0.1":
+                return self.commands(root, args, **options)
+            name, version = args[-1].split("@")
+            files = news.npm_repair_files(root)
+            files[0]["dependencies"][name] = version
+            files[1]["packages"][""]["dependencies"][name] = version
+            files[1]["packages"][f"node_modules/{name}"].update(
+                version=version, resolved=f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz",
+                integrity="sha512-fixed",
+            )
+            for file, data in zip(("package.json", "package-lock.json"), files):
+                (root / file).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0)
+
+        def matches(versions, ecosystem):
+            self.assertEqual(ecosystem, "npm")
+            return [({"OSV-fixture", "OSV-second"} if name == "example" else {"OSV-fixture"})
+                    if version in ("1.0.0", "1.0.0+bad") else set() for name, version in versions]
+
+        def fixes(advisory, names, _):
+            return {name: (None if name == "unknown" else [] if name == "unfixed" else
+                           ["1.0.0+bad", "1.0.1"] if name == "other" else ["1.0.1"]) for name in names}
+
+        with patch.object(news, "repair_command", side_effect=commands), \
+                patch.object(news, "osv_matches", side_effect=matches), \
+                patch.object(news, "osv_fixes", side_effect=fixes):
+            self.assertEqual(news.npm_repair(self.root, "example", "OSV-fixture", "1.0.1")["tested_repairs"], 1)
+            result = news.npm_repair_all(self.root)
+
+        self.assertEqual((result["checked"], result["tested_repairs"]), (5, 2))
+        repairs = {item["package"]: item for item in result["repairs"]}
+        self.assertEqual(len(result["repairs"]), 5)
+        self.assertEqual(repairs["example"]["advisories"], ["OSV-fixture", "OSV-second"])
+        self.assertEqual(repairs["other"]["attempts"], [{"fixed": "1.0.0+bad", "status": "affected"}])
+        for name, untouched in (("example", "other"), ("other", "example")):
+            self.assertRegex(repairs[name]["patch"], rf'(?m)^\+\s+"{name}": "1\.0\.1"')
+            self.assertNotRegex(repairs[name]["patch"], rf'(?m)^\+\s+"{untouched}": "1\.0\.1"')
+        self.assertEqual(repairs["broken"]["attempts"][0]["status"], "tests_failed")
+        self.assertEqual(repairs["unfixed"]["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", repairs["unfixed"]["fixes"][0]["mitigation"])
+        self.assertEqual(repairs["unknown"]["status"], "fix_evidence_unavailable")
+        for name in ("broken", "unfixed", "unknown"):
+            self.assertNotIn("patch", repairs[name])
+        self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"
         project.mkdir()
