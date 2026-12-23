@@ -771,7 +771,8 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
     assert_eq!(installs(&repo), 0);
     repo.write(".npmrc", "\n");
     assert!(repo.check(&[]).0);
-    assert_eq!(installs(&repo), folders(2));
+    // Both use the same files, so they share one build everywhere.
+    assert_eq!(installs(&repo), 1);
 }
 
 #[test]
