@@ -1,7 +1,7 @@
 //! Connect agents from the table with one command. The programs are empty files
 //! on a PATH of their own, and nothing here starts them.
 #![cfg(unix)]
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 struct Desk(tempfile::TempDir);
@@ -57,7 +57,7 @@ fn table() -> Vec<Value> {
 
 #[test]
 fn every_agent_of_the_table_is_connected_with_one_command() {
-    for agent in table().iter().filter(|agent| agent["kind"].is_string()) {
+    for agent in table().iter().filter(|agent| agent["args"].is_array()) {
         let id = agent["id"].as_str().unwrap();
         let folder = agent["keep"][0].as_str().unwrap();
         let desk = Desk::new(
@@ -124,6 +124,33 @@ fn an_agent_joins_a_factory_that_is_already_there() {
     assert!(pool["resources"]["pi"].is_object());
     desk.refuses(add, "pi is already in the pool");
     assert_eq!(desk.pool(), pool);
+}
+
+#[test]
+fn metas_plan_is_read_where_somebody_asks_for_it() {
+    let folder = ".config/muse";
+    let new = Desk::new(&["muse"], &[folder]);
+    let (done, said) = new.spool("init new --track muse --connect muse --project repo");
+    assert!(done && !said.contains("20 calls"), "{said}");
+    assert!(said.contains("Work goes to Muse Code only while"), "{said}");
+    let there = Desk::new(&["muse"], &[folder]);
+    assert!(there.spool("init new").0);
+    let add = "--pool new/pool.json pool --connect muse --track muse --project repo";
+    let (done, said) = there.spool(add);
+    assert!(done, "{said}");
+    for desk in [new, there] {
+        let pool = desk.pool();
+        assert_eq!(
+            pool["groups"]["muse"]["windows"],
+            json!(["muse-short", "muse-week"])
+        );
+        let reader = pool["collectors"]["muse"]["command"].to_string();
+        assert!(reader.contains(r#"new/usage.py","muse","--fetch","--map","window=muse-short","--map","weekly=muse-week"]"#), "{reader}");
+        // Nothing was read yet, so it gets no work.
+        let (_, said) = desk.spool("--pool new/pool.json doctor --json");
+        let doctor: Value = serde_json::from_str(&said).expect(&said);
+        assert_ne!(doctor["workers"]["muse"]["status"], "ready", "{said}");
+    }
 }
 
 #[test]

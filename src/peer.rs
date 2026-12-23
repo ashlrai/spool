@@ -145,6 +145,7 @@ fn standard(args: &[String]) -> bool {
                 | "openai"
                 | "anthropic"
                 | "xai"
+                | "meta"
                 | "acp"
                 | "command"
         )

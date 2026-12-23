@@ -125,7 +125,8 @@ times there was nothing worth changing. They are in this repository, by the auth
 | | |
 | --- | --- |
 | Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
-| Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
+| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot and Devin Bot. They [take jobs from the same list](docs/persistent-agents.md) and work on one project together |
+| Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
 | Mac apps | [The ones you list](docs/hands.md). An agent reads their windows as text and uses them in the background |
