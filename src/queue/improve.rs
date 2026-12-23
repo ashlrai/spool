@@ -11,7 +11,9 @@
 //! looks up on GitHub what people ask for.
 mod cloud;
 mod issues;
+mod longest;
 mod look;
+pub(crate) mod newest;
 mod offer;
 mod others;
 mod pulls;
@@ -128,7 +130,7 @@ pub struct Run {
     #[arg(long)]
     plan: bool,
     /// Keep going this long. Zero makes a single pass.
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, overrides_with = "for_seconds")]
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,
@@ -181,6 +183,10 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(min = 1, max = 50))]
     issues: Option<String>,
+    /// Run the newest version of this project for this factory, because it is Spool itself.
+    /// Needs `ship` too.
+    #[serde(default)]
+    newest: Option<newest::Newest>,
     /// Find out whether a second try is better since it goes to the best agent and sees
     /// what the first one changed. Until that is clear, half of them are as before.
     #[serde(default)]
@@ -244,6 +250,10 @@ struct Area {
     /// these files. For code that itself runs agents.
     #[serde(default)]
     all_runs: bool,
+    /// The parts of the way, named as in `way` of `spool analytics`, that its code
+    /// can make shorter. Once a day the longest becomes its next job.
+    #[serde(default)]
+    owns: Vec<String>,
     /// When its changes are judged, if not like all others.
     #[serde(default)]
     judge: Option<Judge>,
@@ -274,6 +284,13 @@ impl Program {
         if let Some(ship) = &p.ship {
             ship.check()?;
         }
+        if let Some(newest) = &p.newest {
+            newest.check()?;
+            ensure!(
+                p.ship.is_some(),
+                "`newest` needs `ship`, which says where it comes from"
+            );
+        }
         ensure!(
             p.issues
                 .as_ref()
@@ -301,6 +318,9 @@ impl Program {
                 "area {} must name each file once, relative to the project",
                 a.id
             );
+            if let Some(part) = a.owns.iter().find(|part| !crate::flow::known(part)) {
+                bail!("area {} owns `{part}`, which is no part of the way", a.id);
+            }
             let able = |r: &crate::spec::Resource| {
                 a.requires.iter().all(|need| r.capabilities.contains(need))
             };
@@ -373,6 +393,8 @@ struct Progress {
     tracker: issues::Tracker,
     #[serde(default)]
     trial: trial::SecondTries,
+    #[serde(default)]
+    longest: longest::Longest,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -408,6 +430,9 @@ struct Idea {
     /// The job of the change whose fault it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repairs: Option<String>,
+    /// The part of the way that it is to make shorter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<String>,
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -968,6 +993,9 @@ impl Round<'_> {
         let idea = next.idea.unwrap_or_default();
         let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
+        if let Some(part) = &idea.part {
+            self.progress.longest.asked(part, &job);
+        }
         self.progress.log.push(Change {
             job: job.clone(),
             area,
@@ -1554,6 +1582,10 @@ fn view(
         report["more"] = json!(format!("spool improve status --id {name} --all"));
         show::trim(&mut report);
     }
+    let longest = progress.longest.told();
+    if !longest.is_empty() {
+        report["longest"] = longest.into();
+    }
     Ok(report)
 }
 
@@ -1571,10 +1603,19 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
         let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery}))
+        Some(
+            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
+        )
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()
+}
+
+/// What a loop does about a part of the way, in a sentence.
+pub(crate) fn does(state: &Path, part: &str) -> Option<String> {
+    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let mut loops = folders.filter_map(|dir| load(&dir.ok()?.path()).ok());
+    loops.find_map(|p| p.longest.does(part))
 }
 
 /// The loop that made this job and the area it is about, as its name has them.
@@ -1670,7 +1711,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let name = format!("improve-{id}");
     let opts = match action {
         Action::Status { all, .. } => {
-            return view(&load(&dir)?, None, &dir, pool, running(&dir), all);
+            let mut out = view(&load(&dir)?, None, &dir, pool, running(&dir), all)?;
+            if let Some(newest) = newest::view(state) {
+                out["newest"] = newest;
+            }
+            return Ok(out);
         }
         Action::Pause { .. } => {
             fs::create_dir_all(&dir)?;
@@ -1745,6 +1790,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     p.sound()?;
     let mut watch = ship::Watch::default();
+    let mut build = newest::Watch::default();
     let mut requests = None;
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
@@ -1827,6 +1873,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let looked = flow::requests::look(&p.tree.dir, queue.state, &mut requests);
             looked.unwrap_or_else(|error| eprintln!("{error:#}"));
         }
+        moved |= !held && longest::step(&mut p)?;
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }
@@ -1873,7 +1920,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if queue.stop_generation()? != generation {
             break "stopped";
         }
-        let busy = p.progress.delivery.open()
+        // The work here matters more than the next version of it.
+        newest::step(&p, &mut build).unwrap_or_else(|error| eprintln!("{error:#}"));
+        let rests = p.flight.is_none() && watch.quiet();
+        if rests && Instant::now() < end && newest::aim(state, false).is_some() {
+            break "changes";
+        }
+        let busy = build.busy()
+            || p.progress.delivery.open()
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);
@@ -1901,6 +1955,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     let mut out = p.view()?;
     out["status"] = json!(status);
+    if status == "changes" {
+        let left = end.saturating_duration_since(Instant::now()).as_secs();
+        out["goes_on"] = json!(["--for-seconds", left.max(1).to_string()]);
+    }
     let need = u64::from(p.program.attempts) + 2;
     if status == "resting" && !p.affords(need) {
         eprintln!(

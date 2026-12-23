@@ -30,8 +30,9 @@ use std::{
 pub(crate) const SHIFT: &str = "queue";
 /// Ran longer than this, and the next end is not the fault of the last start.
 const LONG: u64 = 600;
-/// The longest pause for a new version.
+/// The longest pause for an update. One that is there already takes a moment.
 const PAUSE: u64 = 900;
+const MOMENT: u64 = 60;
 /// Minutes before each try. A repair that lands meanwhile waits no longer than that.
 const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
 
@@ -96,13 +97,18 @@ pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, s
     }
     let path = note(state, name);
     let last = read::<Run>(&path).unwrap_or_default();
-    let run = Run::typed().map(|run| Run {
-        ends: now() + seconds,
-        most: most.map(|most| now() + most),
-        stops,
-        tries: last.tries,
-        tried: last.tried,
-        ..run
+    let run = Run::typed().map(|run| {
+        if last.kept && run.kept && last.stops == stops && last.program != run.program {
+            let _ = improve::newest::fell(state, name == SHIFT, &last.program);
+        }
+        Run {
+            ends: now() + seconds,
+            most: most.map(|most| now() + most),
+            stops,
+            tries: last.tries,
+            tried: last.tried,
+            ..run
+        }
     });
     let left = run.and_then(|run| {
         fs::create_dir_all(folder(state))?;
@@ -122,8 +128,14 @@ fn change(change: impl FnOnce(&mut Run)) {
 }
 
 /// It lets go of its lock, and the new version takes it.
-pub(crate) fn pause() {
-    change(|run| run.back = now() + PAUSE);
+pub(crate) fn pause(next: Option<&Path>) {
+    let pause = if next.is_some() { MOMENT } else { PAUSE };
+    change(|run| {
+        if let Some(next) = next {
+            run.program = next.to_owned();
+        }
+        run.back = now() + pause;
+    });
 }
 
 /// Another one may begin now, while this one still finishes what it does.
@@ -288,6 +300,9 @@ fn kept(state: &Path, run: &Run) -> bool {
 }
 
 fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
+    if let Some(program) = improve::newest::fell(state, name == SHIFT, &run.program) {
+        run.program = program;
+    }
     run.tries = run.vain() + 1;
     run.tried = now();
     let seconds = run.ends.saturating_sub(now()).max(1);
