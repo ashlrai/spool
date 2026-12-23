@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -125,12 +126,20 @@ def job(command):
     return command[at], [*words, "--timeout", "60"]
 
 
-def rehearse(command, port):
+def kept():
+    """The last version of Claude Code before this one, if its installer still has it."""
+    now = os.path.realpath(shutil.which("claude") or "")
+    found = [path for path in (Path.home() / ".local/share/claude/versions").glob("*.*.*")
+             if re.fullmatch(r"\d+\.\d+\.\d+", path.name) and os.path.realpath(path) != now and os.access(path, os.X_OK)]
+    return max(found, key=lambda path: [int(part) for part in path.name.split(".")], default=None)
+
+
+def rehearse(command, port, old=None):
     """`misread` only if the tool ended well and wrote the whole answer, but the worker
     could not read it. When anything else goes wrong this says nothing about the two."""
     tool, words = job(command)
     program = PROGRAMS[tool]
-    real = shutil.which(program)
+    real = str(old or shutil.which(program) or "")
     if not real or os.name == "nt":  # The wrapper below is a script of a shell.
         return {"state": "unknown"}
     home = Path(tempfile.mkdtemp(prefix="rehearse-")).resolve()
@@ -142,6 +151,9 @@ def rehearse(command, port):
             before = ["/usr/bin/sandbox-exec", "-D", "HOME=" + os.path.realpath(Path.home()), "-p", rule, *before]
         # The worker looks here first, on this computer and over SSH.
         wrapper = home / ".local/bin" / program
+        if old:  # One that does not know these words says so, and then nothing changes.
+            wrapper = home / ".local/share/claude/versions" / old.name
+            words += ["--release", old.name, "--timeout", "20"]
         wrapper.parent.mkdir(parents=True)
         wrapper.write_text(f'#!/bin/sh\n{shlex.join([*before, real, *after])} "$@" > {home}/lines\n'
                            f"code=$?; echo $code > {home}/code; cat {home}/lines; exit $code\n", encoding="utf-8")
@@ -151,7 +163,7 @@ def rehearse(command, port):
         env = {"HOME": str(home), "PATH": f"{wrapper.parent}:{os.environ['PATH']}", "TMPDIR": str(home),
                "ZAI_CODING_PLAN_KEY": "not-a-key"}
         done = subprocess.run(words, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=env, cwd=home, timeout=80, check=False)
+                              stderr=subprocess.DEVNULL, env=env, cwd=home, timeout=30 if old else 80, check=False)
         said = json.loads(done.stdout)
         if done.returncode == 0 and said["edits"] == WHOLE["edits"]:
             return {"state": "understood"}
@@ -160,7 +172,9 @@ def rehearse(command, port):
             return {"state": "unknown"}
         rows = [line for line in lines.split("\n") if line][:40]
         kinds = [[row.get("type"), row.get("subtype")] for row in map(json.loads, rows)]
-        return {"state": "misread", "stage": stage,
+        last = None if old or program != "claude" else kept()
+        fits = last.name if last and rehearse(command, port, last)["state"] == "understood" else None
+        return {"state": "misread", "stage": stage, "fits": fits,
                 "kinds": ["/".join(filter(None, kind)) for kind in kinds],
                 "lines": [row.replace(str(home), "ROOM").replace(str(Path.home()), "HOME")[:200] for row in rows]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
