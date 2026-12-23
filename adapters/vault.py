@@ -238,10 +238,22 @@ class Door(BaseHTTPRequestHandler):
             elif length:
                 upstream.putheader("Content-Length", str(int(length)))
             upstream.endheaders()
+            gone = False
+
+            def send(data):
+                # A service may answer and hang up mid-upload, as when a limit is reached.
+                nonlocal gone
+                if not gone:
+                    try:
+                        upstream.send(data)
+                    except (ConnectionError, ssl.SSLEOFError):
+                        gone = True
+
+            # The whole upload is still read, so the program can hear that answer.
             for data in self.body(chunked):
-                upstream.send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+                send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
-                upstream.send(b"0\r\n\r\n")
+                send(b"0\r\n\r\n")
             # A service may quote any key it knows, not only the one it was sent.
             self.back(upstream.getresponse(), host, [*self.keys, *pairs])
         finally:

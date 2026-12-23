@@ -30,6 +30,13 @@ class Service(BaseHTTPRequestHandler):
         pass
 
     def answer(self):
+        if self.path == "/full":
+            self.send_response(429)
+            self.send_header("Retry-After", "60")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.close_connection = True
+            return
         if self.path == "/slow":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -365,6 +372,17 @@ class VaultTests(unittest.TestCase):
                 self.assertEqual(reply.status, 200)
                 reply.read()
         self.assertEqual(n, 2)
+
+    def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
+        class HungUp(http.client.HTTPConnection):
+            def send(self, data):
+                if data.startswith(b"abcd"):
+                    raise BrokenPipeError
+                super().send(data)
+
+        with patch.object(vault, "connect", lambda host: HungUp(host, timeout=10)):
+            reply = self.ask(f"/{self.host}/full", "POST", b"abcd" * 50000, Authorization=TICKET)
+        self.assertEqual((reply.status, reply.headers["Retry-After"]), (429, "60"))
 
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
