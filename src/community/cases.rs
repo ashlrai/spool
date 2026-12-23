@@ -477,11 +477,20 @@ impl Rule {
 }
 
 impl Challenge {
+    fn find_example(self, mut fits: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
+        match self.rule {
+            Checks => u8::try_from(self.n * 3)
+                .ok()
+                .map(|a| [a, 2, (self.n * 2 - 1) as u8, (self.n * 2) as u8])
+                .filter(|&v| self.rule.covers(v) && fits(v)),
+            _ => self.rule.inputs(fits),
+        }
+    }
+
     // The bundled offline worker searches the public input space. It never
     // runs the engine, reads the answer file or supplies expected results.
     pub(super) fn example(self) -> Result<Numbers> {
-        let fits = |v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n);
-        let found = self.rule.inputs(fits);
+        let found = self.find_example(|v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n));
         found.context("no example for this challenge")
     }
 
@@ -884,5 +893,20 @@ mod tests {
         assert_eq!(conflicts, 0);
         let merged = parse(&text).unwrap();
         assert_eq!([merged[&one], merged[&other]], [Some(first), Some([1; 4])]);
+    }
+
+    #[test]
+    fn checks_example_does_not_scan_smaller_file_counts() {
+        let c = Challenge {
+            rule: Checks,
+            n: 50,
+        };
+        let mut checked = 0;
+        let found = c.find_example(|v| {
+            checked += 1;
+            c.rule.expected(v).is_some_and(|(n, _)| n == c.n)
+        });
+        assert_eq!(found, Some([150, 2, 99, 100]));
+        assert_eq!(checked, 1);
     }
 }

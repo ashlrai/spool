@@ -1034,3 +1034,10 @@ fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
     );
     assert!(!root.join("PRIVATE missing").exists());
 }
+
+#[test]
+fn demo_constructs_a_changed_file_example_directly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let record = cli(tmp.path(), &["community", "demo", "checks-2"]);
+    assert_eq!(record["values"], json!([6, 2, 3, 4]));
+}
