@@ -92,9 +92,10 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
             while !remaining.is_char_boundary(end) {
                 end -= 1
             }
+            // Long lines have no newline to use, so keep at least their words whole.
+            let cut = |mark: char| remaining[..end].rfind(mark).filter(|at| *at > 2048);
             if end < remaining.len()
-                && let Some(split) = remaining[..end].rfind('\n')
-                && split > 2048
+                && let Some(split) = cut('\n').or_else(|| cut(' '))
             {
                 end = split
             }

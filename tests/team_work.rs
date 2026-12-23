@@ -1116,6 +1116,32 @@ fn project_import_skips_blank_chunks_between_sections() {
 }
 
 #[test]
+fn project_import_never_cuts_a_word_of_a_long_line_in_two() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    let body = "keep changes small ".repeat(400);
+    f.write("docs/AGENTS.md", &body);
+    let preview = f.ok(&["project", "docs"]);
+    f.ok(&[
+        "project",
+        "docs",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    let saved: Value = serde_json::from_slice(&fs::read(f.state()).unwrap()).unwrap();
+    let mut joined = String::new();
+    for id in ["project-agents-01", "project-agents-02"] {
+        let text = saved["memories"][id]["text"].as_str().unwrap();
+        for word in text.split_whitespace() {
+            assert!(["keep", "changes", "small"].contains(&word), "{word}");
+        }
+        joined.push_str(text);
+    }
+    assert_eq!(joined, body.trim());
+}
+
+#[test]
 fn project_import_ignores_a_byte_order_mark() {
     let f = Fixture::new();
     f.init();
