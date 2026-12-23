@@ -81,7 +81,7 @@ struct Task<'a> {
 }
 
 impl Task<'_> {
-    fn receipt(&self, manifest: &Manifest) -> Result<Value> {
+    fn receipt(&self, manifest: &Manifest) -> Result<(Record, Value)> {
         let dir = run_dir(self.engine.state, &self.run)?;
         let record: Record =
             read(&dir.join("record.json")).context("missing child checkpoint, refusing replay")?;
@@ -102,7 +102,7 @@ impl Task<'_> {
             let works = pending.contains_key(&self.run);
             value["status"] = json!(if works { "uncertain" } else { "paused" });
         }
-        Ok(value)
+        Ok((record, value))
     }
 
     // Reserve the reader fan-out plus a writer slot only when it belongs
@@ -153,7 +153,7 @@ impl Task<'_> {
             (Err(lost), Err(err)) => {
                 anyhow::bail!("run {} failed: {err:#}. Receipt: {lost:#}", self.run)
             }
-            (receipt, _) => receipt?,
+            (receipt, _) => receipt?.1,
         };
         if receipt["status"] == "running" {
             receipt["status"] = json!("blocked");
@@ -365,8 +365,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let initial = Ledger::load(state)?;
     for (i, t) in tasks.iter().enumerate() {
         if manifest.started.contains_key(&t.run) {
-            let receipt = t.receipt(&manifest)?;
-            if receipt["status"] == "running" || receipt["status"] == "paused" {
+            let (record, receipt) = t.receipt(&manifest)?;
+            if matches!(receipt["status"].as_str(), Some("running" | "paused"))
+                || receipt["status"] == "held" && record.worker_recovered(&initial)
+            {
                 resuming.insert(i);
             }
             results.push(receipt);
