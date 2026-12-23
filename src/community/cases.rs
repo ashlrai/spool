@@ -273,7 +273,7 @@ impl Challenge {
             ),
             Weekly => format!(
                 "A costs more than B. Choose an even s. Access ends in two hours, so the hourly \
-                 budget is half of s rounded up. A goes first and spends as many of its c \
+                 budget is half of s rounded up, but at least b. A goes first and spends as many of its c \
                  units as possible within this budget. B gets exactly {n} calls from what is left. \
                  Adding one unit to s must enable exactly one more B call while leaving A unchanged."
             ),

@@ -574,6 +574,17 @@ fn weekly_challenge_titles_count_calls_for_b() {
 }
 
 #[test]
+fn weekly_prompts_state_that_the_hourly_budget_covers_a_call_of_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "weekly-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("half of s rounded up, but at least b."),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
