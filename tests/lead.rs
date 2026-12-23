@@ -49,7 +49,8 @@ if mode == 'stop':
 if mode == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
-body = dict(answer='The approved reply.', action='pause')
+said = root/'answer'
+body = dict(answer=said.read_text(encoding='utf-8') if said.exists() else 'The approved reply.', action='pause')
 if mode == 'malformed':
     body.update(command='PRIVATE_COMMAND')
 print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
@@ -165,6 +166,48 @@ impl Fixture {
         let out = self.command(args, input, code);
         serde_json::from_slice(if code == 2 { &out.stderr } else { &out.stdout }).unwrap()
     }
+}
+
+#[test]
+fn the_leader_asks_a_person_and_knows_the_answer_in_its_next_turn() {
+    let f = Fixture::new();
+    f.write(
+        "answer",
+        "Two jobs wait.\n\nAsk the operator: May they cost money? I would say no.\n- yes\n- no",
+    );
+    f.cli(LEAD, TURN, 0);
+    let goal = f.read("primary.input")["goal"].to_string();
+    assert!(
+        goal.contains("a line that starts with \\\"Ask the operator:\\\""),
+        "{goal}"
+    );
+    // Nobody may be there to read the answer itself.
+    let entry = f.cli(&["inbox"], "", 0)["entries"][0].clone();
+    assert_eq!(
+        (&entry["from"], &entry["ask"]),
+        (
+            &json!("leader"),
+            &json!("May they cost money? I would say no.")
+        )
+    );
+    f.cli(
+        &["inbox", "answer", entry["id"].as_str().unwrap(), "no"],
+        "",
+        0,
+    );
+    fs::remove_file(f.dir.path().join("answer")).unwrap();
+    let mut again = LEAD.to_vec();
+    again[2] = "again";
+    f.cli(&again, TURN, 0);
+    let fleet = f.read("primary.input")["files"]["fleet.json"].clone();
+    let fleet: Value = serde_json::from_str(fleet.as_str().unwrap()).unwrap();
+    assert_eq!(
+        fleet["asked"][0]["asked"],
+        "May they cost money? I would say no."
+    );
+    assert_eq!(fleet["asked"][0]["answer"], "no");
+    // What waits for the person is none of its facts.
+    assert!(fleet.get("inbox").is_none());
 }
 
 #[test]

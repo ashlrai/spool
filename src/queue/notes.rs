@@ -32,7 +32,7 @@ struct Input {
     text: String,
 }
 
-pub(super) fn stdin() -> Result<String> {
+pub(crate) fn stdin() -> Result<String> {
     // JSON can spend six bytes on one escaped character.
     let limit = MAX_BYTES * 6 + 64;
     let mut raw = vec![];
@@ -93,6 +93,7 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
                                     | "dispatch_declined"
                                     | "edit_rejected"
                                     | "proposal_rejected"
+                                    | "asked"
                                     | "worker_stopped"
                             )
                         )
@@ -103,7 +104,7 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
             }
             out.push(json!({
                 "worker":worker, "step":detail["step"], "role":detail["role"], "at":event["at"],
-                "replied":matches!(outcome, Some("reply" | "edit_rejected" | "proposal_rejected")),
+                "replied":matches!(outcome, Some("reply" | "asked" | "edit_rejected" | "proposal_rejected")),
             }));
         }
     }
@@ -156,7 +157,7 @@ impl Queue<'_> {
         // Claims and completions hold this lock too, so a job cannot finish
         // between the status check and the write.
         let lock = self.edit()?;
-        let entry = self.get(id)?;
+        let mut entry = self.get(id)?;
         let mut notes = self.notes(id)?;
         // A repeated click or retried command must not send the text twice. Its
         // first answer can be lost, so confirm it even after the job finished.
@@ -187,6 +188,11 @@ impl Queue<'_> {
                 text,
             });
             save(&self.note_path(id), &Book { version: 1, notes })?;
+        }
+        // Its agent asked, and this is the answer.
+        if entry.status == Status::Held && entry.reason.as_deref() == Some("asked") {
+            entry.set(Status::Queued, None);
+            save(&self.receipt(id), &entry)?;
         }
         drop(lock);
         let mut report = self.note_report(id)?;

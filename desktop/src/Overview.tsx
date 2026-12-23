@@ -1,12 +1,14 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, recent, running, time, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
-import type { Job, Page, Snapshot } from './types'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import type { Account, Job, Page, Snapshot } from './types'
+import { roughly } from './accounts'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
 import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { FleetMap } from './Topology'
+import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
 import { SpoolRack } from './Spools'
 import { doing, WorkingNow } from './Live'
@@ -56,14 +58,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
-  const needs:[string,()=>void][]=[],busy=running(s)||app.working
-  if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])
-  // Several agents of one account need only one sign-in.
-  const accounts=new Set(signIn.map(id=>s.workers[id].account??workerName(id)))
-  if(accounts.size===1)needs.push([[...accounts][0]+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
-  else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
-  for(const {words} of Object.values(s.queue.storage??{}))needs.push([words,()=>navigate('compute')])
+  const busy=running(s)||app.working,loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap s={s} onPick={pick} onQueue={queue}/></section>,
@@ -72,17 +67,14 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
   }
   return <div className="view">
-    <div className="intro hero">
-      {/* What is counted there stands first among the needs. */}
-      <div><h1>{agents.length&&jobs+signIn.length?<button onClick={needs[0][1]}>{title}</button>:title}</h1>
-        {agents.length?<p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p>:
+    {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
+      <div><h1>{headline(agents.length,all.length)}</h1>
+        {agents.length?<><Calm app={app}/><p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
-        <Summary app={app} left={left}/></div>
-      <Loop app={app} agents={agents} all={all}/>
-    </div>
-    {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
-    {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
+        {out}</div>
+      {loop}
+    </div>}
     {busy&&<WorkingNow app={app} all={all}/>}
     {later.length>0&&<section aria-label="Waiting"><div className="sectionHead"><h2>Waiting</h2><More page="queue" app={app}/></div>
       {later.map(wait=><WaitLine key={wait.says} wait={wait}/>)}</section>}
@@ -115,7 +107,7 @@ function Some({few=50,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;o
 }
 
 function Timeline({s,now}:{s:Snapshot;now:number}){
-  const end=Math.floor(now/1800)
+  const end=Math.floor(now/1800),say=clock()
   const bins=useMemo(()=>{
     const bins=Array.from({length:48},(_,i)=>({at:(end-47+i)*1800,verified:0,failed:0}))
     for(const {status,updated_at} of s.queue.jobs){
@@ -127,8 +119,8 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
   const [verified,failed]=(['verified','failed'] as const).map(key=>bins.reduce((n,bin)=>n+bin[key],0))
   return <section className="timeline"><div className="sectionHead"><h2>Last 24 hours</h2>
     <span className="secondary">{verified+failed?count(verified,'job')+' verified, '+formatNum(failed)+' failed':'No job ended'}</span></div>
-    <Bars name="Jobs that ended in each half hour" good bars={bins.map(({at,verified,failed},i)=>({at:time(at)+' to '+(i<47?time(at+1800):'now'),
-      tick:i<47?time(at):'Now',value:verified,rest:failed,says:[verified+' verified',failed+' failed']}))}/>
+    <Bars name="Jobs that ended in each half hour" good bars={bins.map(({at,verified,failed},i)=>({at:say(at)+' to '+(i<47?say(at+1800):'now'),
+      tick:i<47?say(at):'Now',value:verified,rest:failed,says:[verified+' verified',failed+' failed']}))}/>
   </section>
 }
 
@@ -188,16 +180,26 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   </div>
 }
 
+/** Which allowance is gone first, and what else is to know. */
+function lasts(s:Snapshot,now:number):[string,string?]|undefined{
+  const all=(s.accounts??[]).filter(a=>a.limits.some(l=>l.state==='current'||l.state==='used_up'))
+  const soon=all.flatMap(a=>a.limits.flatMap(l=>l.runs_out_at?{name:a.name,at:l.runs_out_at}:[])).sort((a,b)=>a.at-b.at)
+  const gone=all.filter(a=>a.limits.some(l=>l.state==='used_up')),more=new Set(soon.map(x=>x.name)).size-1
+  if(soon.length)return [soon[0].name+' runs out in '+roughly(soon[0].at-now),[more>0&&formatNum(more)+' more '+(more===1?'runs':'run')+' out early.',gone.length>0&&usedUpSays(gone)+'.'].filter(Boolean).join(' ')]
+  return all.length?[gone.length?usedUpSays(gone):'Nothing runs out early']:undefined
+}
+const usedUpSays=(gone:Account[])=>gone.length>1?gone.length+' accounts are used up':gone[0].name+' is used up'
+
 export function Usage({app,children,show=true,showRefresh=true}:{app:App;children?:React.ReactNode;show?:boolean;showRefresh?:boolean}){
   const s=app.snapshot!,mix=Object.entries(s.mix.calls),most=Math.max(...mix.map(x=>x[1]))
-  const windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
+  const [says,more]=lasts(s,app.now)??[],windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
   const own=Object.entries(s.groups).flatMap(([id,g])=>{
     const limit=ownLimit(g),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
     return limit&&workers.length?[{id,workers,names:workers.map(workerName),...limit}]:[]
   }).sort((a,b)=>a.share-b.share)
   return <div className="view">
-    <div className="intro"><div><h1>Usage</h1>
-      {windows.length>0&&<p>{read?'Read '+elapsed(read,app.now).toLowerCase()+'.':'Nothing was read yet.'} {!app.session?.access.autoRefresh&&
+    <div className="intro"><div><h1>Usage</h1>{says&&<p className="lead">{says}</p>}
+      {windows.length>0&&<p>{more} {read?'Read '+elapsed(read,app.now).toLowerCase()+'.':'Nothing was read yet.'} {!app.session?.access.autoRefresh&&
         <button className="link" onClick={()=>app.open({type:'access'})}>Keep readings current</button>}</p>}</div>
       {/* Keeps its room, so the tabs below stay where they are. */}
       {windows.length>0&&<button className="btn" style={showRefresh?undefined:{visibility:'hidden'}} disabled={app.refreshing} onClick={()=>app.pull(true)}><RefreshCw size={15} className={app.refreshing?'spin':''}/>{app.refreshing?'Checking…':'Check usage'}</button>}</div>
@@ -209,7 +211,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
-          <span>{names.length<3?names.join(', '):workerName(id)+' · '+names.length+' agents'}</span></button>
+          <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
       <p className="caption">The pool file sets them. Each call counts, and they do not start over.</p></section>}

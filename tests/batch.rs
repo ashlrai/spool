@@ -68,8 +68,8 @@ impl Batch {
                    "group":group, "units":1, "context_bytes":8192})
         };
         let pool = json!({"version":1,"default":"a",
-            "groups":{"shared":{"billing":"local","slots":1,"limit":2},
-                      "other":{"billing":"local","slots":1,"limit":1},
+            "groups":{"shared":{"billing":"local","spare":false,"slots":1,"limit":2},
+                      "other":{"billing":"local","spare":false,"slots":1,"limit":1},
                       "paid":{"billing":"credit","slots":1,"limit":1}},
             "resources":{"a":worker("a","shared"),"alias":worker("alias","shared"),
                          "b":worker("b","other"),"credit":worker("credit","paid")},
@@ -202,6 +202,7 @@ print(json.dumps(dict(version=1, observed_at=now,
         // The first writer consumes the last shared unit, then explicitly
         // reports a quota stop. Only the unfinished writer can move.
         pool["groups"]["shared"]["billing"] = json!("subscription");
+        pool["groups"]["shared"]["spare"] = Value::Null;
         pool["default"] = json!("team");
         fs::write(path, pool.to_string()).unwrap();
         for id in ids {
@@ -817,6 +818,7 @@ fn paused_job_without_a_grant_never_polls_or_waits() {
     let path = batch.root().join("pool.json");
     let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     pool["groups"]["shared"]["billing"] = json!("subscription");
+    pool["groups"]["shared"]["spare"] = Value::Null;
     fs::write(path, pool.to_string()).unwrap();
     let first = batch.run(&["--allow", "subscription"], 1);
     assert_eq!(first["status"], "paused");

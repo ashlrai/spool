@@ -47,7 +47,7 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName"><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. */
 export function AgentLabel({id}:{id:string}){
@@ -149,6 +149,7 @@ export function Host({name}:{name?:string|null}){
   const Icon=name?Network:Monitor
   return <span className="inlineName"><Icon size={14}/><span>{name||'This computer'}</span></span>
 }
+export const patchTone=(line:string)=>line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
 }

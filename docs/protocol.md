@@ -1,4 +1,4 @@
-# Build on it
+# Use Spool from your own program
 
 This page is for programs and agents that give Spool work, and for workers you
 write yourself. Files go in as JSON, and a pipe gets one JSON object back:
@@ -104,7 +104,8 @@ Who can do the work, and whose account pays. `spool init`
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
   `api`. `slots` says how many calls may run at once and `limit` how many units
   it may spend in all. The limit does not start over with a new week. `windows`
-  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it.
+  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
+  `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
@@ -126,7 +127,8 @@ Who gets a job? `--action ID` names it. `--policy FILE` picks by family,
 until `pool.json` changes. `--planner` asks the program under `planner` in the pool,
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
-then the default, then the cheapest. A choice you made is never replaced.
+then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
+gets small jobs and what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
@@ -180,6 +182,11 @@ optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
 and say so.
 
+A brief can end with [a question for the operator](inbox.md#let-an-agent-ask). A writer
+that asks may return no edits. The job then waits, and the answer comes with the goal of the
+next request. Spool sets `SPOOL_WORKER=1` for each worker. Pass it on to your agent, because
+whoever has it cannot answer for a person.
+
 ### When there is no answer
 
 With `--all-in`, another worker takes over after these exit codes, except 70. Each
@@ -199,8 +206,10 @@ the job fails if that was the last one. Without `attempts` there is only one. Th
 of the call stay spent.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
-  `transport`, `session`, `usage`, `reply_size` or `no_answer`, when a model ended its turn
-  without a word.
+  `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
+  again or change the key, or `no_answer`, when a model ended its turn without a word.
+- With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
+  rests until that moment.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
@@ -231,8 +240,24 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
   with the same `target`.
 
+One more line tells what the call has used so far, with a row for each model. Print it
+again when there is more. The last one counts, also if the call is stopped.
+
+```json
+{"used":[{"model":"gpt-6.3-astra","fast":true,"input":18211,"cached":96512,"output":2210,"thinking":1300}]}
+```
+
+- `input`, `cached`, `written` and `output` count tokens: new input, input from the
+  cache, input written to it, and all that the model said. No token is in two of them.
+- `written_long` is the part of `written` that the cache keeps for longer, and
+  `thinking` the part of `output` that was thinking.
+- `requests` says how many requests that took, if you know it.
+- Leave out what you do not know. A row without `model` counts for the [model of the
+  call](#say-which-model-does-the-work). If nobody knows that one either, there is no
+  [price](analytics.md#see-what-it-costs).
+
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
-`truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
+`truncated` and the other steps are dropped. SSH servers on macOS, Debian and Ubuntu accept
 this variable. Where one does not, only the whole call is timed.
 
 ### Say which model does the work

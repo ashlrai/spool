@@ -26,7 +26,7 @@ mod draft;
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
 /// Seconds for one of many tests in a quick look.
-const BRIEF: u64 = 15;
+const BRIEF: u64 = if cfg!(test) { 1 } else { 15 };
 const NAME: &str = "{name}";
 
 #[derive(clap::Args)]
@@ -92,9 +92,10 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
-    /// Only what waits for no shared build. One of many tests gets `BRIEF`, and
-    /// whose time is up does not count. Somebody else runs them all.
-    pub(crate) light: bool,
+    /// Only a look that ends then, because somebody else runs them all. It leaves
+    /// out what waits for a shared build and what is known to take long. Whose
+    /// time is up does not count, and it is not started the next time.
+    pub(crate) until: Option<Instant>,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -280,21 +281,6 @@ pub(crate) struct Source<'a> {
     memory: &'a Path,
 }
 
-#[cfg(unix)]
-fn link_inside(path: &str, target: &Path) -> bool {
-    use std::path::Component;
-    let mut depth = path.matches('/').count();
-    for part in target.components() {
-        match part {
-            Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir if depth > 0 => depth -= 1,
-            _ => return false,
-        }
-    }
-    true
-}
-
 fn objects(repo: &Path) -> Result<PathBuf> {
     let cmd = transport::project_command(repo, &["rev-parse", "--git-common-dir"])?;
     let out = transport::run(cmd, &[], 10_000, 1 << 16)?;
@@ -306,9 +292,18 @@ fn objects(repo: &Path) -> Result<PathBuf> {
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
         let mut cmd = transport::project_command(&self.repo, args)?;
-        cmd.env("GIT_INDEX_FILE", self.memory.join("index"))
-            .env("GIT_OBJECT_DIRECTORY", self.memory.join("objects"))
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
+        cmd.env(
+            "GIT_INDEX_FILE",
+            transport::for_git(&self.memory.join("index")),
+        )
+        .env(
+            "GIT_OBJECT_DIRECTORY",
+            transport::for_git(&self.memory.join("objects")),
+        )
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            transport::for_git(&self.objects),
+        );
         let out = transport::run(cmd, input, 300_000, limit)?;
         ensure!(out.success, "git {} failed", args[0]);
         Ok(out.stdout)
@@ -400,10 +395,10 @@ impl Source<'_> {
             #[cfg(unix)]
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
-                let target = std::ffi::OsStr::from_bytes(body);
+                let target = Path::new(std::ffi::OsStr::from_bytes(body));
                 ensure!(
-                    link_inside(path, Path::new(target)),
-                    "symlink leaves repository: {path}"
+                    stays_inside(dir, &to, target),
+                    "check symlink leaves its folder: {path}"
                 );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
@@ -419,6 +414,35 @@ impl Source<'_> {
         }
         Ok(())
     }
+}
+
+/// A link in a check folder may only name a place still inside that folder.
+#[cfg(unix)]
+fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut held = Vec::new();
+    let Some(parent) = link.parent() else {
+        return false;
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return false;
+    };
+    held.extend(rel.components());
+    for part in target.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if held.pop().is_none() {
+                    return false;
+                }
+            }
+            std::path::Component::Normal(name) => held.push(std::path::Component::Normal(name)),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// The files each file names. A name counts where it is written in full, or on
@@ -604,6 +628,14 @@ struct Room<'a> {
 }
 
 /// The same folder or file in two places.
+fn unlink(here: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::remove_file(here)?;
+    #[cfg(windows)]
+    fs::remove_dir(here)?;
+    Ok(())
+}
+
 fn link(there: &Path, here: &Path) -> Result<()> {
     fs::create_dir_all(here.parent().context("missing parent")?)?;
     #[cfg(unix)]
@@ -1083,9 +1115,11 @@ pub(crate) fn run_all(
         only,
         except,
         quick,
-        light,
+        until,
         ..
     } = choice;
+    let light = until.is_some();
+    let left = |end: Instant| end.saturating_duration_since(Instant::now()).as_secs();
     let built = |id: &String, build: Option<&Group>| build.is_some_and(|b| first(b) == *id);
     let of = |id: &String, g: &Group| {
         id.split('/').next() == Some(g.id.as_str()) || built(id, plan.builder(g))
@@ -1144,9 +1178,13 @@ pub(crate) fn run_all(
             name.bytes().map(usize::from).sum::<usize>() % n == k - 1
         });
     }
-    if light {
-        let many = checks.iter_mut().filter(|c| c.group.each.is_some());
-        many.for_each(|c| c.limit = c.limit.min(BRIEF));
+    if let Some(end) = until {
+        for check in &mut checks {
+            let most = check.group.each.as_ref().map_or(u64::MAX, |_| BRIEF);
+            check.limit = check.limit.min(most).min(left(end));
+        }
+        let short = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < c.limit as f64);
+        checks.retain(short);
     }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);
@@ -1192,6 +1230,7 @@ pub(crate) fn run_all(
     let builds = Mutex::new(vec![]);
     // Whether it passes, and if not, whether only its time was up.
     let run = |check: &Check, files: &Files, kept: Option<&Kept>, limit: u64| {
+        let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
         let began = Instant::now();
         let passed = room.check(check, files, kept, limit)?;
         Ok::<_, anyhow::Error>((passed, !passed && began.elapsed().as_secs() >= limit))
@@ -1219,6 +1258,10 @@ pub(crate) fn run_all(
                 .lock()
                 .expect("habits")
                 .insert(check.id.clone(), habit);
+        } else if light && late && seconds >= BRIEF as f64 {
+            // How long it takes is not known, only that it is too long.
+            let mut habits = habits.lock().expect("habits");
+            habits.entry(check.id.clone()).or_default().seconds = check.group.seconds as f64;
         }
         Ok(Outcome {
             id: check.id.clone(),
@@ -1235,6 +1278,9 @@ pub(crate) fn run_all(
                 loop {
                     let mut b = board.lock().expect("checks");
                     let task = loop {
+                        if until.is_some_and(|end| Instant::now() >= end) {
+                            b.open.clear();
+                        }
                         if b.error.is_some() || (b.open.is_empty() && b.running == 0) {
                             return;
                         }
@@ -1255,7 +1301,8 @@ pub(crate) fn run_all(
                     // So many are no coincidence.
                     let many = b.failed > 8 && matches!(&task, Task::Again(_, _, o) if !o.late);
                     drop(b);
-                    let _turn = (!many).then(|| cores::take(Some(cores)));
+                    // A look has no time to wait for the work of others.
+                    let _turn = (!many && !light).then(|| cores::take(Some(cores)));
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
                             if o.passed {
@@ -1411,19 +1458,49 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        room.command(&id, &g.fix, &g.env, &[], g.seconds, repo)?;
+        // Without what the check keeps, it would build everything first. It waits
+        // for no turn, because more waits for it.
+        let kept = Kept::take(memory, &g.id, &g.keep)?;
+        let lent = g.keep.iter().filter(|name| !repo.join(name).exists());
+        let lent: Vec<_> = lent
+            .map(|name| (kept.dir.join(name), repo.join(name)))
+            .collect();
+        for (there, here) in &lent {
+            fs::create_dir_all(there)?;
+            link(there, here)?;
+        }
+        let done = room.command(&id, &g.fix, &g.env, &[], g.seconds, repo);
+        for (_, here) in &lent {
+            unlink(here)?;
+        }
+        done?;
     }
     Ok(())
 }
 
-/// Put these files in order before anything is checked. A project without
-/// checks has no say in it.
+/// Which of these checks can repair what they find.
+pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
+    let Ok(plan) = fs::read(repo.join(FILE)) else {
+        return Ok(vec![]);
+    };
+    let groups = Plan::parse(&plan)?.groups.into_iter();
+    let can = groups.filter(|g| !g.fix.is_empty() && ids.contains(&g.id));
+    Ok(can.map(|g| g.id).collect())
+}
+
+/// Let these checks repair what they find.
+pub(crate) fn mend(repo: &Path, ids: &[String]) -> Result<()> {
+    repair(repo, &home(repo)?, |g| ids.contains(&g.id))
+}
+
+/// Put these files in order before anything is checked, with what needs no build
+/// for it. A project without checks has no say in it.
 pub(crate) fn tidy(repo: &Path, changed: &Files) -> Result<()> {
     if changed.is_empty() || !repo.join(FILE).is_file() {
         return Ok(());
     }
     repair(repo, &home(repo)?, |g| {
-        !select(changed, &g.needs).is_empty()
+        g.keep.is_empty() && !select(changed, &g.needs).is_empty()
     })
 }
 
@@ -1512,6 +1589,56 @@ pub fn run(opts: Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_is_given_a_path_it_can_open() {
+        assert_eq!(transport::for_git(Path::new("repo")), Path::new("repo"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                transport::for_git(Path::new(r"\\?\C:\work\repo")),
+                Path::new(r"C:\work\repo")
+            );
+            assert_eq!(
+                transport::for_git(Path::new(r"\\?\UNC\host\share\repo")),
+                Path::new(r"\\host\share\repo")
+            );
+        }
+    }
+
+    #[test]
+    fn the_worktree_can_be_read_after_its_path_is_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("app");
+        let memory = dir.path().join("memory");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Op",
+                    "-c",
+                    "user.email=op@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let tree = source(&repo, &memory).unwrap().tree(None).unwrap();
+        assert_eq!(tree.len(), 40);
+    }
 
     #[test]
     fn patterns_stay_inside_folders_unless_told_otherwise() {
@@ -1613,6 +1740,42 @@ mod tests {
             (&said["status"], &said["ran"]),
             (&json!("passed"), &json!(1))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_look_waits_only_once_for_what_takes_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        let group =
+            json!({"id":"many","each":"{name}.sh","run":["sh","{name}.sh"],"needs":["*.sh"]});
+        fs::write(
+            repo.join(FILE),
+            json!({"version":1,"groups":[group]}).to_string(),
+        )
+        .unwrap();
+        fs::write(repo.join("long.sh"), "sleep 3").unwrap();
+        fs::write(repo.join("short.sh"), "exit 1").unwrap();
+        assert!(
+            transport::project_git(&repo, &["init", "-q"], &[], None)
+                .unwrap()
+                .success
+        );
+        let look = |until: Option<u64>| {
+            let choice = Choice {
+                until: until.map(|s| Instant::now() + std::time::Duration::from_secs(s)),
+                ..Choice::default()
+            };
+            let said = run_all(&repo, None, None, &memory, 2, choice).unwrap();
+            (said["checks"].clone(), said["status"].clone())
+        };
+        assert_eq!(look(Some(60)), (json!(2), json!("failed")));
+        assert_eq!(look(Some(60)), (json!(1), json!("failed")));
+        // Without time nothing starts, and a real run has as much as it needs.
+        assert_eq!(look(Some(0)), (json!(1), json!("passed")));
+        fs::write(repo.join("short.sh"), "exit 0").unwrap();
+        assert_eq!(look(None), (json!(2), json!("passed")));
     }
 
     #[test]

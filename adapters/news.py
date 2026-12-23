@@ -8,7 +8,7 @@ accounts. Every title and text returned is data written by somebody else. It
 is reduced to plain visible characters and must never be run or obeyed.
 """
 
-from concurrent.futures import Future, wait
+from concurrent.futures import wait
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
@@ -16,14 +16,20 @@ import html
 import http.client
 import json
 import re
-import ssl
 import sys
-from threading import Thread
 import time
 import unicodedata
 from urllib.parse import unquote, urljoin, urlsplit
 
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 # Codex once wrote more than a megabyte of notes in two weeks.
+
 LIMIT = 2 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
@@ -81,20 +87,6 @@ EARLY = re.compile(
     r"(?i)(?:^|[^a-z0-9])v?\d+(?:[.-]\d+){1,3}[-.]?(?:alpha|beta|nightly|preview|canary|dev|rc)(?![a-z])"
 )
 
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def fetch(url):
@@ -282,17 +274,8 @@ def read(source):
 
 
 def start(source):
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(read(source))
-        except Exception as error:
-            future.set_exception(error)
-
     # A daemon thread bounds DNS and a slow response alike.
-    Thread(target=run, daemon=True).start()
-    return future
+    return background(read, source)
 
 
 def main(names):

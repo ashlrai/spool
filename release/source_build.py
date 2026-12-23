@@ -48,7 +48,8 @@ class SourceBuild:
         "tests/platform_smoke.py", "tests/desktop_bundle.py", "tests/desktop_launch.py",
     })
     ALLOWED = re.compile(
-        r"(?:src/.*\.(?:rs|html|css|js|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"
+        r"(?:src/.*\.(?:rs|html|css|js|json|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"
+        r"adapters/agents\.json|"
         r"brand/spool-(?:mark\.svg|app-icon\.png)|"
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
         r"examples/(?:community/cases|discover/returns)\.json|docs/[^/]+\.md|CHANGELOG\.md|"

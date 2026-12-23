@@ -1113,6 +1113,29 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     Ok(())
 }
 
+#[test]
+fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let allowed = |more: Value| -> Result<Value> {
+        let mut data = json!({"op":"compute","refresh":false});
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let report = app.handle(&ws.token, request(data))?;
+        Ok(report["spool"]["cores_allowed"].clone())
+    };
+    let usual = allowed(json!({}))?;
+    // More than there are means all of them.
+    let all = json!(std::thread::available_parallelism()?.get());
+    for (cores, now) in [(1, json!(1)), (65_535, all), (0, usual)] {
+        assert_eq!(allowed(json!({"cores":cores}))?, now);
+        assert_eq!(allowed(json!({}))?, now);
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_queue_can_go_on_until_somebody_stops_it() -> Result<()> {
@@ -1145,6 +1168,85 @@ esac"#,
     );
     let failed = start(r#"{"status":"failed","error":"no space left"}"#);
     assert!(failed.unwrap_err().to_string().contains("no space left"));
+    Ok(())
+}
+
+#[test]
+fn what_waits_is_answered_with_a_button_or_words_once_the_pool_is_trusted() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    let file = ws.file.clone();
+    let ask = |args: &[&str]| {
+        let args = [&["ask"], args].concat();
+        app.engine.json(Some(&file), &args, None).unwrap()
+    };
+    let (which, what) = (
+        ["Which?", "--choice", "one", "--choice", "two"],
+        ["What now?"],
+    );
+    let (first, second) = (ask(&which)["id"].clone(), ask(&what)["id"].clone());
+    let token = ws.token.clone();
+    let send = |data: Value| app.handle(&token, request(data));
+    let entries = || {
+        let snapshot = send(json!({"op":"snapshot","refresh":false})).unwrap();
+        snapshot["inbox"]["entries"].as_array().unwrap().len()
+    };
+    assert_eq!(entries(), 2);
+    send(json!({"op":"answer","ids":first,"answer":"2"}))?;
+    send(json!({"op":"answer","ids":second,"text":"--help is fine"}))?;
+    assert_eq!(entries(), 0);
+    // Asked again, the same question has its answer.
+    assert_eq!(ask(&which)["answer"], "two");
+    assert_eq!(ask(&what)["answer"], "--help is fine");
+    // One of them, and not both.
+    for data in [
+        json!({"op":"answer","ids":first}),
+        json!({"op":"answer","ids":first,"answer":"1","text":"both"}),
+    ] {
+        assert!(send(data).is_err());
+    }
+    let on = |on| send(json!({"op":"always","kind":"held","on":on})).unwrap()["always"][0].clone();
+    assert_eq!(on(true)["on"], true);
+    assert_eq!(on(false)["on"], false);
+
+    ws.access.trusted = false;
+    app.select(ws.clone())?;
+    for data in [
+        json!({"op":"answer","ids":first,"answer":"1"}),
+        json!({"op":"always","kind":"held","on":true}),
+    ] {
+        let refused = send(data).unwrap_err();
+        assert!(refused.to_string().contains("Review this pool"));
+    }
+    Ok(())
+}
+
+#[test]
+fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(
+        &ws.token,
+        request(
+            json!({"op":"maintenance","policy":{"fleet":false,"tools":[],"models":true,
+            "qualify":false,"integrations":false,"spoolCli":false,"spoolDesktop":false,
+            "source":false,"intervalHours":24}}),
+        ),
+    )?;
+    // Less of the same needs no new answer, but a policy belongs to one version.
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(2))?;
+    let ws = app.handle("", request(json!({"op":"bootstrap"})))?;
+    let token = ws["token"].as_str().unwrap();
+    let send = |data: Value| app.handle(token, request(data));
+    let authorized = || send(json!({"op":"upkeep","refresh":false})).unwrap()["authorized"].clone();
+    assert_eq!(authorized(), false);
+    let snapshot = send(json!({"op":"snapshot","refresh":false}))?;
+    let entry = &snapshot["inbox"]["entries"][0];
+    assert_eq!(entry["kind"], "policy");
+    send(json!({"op":"answer","ids":entry["id"],"answer":"approve"}))?;
+    assert_eq!(authorized(), true);
     Ok(())
 }
 
@@ -1202,10 +1304,12 @@ fn the_window_and_the_menu_bar_answer_while_a_job_is_added() -> Result<()> {
     fs::write(root.path().join("mission.json"), mission.to_string())?;
     let draft = app.handle(&ws.token, Request::FirstMission {})?;
     let draft = draft["token"].as_str().unwrap();
+    // It gives up by itself. A test that is stopped cannot always take it along.
     wrap(
         root.path(),
         &mut app,
-        r#"case "$*" in *"queue add"*) touch adding; until [ -e go ]; do sleep 0.02; done;; esac"#,
+        r#"case "$*" in *"queue add"*) touch adding
+            until [ -e go ] || [ $((n += 1)) -gt 1500 ]; do sleep 0.02; done;; esac"#,
     )?;
     let app = &app;
     let add = || app.submit(&ws, draft, "job", 0);

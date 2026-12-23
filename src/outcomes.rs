@@ -185,7 +185,7 @@ pub(crate) fn ways(pool: &Pool, ledger: &Ledger) -> Map<String> {
 /// all its calls in this job, and whether the job ended well with its change. Who
 /// was asked only later had the help of that check, and a job with a note or an
 /// earlier change that of the operator, so neither counts. A quota pause, a
-/// declined call and one whose end is unknown say nothing about an agent.
+/// question, a declined call and one whose end is unknown say nothing about an agent.
 fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
     let mut found: Vec<(&str, u64, bool)> = vec![];
     let (mut step, mut action) = (None, rec.action.as_str());
@@ -201,7 +201,7 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
                 }
                 calls = true;
             }
-            "quota_paused" | "dispatch_declined" | "unknown" => calls = false,
+            "quota_paused" | "dispatch_declined" | "unknown" | "asked" => calls = false,
             "joined" if std::mem::take(&mut calls) => {
                 let ms = d["elapsed_ms"].as_u64().unwrap_or(0);
                 match found.iter_mut().find(|(id, ..)| *id == action) {
@@ -300,16 +300,35 @@ impl Sum {
 
 pub(crate) struct Costs {
     /// Milliseconds an action needs for each good result, its failures included.
-    /// One that is untried counts as quick as the best, so that it gets a chance.
+    /// One that is untried counts as quick as the best, so that it gets a chance. Until
+    /// anybody had a good result it counts as nothing, so that it goes first.
     pub(crate) ms: Map<u64>,
     sums: Map<Sum>,
     pub(crate) evidence: Value,
 }
 
 impl Costs {
+    /// Whether nobody lately had a good result of this kind.
+    pub(crate) fn unproven(&self) -> bool {
+        self.sums.values().all(|sum| sum.passed == 0)
+    }
+
     /// Whether an action lately had a good result of this kind.
     pub(crate) fn delivers(&self, action: &str) -> bool {
         self.sums.get(action).is_some_and(|sum| sum.passed > 0)
+    }
+
+    /// Whether it had none, although it did enough jobs to tell.
+    pub(crate) fn fails(&self, action: &str) -> bool {
+        let failed = |sum: &Sum| sum.jobs >= ENOUGH && sum.passed == 0;
+        self.sums.get(action).is_some_and(failed)
+    }
+
+    /// Whether at least half of its results of this kind were good lately. One without
+    /// any gets the chance.
+    pub(crate) fn mostly_good(&self, action: &str) -> bool {
+        let sum = self.sums.get(action);
+        sum.is_none_or(|sum| 2 * sum.passed >= sum.jobs)
     }
 
     pub(crate) fn told(&self, action: &str) -> (String, String) {
@@ -413,21 +432,25 @@ impl History {
         sum.ms.checked_div(sum.jobs)
     }
 
-    /// None until some action lately did a job of this kind well.
+    /// None until some action lately did a job of this kind.
     pub(crate) fn costs(&self, ways: &Map<String>, family: &str, at: u64) -> Option<Costs> {
         let sums = ways
             .iter()
             .map(|(id, way)| (id.clone(), self.recent(family, way, at)));
         let sums: Map<_> = sums.filter(|(_, sum)| sum.jobs > 0).collect();
+        if sums.is_empty() {
+            return None;
+        }
         let total_ms: u64 = sums.values().map(|sum| sum.ms).sum();
         let total_passed: u64 = sums.values().map(|sum| sum.passed).sum();
-        let average = total_ms.checked_div(total_passed)?;
-        let settled = |sum: &Sum| sum.passed == sum.jobs || sum.jobs >= ENOUGH;
+        // A few failures can be bad luck, but only where somebody else did better.
+        let average = total_ms.checked_div(total_passed);
+        let settled = |sum: &Sum| average.is_none() || sum.passed == sum.jobs || sum.jobs >= ENOUGH;
         let known = sums.iter().filter(|(_, sum)| settled(sum));
         let mut costs: Map<_> = known
-            .map(|(id, sum)| (id.clone(), sum.cost(average)))
+            .map(|(id, sum)| (id.clone(), sum.cost(average.unwrap_or(total_ms + 1))))
             .collect();
-        let best = *costs.values().min()?;
+        let best = average.map_or(Some(0), |_| costs.values().min().copied())?;
         for id in ways.keys() {
             costs.entry(id.clone()).or_insert(best);
         }
@@ -457,11 +480,21 @@ impl History {
         at: u64,
     ) -> Cow<'a, Pool> {
         let mut picked = Cow::Borrowed(pool);
-        let Some(average) = self.average(family, at) else {
-            return picked;
-        };
+        let average = self.average(family, at);
         for (id, row) in &name::fleet(pool, ledger) {
             let now = name::way(id, row);
+            let Some(average) = average else {
+                // Nobody did such a job well. What failed gives way to what failed less.
+                let failed = |name: &str| self.recent(family, name, at).jobs;
+                let near = open
+                    .iter()
+                    .filter(|way| way.worker == id && way.near(row, open));
+                let least = near.min_by_key(|way| (failed(&way.id()), way.eases(row)));
+                if let Some(way) = least.filter(|way| failed(&way.id()) < failed(&now)) {
+                    way.take(picked.to_mut());
+                }
+                continue;
+            };
             let new = !self.recent(family, &now, at).known();
             let offered = |name: &str| open.iter().find(|way| way.id() == name);
             let own = self.tries.keys().filter(|(kind, name)| {
@@ -500,7 +533,7 @@ impl History {
         let best = known.map(|sum| sum.cost(average)).min()?;
         let fleet = name::fleet(pool, ledger);
         let free = pool.actions.iter().filter(|(id, action)| {
-            action.readers.is_empty() && !busy.contains_key(*id) && !engine.paid(action)
+            action.readers.is_empty() && !busy.contains_key(*id) && engine.plan(action)
         });
         let new = free.flat_map(|(id, action)| {
             let own = open.iter().filter(|way| *way.worker == action.writer);
@@ -542,9 +575,11 @@ impl History {
             .pick
             .as_ref()?;
         let sum = |pool| self.recent(family, &ways(pool, ledger)[action], at);
-        let (old, before, now) = (called(pool, action, ledger), sum(pool), sum(picked).told());
-        Some(if before.known() {
-            let ((good, quick), (less, slow)) = (now, before.told());
+        let (old, before, now) = (called(pool, action, ledger), sum(pool), sum(picked));
+        Some(if before.jobs > 0 && now.passed == 0 {
+            format!(" With {old}, {} such jobs succeeded.", before.told().0)
+        } else if before.known() {
+            let ((good, quick), (less, slow)) = (now.told(), before.told());
             format!(
                 " It took over from {old}: {good} such jobs succeeded at about {quick} each, before that {less} at about {slow}."
             )
@@ -628,6 +663,9 @@ mod tests {
             dispatch(1, "writer"),
             event("quota_paused", 1, json!({"worker":"x"})),
             joined(1000),
+            dispatch(1, "writer"),
+            event("asked", 1, json!({"worker":"x"})),
+            joined(500),
             dispatch(1, "writer"),
             stopped(),
             joined(7000),
@@ -837,7 +875,14 @@ mod tests {
         let costs = costing(&pool, &tries, at).unwrap();
         assert_eq!(costs.ms["slow"], costs.ms["fast"]);
 
-        // Only the latest jobs count, and nothing without a good result.
+        // Until somebody does one well, whoever failed least goes first, however quick.
+        assert!(!costs.unproven());
+        let tries = [("slow", at, 0, false), ("fast", at, 0, false)];
+        let costs = costing(&pool, &[tries[0], tries[1], tries[0]], at).unwrap();
+        assert!(costs.unproven() && costs.ms["api"] == 0);
+        assert!(0 < costs.ms["fast"] && costs.ms["fast"] < costs.ms["slow"]);
+
+        // Only the latest jobs count.
         let many: Vec<_> = (0..LATEST as u64 + 5)
             .map(|n| ("fast", at + n, if n < 5 { 1_000_000 } else { 1000 }, true))
             .collect();
@@ -846,7 +891,6 @@ mod tests {
         assert_eq!(many.usual("fix", "fast", at + 2 * WEEKS), None);
         let ways = ways(&pool, &Ledger::default());
         assert!(many.costs(&ways, "other", at).is_none());
-        assert!(costing(&pool, &[("slow", 5000, 1, false); 9], 6000).is_none());
     }
 
     /// Codex without a model in the pool, and Claude Code with a family.
@@ -1000,6 +1044,8 @@ mod tests {
         assert_eq!(tries(&pool, &[known], &busy, job), None);
         pool.groups.get_mut("fast").unwrap().billing = "api".into();
         assert_eq!(tries(&pool, &[known], &none, job), None, "that costs extra");
+        pool.groups.get_mut("fast").unwrap().billing = "local".into();
+        assert_eq!(tries(&pool, &[known], &none, job), None, "a plan goes on");
         Ok(())
     }
 
@@ -1060,7 +1106,7 @@ mod tests {
                 let running = past.map(|past| Running {
                     groups: vec!["api".into(), "fast".into()],
                     past,
-                    usual: 10_000,
+                    usual: Some(10_000),
                 });
                 let desk = Desk {
                     running: running.into_iter().collect(),

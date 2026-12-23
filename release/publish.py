@@ -6,6 +6,7 @@ nothing when everything on main is already released.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,9 @@ VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "deskto
 CHANGELOG = "CHANGELOG.md"
 # The version, date and downloads that the website shows. `site/build.mjs` reads it.
 SITE = "site/release.json"
+# Spool replaces the worker on another computer only if this list has it.
+WORKER = "adapters/worker.py"
+WORKERS = "src/peer.rs"
 # A release waits so many minutes for an agent to write what is new.
 PATIENCE = 8
 SYSTEMS = {
@@ -118,6 +122,13 @@ def wait(what, look, minutes):
 def newest(workflow, sha, event):
     rows = api(f"/actions/workflows/{workflow}/runs?branch=main&event={event}&head_sha={sha}&per_page=1")
     return next(iter(rows["workflow_runs"]), None)
+
+
+def red():
+    """The last checks of main, if they failed. A run that was stopped says nothing."""
+    rows = api("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50")["workflow_runs"]
+    last = next((r for r in rows if r["conclusion"] in ("success", "failure")), None)
+    return last["html_url"] if last and last["conclusion"] == "failure" else None
 
 
 def newest_main():
@@ -256,9 +267,23 @@ def entry(tag, before):
     return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
 
 
+def worker():
+    return hashlib.sha256((ROOT / WORKER).read_bytes()).hexdigest()
+
+
+def listed():
+    """Whether later versions will know the worker that goes out now."""
+    return worker() in (ROOT / WORKERS).read_text(encoding="utf-8")
+
+
 def state(tag, text):
-    """Write a version everywhere, and what is new in it."""
+    """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
+    if not listed():
+        path, first = ROOT / WORKERS, "const PREVIOUS: &[&str] = &[\n"
+        old = path.read_text(encoding="utf-8")
+        require(first in old, f"{WORKERS} has no list of workers.")
+        path.write_text(old.replace(first, f'{first}    "{worker()}", // {tag}\n'), encoding="utf-8")
     if text:
         path = ROOT / CHANGELOG
         old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
@@ -303,7 +328,6 @@ To update the app, put the new one in the place of the old one, or [let Spool do
 
 
 def publish(given, every=0):
-    require(run("git", "branch", "--show-current") == "main", "Switch to main first.")
     require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
     head = newest_main()
     rows = releases()
@@ -337,16 +361,19 @@ def publish(given, every=0):
         while "v" + new in known or tagged("v" + new):
             new = successor(new)
         tag, release, at = "v" + new, None, None
+    if not at and (failed := red()):
+        # A tag never goes away, so none is made for what cannot be released.
+        require(every, f"main is red: {failed}")
+        return say(f"main is red, so {tag} waits: {failed}")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
-    if not at and not (found and tag == "v" + version(ROOT)):
+    if not at and not (found and tag == "v" + version(ROOT) and listed()):
         # The program tells what is new in it, so its source has to say it before the tag.
         text = "" if found else given or entry(tag, before)
         newest_main()
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, CHANGELOG), lambda: state(tag, text))
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
-        wait("the checks on main", lambda: newest("ci.yml", head, "push"), 90)
         if not at:
             run("git", "fetch", "--quiet", "origin", "main", timeout=300)
             if run("git", "rev-parse", "origin/main") != head:
@@ -372,7 +399,15 @@ def publish(given, every=0):
             # A build started here has another id than the last one.
             row = newest("release.yml", head, "workflow_dispatch")
             return row if row and row["id"] != last else None
-        wait("the packages", look, 90)
+        for _ in range(24):
+            if look():
+                break
+            time.sleep(5)
+        else:
+            # Main may have moved on between the tag and the start. Then GitHub took the newer commit.
+            raise ReleaseError(f"GitHub does not build {tag}. Run this again.")
+        # They become a draft only if every check of this commit is green.
+        wait("the packages and the checks", look, 90)
         release = drafted(tag)
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")

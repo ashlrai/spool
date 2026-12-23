@@ -369,6 +369,17 @@ pub enum Request {
     Notes {
         id: String,
     },
+    /// A button or words for what waits. Several entries are comma-separated.
+    Answer {
+        ids: String,
+        answer: Option<String>,
+        text: Option<String>,
+    },
+    /// Leave a kind of it to Spool, or take that back.
+    Always {
+        kind: String,
+        on: bool,
+    },
     Revise {
         id: String,
         new_id: String,
@@ -455,6 +466,9 @@ pub enum Request {
     },
     Compute {
         refresh: bool,
+        /// How many cores checks and builds may use from now on. 0 is the usual share.
+        #[serde(default)]
+        cores: Option<u16>,
     },
     Storage {
         host: Option<String>,

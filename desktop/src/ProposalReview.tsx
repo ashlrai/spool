@@ -2,6 +2,7 @@ import { FileCode, ShieldAlert } from 'lucide-react'
 import { Brand } from './brands'
 import { commandLine, duration, formatNum } from './model'
 import { Markdown, ReadButton } from './Reading'
+import { patchTone } from './ui'
 import type { App } from './useSpool'
 
 type Target={id:string;agent:string}
@@ -112,7 +113,7 @@ export function ProposalReview({review:r}:{review:Review}){
       Your checkout stays unchanged.</p>}
     <div className="diff" role="region" aria-label="Proposed Git patch" tabIndex={0}>
       <pre>{lines.length>4000?r.patch:lines.map((line,i)=>
-        <span key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>
+        <span key={i} className={patchTone(line)}>
           {line}{i<lines.length-1?'\n':''}</span>)}</pre>
     </div>
     <Argv label="Check" of={r}/>

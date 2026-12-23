@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod agents;
 mod analytics;
 mod awake;
 mod batch;
@@ -18,6 +19,7 @@ mod hands;
 mod health;
 mod help;
 mod holdings;
+mod inbox;
 mod init;
 mod integrations;
 mod kit;
@@ -36,15 +38,18 @@ mod overview;
 mod pace;
 mod patch;
 mod peer;
+mod prices;
 mod prove;
 mod providers;
 mod queue;
 mod quota;
+mod rehearsal;
 mod remote;
 mod report;
 mod sandbox;
 mod service;
 mod show;
+mod sign_ins;
 mod spec;
 mod storage;
 mod store;
@@ -202,6 +207,10 @@ enum Command {
     },
     /// Run a program as the right account for this repository.
     As(accounts::As),
+    /// See what waits for you, and answer it.
+    Inbox(inbox::Options),
+    /// Ask whoever runs this factory, and go on meanwhile.
+    Ask(inbox::Asked),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
     /// See new models and try them before they get work.
@@ -245,6 +254,12 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// Connect one more agent. Repeat for more.
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        connect: Vec<String>,
+        /// Git repository it works in, in a copy of it.
+        #[arg(long, requires = "connect", value_name = "PATH")]
+        project: Option<PathBuf>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -598,6 +613,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Words { action } = cmd {
         return words::run(action, state);
     }
+    if let Command::Ask(asked) = cmd {
+        return inbox::ask(state, asked);
+    }
     let mut pool: Pool = read(&path)?;
     pool.validate()?;
     if let Command::Bus(options) = cmd {
@@ -625,6 +643,9 @@ fn app(cli: Cli) -> Result<Value> {
         return models::run(&pool, state, options);
     }
     models::attach(&mut pool, state)?;
+    if let Command::Inbox(options) = cmd {
+        return inbox::run(&pool, state, &path, options);
+    }
     if let Command::News { action } = cmd {
         return news::run(&pool, state, action);
     }
@@ -634,7 +655,7 @@ fn app(cli: Cli) -> Result<Value> {
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
-        Command::Access(options) => return access::run(&pool, state, options),
+        Command::Access(options) => return sign_ins::run(&pool, state, options),
         Command::Peer(options) => return peer::run(&pool, &path, state, options),
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
@@ -700,7 +721,15 @@ fn app(cli: Cli) -> Result<Value> {
                 meter::observe(&pool, state, withdraw_on_conflict)
             };
         }
-        Command::Pool { off, on } => {
+        Command::Pool {
+            off,
+            on,
+            connect,
+            project,
+        } => {
+            if let Some(project) = project {
+                return agents::add(&path, &connect, &project);
+            }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
                     let r = pool
@@ -837,7 +866,7 @@ fn app(cli: Cli) -> Result<Value> {
             attempts * action.units(&pool)
         };
         let mut report = json!({"action":c.action,"why":c.why,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":engine::left_out(&pool, &m, c.excluded.clone()),"observations":c.observations,"live":permissions.live,"dispatched":false});
         models::annotate(
             &pool,
             action.readers.iter().chain([&action.writer]),
@@ -946,6 +975,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

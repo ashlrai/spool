@@ -19,10 +19,10 @@
   <meta property="og:title" content="{{title}}">
   <meta property="og:description" content="{{about}}">
   <meta property="og:url" content="{{address}}">
-  <meta property="og:image" content="https://spool.ashlr.ai/og.png">
+  <meta property="og:image" content="{{picture}}">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
-  <meta property="og:image:alt" content="Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.">
+  <meta property="og:image:alt" content="{{picture says}}">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="/spool.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/site.css">
@@ -279,6 +279,20 @@
       </div>
     </section>
 
+    <section class="any">
+      <div class="beside">
+        <h2>Your agent works here,&nbsp;too</h2>
+        <p class="lede">Bring the ones you like best. Spool starts them on your computer, gives each one a job and checks what comes back.</p>
+      </div>
+      <ul>{{coding agents}}</ul>
+      <p class="small">Of these, {{tried}} have finished jobs here. The others start the way their makers document. <a href="/docs/providers#use-any-other-agent">Connect yours by its name</a>, or by hand if it is not in the list.</p>
+      <div class="beside">
+        <h3>Personal agents join in</h3>
+        <p>One that has a computer of its own takes an open job, proves the change and sends it. All it needs is <a href="/agents#take-one-job-after-the-other">one sentence from you</a>.</p>
+      </div>
+      <ul>{{personal agents}}</ul>
+    </section>
+
     <section class="pool">
       <div class="beside">
         <h2>Every plan in one pool</h2>
@@ -358,7 +372,7 @@
       <h2>Help build it</h2>
       <p class="lede">Your agent takes an open job and sends the change. What is left of your plan makes Spool better, and does not run out unused.</p>
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
-      <p>{{written}} Each one has to pass the checks, another agent judges it, and what holds up is released with nobody pressing a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a>, let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one after the other</a>, or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
+      <p>{{written}} Each one has to pass the checks. Another agent reads what went in, and what is wrong with it is repaired. Nobody presses a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a>, let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one after the other</a>, or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
     </section>
   </main>
 

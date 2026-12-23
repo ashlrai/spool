@@ -1,31 +1,31 @@
 {
-  "version": "0.1.10",
+  "version": "0.1.11",
   "date": "2026-12-23",
   "notarized": false,
   "apps": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.10/Spool-v0.1.10-aarch64-apple-darwin.app.zip",
-      "size": 8398397
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-aarch64-apple-darwin.app.zip",
+      "size": 9128015
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.10/Spool-v0.1.10-x86_64-apple-darwin.app.zip",
-      "size": 9250272
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-x86_64-apple-darwin.app.zip",
+      "size": 10072306
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.10/Spool-v0.1.10-x86_64-unknown-linux-gnu.deb",
-      "size": 9388018
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-x86_64-unknown-linux-gnu.deb",
+      "size": 10248018
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.10/Spool-v0.1.10-aarch64-unknown-linux-gnu.deb",
-      "size": 9016142
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-aarch64-unknown-linux-gnu.deb",
+      "size": 9834624
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.10/Spool-v0.1.10-x86_64-pc-windows-msvc-setup.exe",
-      "size": 6473623
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-x86_64-pc-windows-msvc-setup.exe",
+      "size": 7045923
     },
     "aarch64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.10/Spool-v0.1.10-aarch64-pc-windows-msvc-setup.exe",
-      "size": 5695285
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-aarch64-pc-windows-msvc-setup.exe",
+      "size": 6174881
     }
   }
 }

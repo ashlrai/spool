@@ -22,13 +22,22 @@ import json
 import os
 import re
 import signal
-import ssl
 import sys
 import time
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+# Spool shows a reason to somebody who never started this script.
+LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 
 
 class QuotaError(ValueError):
@@ -47,34 +56,8 @@ def deadline(*_):
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
-    from concurrent.futures import Future
-    from threading import Thread
+    return background(fetch).result(timeout=timeout)
 
-    result = Future()
-
-    def request():
-        try:
-            result.set_result(fetch())
-        except Exception as error:
-            result.set_exception(error)
-
-    Thread(target=request, daemon=True).start()
-    return result.result(timeout=timeout)
-
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def refuse(status):
@@ -275,18 +258,16 @@ def observe(argv):
     if mappings:
         selected = {target: windows.get(period, {}) for period, target in mappings.items()}
         if any(window.get("state") == "disabled" for window in selected.values()):
-            raise QuotaError("A quota period is disabled. Inspect with --summary.")
+            raise QuotaError("A quota period is disabled. " + LOOK)
         if any(window.get("reset_at") is None for window in selected.values()):
-            raise QuotaError(
-                "A selected period or future reset is missing. Inspect with --summary."
-            )
+            raise QuotaError("A selected period or future reset is missing. " + LOOK)
         return dict(sample, windows=selected)
     # A disabled period has no reading. Leave it out, like a missing one.
     windows = {
         period: window for period, window in windows.items() if window.get("state") != "disabled"
     }
     if not windows:
-        raise QuotaError("A quota period is disabled. Inspect with --summary.")
+        raise QuotaError("A quota period is disabled. " + LOOK)
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
@@ -302,7 +283,8 @@ def main(argv):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except Exception:
         reason = "Check the fresh quota response and selected windows."
-    print("No GLM quota reading.", reason, file=sys.stderr)
+    # Spool shows this to the person.
+    print(json.dumps({"version": 1, "reason": reason}))
     return 1
 
 

@@ -44,7 +44,8 @@ server.close()
 """
 
 # Stands in for bubblewrap where it is missing. What does not depend on it is worth testing there too.
-NO_FENCE = '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+# Like bubblewrap, it closes what is open here before the program starts.
+NO_FENCE = '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-\n'
 
 
 def fence_starts(*more):

@@ -44,6 +44,9 @@ if role == "collect":
         sys.exit(0)
     elif mode == "late":
         sys.exit(75)
+    elif mode in ("signed-out", "busy"):
+        print(json.dumps(dict(version=1, reason="Signed out. Run provider login.")))
+        sys.exit(75 if mode == "busy" else 1)
     elif mode in ("slow", "slow-failure"):
         (root / "paused").touch()
         deadline = time.monotonic() + 8
@@ -610,6 +613,56 @@ fn usage_table_names_a_failed_collector() {
 }
 
 #[test]
+fn a_failed_source_says_why_and_nothing_else_it_writes_is_shown() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({"command":["no-such-reader"],"windows":["other"]});
+    let table = |f: &Fixture| {
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    for mode in ["signed-out", "busy"] {
+        f.mode(mode);
+        let failed = f.cli(&["usage", "--refresh"], "", 1);
+        let why = &failed["failed"];
+        assert_eq!(why["provider"], "Signed out. Run provider login.");
+        let second = why["second"].as_str().unwrap();
+        assert!(second.starts_with("could not start command"), "{second}");
+        let shown = table(&f);
+        assert!(!shown.contains("PRIVATE_"), "leaked collector data");
+        for line in ["  provider: Signed out. Run provider login.", second] {
+            assert!(shown.contains(line), "{shown}");
+        }
+    }
+    let status = f.cli(&["status", "--refresh", "--all-in"], "", 1);
+    assert_eq!(
+        status["failed"]["provider"],
+        "Signed out. Run provider login."
+    );
+    // Whatever else it prints stays between Spool and the source.
+    for (mode, said) in [
+        ("offline", "It did not say why."),
+        ("malformed", "invalid observation"),
+        ("missing", "docs/usage.md#your-own-source"),
+    ] {
+        f.mode(mode);
+        let failed = f.cli(&["usage", "--refresh"], "", 1);
+        let why = failed["failed"]["provider"].as_str().unwrap();
+        assert!(why.contains(said), "{mode}: {why}");
+    }
+    f.pool["collectors"]
+        .as_object_mut()
+        .unwrap()
+        .remove("second");
+    f.mode("ok");
+    let good = f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(good["failed"], Value::Null);
+}
+
+#[test]
 fn usage_table_says_how_to_restore_missing_readings() {
     let f = Fixture::new();
     f.usage(); // Writes pool.json.
@@ -650,6 +703,22 @@ fn usage_table_says_how_to_restore_readings_a_good_refresh_left_out() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
     assert!(stdout.contains("Run spool usage --refresh"), "{stdout}");
+}
+
+#[test]
+fn usage_table_asks_for_no_other_refresh_if_no_collector_reads_a_window() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("No collector reads other."), "{stdout}");
+    assert!(stdout.contains("docs/usage.md#where-the-numbers-come-from"));
+    assert!(!stdout.contains("spool usage --refresh"), "{stdout}");
 }
 
 #[test]
@@ -701,7 +770,7 @@ fn usage_table_says_how_to_restore_readings_a_failed_scoped_refresh_left_out() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
     assert!(stdout.contains("Collector second failed."), "{stdout}");
-    assert!(stdout.contains("run spool usage --refresh"), "{stdout}");
+    assert!(stdout.contains("Run spool usage --refresh"), "{stdout}");
 }
 
 #[test]
@@ -1054,12 +1123,18 @@ fn a_late_source_keeps_the_date_of_a_disabled_window() {
 }
 
 #[test]
-fn an_empty_or_cut_off_observation_says_what_happened() {
+fn an_observation_without_a_reading_says_what_happened() {
     let f = Fixture::new();
     f.usage(); // Writes pool.json.
     let sample = f.sample.to_string();
     let cut = &sample[..sample.len() - 1];
-    for (input, reason) in [("", "no input"), (cut, "input ended early")] {
+    // A reader in a pipe says it to Spool, not to the person.
+    let told = r#"{"version": 1, "reason": "Signed out. Run provider login."}"#;
+    for (input, reason) in [
+        ("", "no input"),
+        (cut, "input ended early"),
+        (told, "Signed out. Run provider login."),
+    ] {
         let mut stdin = tempfile::tempfile().unwrap();
         stdin.write_all(input.as_bytes()).unwrap();
         stdin.rewind().unwrap();

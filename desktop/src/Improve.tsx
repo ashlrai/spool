@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowRight, ChevronRight, Copy } from 'lucide-react'
+import { ChevronRight, Copy } from 'lucide-react'
+import { NeedAccess } from './Benefit'
 import { Bars, type Bar } from './Bars'
 import { count, elapsed, formatNum } from './model'
 import { Phrase } from './Reading'
@@ -9,7 +10,7 @@ import type { App } from './useSpool'
 import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import './improve.css'
 
-type Change={job:string;area:string;angle:string;at:number;state:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string}
+type Change={job:string;area:string;angle:string;at:number;state:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;released?:string;waits?:string[];last?:{titles:string[];at:number}}
@@ -17,12 +18,12 @@ type Issues={why?:string|null;open:{id:number;title:string;status:string}[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
+  unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
   open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null
 }
 
 const steps:[string,string,string][]=[
   ['writing','Being written','One agent makes a small change and a test that proves it.'],
-  ['judging','In review','An agent on another account says land or refuse, and why.'],
   ['landing','Being checked','Every check of the project runs with it.'],
 ]
 const RUN='spool improve run improve.json --for-seconds 21600'
@@ -53,8 +54,9 @@ function lately({landings,landed}:Loop,now:number):[number,string]{
 function ends(row:Loop){
   const all=tries(row), list=([[row.refused,row.refused===1?'was refused':'were refused'],[row.nothing,row.nothing===1?'failed its own test':'failed their own test'],
     [row.broke,'broke another check'],[row.overtaken,'no longer fit what landed before']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
-  const last=list.pop()
+  const last=list.pop(), {found,repaired}=row.faults??{found:0,repaired:0}
   return Math.round(row.landed*100/all)+'% of all tries landed: '+formatNum(row.landed)+' of '+formatNum(all)+'.'+(last?' '+(list.length?list.join(', ')+' and ':'')+last+'.':'')
+    +(found?' Reviews found '+count(found,'fault')+' in what landed. Repaired or taken back so far: '+formatNum(repaired)+'.':'')
 }
 /** One bar for each hour, or for each day once there are more than two. An empty one shows a pause. */
 function barsOf(rows:Change[]){
@@ -74,14 +76,17 @@ function barsOf(rows:Change[]){
 
 /** The way of a change, and what is on it now. */
 function Flow({row,today}:{row:Loop;today:number}){
-  const {waits}=row.delivery
+  const {waits}=row.delivery, first=row.open.filter(item=>item.state==='judging').length, reads=first+(row.unread?.changes??0), wrong=row.faults?.open
   return <ol className="imFlow" aria-label="The way of a change">
     {steps.map(([state,label,says])=>{
       const areas=row.open.filter(item=>item.state===state).map(item=>item.area)
       return <li key={state} className={areas.length?'now':''}><h2>{label}<ChevronRight size={14}/></h2><b>{areas.length}</b><p>{says}</p>
         {areas.length>0&&<small title={areas.join(', ')}>{areas.slice(0,3).join(', ')}{areas.length>3&&' and '+(areas.length-3)+' more'}</small>}</li>})}
-    <li className={today?'done':''}><h2>Landed today</h2><b>{today}</b><p>It is a commit of its own, and the next change builds on it.</p>
+    <li className={today?'done':''}><h2>Landed today<ChevronRight size={14}/></h2><b>{today}</b><p>It is a commit of its own, and the next change builds on it.</p>
       {!!waits?.length&&<small>{waits.length} {waits.length===1?'waits':'wait'} to go out</small>}</li>
+    <li className={reads?'now':''}><h2>In review</h2><b>{reads}</b><p>An agent on another account reads it. What is wrong with it is repaired next.</p>
+      {first>0&&<small>{formatNum(first)} of them before landing</small>}
+      {!!wrong&&<small>{count(wrong,'fault')} to repair</small>}</li>
   </ol>
 }
 /** Why it does not go on by itself, and what to do about that. */
@@ -111,6 +116,12 @@ function Rates({label,says,rows,workers=false}:{label:string;says:string;rows:(W
 function Commit({value}:{value?:string}){
   return value?<code title={value}>{value.slice(0,7)}</code>:<span className="secondary">None</span>
 }
+/** What became of the review of a change that landed. */
+function review(row:Change,rows:Change[]){
+  if(!row.fault)return row.why||(row.judged_by?'The reviewer found nothing wrong with it.':'Nobody else has read it yet.')
+  const by=rows.find(other=>other.repairs===row.job)
+  return row.fault+(by?' '+(by.title||by.job)+' came after that.':row.why?' '+row.why:' Its repair comes next.')
+}
 /** The newest first. The words of the reviewer are one click away. */
 function Changes({label,says,rows,now,refused=false}:{label:string;says:string;rows:Change[];now:number;refused?:boolean}){
   const [shown,more]=useMore(refused?4:8,40)
@@ -119,10 +130,10 @@ function Changes({label,says,rows,now,refused=false}:{label:string;says:string;r
     <p className="caption">{says}</p>
     {list.length>0&&<ul className="imList">{list.map(row=><li key={row.job}><details>
       <summary><ChevronRight size={14}/><b>{row.title||row.job}</b><time dateTime={when(row.at)}>{elapsed(row.at,now)}</time>
-        <span><span>{row.area}</span><span>by <WorkerLabel id={row.by}/></span>
-          <span>{row.judged_by?<>{refused?'refused by':'reviewed by'} <WorkerLabel id={row.judged_by}/></>:'not reviewed'}</span>
+        <span><span>{row.area}</span>{row.by&&<span>by <WorkerLabel id={row.by}/></span>}
+          <span>{row.judged_by?<>{refused?'refused by':row.fault?'fault found by':'reviewed by'} <WorkerLabel id={row.judged_by}/></>:'not reviewed'}</span>
           {row.commit&&<Commit value={row.commit}/>}</span></summary>
-      <p>{row.why||'No reason recorded'}</p></details>
+      <p>{refused?row.why||'No reason recorded':review(row,rows)}</p></details>
     </li>)}</ul>}{more(rows.length)}
   </section>
 }
@@ -164,8 +175,7 @@ export function Improve({app}:{app:App}){
     finally{setActing(false)}
   }
   if(!trusted)return <div className="view improve"><h1>Improve</h1>
-    <div className="reviewAccess"><p>Review this factory before sending it an idea or pausing the loop.</p>
-      <button className="link" onClick={()=>app.open({type:'access'})}>Review access <ArrowRight size={15}/></button></div></div>
+    <NeedAccess app={app}>Review this factory before sending it an idea or pausing the loop.</NeedAccess></div>
   const ids=shown?.areas.map(item=>item.id)??[]
   const chosen=ids.length?ids.includes(area)?area:ids[0]:area
   const ready=!!shown&&areaOk(chosen,ids)&&[...text.trim()].length>3
@@ -188,13 +198,13 @@ export function Improve({app}:{app:App}){
       <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={14}/>Copy link to an example</button></Empty>:<>
       <Holds row={shown} link={link} app={app}/>
       <Flow row={shown} today={today}/>
-      <Changes label="Landed" says={says+(shown.landings.length?' Open one to read why it was accepted.':'')} rows={shown.landings} now={app.now}/>
+      <Changes label="Landed" says={says+(shown.landings.length?' Open one to read what its review said.':'')} rows={shown.landings} now={app.now}/>
       {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
         <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}
           {bars.length>1&&' The best '+each+' was '+best.at+', with '+formatNum(best.value)+'.'}</p>
         {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
       <Delivery delivery={shown.delivery} link={link} now={app.now}/>
-      <Changes label="Refused" says={shown.refusals.length?'The reason goes into the next request, so that the same idea does not come back.':'Nothing has been refused.'} rows={shown.refusals} now={app.now} refused/>
+      {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} refused/>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
         {shown.issues.open.length>0&&<div className="tableWrap"><table aria-label="Issues"><thead><tr><th>Issue</th><th>Title</th><th>State</th></tr></thead>

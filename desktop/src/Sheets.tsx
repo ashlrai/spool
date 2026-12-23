@@ -9,9 +9,10 @@ import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
-import { whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { leaderPart, whoAnswers } from './Leader'
+import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone } from './ui'
 import { PhoneAccess } from './Phone'
+import { Alone } from './Inbox'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
@@ -99,7 +100,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
 function Diff({patch}:{patch:string}){
   const lines=plain(patch).split('\n')
   return <div className="diff" role="region" aria-label="Verified Git patch" tabIndex={0}>
-    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>{line||' '}</div>)}</pre>
+    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={patchTone(line)}>{line||' '}</div>)}</pre>
     {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
   </div>
 }
@@ -242,7 +243,7 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
 
 type Command={name:string;note?:string;also?:string;key:string;worker?:string;job?:boolean;run:()=>void}
 // What these pages were called before, or hold, so older words still find them.
-const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',community:'challenges'}
+const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',spend:'costs money tokens prices',community:'challenges'}
 function CommandMenu({app}:{app:App}){
   const [value,setValue]=useState('')
   const [index,setIndex]=useState(0)
@@ -255,7 +256,7 @@ function CommandMenu({app}:{app:App}){
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
-    {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
+    {name:'Message the leader',key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
     {name:'Choose who answers',key:'J',run:()=>{app.close();whoAnswers(app)}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
     ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
@@ -291,6 +292,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
     case 'keys':return <KeySheet app={app} {...sheet}/>
     case 'work':return <WorkControls app={app}/>
+    case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>

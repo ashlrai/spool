@@ -18,7 +18,7 @@ type Sources<'a> = Vec<(&'a String, &'a Collector)>;
 /// Sources that read beside the work of a shift.
 pub(crate) type Readers<'scope, 'env> = Vec<(
     &'env String,
-    thread::ScopedJoinHandle<'scope, Result<Option<u64>>>,
+    thread::ScopedJoinHandle<'scope, Result<Polled>>,
 )>;
 
 impl QueueMeters {
@@ -171,7 +171,7 @@ impl QueueMeters {
         state: &Path,
         ledger: &mut Ledger,
         sources: Sources,
-        mut results: Map<Option<u64>>,
+        mut results: Map<Polled>,
     ) -> Result<()> {
         sources.iter().for_each(|(name, c)| self.begin(name, c));
         results.extend(collect(pool, state, sources, &self.policy)?);
@@ -179,12 +179,12 @@ impl QueueMeters {
             return Ok(());
         }
         *ledger = Ledger::load(state)?;
-        for (name, committed_at) in results {
+        for (name, polled) in results {
             for id in &pool.collectors[&name].windows {
                 self.resets.remove(id);
                 // Even a reset that elapsed while waiting for a slower
                 // peer was a valid deadline at this collector's commit.
-                if let Some(at) = committed_at
+                if let Ok(at) = polled
                     && !ledger.unavailable.contains(id)
                     && let Some(reset) = ledger.usage.window_deadline(pool, id, at, 0)
                 {

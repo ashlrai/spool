@@ -1,8 +1,8 @@
 # Watch and steer from your phone
 
-Your computer serves a small page, and your phone opens it. See who works on what
-and how much of each plan is left, write to a job, pause or stop. If you allow it,
-you can start work and ask the [leader](lead.md) too.
+Your computer serves a small page, and your phone opens it. Answer what [waits for
+you](inbox.md), see who works on what and how much of each plan is left, write to a job,
+pause or stop. If you allow it, you can start work and ask the [leader](lead.md) too.
 
 It reaches the phone over [Tailscale](https://tailscale.com/download), a private
 network between your own devices. There is no Spool account and no public address.
@@ -42,19 +42,22 @@ spool remote pair
 | | Needs |
 | --- | --- |
 | See work, results, jobs, what is left and how your computers do | A paired phone |
+| Answer what [waits for you](inbox.md), and choose what Spool does by itself | A paired phone |
 | Write to a job, pause, go on, stop, cancel or retry | A paired phone |
 | See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
 | Start work, for some hours or until the queue is empty | `--start` |
 | Ask the leader, and read the last 20 questions and answers | `--leader` with the workers that may answer |
 
-The computer decides which workers and accounts count, how many jobs run at once
-(`--jobs`, 3) and after how many hours at the latest no new one begins (`--max-hours`,
-8). A phone cannot add jobs or see code, patches, commands or the names of files. When
-you open a job, it gets the goal and your notes.
+The computer decides which workers and accounts count, how many jobs agents work on at
+once (`--jobs`, as many as the pool has places) and after how many hours at the latest no
+new one begins (`--max-hours`, 8). A phone cannot add jobs or see code, patches, commands
+or the names of files. When you open a job, it gets the goal and your notes.
+A question of an agent is shown in full, with "a file" for each name of one. To sign in
+somewhere or to approve an update, somebody has to be at the computer.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
-can watch, write notes and pause, but starts nothing until you allow the new version in
-the app. If only limits went down, it goes on as before. When this factory rests while
+can watch, write notes and pause, but starts and answers nothing until you allow the new
+version in the app. If only limits went down, it goes on as before. When this factory rests while
 another one on the computer works, the first page says so.
 
 ## On the phone
@@ -62,10 +65,12 @@ another one on the computer works, the first page says so.
 The page looks for news every few seconds. When no answer comes for 15 seconds, it says
 how old everything is. It goes on by itself once there is a connection again.
 
+- It begins with your inbox while something waits, and again when you were away for five
+  minutes.
 - What you type stays on the phone until it has arrived, even if you close the page.
 - **Stop** and **Cancel job** take a second tap.
-- While it is open, it says when a job finished or needs you and when the leader
-  answered, also to a screen reader.
+- While it is open, it says when a job finished, when something needs you and when the
+  leader answered, also to a screen reader.
 - It can be used with a keyboard alone. On an iPhone it follows the text size you chose.
 
 ## How it stays private

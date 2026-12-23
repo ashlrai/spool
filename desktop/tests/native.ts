@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import type { Operation, Workspace } from '../src/types'
+import type { Operation, Snapshot, Workspace } from '../src/types'
 
 const ext = process.platform==='win32'?'.exe':''
 const host = /^host: (\S+)/m.exec(execFileSync('rustc',['-vV'],{encoding:'utf8'}))![1]
@@ -19,7 +19,8 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // Even if Spool is connected on the developer's machine, synthetic Slack
   // threads must never reach a workspace, and the developer's own keys are not
   // part of a test. Windows env names ignore case. What a test builds goes with it.
-  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_SLACK_TOKEN$|_API_KEY$/i.test(key))),
+  // An agent that runs the tests stands for a person in them.
+  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_(SLACK_TOKEN|WORKER)$|_API_KEY$/i.test(key))),
     XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
@@ -100,10 +101,12 @@ export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
   }
 })
 
-/** From now on the page gets this answer, or this error, as if the factory had given it. */
+/** From now on the page gets this answer, or this error, as if the factory had given it.
+ * A snapshot is always one of right now, since the page drops what is older than the last true one. */
 export const answer=(page:Page,op:Operation['op'],value:unknown,fails=false)=>page.evaluate(([op,value,fails])=>{
   const shell=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:Frame)=>unknown}}).__TAURI_INTERNALS__,real=shell.invoke
-  shell.invoke=(command,frame)=>frame.request.op===op?Promise[fails?'reject':'resolve'](value):real(command,frame)
+  const now=()=>op==='snapshot'&&!fails?{...value as Snapshot,as_of:Math.floor(Date.now()/1000)}:value
+  shell.invoke=(command,frame)=>frame.request.op===op?Promise[fails?'reject':'resolve'](now()):real(command,frame)
 },[op,value,fails] as const)
 export function createFleet(root:string) {
   const python=process.platform==='win32'?'python':'python3'
@@ -119,7 +122,7 @@ export function createFleet(root:string) {
     version:1,default:'local',resources,windows,
     collectors:{test:{command:cmd('meter'),windows:Object.keys(windows)}},
     groups:{
-      workstation:{billing:'local',limit:100,slots:2}, openai:group('codex-primary'),
+      workstation:{billing:'local',spare:false,limit:100,slots:2}, openai:group('codex-primary'),
       anthropic:group('claude-week'),google:group('google-week'),
     },
     actions:{...solo,team:{writer:'local',readers:['codex','claude']}},

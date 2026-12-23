@@ -23,8 +23,25 @@ import sys
 import tempfile
 import time
 
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 MAX_BYTES = 2 * 1024 * 1024
-WINDOWS = os.name == "nt"
+
+
+class Reason(Exception):
+    """Why there is no reading and what to do. Spool shows this to the person, so
+    it never holds anything that a provider sent."""
+
+
+def refuse(reason, code=1):
+    print(json.dumps({"version": 1, "reason": str(reason)}))
+    return code
 
 
 def require(condition):
@@ -33,9 +50,7 @@ def require(condition):
 
 
 def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
-    return obj
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def integer(text):
@@ -44,18 +59,18 @@ def integer(text):
     return int(text)
 
 
-def invalid_constant(_):
-    raise ValueError()
-
-
 def decode(raw):
-    require(len(raw) <= MAX_BYTES)
-    return json.loads(
-        raw.decode("utf-8"),
-        parse_float=Decimal,
+    def invalid():
+        raise ValueError()
+
+    return decode_object(
+        raw,
+        MAX_BYTES,
+        invalid,
+        empty=True,
         parse_int=integer,
-        parse_constant=invalid_constant,
-        object_pairs_hook=unique,
+        parse_float=Decimal,
+        object_only=False,
     )
 
 
@@ -283,7 +298,12 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
         if require_complete:
-            require(all(source in mappings for source in codex_sources(limits, alias)))
+            sources = codex_sources(limits, alias)
+            again = "Start over in a new folder with "
+            if len(sources) > len(mappings):
+                raise Reason(f"Your plan has a second limit. {again}codex-dual in place of codex.")
+            if len(sources) < len(mappings):
+                raise Reason(f"Your plan has only one limit. {again}codex in place of codex-dual.")
     elif provider == "agy":
         limits = agy_limits(data, group)
     else:
@@ -326,40 +346,32 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
 
 
 def read_codex(child):
-    remaining = MAX_BYTES
+    def parse(raw):
+        frame = decode(raw)
+        require(isinstance(frame, dict))
+        error = frame.get("error")
+        if isinstance(error, dict) and str(error.get("message")).endswith(
+            "authentication required to read rate limits"
+        ):
+            raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
+                         "your plan with codex login.")
+        require("error" not in frame)
+        return frame
 
-    def send(frame):
-        child.stdin.write(json.dumps(frame).encode() + b"\n")
-        child.stdin.flush()
-
-    def receive(expected_id):
-        nonlocal remaining
-        while True:
-            raw = child.stdout.readline(remaining + 1)
-            remaining -= len(raw)
-            require(remaining >= 0 and raw.endswith(b"\n"))
-            frame = decode(raw)
-            require(isinstance(frame, dict) and "error" not in frame)
-            if "id" not in frame and isinstance(frame.get("method"), str):
-                continue  # Ignore notifications, including their private metadata.
-            require(type(frame.get("id")) is int and frame["id"] == expected_id)
-            require("method" not in frame and isinstance(frame.get("result"), dict))
-            return frame["result"]
-
+    send, ask = rpc_client(
+        child, MAX_BYTES, parse, require, lambda value: json.dumps(value).encode()
+    )
     client = {"name": "spool", "title": "Spool", "version": "1"}
-    send({"method": "initialize", "id": 1, "params": {"clientInfo": client}})
-    receive(1)
-    send({"method": "initialized"})
-    send({"method": "account/rateLimits/read", "id": 2, "params": {}})
-    limits, models = receive(2), {}
+    ask("initialize", 1, {"clientInfo": client})
+    send("initialized")
+    limits, models = ask("account/rateLimits/read", 2, {}), {}
     if os.environ.get("SPOOL_MODELS"):
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            send({"method": "model/list", "id": 3, "params": {"modelProvider": "openai"}})
-            for place, row in enumerate(receive(3)["data"]):
+            for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
@@ -387,9 +399,8 @@ def deadline(*_):
     raise TimeoutError()
 
 
-def not_started():
-    sys.exit("No observation. The CLI could not be started. Check that it is installed "
-             "and on PATH.")
+def not_started(name):
+    raise Reason(f"Could not start {name}. Check that it is installed and on PATH.")
 
 
 def stop(child):
@@ -436,14 +447,14 @@ def fetch(provider, timeout):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"]}[provider]
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
     if not env["PATH"]:
-        not_started()
+        not_started(provider)
     if WINDOWS:
         # Keep shell launchers out of the trusted native command path.
         binary = shutil.which(command[0] + ".exe")
         if binary is None:
-            not_started()
+            not_started(provider)
         # The lookup tries the current folder first, which may be untrusted.
-        require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
+        require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
         env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
@@ -460,7 +471,7 @@ def fetch(provider, timeout):
                 stderr=subprocess.DEVNULL,
             )
         except OSError:
-            not_started()
+            not_started(provider)
         # One deadline for the entire exchange, including slow output.
         # Spool's Windows job also supervises the CLI's descendants.
         if WINDOWS:
@@ -487,12 +498,12 @@ def fetch(provider, timeout):
                 with suppress(Exception):  # The limits count without it.
                     models = agy_models(command[0], cwd, env)
             return result, models
-        except TimeoutError:
+        except (Reason, TimeoutError):
             raise
         except Exception:
             # Never echo the reply, which may contain private data.
-            sys.exit("No observation. The CLI stopped or sent no usable reading. Check that it "
-                     "is signed in and up to date.")
+            raise Reason("The CLI stopped or sent no usable reading. Check that it is signed in "
+                         "and up to date.")
         finally:
             if WINDOWS:
                 timer.cancel()
@@ -563,11 +574,12 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Reason as why:
+        sys.exit(refuse(why))
     except TimeoutError:
-        print("No observation. The CLI did not answer before the deadline. Check that it is "
-              "online and signed in.", file=sys.stderr)
-        # Spool then goes on with the last reading until that is too old.
-        sys.exit(75)
+        # With 75 Spool goes on with the last reading until that is too old.
+        sys.exit(refuse("The CLI did not answer before the deadline. Check that it is "
+                        "online and signed in.", 75))
     except Exception:
         # One generic error, including for malformed JSON and missing windows.
         sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")
