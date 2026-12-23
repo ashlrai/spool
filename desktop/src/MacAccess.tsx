@@ -16,7 +16,7 @@ const chrome:Record<Status['chrome'],string>={
 const guide:Record<Status['chrome'],string>={
   allowed:'Leave each usage page open in a Chrome window of its own.',
   prompt:'Spool finds and reloads the usage pages in Google Chrome. macOS asks you to allow it.',
-  denied:'Switch on Google Chrome for Spool in System Settings → Privacy & Security → Automation, then check again.',
+  denied:'Switch on Google Chrome for Spool in System Settings, under Privacy & Security, Automation, then check again.',
   closed:'Open Google Chrome and check again.',
   ambiguous:'Quit all but one Google Chrome, then check again.',
   unavailable:'Check Google Chrome and try again.',
@@ -45,9 +45,9 @@ export function MacAccess({app}:{app:App}){
     {error?<p role="alert">Could not check. This needs Swift, which comes with <code>xcode-select --install</code>.</p>:
       busy?<p role="status">Checking. Answer macOS if it asks.</p>:access?
       <div role="status">
-        <p><strong>{access.accessibility?'Accessibility allowed':'Accessibility needed'}</strong> · {chrome[access.chrome]}</p>
+        <p><strong>{access.accessibility?'Accessibility allowed':'Accessibility needed'}</strong>, {chrome[access.chrome]}</p>
         <p>{access.accessibility?guide[access.chrome]:
-          'Spool reads the page in Chrome with it. Allow Spool in System Settings → Privacy & Security → Accessibility, then check again.'}</p>
+          'Spool reads the page in Chrome with it. Allow Spool in System Settings, under Privacy & Security, Accessibility, then check again.'}</p>
         {!access.accessibility?<button className="btn" disabled={disabled} onClick={()=>check('accessibility')}>Request Accessibility</button>:
           access.chrome==='prompt'&&<button className="btn" disabled={disabled} onClick={()=>check('automation')}>Request Chrome automation</button>}
       </div>:

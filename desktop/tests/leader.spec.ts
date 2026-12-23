@@ -28,7 +28,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 `)
   for(const [id,...args] of [['claude','claude'],['fable','claude','--model','fable'],['codex','codex']]){
     const {command}=pool.resources[id]
-    pool.resources[id].command=[...command.slice(0,3),own,...args]
+    // A leader with this much room can look something up first.
+    Object.assign(pool.resources[id],{command:[...command.slice(0,3),own,...args],context_bytes:131072})
   }
   offers(root,'gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-astra','gpt-6-luna')
   writeFileSync(join(root,'pool.json'),JSON.stringify(pool))
@@ -153,6 +154,21 @@ test('an answer can be read while it grows, and stays where it is when it is don
   expect(await places()).toEqual(before)
   await turn.getByRole('button',{name:'How it went'}).click()
   await expect(page.getByRole('dialog',{name:'Leader chat'}).locator('.thought')).toHaveText('Looking at the queue.')
+})
+
+test('what the leader looks up stands above its answer, from the moment it knows',async({page,native})=>{
+  writeFileSync(join(native.root,'asks'),JSON.stringify(['jobs --failed --since 1h','account:codex']))
+  const say=await asking(page,native),turn=panel(page).locator('.turn'),up=turn.getByText(/^Looked up: /)
+  await expect(up).toHaveText(/^Looked up: Jobs .*failed.*, .*Codex/)
+  await expect(turn.locator('.turnMeta').getByRole('status')).toBeVisible()
+  const before=await up.boundingBox(),said=await up.textContent()
+  say({text:start+'The local'},'done')
+  await answered(page,1)
+  expect(await up.boundingBox()).toEqual(before)
+  await expect(up).toHaveText(said!)
+  await expect(turn.locator('.turnMeta').last()).toContainText('Checked')
+  await page.reload()
+  await expect(up).toHaveText(said!)
 })
 
 test('a long answer is read from its start, and who scrolls away stays there',async({page,native})=>{

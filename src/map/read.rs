@@ -243,6 +243,7 @@ impl<'a> World<'a> {
             &signed_out,
             &doctor["resources"],
             &crate::vault::has,
+            &crate::teammates::view(pool, self.state, at),
         );
         let uses = name::fleet(pool, &self.ledger);
         for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {

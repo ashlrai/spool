@@ -202,11 +202,16 @@ stand-in, and not yet with an account.
 ### Z.ai coding plan
 
 The worker is Claude Code, pointed at Z.ai for that one call. Your own Claude
-settings stay as they are. Use the key of the coding plan, not one of the paid API.
+settings stay as they are. The plan has a key of its own, which is not one of the paid
+API. Press **Connect** in its row of the resource pool: Spool opens the page, you copy
+the key under Plan Overview of your Personal Coding Plan and paste it, and the row shows
+what is left. In a terminal, [`spool vault set ZAI_CODING_PLAN_KEY`](vault.md) keeps it.
 `python3 -I glm_usage.py --fetch --summary` shows both limits.
 
 ### API credits
 
+**Connect** in the row of an organization opens the page where you make a key for it.
+Then you enter [what is left of its credit](usage.md#credits-that-expire).
 Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
@@ -222,6 +227,20 @@ Spool asks the server on this computer only, without a password. That server can
 still pass requests on, so switch its cloud features off. If answers of an Ollama
 model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
 for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
+
+Ollama can run only while a job needs it. Give the worker a port that nothing else
+uses, and the folder with the models:
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "ollama", "--model", "NAME",
+            "--port", "11435", "--models", "~/.ollama/models"]
+```
+
+When nothing answers on that port, the worker starts Ollama there, with room for 65,536
+tokens in each request. It ends about eight minutes after the last answer. Between jobs
+the model then takes space on the disk only. A server that somebody else started is used
+and never ended. On Windows the server ends with each call, so every job loads the model
+again.
 
 ## Let an agent use its own tools
 

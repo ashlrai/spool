@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
-import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import { agentColor, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -48,6 +48,10 @@ export function ResourceName({id,children}:{id:string;children?:ReactNode}){
   const key=id==='google'?'gemini':id
   return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={20}/>}{children??id}</span>
 }
+/** A limit, with the mark of the account it belongs to. */
+export function MeterName({id,s,children=meterName(id)}:{id:string;s:Snapshot|null;children?:ReactNode}){
+  return <ResourceName id={s?.accounts?.find(a=>a.limits.some(l=>l.id===id))?.mark??id}>{children}</ResourceName>
+}
 export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
@@ -65,8 +69,8 @@ export function ModelLine({id}:{id:string}){
   return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
-export function RingThread({left,twin}:{left?:number|null;twin?:boolean}){
-  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(twin?[17,14]:[16]).map(r=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
+export function RingThread({left,second}:{left?:number|null;second?:number|null}){
+  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(second==null?[{r:16,left}]:[{r:17,left},{r:14,left:second}]).map(({r,left})=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
     {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
 }
 /** What a job is called. Those of a series differ in how they end, so a long name gives way before that. */
