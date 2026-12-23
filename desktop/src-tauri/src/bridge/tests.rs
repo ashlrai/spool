@@ -800,6 +800,92 @@ fn a_factory_that_does_not_answer_keeps_nobody_waiting() -> Result<()> {
     Ok(())
 }
 
+/// Whoever opens a pipe waits for its other end, as an app does while macOS
+/// asks the person about a folder.
+#[cfg(unix)]
+struct Held(PathBuf);
+#[cfg(unix)]
+impl Held {
+    fn new(pool: &Path) -> Result<Self> {
+        fs::rename(pool, pool.with_extension("aside"))?;
+        let made = std::process::Command::new("mkfifo").arg(pool).status()?;
+        ensure!(made.success(), "no pipe");
+        Ok(Self(pool.into()))
+    }
+    fn allow(self) -> Result<()> {
+        let pipe = self.0.with_extension("pipe");
+        fs::rename(&self.0, &pipe)?;
+        fs::rename(self.0.with_extension("aside"), &self.0)?;
+        fs::OpenOptions::new().write(true).open(pipe)?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_that_cannot_be_read_yet_holds_up_nobody_and_opens_once_it_can() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (other, other_id) = neighbour(&app, "other")?;
+    let held = Held::new(&ws.file)?;
+
+    let app = setup(root.path())?;
+    let bootstrap = || app.handle("", Request::Bootstrap {});
+    let said = bootstrap()?;
+    let id = said["barred"]["id"].as_str().unwrap().to_owned();
+    let name = ws.name.as_str();
+    let barred = json!({"id":id,"name":name,"folder":null,"denied":false});
+    assert_eq!(said, json!({ "barred": barred }));
+    let item = app.glance().unwrap();
+    let line = format!("Spool cannot read {name} yet");
+    assert_eq!((&item.rows[0].text, item.waits), (&line, true));
+    // The window asks again and again. Only the first time takes two seconds.
+    let asked = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(bootstrap()?, said);
+    }
+    assert!(asked.elapsed() < Duration::from_secs(15));
+
+    // Meanwhile a person can go to another one, whose list has names only.
+    let list = app.handle("", Request::Factories {})?;
+    let rows = list.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["state"] == "unread"));
+    let open = |id: &str| app.handle("", Request::OpenFactory { id: id.into() });
+    assert_eq!(open(&other_id)?["file"], json!(other));
+    assert_eq!(open(&id)?, said);
+    // It stays open, whatever comes of the one that waits.
+    assert_eq!(app.selected()?.unwrap().file, other);
+
+    held.allow()?;
+    until(|| open(&id).is_ok_and(|said| said["file"] == json!(ws.file)));
+    assert!(app.selected()?.unwrap().access.trusted);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_that_spool_may_not_read_opens_once_it_may() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let ws = local_workspace(root.path(), &setup(root.path())?)?;
+    let app = setup(root.path())?;
+    let mode = |mode| fs::set_permissions(&ws.file, fs::Permissions::from_mode(mode));
+    mode(0)?;
+    if fs::File::open(&ws.file).is_ok() {
+        return Ok(()); // Nobody can keep the administrator out.
+    }
+    for _ in 0..2 {
+        let said = app.handle("", Request::Bootstrap {})?;
+        assert_eq!(said["barred"]["denied"], true);
+    }
+    mode(0o600)?;
+    let opened = app.handle("", Request::Bootstrap {})?;
+    assert_eq!(opened["file"], json!(ws.file));
+    Ok(())
+}
+
 #[test]
 fn a_factory_keeps_the_name_that_this_person_gives_it() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -44,7 +44,7 @@ const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
     pending:false,binding:sha(i),candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,...more}
 }
 const running=Array.from({length:7},(_,i)=>job(i,'running',30+i*50,{writer:pick(writers,i),units:1,calling:i===5?undefined:{workers:[pick(writers,i)],role:i%4===3?'reader':'writer',step:1+i%2,at:now-40-i*70}}))
-const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which is free (4 min).':'Everyone who may do it is busy.'}))
+const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which has room (4 min).':'Everyone who may do it is busy.'}))
 const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
@@ -140,7 +140,7 @@ const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve
   open:running.map((_,i)=>change(i,i%4===3?'landing':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{commit:'a1b2c3d4e5f6',...i<7?{judged_by:undefined}:i===8&&{fault:'A date without a year: It reads the day as the year.'}})),
   refusals:Array.from({length:6},(_,i)=>change(50+i,'refused',{why:'The test passes with the old code too, so it proves nothing.'})),
   workers:writers.map((id,i)=>({id,landed:60>>i,closed:70>>i})),areas:areas.map((id,i)=>({id,landed:20-i,closed:24-i,resting:i%6===5,missing:i===9?'src/keys.py':null})),
-  delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',then:'released',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
+  delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
   issues:{open:[{id:12,title:'The export forgets the last row',status:'queued'}]}}
 
 const agents=[['operator','human','spool','desktop'],['leader','leader','spool','leader'],['claude','worker','claude','cli'],['devin','worker','devin','cli'],['grok','agent','grok','grok-bot']].map(([id,role,provider,channel],i)=>({id,role,provider,channel,...role==='worker'&&{worker:id==='claude'?'opus':id,parent:'leader'},pending:i%2}))
@@ -172,7 +172,7 @@ function answer(r:Operation):unknown{
   switch(r.op){
     case 'bootstrap':return {name:'Workshop',file:'/work/workshop/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,monitorCompute:true,rolling:[]},maintenance:sha(2)}
     case 'catalog':return {open:2,covered:1,challenges:['open','open','covered'].map((status,i)=>({id:'case-'+i,title:['An empty list','A very long line','Two equal names'][i],description:'What a reader of tables does with it.',goal:'Say what is wrong instead of failing.',status}))}
-    case 'history':return {unreadable:0,turns:[{id:'t1',message:'What should run next?',answer:'Nine jobs wait, most of them for Claude Opus. **Grok** and **Qwen** are free, so let them take the small ones.',at:now-900,action:'status',writer:'opus',units:1,handoffs:0,status:'verified',resume:null}]}
+    case 'history':return {unreadable:0,turns:[{id:'t1',message:'What should run next?',answer:'Nine jobs wait, most of them for Claude Opus. **Grok** and **Qwen** have room, so let them take the small ones.',at:now-900,action:'status',writer:'opus',units:1,handoffs:0,status:'verified',resume:null}]}
     case 'snapshot':return snapshot
     case 'activity':return activity
     case 'trace':return trace(r.run)

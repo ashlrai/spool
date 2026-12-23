@@ -56,6 +56,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
+| A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | A script of Spool that you changed | Keep yours |
 | A pool file that changed | Allow the new version |
 
@@ -84,6 +85,34 @@ one back. In a terminal `spool inbox always` lists them, and `--off` takes one b
 This happens while the queue runs. The second try comes after ten minutes, the third
 after an hour. What still does not work comes to you. Nothing else has such a switch:
 sign-ins, keys, spending, messages to others and what may run are always yours.
+
+## Be told while you look elsewhere
+
+On a Mac, the app can show a notification when something waits. Open **Factory settings**
+and select **Tell me when something waits**. Only then does macOS ask whether Spool may do
+that. Before, nobody is told anything.
+
+It is one notification for everything that waits, such as "3 things need you" with "2
+sign-ins and a question. Jobs wait for that." It never says what is asked, and it names no
+job and no file, since anybody can read a locked screen. A click opens the list. When all
+that waits can go on with the same press, such as **Try again** or **You decide**, that is
+a button in the notification itself.
+
+- Something new waits a minute for more to come, and then nothing follows for ten minutes.
+- You hear of each thing once. Once nothing of it waits any more, the notification goes too.
+- **Only what a job waits for** leaves out the rest.
+- In **Quiet hours** you hear nothing. What still waits afterwards is told then.
+
+```sh
+spool inbox tell --about stops --quiet 22:00-07:00
+```
+
+`spool inbox tell` shows what you chose. The hours are those of this computer's clock. The
+app has to be open for it, with or without its window. It tells you about the factory that
+it shows, and not about others on this computer.
+
+A version of Spool without a lasting signature does not offer this, because macOS would take
+it for another app after each update and ask you again.
 
 ## Let an agent ask
 

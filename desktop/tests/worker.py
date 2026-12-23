@@ -19,7 +19,9 @@ if mode == "meter":
         "codex-primary": (5700, 234000),
         "fable": (3800, 97200),
     }
-    lists = root / "models.json"
+    lists, left = root / "models.json", root / "left.json"
+    for name, bps in json.loads(left.read_text(encoding="utf-8")).items() if left.exists() else ():
+        windows[name] = (bps, windows[name][1])
     print(json.dumps({
         "version": 1, "observed_at": now,
         "models": json.loads(lists.read_text(encoding="utf-8")) if lists.exists() else {},
@@ -73,6 +75,16 @@ else:
         deadline = time.monotonic() + 60
         while (root / "hold").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
+    says, told = root / "says", 0
+    while says.exists() and os.environ.get("LC_SPOOL_TEXT") == "1":
+        # A test writes here what the model says next, and at last "done".
+        *rows, _ = says.read_text(encoding="utf-8").split("\n")
+        for row in rows[told:]:
+            print(row, file=sys.stderr, flush=True)
+        told = len(rows)
+        if "done" in rows:
+            break
+        time.sleep(0.02)
     if "answer.json" in request["files"]:
         reply = {
             "answer": "The local worker can take the next job. Review its patch after both checks pass.",

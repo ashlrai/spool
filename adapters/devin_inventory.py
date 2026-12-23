@@ -218,7 +218,7 @@ def inventory(included_only=False):
 
 
 def newest(report, name):
-    """The newest free model of a family. A name without a version is one, such as swe-high."""
+    """The newest model of a family that Devin lists as free. A name without a version is one, such as swe-high."""
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
     same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]

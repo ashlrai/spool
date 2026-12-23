@@ -177,7 +177,7 @@ fn project(
     // Resuming saves the proof without a new call. Until then, hide the result.
     let value = if unsealed { Value::Null } else { value };
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
-        "uses":value["uses"],"handoffs":handoffs,"action":value["action"],"resume":resume});
+        "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"handoffs":handoffs,"action":value["action"],"resume":resume});
     s.add_focus_metadata(&mut row);
     if include_text {
         row["message"] = json!(s.request.message);
@@ -194,8 +194,10 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
-        // Newest first, so older turns can skip their receipts.
+        // Newest first, so older turns can skip their receipts. The runs of jobs
+        // are no turns, and there can be thousands of them.
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
+        files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
         files.sort_by_cached_key(|f| {
             let meta = f.path().join("record.json").metadata();
             std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())

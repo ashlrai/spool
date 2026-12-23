@@ -152,6 +152,10 @@ impl Observation {
         result
     }
 
+    pub(crate) fn ready(&self) -> bool {
+        self.state == "available"
+    }
+
     fn require(&self, id: &str) -> Result<()> {
         ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
         let step = match self.evidence.as_str() {
@@ -168,13 +172,25 @@ impl Observation {
             _ => "",
         };
         ensure!(
-            self.state == "available",
+            self.ready(),
             "probe {}: {id} ({}){step}",
             self.state,
             self.evidence
         );
         Ok(())
     }
+}
+
+/// How many calls of this group are in flight, and how many units it still has.
+fn room(ledger: &Ledger, pool: &Pool, group: &str) -> (usize, u64) {
+    let busy = ledger
+        .pending
+        .values()
+        .flat_map(|pending| &pending.groups)
+        .filter(|&name| name == group)
+        .count();
+    let spent = ledger.spent.get(group).copied().unwrap_or(0);
+    (busy, pool.groups[group].limit.saturating_sub(spent))
 }
 
 /// Keep the lists of models that came along, where they are news.
@@ -263,15 +279,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     let ids = pool.resources.keys().filter(|&id| {
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
-        let busy = ledger
-            .pending
-            .values()
-            .flat_map(|p| &p.groups)
-            .filter(|&k| k == &r.group)
-            .count();
-        let remaining = g
-            .limit
-            .saturating_sub(*ledger.spent.get(&r.group).unwrap_or(&0));
+        let (busy, remaining) = room(&ledger, pool, &r.group);
         busy < g.slots as usize
             && remaining as u128 >= r.units as u128
             && g.expires_at.is_none_or(|t| t > now())
@@ -306,15 +314,7 @@ pub(crate) fn diagnose(
     // A starter kit holds a template of everything. Nobody asks about those.
     for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
-        let busy = ledger
-            .pending
-            .values()
-            .flat_map(|p| &p.groups)
-            .filter(|&k| k == &r.group)
-            .count();
-        let remaining = g
-            .limit
-            .saturating_sub(*ledger.spent.get(&r.group).unwrap_or(&0));
+        let (busy, remaining) = room(ledger, pool, &r.group);
         let blocked = authorize(pool, permissions, id)
             .and_then(|_| {
                 ledger

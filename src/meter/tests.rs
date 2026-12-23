@@ -5,6 +5,7 @@ fn disabled_windows_require_one_complete_unambiguous_zero_snapshot() -> Result<(
         command: vec![],
         env: vec![],
         windows: vec!["week".into(), "short".into()],
+        every_seconds: None,
     };
     let snapshot = |remaining, disabled: Value| -> Result<()> {
         let sample: Collected = serde_json::from_value(json!({
@@ -120,6 +121,7 @@ fn only_a_source_that_took_too_long_is_late() {
             .into(),
         env: vec![],
         windows: vec!["one".into()],
+        every_seconds: None,
     };
     let missed = |program: &str, limit| fetch(&source(program), limit).err().unwrap();
     let late = |program: &str, limit| missed(program, limit).late;

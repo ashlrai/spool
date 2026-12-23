@@ -80,6 +80,7 @@ class KeepTests(unittest.TestCase):
         self.running = []
         self.lent = False
         self.approved = True
+        self.lasting = True
         self.swaps = []
         self.now = 1_800_000_000
         self.gh = str(self.home / "gh.exe")
@@ -124,7 +125,11 @@ class KeepTests(unittest.TestCase):
                 package.extractall(args[-1])
             return 0, b""
         if name == "codesign":
-            return 3, b""
+            if args[1] == "-d":
+                return 0, b'# designated => cdhash H"00"\n'
+            needs = args[args.index("-R") + 1]
+            self.assertIn(needs, (updater.DEVELOPER_ID, '=cdhash H"00"'))
+            return (0 if self.lasting and needs != updater.DEVELOPER_ID else 3), b""
         if name == "spctl":
             return (0 if self.approved else 3), b""
         if name == "dpkg-deb":
@@ -461,6 +466,43 @@ class KeepTests(unittest.TestCase):
         # Neither one is approved, so the next may follow.
         self.approved = False
         self.assertEqual(self.row(self.keep(), app)["state"], "ready")
+
+    def test_an_app_that_macos_would_ask_about_again_waits_for_a_person(self):
+        tool, app = self.tool(), self.bundle()
+        engine = app / "Contents/MacOS/spool"
+        self.github.publish("v1.1.0")
+        self.lasting = False
+        for when in ("due", "pause", "finish", "check"):
+            self.now += 7 * 3600
+            report = self.keep(when, engine)
+            row = self.row(report, app)
+            self.assertEqual((row["state"], row["reason"], row["version"]), ("manual", "asks_again", "1.0.0"), when)
+            # A terminal has its own permission, so its command line is new long since.
+            self.assertEqual(self.row(report, tool)["version"], "1.1.0")
+        # Somebody says yes while the app is open. That holds until it ends.
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        row = self.row(self.keep("now", engine), app)
+        self.assertEqual((row["state"], row["reason"], row["agreed"]), ("ready", "in_use", True))
+        self.running = []
+        self.assertEqual(self.row(self.keep("finish", engine), app)["version"], "1.1.0")
+        # That yes was for one version.
+        self.github.publish("v1.2.0")
+        self.now += 7 * 3600
+        self.assertEqual(self.row(self.keep("due", engine), app)["reason"], "asks_again")
+
+    def test_a_command_line_that_the_system_starts_waits_for_a_person_too(self):
+        tool, agents = self.tool(), self.home / "Library/LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "ai.ashlr.spool.0123.plist").touch()
+        self.github.publish("v1.1.0")
+        self.lasting = False
+        self.assertEqual(self.row(self.keep("due"), tool)["reason"], "asks_again")
+        self.assertEqual(self.row(self.keep("now"), tool)["version"], "1.1.0")
+        # With a signature that lasts nobody has to be there.
+        self.github.publish("v1.2.0")
+        self.lasting = True
+        self.now += 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
 
     def test_two_failed_tries_then_only_the_next_version_or_a_click(self):
         app = self.bundle()

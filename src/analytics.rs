@@ -3,7 +3,7 @@
 mod spend;
 
 use crate::{
-    init,
+    flow, init,
     prices::Used,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::{now, record_head, spread},
@@ -703,12 +703,31 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What the last 24 hours cost, in words. A day of the report begins at midnight
+/// UTC, which can be the middle of a person's day.
+pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
+    let mut report = Report::new(pool, 1)?;
+    report.since = report.as_of + 1 - DAY;
+    scan(&mut report, pool, state)?;
+    Ok(report.spend.summary())
+}
+
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
     let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
     report["spend"] = spend;
+    // Always the last day, because they say what is slow now.
+    let (way, places) = (flow::report(state), flow::places::report(state)?);
+    let says = [&way, &places]
+        .into_iter()
+        .filter_map(|part| part["says"].as_str());
+    let says = says.collect::<Vec<_>>().join(" ");
+    if !says.is_empty() {
+        report["says"] = says.into();
+    }
+    (report["way"], report["places"]) = (way, places);
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

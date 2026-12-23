@@ -84,6 +84,7 @@ const reasons:[RegExp,string,string?][]=[
   [/^quota exhausted/,'Spool’s own limit is used up','That limit does not start over. The pool file sets it.'],
   [/^expired/,'Its credit has ended'],
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
+  [/rests until/,'Its last calls broke off','It rests for a while. Then one job tries it again.'],
   [/--allow api$/,'Each call costs money','All-in leaves it out. spool queue work --allow api uses it for one shift.'],
   [/--allow/,'Turn on all-in to use it'],
   [/^model requires/,'Its model needs a check','Open Models to check it.'],
@@ -102,8 +103,7 @@ const reasons:[RegExp,string,string?][]=[
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
 /** Why a worker gets no work now: in a few words, and what helps. */
-export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
-  const state=workerState(s,id,w)
+export function why(s:Snapshot,id:string,w:Worker,state=workerState(s,id,w)):[string?,string?]{
   if(state==='Working'||state==='Ready'||state==='Off')return []
   if(state==='Busy')return [w.slot_limit===1?'Its slot is in use':'All '+w.slot_limit+' slots are in use','It takes more when a call ends.']
   if(state==='Needs sign-in')return [signIn(w.provider,w.peer)]
