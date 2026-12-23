@@ -180,16 +180,20 @@ impl Lookahead<'_> {
             .entries
             .iter()
             .take(MAX_PEERS)
-            .skip_while(|peer| Task::load(queue, (*peer).clone()).is_err())
-            .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger))
-            .skip_while(|actions| {
-                actions.as_ref().is_some_and(|all| {
-                    all.iter().all(|a| {
-                        let costs = pace::costs(pool, ledger, at, a);
-                        costs.iter().any(|(_, left, cost)| left < cost)
-                    })
-                })
-            });
+            .map(|peer| {
+                (
+                    peer,
+                    candidates(queue, peer, pool, engine.permissions, ledger),
+                )
+            })
+            .skip_while(|(peer, actions)| match actions {
+                Some(all) => all.iter().all(|a| {
+                    let costs = pace::costs(pool, ledger, at, a);
+                    costs.iter().any(|(_, left, cost)| left < cost)
+                }),
+                None => Task::load(queue, (*peer).clone()).is_err(),
+            })
+            .map(|(_, actions)| actions);
         let Some(first) = peers.next() else {
             return Ok(());
         };

@@ -791,6 +791,31 @@ fn a_job_for_a_used_up_plan_does_not_hide_who_covers_an_earlier_deadline() {
 }
 
 #[test]
+fn a_damaged_job_after_a_used_up_plan_does_not_hide_the_peer_behind_it() {
+    let mut f = wave();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    let args = ["--jobs", "2", "--all-in", "--live"];
+    f.add("use", &["c"]);
+    assert_eq!(f.work(&args)["counts"], json!({"verified":1}));
+    f.add("flex", &["a", "b"]);
+    f.add("spent", &["c"]);
+    f.add("broken", &["a"]);
+    f.add("narrow", &["a"]);
+    let frozen = f.dir.path().join(".spool/queue/jobs/broken/mission.json");
+    fs::remove_file(frozen).unwrap();
+    f.work(&args);
+    for (id, writer) in [("flex", "b"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["queue", "status", "spent"])["status"], "blocked");
+    assert_eq!(f.cli(&["queue", "status", "broken"])["status"], "held");
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
+}
+
+#[test]
 fn an_immediate_peer_can_cover_an_earlier_deadline() {
     for case in [
         "equal",
