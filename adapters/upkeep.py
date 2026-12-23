@@ -287,7 +287,12 @@ def downloaded(install):
     apps = [(app, app.parent) for app in
             (caches / bundle / "org.sparkle-project.Sparkle/Installation").glob("*/*/*.app")]
     with suppress(Exception):
-        said = decode(bounded(order))
+        raw = bounded(order)
+        said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
+        require(isinstance(said, dict))
+        require(
+            all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
+        )
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
         if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
             apps.append((app, order))
