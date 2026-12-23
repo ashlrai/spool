@@ -170,7 +170,9 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
                 *proved = Some((inside.clone(), Instant::now(), None));
                 return Ok(());
             }
-            Ok(out) if out.code == Some(7) => "it ended with code 7 without writing in the folder".into(),
+            Ok(out) if out.code == Some(7) => {
+                "it ended with code 7 without writing in the folder".into()
+            }
             Ok(out) => match out.code {
                 Some(71) => "it could not prepare a safe temp-file probe".into(),
                 Some(72) => "it could not read the file in the check's folder".into(),

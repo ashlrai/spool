@@ -346,10 +346,7 @@ fn a_sandbox_that_does_not_start_uses_no_units() {
     for code in ["1", "125", "0"] {
         fs::write(&broken, code).unwrap();
         let err = lab.text(&["run", "m.json", "--id", &format!("run-{code}")], 2);
-        assert!(
-            err.contains(&format!("it ended with code {code}")),
-            "{err}"
-        );
+        assert!(err.contains(&format!("it ended with code {code}")), "{err}");
         assert!(err.contains("spool queue retry"), "{err}");
         let report = lab.spool(&["doctor"])["checks"].clone();
         assert_eq!(report["sandboxed"], true);
