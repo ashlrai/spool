@@ -334,6 +334,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
     }
+    if Ledger::newer(state) {
+        snapshot["newer"] = json!(true);
+    }
     if let Some(still) = still::told(state) {
         snapshot["still"] = still;
     }
@@ -397,6 +400,10 @@ pub fn table(data: &Value) -> String {
         0 => {}
         1 => out += "\nInbox        1 waits for you, see spool inbox",
         n => out += &format!("\nInbox        {n} wait for you, see spool inbox"),
+    }
+    if data["newer"] == true {
+        out +=
+            "\nRecords      written by a newer Spool. What this one does not know stays as it is";
     }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];

@@ -973,15 +973,16 @@ impl Queue<'_> {
         if let Some(revision) = &snapshot.mission.revision {
             save(&stage.path().join("revision.json"), revision)?;
         }
+        let run = format!("q-{id}");
+        // This can wait in a shift, and `queue stop` needs the lock.
+        let pending = Ledger::load(self.state)?.pending.contains_key(&run);
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
         if self.path(&id).try_exists()? {
             return self.duplicate(&id, &identity, priority).map(Some);
         }
-        let run = format!("q-{id}");
         ensure!(
-            !run_dir(self.state, &run)?.try_exists()?
-                && !Ledger::load(self.state)?.pending.contains_key(&run),
+            !pending && !run_dir(self.state, &run)?.try_exists()?,
             "run ID already in use"
         );
         if !admit()? {

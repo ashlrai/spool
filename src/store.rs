@@ -8,6 +8,7 @@ use std::fs;
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -524,7 +525,7 @@ impl Ledger {
     pub fn load(state: &Path) -> Result<Self> {
         loop {
             match Self::look(state) {
-                Err(err) if wait(state, &err) => {}
+                Err(err) if waits(state, &err) => {}
                 done => return done,
             }
         }
@@ -557,18 +558,6 @@ impl Ledger {
         if path.try_exists()? {
             let raw = fs::read(&path)?;
             let before: Self = serde_json::from_slice(&raw)?;
-            // A shift of 0.1.12 or older refuses the whole file for one new field, and
-            // ends. It leaves no `worker.json`.
-            let queue = crate::queue::Queue::new(state);
-            ensure!(
-                !self.usage.credited()
-                    || before.usage.credited()
-                    || queue.speaks()
-                    || !queue.consumer_active()?,
-                "the shift that runs here is from another version of Spool, and what this writes \
-                 could end it. Stop it with `spool queue stop`, start it again with this version, \
-                 then repeat this"
-            );
             if serde_json::to_vec_pretty(&before)? != raw {
                 let mut new = json!(self);
                 keep(&serde_json::from_slice(&raw)?, &json!(before), &mut new);
@@ -684,7 +673,9 @@ fn keep(all: &Value, known: &Value, new: &mut Value) -> bool {
     let mut found = false;
     for (key, value) in all {
         if known.get(key).is_some() {
-            found |= new.get_mut(key).is_some_and(|new| keep(value, &known[key], new));
+            found |= new
+                .get_mut(key)
+                .is_some_and(|new| keep(value, &known[key], new));
         } else {
             // A known field without anything in it is not written, either.
             found |= ![json!(null), json!(false), json!(0), json!([]), json!({})].contains(value);
@@ -703,7 +694,7 @@ pub(crate) fn patient(seconds: u64) {
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
-fn wait(state: &Path, err: &anyhow::Error) -> bool {
+fn waits(state: &Path, err: &anyhow::Error) -> bool {
     static SAID: AtomicU64 = AtomicU64::new(0);
     let queue = state.join("queue");
     if now() >= PATIENT.load(Ordering::Acquire)
@@ -763,13 +754,22 @@ pub(crate) fn change_authorized(
                 // Whoever can repair it needs the lock.
                 guard.unlock()?;
                 drop(sharing);
-                if !wait(state, &err) {
+                if !waits(state, &err) {
                     return Err(err);
                 }
             }
         }
     };
+    let known = ledger.usage.credited();
     f(&mut ledger)?;
+    // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
+    // It leaves no `worker.json`.
+    let queue = crate::queue::Queue::new(state);
+    ensure!(
+        known || !ledger.usage.credited() || queue.speaks() || !queue.consumer_active()?,
+        "the shift that runs here is from another version of Spool, and what this writes could \
+         end it. Stop it with `spool queue stop`, start it again with this version, then repeat this"
+    );
     ledger.save(state)?;
     // Work can go on without knowing how it was before.
     let _ = crate::leftover::keep(state, &ledger);

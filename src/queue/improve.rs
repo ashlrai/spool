@@ -1637,6 +1637,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut watch = ship::Watch::default();
     let mut found = issues::Watch::default();
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
+    crate::store::patient(opts.for_seconds);
     let generation = queue.stop_generation()?;
     let mut looker = crate::still::Looker::new(state);
     let status = loop {

@@ -247,6 +247,12 @@ struct Observation {
 #[serde(transparent)]
 pub struct Usage(Map<Counter>);
 
+impl Usage {
+    pub(crate) fn credited(&self) -> bool {
+        self.0.values().any(|counter| counter.credit.is_some())
+    }
+}
+
 struct Balance {
     used: u64,
     remaining: u64,

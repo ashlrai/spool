@@ -180,6 +180,11 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   It lies in your [inbox](inbox.md) until you select **Install it**. That is so for every app
   that is not signed with a [certificate](signing.md), and for the command line while a
   [kept job](queue.md#keep-it-running) needs it.
+- **Two versions at once** can work with the same pool. Each reads what it knows of the
+  ledger, the file that counts what your calls used, and leaves the rest as it is. `spool
+  status` says if a newer one wrote there. If a shift cannot read the ledger at all, it
+  starts no new call and looks again every two seconds. It goes on once it can read it, and
+  ends if you stop it or its time is over.
 - **The command line** changes together with the app, or after a day if the app stays in use.
 - **If it fails,** the old version stays or comes back. For an app that does not open, that
   takes about two minutes, also while agents work. If its window stays empty, close it, and

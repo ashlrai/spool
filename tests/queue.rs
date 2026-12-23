@@ -1122,6 +1122,88 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
 }
 
 #[test]
+fn what_a_newer_spool_wrote_into_the_ledger_stays_there() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"month":{"kind":"rolling","seconds":600,"limit":9}});
+    pool["groups"]["a"]["windows"] = json!(["month"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    let newer = || {
+        let args = ["--pool", "fleet.json", "status"];
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = cmd.current_dir(q.root()).args(args).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["newer"].take()
+    };
+    q.add("one", &["a"], 0);
+    q.json(&["work"]);
+    assert_eq!(newer(), Value::Null);
+    let mut from = ledger();
+    // Older versions write an empty field, too.
+    from["cooldowns"] = json!({});
+    fs::write(&path, from.to_string()).unwrap();
+    assert_eq!(newer(), Value::Null);
+    from["later"] = json!({"any":[1]});
+    from["usage"]["month"]["later"] = json!({"left":7});
+    fs::write(&path, from.to_string()).unwrap();
+    assert_eq!(newer(), true);
+    q.add("two", &["a"], 0);
+    q.json(&["work"]);
+    q.status("two", "verified", 1);
+    let to = ledger();
+    assert_eq!(to["later"], from["later"]);
+    assert_eq!(to["usage"]["month"]["later"], json!({"left":7}));
+    assert_eq!(to["usage"]["month"]["used"], 2);
+    assert_eq!((&to["spent"]["a"], &to["pending"]), (&json!(2), &json!({})));
+    assert_eq!(newer(), true);
+}
+
+#[test]
+fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
+    let q = Queue::new();
+    let path = q.root().join(".spool/capacity.json");
+    let shift = ["work", "--jobs", "2", "--for-seconds", "60"];
+    q.add("hold", &["a"], 0);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.command(&shift).output().unwrap());
+        q.wait("hold.started");
+        let ledger = fs::read(&path).unwrap();
+        q.json(&["pause"]);
+        q.add("late", &["b"], 1);
+        fs::write(&path, r#"{"spent":"in another way"}"#).unwrap();
+        q.json(&["resume"]);
+        fs::write(q.root().join("release"), "").unwrap();
+        q.wait("hold.finished");
+        thread::sleep(Duration::from_secs(3));
+        assert!(!q.root().join("late.started").exists());
+        assert!(!running.is_finished());
+        fs::write(&path, ledger).unwrap();
+        q.wait("late.finished");
+        q.json(&["stop"]);
+        let out = running.join().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        assert_eq!(err.matches("Everything waits here").count(), 1, "{err}");
+    });
+    // The answer that came meanwhile counts.
+    q.status("hold", "verified", 1);
+    q.status("late", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nlate b\n");
+
+    // Somebody who stops it is not told to wait.
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.command(&shift).output().unwrap());
+        q.wait(".spool/queue/worker.json");
+        fs::write(&path, "{").unwrap();
+        thread::sleep(Duration::from_secs(1));
+        q.json(&["stop"]);
+        assert_eq!(running.join().unwrap().status.code(), Some(2));
+    });
+}
+
+#[test]
 fn a_worker_that_is_off_gets_no_call_until_it_is_on_again() {
     let q = Queue::new();
     let switch = |turn: &str| -> Value {

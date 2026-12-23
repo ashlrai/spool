@@ -111,6 +111,35 @@ impl Fixture {
 }
 
 #[test]
+fn a_credit_is_not_entered_beside_a_shift_that_could_not_read_it() {
+    let f = Fixture::new();
+    let queue = f.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    // Only a shift of 0.1.12 or older says nothing about itself.
+    let shift = fs::File::create(queue.join("worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let ends = (now() + 20 * DAY).to_string();
+    let args = [
+        "credit",
+        "anthropic",
+        "--left",
+        "$1",
+        "--of",
+        "200",
+        "--ends",
+        &ends,
+    ];
+    let (fine, said) = f.cli(&args);
+    assert!(!fine);
+    assert!(said.to_string().contains("spool queue stop"), "{said}");
+    assert!(!f.0.path().join(".spool/capacity.json").exists());
+    fs::write(queue.join("worker.json"), "{}").unwrap();
+    assert!(f.cli(&args).0);
+    fs::remove_file(queue.join("worker.json")).unwrap();
+    assert!(f.cli(&args).0, "it is there already");
+}
+
+#[test]
 fn a_call_takes_what_it_cost_from_the_credit() {
     let f = Fixture::new();
     let ends = now() + 20 * DAY;
