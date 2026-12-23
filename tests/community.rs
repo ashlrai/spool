@@ -1042,6 +1042,14 @@ fn demo_constructs_a_changed_file_example_directly() {
     assert_eq!(record["values"], json!([6, 2, 3, 4]));
 }
 
+#[test]
+fn checks_prompts_state_the_file_count_range() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("files 1 to a (a is 1..150)."), "{prompt}");
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_does_not_read_the_pool_when_resources_repeat() {
