@@ -133,7 +133,10 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
             if e.identity.pool_sha256 != revision
                 || !e.evidence_recorded
                 || e.handoffs != 0
-                || !matches!(e.status, Status::Verified | Status::Failed)
+                || !matches!(
+                    e.status,
+                    Status::Verified | Status::Failed | Status::Unanswered
+                )
             {
                 skipped += 1;
                 continue;

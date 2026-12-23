@@ -334,6 +334,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     let stopped = stopped.unwrap_or_default();
     let status = match rec.status.as_str() {
         "verified" => Status::Verified,
+        "failed" if engine.mission.background_answer() => Status::Unanswered,
         "failed" => Status::Failed,
         "already_passing" => Status::AlreadyPassing,
         "uncertain" => Status::Uncertain,
@@ -351,11 +352,14 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
-        Status::Verified | Status::Failed => revise::reason(rec),
+        Status::Verified | Status::Failed | Status::Unanswered => revise::reason(rec),
         _ => None,
     };
     e.set(status, reason);
-    if matches!(status, Status::Verified | Status::Failed) {
+    if matches!(
+        status,
+        Status::Verified | Status::Failed | Status::Unanswered
+    ) {
         // A result that cannot be kept neither voids a repair nor repeats it.
         let _ = outcomes::keep(engine, &e.id, rec);
         e.evidence_recorded = options.learn && outcomes::proof(engine.pool, engine, rec).is_some();

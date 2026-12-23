@@ -16,7 +16,7 @@ export type Scene={
 /** A look is one function in a file of its own. It gets the same few facts as every
  * other one, and only what is true may move: `still` says that nothing may. The window
  * is transparent, and what is behind it can have any color. */
-export type Look=(to:CanvasRenderingContext2D,scene:Scene,now:number,wide:number,high:number,still:boolean)=>void
+export type Look=(to:CanvasRenderingContext2D,scene:Scene,now:number,wide:number,high:number,still:boolean,dark:boolean)=>void
 
 /** The colors of the makers, bright enough for a dark background. */
 export const dyes:Record<string,string>={claude:'#e8937a','claude-code':'#e8937a','claude-duet':'#e8937a',anthropic:'#cfa183',gemini:'#6aa6ff',

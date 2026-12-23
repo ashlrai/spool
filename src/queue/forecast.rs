@@ -121,7 +121,10 @@ pub(crate) fn forecast(
     let (mut entries, unreadable) = queue.entries()?;
     entries.retain(|e| {
         e.evidence_recorded
-            && matches!(e.status, Status::Verified | Status::Failed)
+            && matches!(
+                e.status,
+                Status::Verified | Status::Failed | Status::Unanswered
+            )
             && e.identity.pool_sha256 == pool_hash
             && e.handoffs == 0
             && e.action.as_ref().is_some_and(|id| samples.contains_key(id))
@@ -141,7 +144,7 @@ pub(crate) fn forecast(
         let seen = group.inputs.get(input);
         let family_match = families.get(input.as_str()).copied();
         if family_match == Some(false)
-            || seen.is_some_and(|timed| *timed || e.status == Status::Failed)
+            || seen.is_some_and(|timed| *timed || e.status != Status::Verified)
         {
             continue;
         }

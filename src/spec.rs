@@ -376,6 +376,10 @@ pub struct Mission {
 }
 
 impl Mission {
+    pub(crate) fn background_answer(&self) -> bool {
+        matches!(self.family.as_str(), "review" | "changelog" | "news")
+    }
+
     /// Its word alone does not open files to an account that is shared.
     pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
         ensure!(

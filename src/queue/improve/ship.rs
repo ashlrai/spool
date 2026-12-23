@@ -66,6 +66,16 @@ fn often() -> u64 {
 }
 
 impl Ship {
+    pub(super) fn repair_prs(into: &str) -> Self {
+        Self {
+            remote: remote(),
+            into: into.into(),
+            every_minutes: often(),
+            then: vec![],
+            ignore: vec![],
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         let plain =
             |s: &String| !s.is_empty() && !s.starts_with('-') && !s.contains([' ', ':', '\0']);
@@ -551,12 +561,107 @@ impl<'a> Hub<'a> {
 
     /// Put a commit on our branch there, in place of what was just seen there
     /// and of nothing newer.
-    fn push(&self, commit: &str, seen: Option<&str>) -> Result<()> {
-        let name = format!("refs/heads/{}", self.tree.branch);
+    fn push(&self, branch: &str, commit: &str, seen: Option<&str>) -> Result<()> {
+        let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
         let spec = format!("{commit}:{name}");
         let argv = ["git", "push", "--quiet", &lease, &self.ship.remote, &spec];
         self.text(&argv, &[]).map(|_| ())
+    }
+
+    fn pull(&self, repo: &[&str], branch: &str, state: &str) -> Result<Option<Value>> {
+        let args = [
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--base",
+            self.target(),
+            "--state",
+            state,
+            "--json",
+            "number,url,isCrossRepository",
+        ];
+        let known = self.hub(&[&args[..], repo].concat(), &[])?;
+        Ok(known
+            .as_array()
+            .context("missing pull requests")?
+            .iter()
+            .find(|p| p["isCrossRepository"] == false)
+            .cloned())
+    }
+
+    fn open(&self, repo: &[&str], branch: &str, title: &str, body: &str) -> Result<(u64, String)> {
+        let args = [
+            "gh",
+            "pr",
+            "create",
+            "--head",
+            branch,
+            "--base",
+            self.target(),
+            "--title",
+            title,
+            "--body-file",
+            "-",
+        ];
+        let made = self.text(&[&args[..], repo].concat(), body.as_bytes())?;
+        let url = made.lines().last().context("missing address")?.trim();
+        let number = url
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .context("missing number")?;
+        Ok((number, url.into()))
+    }
+
+    pub(super) fn repair_repo(&self, base: &str) -> Result<String> {
+        let origin = self.text(&["git", "remote", "get-url", self.remote()], &[])?;
+        let push = self.text(
+            &["git", "remote", "get-url", "--push", "--all", self.remote()],
+            &[],
+        )?;
+        ensure!(
+            origin == push,
+            "repair delivery needs one matching origin fetch and push URL"
+        );
+        ensure!(
+            self.fetch(self.target())?.as_deref() == Some(base),
+            "repair delivery needs the tested baseline at origin/{}",
+            self.target()
+        );
+        let name = self.text(&["gh", "repo", "view", "--json", "url", "--", &origin], &[])?;
+        let info: Value = serde_json::from_str(&name)?;
+        let (_, repo) = info["url"]
+            .as_str()
+            .and_then(|url| url.split_once("://"))
+            .context("missing repository URL")?;
+        Ok(repo.trim_end_matches('/').into())
+    }
+
+    /// Publish a tested change without updating an existing branch or enabling merge.
+    pub(super) fn offer_repair(
+        &self,
+        repo: &str,
+        branch: &str,
+        commit: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<Value> {
+        let repo = ["--repo", repo];
+        if let Some(open) = self.pull(&repo, branch, "all")? {
+            return Ok(json!({"status":"already_opened","url":open["url"]}));
+        }
+        match self.fetch(branch)? {
+            None => self.push(branch, commit, None)?,
+            Some(seen) => ensure!(
+                seen == commit,
+                "remote repair branch {branch} has a different commit"
+            ),
+        }
+        let (_, url) = self.open(&repo, branch, title, body)?;
+        Ok(json!({"status":"opened","url":url}))
     }
 
     /// Take in the branch that changes are merged into.
@@ -619,7 +724,7 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
-        self.push(&head, seen.as_deref())?;
+        self.push(branch, &head, seen.as_deref())?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -643,27 +748,7 @@ impl<'a> Hub<'a> {
             body.push_str(&text);
         }
         shorten(&mut body, 60_000);
-        let (into, branch) = (self.ship.into.as_str(), branch.as_str());
-        let known = self.hub(
-            &[
-                "gh",
-                "pr",
-                "list",
-                "--head",
-                branch,
-                "--base",
-                into,
-                "--state",
-                "open",
-                "--json",
-                "number,url,isCrossRepository",
-            ],
-            &[],
-        )?;
-        // A fork can have a branch of the same name. That one is a stranger's.
-        let ours = |p: &&Value| p["isCrossRepository"] == false;
-        let known = known.as_array().and_then(|all| all.iter().find(ours));
-        if let Some(open) = known {
+        if let Some(open) = self.pull(&[], branch, "open")? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -681,30 +766,9 @@ impl<'a> Hub<'a> {
                 body.as_bytes(),
             )?;
         } else {
-            let made = self.text(
-                &[
-                    "gh",
-                    "pr",
-                    "create",
-                    "--head",
-                    branch,
-                    "--base",
-                    into,
-                    "--title",
-                    &title,
-                    "--body-file",
-                    "-",
-                ],
-                body.as_bytes(),
-            )?;
-            let url = made.lines().last().context("missing address")?.trim();
-            d.number = Some(
-                url.rsplit('/')
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .context("missing number")?,
-            );
-            d.url = Some(url.into());
+            let (number, url) = self.open(&[], branch, &title, &body)?;
+            d.number = Some(number);
+            d.url = Some(url);
         }
         d.stage = Stage::Checking;
         d.at = store::now();
@@ -997,7 +1061,7 @@ impl<'a> Hub<'a> {
             }
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
-                self.push(next, there.as_deref())?;
+                self.push(&self.tree.branch, next, there.as_deref())?;
                 d.at = store::now();
             }
             let left = count(search.high + 1 - search.low.max(1));
