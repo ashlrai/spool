@@ -57,7 +57,7 @@ const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),
   antigravity:{uses:{...uses('Gemini 4 Neon','low','command'),mark:'gemini'}},'devin-air':{uses:{...uses('SWE 2.1','max','command'),mark:'devin'},peer:'air'},'devin-studio':{uses:{...uses('SWE 2.1','high','command'),mark:'devin'},peer:'studio'},
   grok:{uses:{...uses('Model not known yet'),words:'Model not known yet',title:null,exact:false,mark:null,model:null,from:{}}},
   local:{kind:'local_api',provider:null,billing:'local',uses:{...uses('Model "fast"','','command'),exact:false,mark:null,model:'fast'}}}
-const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,channel:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
+const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
 type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[]}
@@ -66,7 +66,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
     pool_sha256,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,...(accounts&&{accounts}),
-    model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
+    recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
     groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:works.filter(w=>worker(w.id).group===worker(id).group).length,slots:1,used:431,limit:id.startsWith('devin')?10000:4294967295,blocked:null}])),
     workers:Object.fromEntries(ids.map(id=>[id,{...worker(id),account:accounts?.find(a=>a.workers.includes(id)&&a.kind!=='Local model')?.name??null,...runs[id],...workers[id]}])),
     queue:{counts:{running:works.length},all_counts:{},units:0,consumer_active:!!busy,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
