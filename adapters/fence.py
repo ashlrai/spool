@@ -94,12 +94,13 @@ RUN = {
 
 def aside(watch, *what):
     """Watch from a process that nobody waits for. The output stays open that long."""
-    if not os.fork():
+    pid = os.fork()
+    if not pid:
         if not os.fork():  # A child of its own would keep a program waiting that waits for all of them.
             os.setsid()
             watch(*what)
         os._exit(0)
-    os.wait()
+    os.waitpid(pid, 0)
 
 
 def end_the_rest(name, *starters):

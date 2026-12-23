@@ -373,6 +373,11 @@ class CommandTests(unittest.TestCase):
             argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
         self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
 
+    def test_aside_waits_only_for_its_own_child(self):
+        with patch("os.fork", return_value=42), patch("os.waitpid") as waitpid:
+            fence.aside(lambda: None)
+        waitpid.assert_called_once_with(42, 0)
+
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")
 class FenceTests(unittest.TestCase):
