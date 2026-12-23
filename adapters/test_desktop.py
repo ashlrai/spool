@@ -273,6 +273,19 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.child.kill.assert_not_called()
 
+    def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        self.killpg.side_effect = ProcessLookupError()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("timed out", err.getvalue())
+        self.assertNotIn("panel", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
+
     def test_unsupported_computer_is_named(self):
         for key, value in (
             ("desktop.sys.platform", "linux"),
