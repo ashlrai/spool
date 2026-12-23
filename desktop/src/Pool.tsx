@@ -164,6 +164,6 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
       {jobs.slice(0,4).map(([name,job])=><li key={name+job}><b>{name}</b> works on {job}</li>)}
       {jobs.length>4&&<li>and {jobs.length-4} more</li>}
       {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}</ul>}
-    {[a.note,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
+    {[a.note,a.cost?.jobs&&a.cost.says,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }

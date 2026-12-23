@@ -13,7 +13,6 @@ pub(super) struct Review {
     verifier: Map<String>,
     candidate: Map<String>,
     patch: String,
-    patch_sha256: String,
     candidate_sha256: String,
     review_sha256: String,
 }
@@ -121,7 +120,6 @@ pub(super) fn inspect(
         verifier,
         candidate,
         patch,
-        patch_sha256,
         candidate_sha256,
         review_sha256,
     };
@@ -133,7 +131,7 @@ impl Review {
     pub(super) fn preview(&self) -> Value {
         json!({
             "review_sha256":self.review_sha256,
-            "patch":self.patch, "patch_sha256":self.patch_sha256,
+            "patch":self.patch, "patch_sha256":digest(self.patch.as_bytes()),
             "candidate_sha256":self.candidate_sha256,
             "input_sha256":self.offer.input_sha256,
             "definition_sha256":self.offer.definition_sha256,

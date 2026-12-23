@@ -75,11 +75,7 @@ class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
     def __init__(self, keys):
-        self.keys = []
-        for item in keys:
-            secret, name = item["secret"].encode(), f"[{item['name']}]".encode()
-            for form in forms(secret):
-                self.keys.append((form, name))
+        self.keys = [(form, f"[{k['name']}]".encode()) for k in keys for form in forms(k["secret"].encode())]
         self.rest = b""
 
     def feed(self, data, last=False):
@@ -215,7 +211,7 @@ class Door(BaseHTTPRequestHandler):
             allowed = ", ".join(sorted({h for k in self.keys for h in k["hosts"]}))
             why = f"start the path with an allowed host: {allowed}" if allowed else "no keys are available"
             raise Refused(404, why)
-        drop = HOP | {n.strip().lower() for n in self.headers.get("Connection", "").split(",")}
+        drop = HOP | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
