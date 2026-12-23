@@ -235,6 +235,15 @@ class CodexTests(unittest.TestCase):
         self.assertFalse((self.root / "new.jsonl").exists())
         self.assertEqual(self.called(), [])
 
+    def test_codex_refuses_and_cleans_up_when_cli_cannot_start(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted.subprocess, "Popen", side_effect=PermissionError(13, "Permission denied")), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("Permission denied", str(raised.exception))
+        self.assertFalse(path.exists())
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

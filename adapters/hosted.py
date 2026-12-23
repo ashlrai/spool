@@ -71,8 +71,14 @@ def codex_start(args, job):
     argv = [shutil.which("codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     with path.open("xb") as log:  # A second session for a job ends here.
-        run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
-                               stdin=subprocess.PIPE, stdout=log, stderr=log)
+        try:
+            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
+                                   stdin=subprocess.PIPE, stdout=log, stderr=log)
+        except OSError as failed:
+            run = failed
+    if isinstance(run, OSError):
+        path.unlink(missing_ok=True)
+        raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     try:
         run.stdin.write(job["task"].encode())
         run.stdin.close()
