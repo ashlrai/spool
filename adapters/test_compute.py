@@ -247,6 +247,46 @@ class ComputeTests(unittest.TestCase):
             tracemalloc.stop()
         self.assertLess(peak, 400_000)
 
+    def test_running_keeps_the_ps_timeout_active_while_waiting_for_exit(self):
+        events = []
+
+        class Process:
+            stdout = io.BytesIO(b"1024 0:01.00 cc\n")
+            returncode = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                events.append("wait")
+
+            def kill(self):
+                pass
+
+        class Timer:
+            def __init__(self, _seconds, _fn):
+                pass
+
+            def start(self):
+                events.append("start")
+
+            def cancel(self):
+                events.append("cancel")
+
+        with patch.object(m.subprocess, "Popen", return_value=Process()), \
+                patch.object(m.threading, "Timer", Timer):
+            self.assertEqual(list(m.running()), [(1024**2, 1.0, "cc")])
+        self.assertEqual(events, ["start", "wait", "cancel"])
+
+        events.clear()
+        bad = Process()
+        bad.stdout = io.BytesIO(b"bad line\n")
+        with patch.object(m.subprocess, "Popen", return_value=bad), \
+                patch.object(m.threading, "Timer", Timer):
+            with self.assertRaises(ValueError):
+                list(m.running())
+        self.assertEqual(events, ["start", "wait", "cancel"])
+
     def test_system_probes_do_not_inherit_the_callers_environment(self):
         seen = []
 

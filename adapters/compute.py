@@ -146,11 +146,12 @@ def running():
     # Memory in KiB, and the time as [days-][hours:]minutes:seconds.
     command = ["ps", "-A", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
-        timer = threading.Timer(5, ps.kill)
-        timer.start()
-        try:
+    timer = None
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
+            timer = threading.Timer(5, ps.kill)
+            timer.start()
             for line in ps.stdout:
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
@@ -159,7 +160,8 @@ def running():
                 for part in clock.split(":"):
                     seconds = seconds * 60 + float(part)
                 yield int(memory) * 1024, int(days or 0) * 86400 + seconds, command
-        finally:
+    finally:
+        if timer is not None:
             timer.cancel()
     if ps.returncode:
         raise subprocess.CalledProcessError(ps.returncode, "ps")
