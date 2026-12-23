@@ -69,7 +69,8 @@ about all plans together, and each limit has its own sentence below the table.
 
 - A forecast goes on as fast as the last day went, or as much time as is still ahead if
   that is less. If the last hours lead somewhere else, it says so.
-- It needs an hour, and of a whole week eight. Until then it says that it is too early.
+- It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
+  then it says that it is too early.
   The first reading tells how fast it went since the limit started over. It is not sure
   before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
