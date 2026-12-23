@@ -872,11 +872,15 @@ impl Engine<'_> {
     /// at the fleet. Nothing depends on it, so a failure here is no error.
     fn hear(&self, id: &str, said: &Arc<Mutex<Vec<name::Said>>>) -> crate::trace::Hear {
         let (state, id, said) = (self.state.to_owned(), id.to_owned(), said.clone());
-        let asked = name::asked(&self.pool.resources[&id]);
+        let r = &self.pool.resources[&id];
+        let (asked, picked) = (name::asked(r), r.pick.is_some());
         Box::new(move |all| {
             said.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone_from(&all.to_vec());
+            if picked {
+                return; // It says nothing about the worker's next call.
+            }
             let last = name::Last {
                 at: now(),
                 asked: asked.clone(),

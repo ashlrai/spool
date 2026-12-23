@@ -321,6 +321,29 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
+        for name, extra, passed in [
+            ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
+            ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
+        ]:
+            with self.subTest(provider=name):
+                self.fake_cli(name, FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
+                argv = json.loads((self.home / "called").read_text())[1]
+                at = argv.index("--model")
+                self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
+                (self.home / "called").unlink()
+        # What a tool does not know, or could read as more than one word, never reaches it.
+        for name, *extra in [
+            ("agy", "--model", "gemini-test", "--effort", "high"),
+            ("claude", "--fast"),
+            ("codex", "--effort", 'high" x="'),
+            ("codex", "--effort", ""),
+        ]:
+            self.expect_failure(self.invoke(name, "--allow-remote", *extra))
+        self.assertFalse((self.home / "called").exists())
+
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_a_devin_model_that_ended_without_a_word_is_asked_once_more_in_its_session(self):
         (self.home / "trusted").mkdir()
@@ -393,7 +416,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -423,7 +446,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, timeout=2, quota_events=True, replace=False)
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False)
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1449,6 +1472,17 @@ print("You are not authenticated.")
         self.observe("subscription", "unavailable", "signed_out", "grok", "--allow-remote")
         self.fake_cli("grok", 'print("You are logged in.")')
         self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+
+    def test_the_free_check_of_grok_names_its_models_when_spool_asks(self):
+        rows = ["* grok-4.7 (default)", "- grok-4.7-build-fast", "- PRIVATE grok-4"]
+        text = "\n  ".join(["Default model: grok-4.7\n\nAvailable models:", *rows])
+        self.fake_cli("grok", f"print({text!r})")
+        # An older Spool would not know what to do with more than this.
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+        self.env["SPOOL_MODELS"] = "1"
+        said = json.loads(self.invoke("grok", "--allow-remote", "--probe").stdout)
+        first, fast = ({"model": name, "place": n} for n, name in enumerate(["grok-4.7", "grok-4.7-build-fast"]))
+        self.assertEqual(said["models"], {"default": first, "grok-4.7": first, "grok-4.7-build-fast": fast})
 
     @patch.dict(os.environ, {}, clear=True)
     def test_api_probe_reports_presence_only(self):

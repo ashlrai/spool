@@ -1109,6 +1109,17 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
                 cli.kill()
 
 
+def model_options(args):
+    """Which model a CLI should use, how hard it should think, and whether fast."""
+    options = ["--model", args.model] if args.model else []
+    if args.effort:
+        options += {
+            "codex": ["-c", f'model_reasoning_effort="{args.effort}"'],
+            "grok": ["--reasoning-effort", args.effort],
+        }.get(args.provider, ["--effort", args.effort])
+    return options + (["-c", 'service_tier="fast"'] if args.fast else [])
+
+
 def cli_request(args, task, role, tmp):
     provider = args.provider
     # Dedicated local sign-ins only. Do not pass ambient API credentials or
@@ -1117,7 +1128,7 @@ def cli_request(args, task, role, tmp):
     if WINDOWS:
         env.update(SYSTEMROOT=key("SYSTEMROOT"), USERPROFILE=env["HOME"])
     cwd = tmp
-    model = ["--model", args.model] if args.model else []
+    model = model_options(args)
     prompt = (instructions(role, args.replace) + "\n\n" + task).encode()
     strict = args.replace and role == "writer"
     if provider == "agy":
@@ -1538,7 +1549,7 @@ def hands_command(args, room, env, prompt):
     """Each agent's own sandbox keeps its writes inside the copy. Connectors
     act on the outside world, so they stay off. The exceptions are Spool's own
     servers, for the apps that the pool lists and for a shell in its own fence."""
-    model = ["--model", args.model] if args.model else []
+    model = model_options(args)
     servers = {"apps": [*args.apps, "--in", str(room), "serve"]} if args.apps else {}
     if args.shell:
         servers["shell"] = [*fenced(args, room, env["TMPDIR"]), "--serve"]
@@ -1585,6 +1596,8 @@ def hands_request(args, request, tmp):
         import pwd
 
         env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
+    if args.effort:  # Claude Code takes the variable before its own option.
+        env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     changed = project_copy(args, request, room, env)
     prompt.write_bytes(hands_prompt(request, args))
     argv, given = hands_command(args, room, env, prompt)
@@ -1818,6 +1831,8 @@ def options():
     parser = WorkerParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
     parser.add_argument("--model", help="model ID (required for HTTP providers, agy and --devin-included)")
+    parser.add_argument("--effort", help="how hard Claude Code, Codex or Grok should think, in its own word, such as high")
+    parser.add_argument("--fast", action="store_true", help="the fast mode of Codex, which uses more of the plan")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
@@ -1900,6 +1915,11 @@ def options():
         args.provider == "ollama" or not (args.no_think or args.response_schema),
         "--no-think and --response-schema require Ollama",
     )
+    require(
+        args.effort is None or args.provider in ("claude", "codex", "grok") and re.fullmatch("[a-z]{1,16}", args.effort),
+        "--effort needs Claude Code, Codex or Grok, and one of its words",
+    )
+    require(not args.fast or args.provider == "codex", "--fast needs Codex")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
@@ -1971,7 +1991,7 @@ def options():
         )
     else:
         args.max_tokens = 4096
-    args.steps, args.reading = Steps(), Reading()
+    args.steps, args.reading, args.models = Steps(), Reading(), {}
     return args
 
 
@@ -2022,7 +2042,7 @@ def local_inventory(args):
     return "unavailable", "model_missing"
 
 
-def grok_signed_out():
+def grok_signed_out(args):
     """Grok's desktop apps keep their own sign-in, so an installed CLI often has
     none. A call would then end without an answer. Listing models is free and
     says so. Only that exact sentence counts."""
@@ -2034,7 +2054,11 @@ def grok_signed_out():
         stderr=subprocess.DEVNULL,
         check=False,
     )
-    return result.stdout[:200].decode("utf-8", "replace").startswith("You are not authenticated.")
+    said = result.stdout[:LIMIT].decode("utf-8", "replace")
+    rows = re.findall(r"(?m)^[ \t]*[*-][ \t]+(grok-[a-z0-9.-]{1,80})[ \t]*(\(default\))?[ \t]*$", said)
+    args.models = {name: {"model": name, "place": place} for place, (name, _) in enumerate(rows)}
+    args.models.update({"default": args.models[name] for name, first in rows if first})
+    return said.startswith("You are not authenticated.")
 
 
 def prerequisites(args):
@@ -2083,7 +2107,7 @@ def prerequisites(args):
         return "unavailable", "cli_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
         return "unavailable", "settings_missing"
-    if args.provider == "grok" and grok_signed_out():
+    if args.provider == "grok" and grok_signed_out(args):
         return "unavailable", "signed_out"
     return "available", "cli_present"
 
@@ -2113,6 +2137,8 @@ def probe(args):
     about = dict(version=1, state=state, evidence=evidence, billing_class=billing)
     if args.provider in ANY:  # Only its own settings know who pays.
         del about["billing_class"]
+    if os.environ.get("SPOOL_MODELS") and args.models:  # An older Spool does not expect it.
+        about["models"] = args.models
     print(json.dumps(about))
 
 

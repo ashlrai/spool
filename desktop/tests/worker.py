@@ -19,8 +19,10 @@ if mode == "meter":
         "codex-primary": (5700, 234000),
         "fable": (3800, 97200),
     }
+    lists = root / "models.json"
     print(json.dumps({
         "version": 1, "observed_at": now,
+        "models": json.loads(lists.read_text(encoding="utf-8")) if lists.exists() else {},
         "windows": {
             k: {"remaining_bps": v, "reset_at": sampled + seconds}
             for k, (v, seconds) in windows.items()

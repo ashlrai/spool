@@ -11,6 +11,10 @@ answers and errors are JSON. In a terminal, add `--json` to get it. Exit code
 0 means the command worked, 1 that its run failed or has to wait, and 2 an
 error. A queue command exits with 0 even if one of its jobs failed.
 
+To learn how to do something, ask the program:
+`spool docs --find "use two accounts"` prints the places of the documentation
+that answer best and the commands for it, and `spool docs PAGE` a whole page.
+
 Substitute actual paths and IDs for capitalized arguments below. Keep the
 same pool throughout. Its adjacent `.spool` directory holds private inputs
 and the spend ledger.

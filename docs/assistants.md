@@ -23,6 +23,20 @@ folder `skills/spool` of this repository there yourself:
 | [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/spool/` |
 | [Grok in a terminal](https://docs.grok.com/build/features/skills-plugins-marketplaces) | `.grok/skills/spool/` |
 
+## Let it look things up
+
+The program has all of these pages. They fit its version and need no network:
+
+```sh
+spool docs --find "use two accounts"
+spool docs vault#keys-and-accounts
+```
+
+The first line prints the three places that answer best, with their text, and the commands
+for it. The second prints one part of a page, and without the `#` all of it. In a pipe this
+is Markdown, and with `--json` an object. Help and errors name the page about their command.
+An assistant that is connected over MCP asks `spool_docs`.
+
 ## Give it your own work
 
 Say which files, which workers and how much:

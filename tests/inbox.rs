@@ -810,42 +810,6 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
     assert!(!f.kinds().contains(&"signin".into()));
 }
 
-#[test]
-fn what_a_check_learned_about_a_sign_in_stays_until_the_next_one() {
-    let f = Factory::new(&["a", "b"]);
-    let script = f.root().join("probe.py");
-    let says = "import pathlib; print(pathlib.Path(__file__).with_name('probe').read_text())";
-    fs::write(&script, says).unwrap();
-    f.change("pool.json", |pool| {
-        let python = if cfg!(windows) { "python" } else { "python3" };
-        pool["resources"]["b"]["command"] = json!([python, "-I", "-S", script]);
-        pool["resources"]["b"]["probe"] = json!(true);
-    });
-    let probe = |state, evidence| {
-        let said = json!({"version":1,"state":state,"evidence":evidence});
-        f.write("probe", &said);
-    };
-    let check = || f.json(&["status", "--all-in", "--live"]);
-    probe("unavailable", "signed_out");
-    check();
-    // A report that checks nothing still has it.
-    let entry = f.entry("signin");
-    assert_eq!(entry["ask"], "Sign in to b on this computer.");
-    assert_eq!(entry["provider"], Value::Null);
-    assert_eq!(f.json(&["status"])["workers"]["b"]["signed_out"], true);
-    let still = f.refused(&["inbox", "answer", "signin-b-local", "done"]);
-    assert_eq!(still, "it still does not work");
-    // One that could not tell changes nothing.
-    probe("unknown", "inventory_unknown");
-    check();
-    assert_eq!(f.entry("signin")["since"], entry["since"]);
-    probe("available", "worker_ready");
-    f.answer(&entry, "done");
-    let inbox = f.json(&["inbox"]);
-    assert_eq!(inbox["entries"], json!([]));
-    assert_eq!(inbox["done"][0]["says"], "b works again on this computer.");
-}
-
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
 #[cfg(unix)]
 #[test]

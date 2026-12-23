@@ -9,7 +9,7 @@ use std::{
 };
 
 const WORKER: &str = r#"
-import json, pathlib, sys, time
+import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 key = sys.argv[1]
 with (root/'calls').open('a', encoding='utf-8') as out:
@@ -22,17 +22,26 @@ if key == 'meter':
     now = int(time.time())
     reset = int(pathlib.Path(__file__).stat().st_mtime) + 86400
     bps = int((root/'remaining').read_text()) if (root/'remaining').exists() else 4234
-    print(json.dumps(dict(version=1, observed_at=now,
-          windows={'week':dict(remaining_bps=bps, reset_at=reset)})))
+    said = dict(version=1, observed_at=now, windows={'week':dict(remaining_bps=bps, reset_at=reset)})
+    if (root/'models').exists():
+        fable = int((root/'fable').read_text()) if (root/'fable').exists() else 5000
+        said['windows']['fable'] = dict(remaining_bps=fable, reset_at=reset)
+        if os.environ.get('SPOOL_MODELS'):
+            said['models'] = dict(claude=json.loads((root/'models').read_text()))
+    print(json.dumps(said))
     sys.exit(0)
 if '--probe' in sys.argv:
     if (root/(key + '.offline')).exists():
         print(json.dumps(dict(version=1,state='unavailable',evidence='worker_unavailable')))
     else:
-        print(json.dumps(dict(version=1,state='available',evidence='worker_ready')))
+        said = dict(version=1,state='available',evidence='worker_ready')
+        if (root/'named').exists() and os.environ.get('SPOOL_MODELS'):
+            said['models'] = json.loads((root/'named').read_text())
+        print(json.dumps(said))
     sys.exit(0)
 raw = sys.stdin.buffer.read()
 (root/(key + '.input')).write_bytes(raw)
+(root/(key + '.args')).write_text(json.dumps(sys.argv[2:]))
 mode = (root/key).read_text(encoding='utf-8') if (root/key).exists() else 'normal'
 if mode == 'stop':
     print('{"version":1,"status":"quota_paused"}')
@@ -2417,4 +2426,160 @@ fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
     assert!(message.contains("leader receipt changed"), "{message}");
     assert!(message.contains("under a new --id"), "{message}");
     assert_eq!(f.calls(), calls);
+}
+
+/// Its first worker is one that came with Spool, for Claude Code.
+fn with_claude() -> Fixture {
+    let mut f = Fixture::new();
+    // Spool knows it by its file.
+    let dir = f.dir.path();
+    fs::rename(dir.join("PRIVATE_COMMAND.py"), dir.join("worker.py")).unwrap();
+    let mut pool = f
+        .pool
+        .to_string()
+        .replace("PRIVATE_COMMAND.py", "worker.py");
+    pool = pool.replace("\"PRIVATE_HOST\"", "\"elsewhere\"");
+    f.pool = serde_json::from_str(&pool).unwrap();
+    let command = f.pool["resources"]["primary"]["command"]
+        .as_array_mut()
+        .unwrap();
+    command.splice(4.., ["claude", "--model", "opus"].map(|word| json!(word)));
+    f
+}
+
+#[test]
+fn a_model_that_a_tool_names_right_before_a_call_can_be_chosen_from_then_on() {
+    let f = with_claude();
+    f.write("named", r#"{"next":{"model":"claude-opus-6"}}"#);
+    f.cli(LEAD, TURN, 0);
+    let seen = f.cli(&["status", "--json"], "", 0);
+    let offered = |a: &Value| {
+        let models = a["models"].as_array().into_iter().flatten();
+        models.map(|m| m["name"].clone()).collect::<Vec<_>>()
+    };
+    let names: Vec<_> = seen["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(offered)
+        .collect();
+    assert!(names.contains(&json!("Opus 6")), "{names:?}");
+}
+
+#[test]
+fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
+    let mut f = with_claude();
+    f.pool["windows"]["fable"] = f.pool["windows"]["week"].clone();
+    f.pool["collectors"]["sample"]["windows"] = json!(["week", "fable"]);
+    let turn = |id: &'static str, more: &[&'static str]| {
+        [
+            &[
+                "lead",
+                "--id",
+                id,
+                "--resource",
+                "primary",
+                "--all-in",
+                "--live",
+            ],
+            more,
+        ]
+        .concat()
+    };
+    let refused = |f: &Fixture, more: &[&'static str], why: &str| {
+        let said = f.cli(&turn("refused", more), TURN, 2);
+        assert!(said["error"].as_str().unwrap().contains(why), "{said}");
+    };
+    refused(&f, &["--model", "fable"], "no choice of models for primary");
+
+    f.write(
+        "models",
+        r#"{
+        "opus":{"model":"claude-opus-5-6","place":0,"efforts":["low","max"]},
+        "fable":{"model":"claude-fable-5-2","place":1,"efforts":["low","max"]},
+        "default":{"model":"claude-opus-5-6","place":0}
+    }"#,
+    );
+    let status: &[&str] = &["status", "--all-in", "--live", "--refresh", "--json"];
+    let seen = f.cli(status, "", 0);
+    let accounts = seen["accounts"].as_array().unwrap();
+    let paid = accounts
+        .iter()
+        .find(|a| a["groups"] == json!(["paid"]))
+        .unwrap();
+    assert_eq!(
+        paid["models"],
+        json!([
+            {"name":"Opus 5.6","mark":"claude","ways":[
+                {"worker":"primary","pick":{"model":"opus"},"usual":true},
+                {"worker":"primary","pick":{"model":"opus","effort":"low"},"effort":"low"},
+                {"worker":"primary","pick":{"model":"opus","effort":"max"},"effort":"max"}]},
+            {"name":"Fable 5.2","mark":"claude","window":"fable","ways":[
+                {"worker":"primary","pick":{"model":"fable"},"usual":true},
+                {"worker":"primary","pick":{"model":"fable","effort":"low"},"effort":"low"},
+                {"worker":"primary","pick":{"model":"fable","effort":"max"},"effort":"max"}]},
+        ])
+    );
+    let before = f.calls();
+    refused(&f, &["--model", "haiku"], "only for opus, fable");
+    refused(
+        &f,
+        &["--model", "fable", "--effort", "high"],
+        "--effort low, max and has no fast mode",
+    );
+    refused(&f, &["--model", "fable", "--fast"], "no fast mode");
+    refused(
+        &f,
+        &["--resource", "next", "--model", "fable"],
+        "exactly one --resource",
+    );
+    assert_eq!(before, f.calls());
+
+    let ask = &["--model", "fable", "--effort", "max"];
+    let result = f.cli(&turn("turn", ask), TURN, 0);
+    assert_eq!(result["uses"]["words"], "Fable 5.2 max");
+    assert_eq!(
+        f.read("claude.args"),
+        json!(["--model", "fable", "--effort", "max"])
+    );
+    let used = |f: &Fixture| f.read(".spool/capacity.json")["usage"]["fable"]["used"].clone();
+    assert_eq!(used(&f), 51);
+    let sent = f.read(".spool/runs/turn/record.json");
+    let sent = sent["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"] == "dispatch");
+    let exact = json!({"primary":{"model":"claude-fable-5-2","effort":"max"}});
+    assert_eq!(sent.unwrap()["detail"]["picked"], exact);
+    let row = &f.cli(&["lead", "--history"], "", 0)["turns"][0];
+    assert_eq!(row["uses"]["mark"], "claude");
+    // The turn keeps its model, and the worker its own.
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    f.cli(
+        &[RESUME, &["--resource", "primary", "--model", "opus"]].concat(),
+        "",
+        2,
+    );
+    f.cli(&turn("plain", &[]), TURN, 0);
+    assert_eq!(f.read("claude.args"), json!(["--model", "opus"]));
+    assert_eq!(used(&f), 51);
+
+    // Only the week of this one model is used up.
+    f.write("fable", "0");
+    let before = f.calls();
+    f.cli(&turn("over", &["--model", "fable"]), TURN, 2);
+    assert_eq!(
+        before.matches("claude\n").count(),
+        f.calls().matches("claude\n").count()
+    );
+    f.cli(
+        &turn("other", &["--model", "opus", "--effort", "low"]),
+        TURN,
+        0,
+    );
+    assert_eq!(
+        f.read("claude.args"),
+        json!(["--model", "opus", "--effort", "low"])
+    );
 }

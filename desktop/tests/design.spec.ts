@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { calm, demo } from './demo'
+import { calm, demo, offered } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -64,9 +64,9 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Customize:{size:7, weight:2, distance:14, press:2},
   Welcome:{size:3, weight:1, distance:10},
 }
+/** What the factory says otherwise in a view. */
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered}}
 
-/** What this factory answers in a view that needs another one. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm}
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
 
@@ -81,7 +81,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Sign-ins','main',then('Connections','Sign-ins')],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
-  ...['New job','Settings','Phone access','Switch factory','Leader order'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
+  ...['New job','Settings','Phone access','Switch factory','Leader order','Choose who answers'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Agent',dialog,page=>visit(page,'opus')],
   ['Search',dialog,page=>press(page,'Search and commands')],
   ['By itself',dialog,then('Home',/by itself$/)],
@@ -204,8 +204,8 @@ async function look(part:string):Promise<Breaks>{
     }
   }
 
-  for(const list of within('tbody,ul,ol,[role=list],[role=listbox]')){
-    const rows=[...list.children].filter(shown), at=rows.map(r=>r.getBoundingClientRect())
+  for(const list of within('tbody,ul,ol,[role=list],[role=listbox],[role=listbox]>[role=group]')){
+    const rows=[...list.children].filter(e=>shown(e)&&!e.matches('header,[role=group]')), at=rows.map(r=>r.getBoundingClientRect())
     if(rows.length<3||at.some((r,i)=>i&&r.top<at[i-1].bottom-2))continue
     const starts=rows.map((row,i)=>Math.min(...texts.filter(t=>row.contains(t.e)).map(t=>t.at.left-at[i].left))).filter(Number.isFinite)
     for(const [say,n] of [['rows are high',at.map(r=>r.height)],['text begins at',starts]] as [string,number[]][])

@@ -1,7 +1,11 @@
 //! What can wait for a person. Each source looks at what Spool knows already and
 //! contacts nobody.
 use super::*;
-use crate::{access, fleet::LOCAL, hands, kit, queue, service, team, topology, upkeep};
+use crate::{
+    access,
+    fleet::{self, LOCAL},
+    hands, kit, queue, service, team, topology, upkeep,
+};
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
 struct See<'a> {
@@ -433,34 +437,50 @@ impl<'a> See<'a> {
         out
     }
 
+    /// What each tool said last, if nobody is signed in to it: the tool, its
+    /// computer, since when, and the workers that need it. Only a person can
+    /// change that, so it stands until somebody asks the tool again.
+    fn signed_out(&self) -> Vec<(&'static str, String, u64, Vec<String>)> {
+        let mut out = vec![];
+        for (host, row) in access::scan(self.pool, self.state, &fleet::machines(self.pool), false) {
+            for tool in access::PROVIDERS {
+                let said = &row["providers"][tool];
+                if said["state"] == "signed_out" {
+                    let ids = said["workers"].as_array().into_iter().flatten();
+                    let ids = ids.filter_map(Value::as_str).map(Into::into).collect();
+                    let at = row["observed_at"].as_u64().unwrap_or(0);
+                    out.push((tool, host.clone(), at, ids));
+                }
+            }
+        }
+        out
+    }
+
     fn sign_ins(&self) -> Vec<Entry> {
         let workers = &self.data["workers"];
         let mut out = vec![];
-        for ((tool, host), lapsed) in access::lapsed(self.pool, self.state) {
-            let mut ids = lapsed.workers;
+        for (tool, host, at, mut ids) in self.signed_out() {
             // Those that are off need no sign-in.
             ids.retain(|id| workers[id]["off"] == false);
-            let Some(first) = ids.first() else { continue };
+            if ids.is_empty() {
+                continue;
+            }
             let waits = self.stuck().iter().filter(|(_, mission)| {
                 let mut ids = ids.iter();
                 ids.any(|id| mission.permits(id, &self.pool.resources[id]))
             });
-            let check: &[&str] = if lapsed.asked {
-                &["access", "--refresh", "--host", &host]
-            } else {
-                &["doctor", "--all-in", "--live"]
-            };
-            let (name, place) = (topology::title(&tool), on(&host));
+            let check = ["access", "--refresh", "--host", &host];
+            let (name, place) = (topology::title(tool), on(&host));
             out.push(Entry {
                 waiting: waits.count(),
-                since: Some(lapsed.at),
+                since: Some(at),
                 answers: vec![
-                    Answer::open("Sign in", "signin", check),
-                    Answer::new("done", "I signed in", check)
+                    Answer::open("Sign in", "signin", &check),
+                    Answer::new("done", "I signed in", &check)
                         .slow("Checking…", format!("{name} works again on {place}.")),
                     Answer::new("off", "Do without it", &["pool", "--off", &ids.join(",")]),
                 ],
-                provider: workers[first]["provider"].as_str().map(Into::into),
+                provider: Some(tool.into()),
                 host: Some(host.clone()),
                 ..Entry::new(
                     "signin",

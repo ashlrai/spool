@@ -28,13 +28,14 @@ files change. All of this needs no account.
 - In a pipe a command prints one JSON object, and in a terminal text for people.
   `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
   terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
-  command has `--table`, it prints the text in a pipe.
+  command has `--table`, it prints the text in a pipe. `spool docs` and `spool changelog`
+  print Markdown there, and JSON only with `--json`.
 - A report that grows with the work is short. It has what is open and the last 20 that
   ended, without fields that have no value. `older` counts the rest and `more` says how
   to get it. A program that needs everything passes `--all`.
 - An error in a pipe is one JSON object on standard error. After a wrong command or
-  option, `closest`, `example` and `help` say what to type instead. Help is always
-  text.
+  option, `closest`, `example` and `help` say what to type instead. `docs` is the command
+  that prints the page about it. Help is always text.
 - An option you can repeat also takes a list, as in `check --only unit,lint`. Only
   options for files and `--hint` do not, because a comma can be part of those.
 - 0 means the command did its work. Read `status` for the result, because the
@@ -257,6 +258,10 @@ then the command, then the settings, then what the tool's own list has as the de
 The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
 the words for people beside the exact ID.
 
+Where somebody [chose a model](lead.md#choose-a-model) for one call, Spool puts `--model`,
+`--effort` and `--fast` at the end of the command, in place of those that were in it. A
+worker that does not know them has to refuse.
+
 ### Say whether it is ready
 
 With `"probe": true` in the pool, `--live` runs the same command with `--probe` at
@@ -274,7 +279,8 @@ without it gets nothing to do under `--live`.
 | `unknown` | `inventory_unknown` |
 
 Only the first gets work. `spool doctor --all-in --live` asks every worker that is
-switched on.
+switched on. With `SPOOL_MODELS` in its environment, a worker can add `models`, the
+[list of what its tool offers](usage.md#your-own-source), if that costs nothing.
 
 ## Tell the next attempt what failed
 
