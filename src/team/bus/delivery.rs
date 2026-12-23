@@ -371,7 +371,8 @@ pub(super) fn claim(
             valid_sender(&r.transport, sender_sha256.as_deref()),
             "invalid sender binding"
         );
-        let submitted = now();
+        // The clock can step back between sending a draft and claiming it.
+        let submitted = now().max(m.at);
         ensure!(
             valid_time(service_time, submitted, sender_sha256.is_some()),
             "Slack preflight expired or clock mismatch"
