@@ -1126,3 +1126,20 @@ fn a_repository_without_origin_says_how_to_pick_a_remote() {
     assert!(msg.contains("upstream") && msg.contains("fork"), "{msg}");
     assert!(msg.contains("git remote rename NAME origin"), "{msg}");
 }
+
+#[test]
+fn an_ambient_ssh_askpass_does_not_reach_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    good(
+        spool(home, &["account", "add", "work", "--owner", "acme"])
+            .output()
+            .unwrap(),
+    );
+    let mut command = spool(
+        home,
+        &["as", "work", "--", "sh", "-c", "echo \"[$SSH_ASKPASS]\""],
+    );
+    command.env("SSH_ASKPASS", "/tmp/other-askpass");
+    assert_eq!(text(command.output().unwrap()), "[]\n");
+}
