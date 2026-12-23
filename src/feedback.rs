@@ -39,31 +39,44 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
 }
 
 /// An older edit that failed would only fail again. Name each one once,
-/// newest first, while they fit beside the last.
+/// newest first, while they fit beside the last. One too long to repeat is
+/// named by what it changed in `files`.
 fn with_earlier(
     rec: &Record,
     prior: u8,
+    files: Option<&Map<String>>,
     edits: &Map<String>,
     mut writer: String,
-    mut tell: impl FnMut(&[&Map<String>]) -> String,
+    mut tell: impl FnMut(&[Value]) -> String,
 ) -> String {
-    let mut earlier: Vec<&Map<String>> = vec![];
+    let mut seen = vec![edits];
+    let mut earlier: Vec<Value> = vec![];
     for older in (1..prior).rev() {
         let start = format!("{older}-writer-");
         let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
         let Some((_, reply)) = found else {
             continue;
         };
-        if reply.edits == *edits || earlier.contains(&&reply.edits) {
+        if seen.contains(&&reply.edits) {
             continue;
         }
-        earlier.push(&reply.edits);
-        let text = tell(&earlier);
-        if text.len() > LIMIT {
-            earlier.pop();
-            continue;
+        seen.push(&reply.edits);
+        let mut add = |form: Value| {
+            earlier.push(form);
+            let text = tell(&earlier);
+            let fits = text.len() <= LIMIT;
+            if fits {
+                writer = text;
+            } else {
+                earlier.pop();
+            }
+            fits
+        };
+        if !add(json!(reply.edits))
+            && let Some(diff) = files.and_then(|files| changed(files, &reply.edits))
+        {
+            add(json!(diff));
         }
-        writer = text;
     }
     writer
 }
@@ -125,7 +138,8 @@ impl Feedback {
                     .or_else(|| fits(format!(" as a diff:\n{}", changed(files, edits)?)))
                     .or_else(|| fits(format!("{long} Files edited: {names}")))
                     .unwrap_or_else(|| say(long));
-                let writer = with_earlier(rec, prior, edits, writer.clone(), |earlier| {
+                let older = Some(files);
+                let writer = with_earlier(rec, prior, older, edits, writer.clone(), |earlier| {
                     format!(
                         "{writer} Earlier edits that also failed: {}",
                         json!(earlier)
@@ -204,7 +218,8 @@ impl Feedback {
                 .or_else(|| fits("previous_diff", json!(diff()?)))
                 .or_else(|| fits("previous_edits_omitted", json!(names)))
                 .unwrap_or_else(|| message.clone());
-            writer = with_earlier(rec, prior, edits, told.to_string(), |earlier| {
+            let older = Some(files).filter(|_| !as_before);
+            writer = with_earlier(rec, prior, older, edits, told.to_string(), |earlier| {
                 told["earlier_edits"] = json!(earlier);
                 told.to_string()
             });
