@@ -74,7 +74,7 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and body.strip()
+    check(isinstance(body, str) and len(body) <= 4096 and body.strip()
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body)
           and len(body.encode("utf-8")) <= 4096)
     return row
