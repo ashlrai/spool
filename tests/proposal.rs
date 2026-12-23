@@ -599,3 +599,20 @@ fn local_sharing_refuses_new_proposal_offers() {
     assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
     t.clean();
 }
+
+#[test]
+fn an_mcp_answer_over_64_kib_is_refused() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    let oversized = format!("{body}{}", " ".repeat(64 * 1024));
+    let mcp = [SUBMIT, &["--mcp"]].concat();
+    let err = t.proposal(&mcp, Some(&oversized), 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("submission exceeds 64 KiB"), "{text}");
+    assert_eq!(t.row()["status"], "offered");
+    assert_eq!(
+        t.proposal(SUBMIT, Some(&oversized), 0)["status"],
+        "submitted"
+    );
+    t.clean();
+}
