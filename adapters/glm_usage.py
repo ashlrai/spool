@@ -247,6 +247,11 @@ def observe(argv):
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
     else:
+        if sys.stdin.isatty():
+            raise QuotaError(
+                "Standard input is a terminal, not a quota response. "
+                "Pipe in a fresh response or add --fetch."
+            )
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw:
             raise QuotaError(

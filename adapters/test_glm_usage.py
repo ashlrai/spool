@@ -40,6 +40,7 @@ class GlmTests(unittest.TestCase):
     def setUp(self):
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
+        self.stdin.isatty.return_value = False
         self.tls = self.mock("glm_usage.ssl.SSLContext")
         self.https = self.mock("glm_usage.http.client.HTTPSConnection")
         self.connection = self.https.return_value
@@ -443,6 +444,12 @@ class GlmTests(unittest.TestCase):
                 "5h": {"remaining_bps": 8765, "reset_at": None},
             },
         )
+
+    def test_terminal_stdin_is_refused_before_waiting_for_input(self):
+        self.stdin.isatty.return_value = True
+        self.invoke(b"", reason="terminal")
+        self.invoke(b"", "--summary", reason="terminal")
+        self.stdin.buffer.read.assert_not_called()
 
     def test_empty_stdin_says_nothing_arrived_and_offers_fetch(self):
         for args in ((), ("--summary",), MAPS):
