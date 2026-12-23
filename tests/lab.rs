@@ -866,6 +866,7 @@ fn a_cycle_refused_for_quota_runs_no_checks() {
     assert!(!root.join("rounds").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_symlink_output_path_is_refused_before_any_check_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -880,13 +881,18 @@ fn a_dangling_symlink_output_path_is_refused_before_any_check_runs() {
         fs::write(root.join(name), mission.to_string()).unwrap();
     }
     std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(root)
-        .args(["experiment", "spec.json", "--out", "dangling"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("dangling is already there"), "{err}");
-    assert!(!log.exists(), "experiment ran a check first");
+    for (out_path, reason) in [
+        ("dangling", "dangling is already there"),
+        ("dangling/nested", "dangling is not a directory"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args(["experiment", "spec.json", "--out", out_path])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(reason), "{err}");
+        assert!(!log.exists(), "{out_path} ran a check first");
+    }
 }
