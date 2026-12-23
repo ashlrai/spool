@@ -1,4 +1,4 @@
-# Connect what you have
+# Connect your coding agents and models
 
 Spool works with the coding agents, plans, API credits and models you already
 have. Each one becomes a **worker** in your **pool**, the file `pool.json`. It
@@ -40,16 +40,21 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
 | More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-A worker whose limits cannot be read gets no work. If a row stays `unavailable`
-in `spool usage --refresh`, the tool is missing or signed out, or your plan has other
-limits than you named.
+A worker whose limits cannot be read gets no work. `spool usage --refresh` says why
+and what to do.
 
 `--connect` needs `--all-in`. The pool then lets Spool use a plan to its end, so
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, run `spool pool --off codex`, and later
-`spool pool --on codex`. A call that already runs finishes.
+To give one worker no new calls for a while, and to let it go on later:
+
+```sh
+spool pool --off codex
+spool pool --on codex
+```
+
+A call that already runs finishes.
 
 ## See who is signed in
 

@@ -151,8 +151,11 @@ pub fn table(report: &Value) -> String {
         )
     });
     let empty = rows.is_empty();
+    let refresh_failed = report["collectors"]
+        .as_object()
+        .is_some_and(|c| c.values().any(|ok| *ok == false));
     let mut unread = false;
-    let mut unobserved = false;
+    let mut unobserved = vec![];
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
@@ -215,9 +218,15 @@ pub fn table(report: &Value) -> String {
         } else {
             "local budget".to_owned()
         };
-        unobserved |= !expired && error.is_some_and(|e| e.contains("observation"));
-        unread |= !expired
-            && error.is_some_and(|e| e == "collector unavailable" || e.contains("observation"));
+        let failed = error == Some("collector unavailable");
+        if !expired && (failed || error.is_some_and(|e| e.contains("observation"))) {
+            if row["reads"] != true {
+                unobserved.push(id.as_str());
+            } else if !(failed && refresh_failed) {
+                // If its own source has just failed, the reason stands below.
+                unread = true;
+            }
+        }
         write!(
             text,
             "\n{id:width$}  {used:>8}  {left:>8}  {units:>10}  {event:>10}  {status}"
@@ -229,21 +238,20 @@ pub fn table(report: &Value) -> String {
     } else {
         text.push_str("\nPercentages come from providers. Units include local reservations.");
     }
-    // A refresh that just failed says so below.
-    let refresh_failed = report["collectors"]
-        .as_object()
-        .is_some_and(|c| c.values().any(|ok| *ok == false));
-    if unread && !refresh_failed {
-        text.push_str(
-            "\nWindows without a current reading offer no units. Run spool usage --refresh,\n\
-             or spool observe for windows no collector reads.",
-        );
-    } else if unobserved {
-        text.push_str(
-            "\nWindows without a current reading offer no units. Use spool observe\n\
-             for those no collector reads. If --collector left some out,\n\
-             run spool usage --refresh.",
-        );
+    if unread || !unobserved.is_empty() {
+        text.push_str("\nWindows without a current reading offer no units.");
+    }
+    if unread {
+        text.push_str(" Run spool usage --refresh.");
+    }
+    if !unobserved.is_empty() {
+        write!(
+            text,
+            "\nNo collector reads {}. Use spool observe, or what this page names:\n  \
+             https://github.com/ashlrai/spool/blob/main/docs/usage.md#where-the-numbers-come-from",
+            unobserved.join(", ")
+        )
+        .unwrap();
     }
     if let Some(groups) = report["groups"].as_object() {
         for (id, group) in groups {
@@ -272,6 +280,9 @@ pub fn table(report: &Value) -> String {
                 ids.join(", ")
             )
             .unwrap(),
+        }
+        for (id, why) in report["failed"].as_object().into_iter().flatten() {
+            write!(text, "\n  {id}: {}", why.as_str().unwrap_or_default()).unwrap();
         }
     }
     if !sentences.is_empty() {
@@ -404,6 +415,15 @@ mod tests {
             assert!(output.lines().nth(1).unwrap().ends_with(label));
             assert!(!output.contains("70.00%"));
         }
+    }
+
+    #[test]
+    fn a_credit_that_has_ended_asks_for_no_reading() {
+        let output = table(&json!({"as_of":150,"windows":{
+            "grant":{"error":"collector unavailable","remaining":0,"expired":true,"reads":true}
+        }}));
+        assert!(output.lines().nth(1).unwrap().ends_with("ended"));
+        assert!(!output.contains("--refresh"), "{output}");
     }
 
     #[test]

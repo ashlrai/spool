@@ -846,9 +846,8 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         });
         let rows: Vec<_> = rows.collect();
         let left = &project.left;
-        return Ok(
-            json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left}),
-        );
+        let out = json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left});
+        return Ok(if rows.is_empty() { nothing(out) } else { out });
     }
 
     let mut drafts = vec![];
@@ -898,8 +897,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     out["left_out"] = json!(project.left);
     out["seconds"] = json!(began.elapsed().as_secs());
     if drafts.is_empty() {
-        out["status"] = json!("nothing found");
-        return Ok(out);
+        return Ok(nothing(out));
     }
     // All of it at once, and never over a file that came up meanwhile.
     let mut file = tempfile::NamedTempFile::new_in(repo)?;
@@ -917,6 +915,16 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     };
     out["checks"] = drafts.iter().map(row).collect();
     Ok(out)
+}
+
+/// The answer when no check was found, or none that works.
+fn nothing(mut out: Value) -> Value {
+    out["status"] = json!("nothing found");
+    out["note"] = json!(
+        "Write it by hand. This page shows how: \
+         https://github.com/ashlrai/spool/blob/main/docs/checks.md#what-the-file-says"
+    );
+    out
 }
 
 #[cfg(test)]

@@ -113,7 +113,7 @@ fn a_grant_switch_requires_a_fresh_poll_without_racing_work_or_readings() -> Res
 }
 
 #[test]
-fn only_a_source_that_took_too_long_is_late() -> Result<()> {
+fn only_a_source_that_took_too_long_is_late() {
     let source = |program: &str| Collector {
         command: ["python3", "-I", "-S", "-c", program]
             .map(Into::into)
@@ -121,13 +121,18 @@ fn only_a_source_that_took_too_long_is_late() -> Result<()> {
         env: vec![],
         windows: vec!["one".into()],
     };
-    let second = Duration::from_secs(1);
-    assert!(fetch(&source("import time; time.sleep(30)"), second)?.is_none());
-    assert!(fetch(&source("raise SystemExit(75)"), LIMIT)?.is_none());
+    let missed = |program: &str, limit| fetch(&source(program), limit).err().unwrap();
+    let late = |program: &str, limit| missed(program, limit).late;
+    let slow = missed("import time; time.sleep(30)", Duration::from_secs(1));
+    assert!(slow.late);
+    assert_eq!(
+        slow.why,
+        "It did not answer in 1 seconds. Try again, or run its command from pool.json yourself."
+    );
+    assert!(late("raise SystemExit(75)", LIMIT));
     for program in ["raise SystemExit(1)", "print('{}')"] {
-        assert!(fetch(&source(program), LIMIT).is_err());
+        assert!(!late(program, LIMIT));
     }
-    Ok(())
 }
 
 #[test]

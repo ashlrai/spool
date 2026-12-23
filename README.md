@@ -46,7 +46,7 @@ It kept the second way and used it on a new bug. The test passed:
 +    return max((t for t in times if t >= 0), default=0)
 ```
 
-In a terminal, every command prints text for you. In a pipe, most print JSON for
+In a terminal, most commands print text for you. In a pipe, most print JSON for
 your agents.
 
 An agent can also do all of it for you. Tell yours:
@@ -55,7 +55,8 @@ An agent can also do all of it for you. Tell yours:
 
 ## Connect what you have
 
-Spool uses the tools you are already signed in to. Name yours:
+Spool uses the tools you are already signed in to. Name yours. `spool` alone prints
+the first line with those it finds:
 
 ```sh
 spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy
@@ -67,9 +68,9 @@ spool usage --refresh
 
 The first command contacts nobody. `npm`, from Node.js 22, installs what reads
 Claude's usage. The last two show who is signed in, how much each plan has left
-and when it comes back. If a plan also has a limit for a few hours, name it
-`claude-cli-dual` or `codex-dual`. To begin with a model on your own computer,
-use `spool init factory --model NAME`.
+and when it comes back, or what is missing. If a plan also has a limit for a few
+hours, name it `claude-cli-dual` or `codex-dual`. To begin with a model on your own
+computer, use `spool init factory --model NAME`.
 
 No agent has started yet. Read [what all-in may spend](docs/all-in.md) before
 you give it work. [Start](docs/start.md) shows the whole way to a first proven

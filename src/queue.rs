@@ -694,7 +694,8 @@ impl Queue<'_> {
         let existing = self.get(id)?;
         ensure!(
             &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission"
+            "ID belongs to a different submission, with another mission, pool or priority. \
+             Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
         let mut v = self.view(
@@ -996,7 +997,8 @@ impl Queue<'_> {
         if retry {
             ensure!(
                 e.status == Status::Held,
-                "only held infrastructure failures are retryable"
+                "only a held job can be tried again. One that waits goes on with spool queue \
+                 work, one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that waits can be cancelled");
@@ -1025,6 +1027,10 @@ impl Queue<'_> {
     /// Cancel such a job and the run it has begun. The caller holds the edit lock.
     fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
         let mut e = e.clone();
+        if e.status != Status::Running {
+            // What it waited for. Only the reason for an agent that began stays.
+            e.why = None;
+        }
         if self.record(&e).is_some() {
             let dir = run_dir(self.state, &e.run)?;
             let _lock = lock(&dir.join("lock"))?;
@@ -1054,6 +1060,10 @@ fn brief(report: &mut Value) {
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
+    }
+    // That can be a line for each agent, so a list only says where it is.
+    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+        report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
     jobs.sort_by_key(finished);
@@ -1167,6 +1177,13 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             if checkpoint || requested {
                 result["checkpoint"] = json!(requested);
             }
+            result["summary"] = json!(match (active, requested) {
+                (false, _) =>
+                    "No queue is running now. If spool service or spool improve was going to \
+                     start one, it no longer does.",
+                (_, true) => "The queue ends after the calls that run. Start it again to go on.",
+                _ => "The queue ends after the jobs that run.",
+            });
             Ok(result)
         }
         Command::Pause | Command::Resume => {

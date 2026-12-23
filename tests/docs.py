@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The documentation keeps its word. Each link leads to a file and a heading that
-exist, each command is one that the program accepts, and the index of `docs/`
-lists every page.
+exist, also those that the program prints, each command is one that the program
+accepts, and the index of `docs/` lists every page.
 """
 from functools import lru_cache
 import json
@@ -108,6 +108,10 @@ def main(room):
                 continue
             count += 1
         wrong += [f"{page.relative_to(ROOT)}: {what}" for what in dict.fromkeys(found) if what]
+    # What the program says leads people to these pages, too.
+    for file in [*ROOT.glob("src/**/*.rs"), *ROOT.glob("adapters/*/*.mjs")]:
+        named = " ".join(re.findall(OURS + r"[\w/.#-]+", file.read_text(encoding="utf-8")))
+        wrong += [f"{file.relative_to(ROOT)}: {what}" for what in links(file, named)]
     # The program and the website take the pages from the folder and this index, so this is
     # the only place that knows when one is missing.
     index = prose((ROOT / "docs/README.md").read_text(encoding="utf-8"))

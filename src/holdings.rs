@@ -51,6 +51,7 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
     let mut all = vec![
         Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
         Known { ids: vec!["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
+        Known { ids: vec!["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
         Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
         Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
         Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
@@ -382,11 +383,14 @@ impl View<'_> {
         let mut limits: Vec<_> = limits.into_iter().map(|(.., row)| row).collect();
         let billing = groups.first().map(|id| pool.groups[*id].billing.as_str());
         let local = billing == Some("local");
-        if on.is_empty() && limits.is_empty() && (local || members.is_empty()) {
+        // Nothing says what is left of a dot, so there is nothing to wait for either.
+        let dot = is(id, "chatgpt-dot") && limits.is_empty();
+        let nobody = members.is_empty();
+        if on.is_empty() && limits.is_empty() && (local || nobody && !dot) {
             return None;
         }
         let read = limits.iter().any(|row| row["state"] != "unread");
-        let never = !local && !read && (on.is_empty() || !limits.is_empty());
+        let never = !local && !read && (on.is_empty() && !(dot && nobody) || !limits.is_empty());
         // The largest number a pool can hold stands for no limit.
         let counts = groups
             .iter()
@@ -451,12 +455,13 @@ impl View<'_> {
             .max();
         let state = match tightest.and_then(|n| limits[n]["state"].as_str()) {
             _ if key.is_some() => "needs_key",
-            _ if never && on.is_empty() && !members.is_empty() => "off",
+            _ if never && on.is_empty() && !nobody => "off",
             Some("used_up") => "used_up",
             _ if paused.is_some() => "paused",
             Some("current") => "ready",
             Some(state) => state,
             None if local => "unchecked",
+            None if dot => "no_limit",
             None => "no_reading",
         };
 
@@ -475,7 +480,7 @@ impl View<'_> {
         });
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
-            _ if mark == Some("claude-duet") => "Persistent agent",
+            _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
             Some("credit") => "API credit",
             Some("api") => "API key",
             Some("local") if members.iter().any(|(_, r)| model(r)) => "Local model",
@@ -484,6 +489,9 @@ impl View<'_> {
             _ => "Subscription",
         };
         let about = match (kind, mark) {
+            (_, Some("chatgpt-dot")) => {
+                "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
+            }
             ("Persistent agent", _) if self.at < DUET_OFFER => {
                 "Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027."
             }
@@ -498,7 +506,7 @@ impl View<'_> {
                 "Chat and Claude Code share this plan. Claude Duet draws from it too, once its own credit is used up."
             }
             ("Subscription", Some("codex")) => {
-                "It is part of the ChatGPT plan. A ChatGPT dot is part of that plan too, and no number is shown for it anywhere."
+                "It is part of the ChatGPT plan. Tasks that a dot starts in Codex or ChatGPT Work draw from it too."
             }
             ("Subscription", Some("zai")) => {
                 "It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that."
