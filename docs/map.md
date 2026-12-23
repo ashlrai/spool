@@ -9,7 +9,13 @@ spool map
 ```
 
 That shows everything on one screen: what is left of each account, how busy each
-computer is, who works on what, and what the last hour, day and week brought.
+computer is, who works on what, and what the last hour, day and week brought. The app
+draws the same on **Home** and in **Resources**:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/map-dark.svg">
+  <img src="images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
+</picture>
 
 ## Ask about one thing
 
