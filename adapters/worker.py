@@ -30,7 +30,7 @@ API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
 
 
 def instructions(role, replace=False):
