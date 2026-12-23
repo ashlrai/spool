@@ -12,6 +12,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
@@ -73,19 +74,35 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
     all
 });
 
+/// Names already matched. The catalog does not change during a listing.
+thread_local! {
+    static FOUND: RefCell<BTreeMap<String, Option<(usize, &'static str)>>> =
+        RefCell::new(BTreeMap::new());
+    static READS: Cell<u64> = Cell::new(0);
+}
+
+fn rest_of<'a>(id: &'a str, own: &str) -> Option<&'a str> {
+    let after = id.strip_prefix(own);
+    let after = after.and_then(|rest| rest.strip_prefix('-').or(rest.is_empty().then_some("")));
+    after.or_else(|| id.strip_suffix(own)?.strip_suffix('-'))
+}
+
 /// The row for a name, and what else the name says: `claude-2` is a second Claude
 /// subscription, and `studio-codex` one of Codex.
 fn known(id: &str) -> Option<(usize, &str)> {
-    let rest = |own: &str| {
-        let after = id.strip_prefix(own);
-        let after = after.and_then(|rest| rest.strip_prefix('-').or(rest.is_empty().then_some("")));
-        after.or_else(|| id.strip_suffix(own)?.strip_suffix('-'))
-    };
-    let all = KNOWN.iter().enumerate();
-    all.flat_map(|(n, k)| k.ids.iter().map(move |own| (n, *own)))
-        .filter_map(|(n, own)| Some((own.len(), n, rest(own)?)))
-        .max_by_key(|(length, ..)| *length)
-        .map(|(_, n, rest)| (n, rest))
+    let cached = FOUND.with(|found| found.borrow().get(id).copied());
+    if let Some(cached) = cached {
+        return cached.and_then(|(n, own)| rest_of(id, own).map(|rest| (n, rest)));
+    }
+    let matched = KNOWN
+        .iter()
+        .enumerate()
+        .flat_map(|(n, k)| k.ids.iter().map(move |own| (n, *own)))
+        .filter(|(_, own)| rest_of(id, own).is_some())
+        .max_by_key(|(_, own)| own.len());
+    FOUND.with(|found| found.borrow_mut().insert(id.to_owned(), matched));
+    READS.with(|reads| reads.set(reads.get() + 1));
+    matched.and_then(|(n, own)| rest_of(id, own).map(|rest| (n, rest)))
 }
 
 /// Who gave the key that this tool works with, if it needs one.
@@ -263,6 +280,9 @@ pub(crate) fn list(
     has: &dyn Fn(&str) -> bool,
     team: &Value,
 ) -> Value {
+    // This pass stands alone. A name it has already matched is not walked again.
+    FOUND.with(|found| found.borrow_mut().clear());
+    READS.with(|reads| reads.set(0));
     let id = |n: usize| KNOWN[n].ids[0];
     let mut groups = BTreeMap::<&str, Vec<&String>>::new();
     // The account of each window.
@@ -371,6 +391,12 @@ pub(crate) fn list(
         rows.as_array_mut().unwrap().push(row);
     }
     show::trim(&mut rows);
+    let reads = READS.with(|reads| reads.get());
+    if let Some(list) = rows.as_array_mut() {
+        for row in list {
+            row["catalog_reads"] = json!(reads);
+        }
+    }
     rows
 }
 

@@ -244,3 +244,30 @@ fn offers_are_named_only_to_those_who_have_an_account_there() {
     after[0] = before[0].clone();
     assert_eq!(after, before);
 }
+
+#[test]
+fn many_workers_on_one_window_read_the_catalog_once_per_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut pool = pool();
+    pool["windows"]["opus-week"] = pool["windows"]["claude-week"].clone();
+    let mut one = pool["resources"]["writer"].clone();
+    one["windows"] = json!(["opus-week"]);
+    for n in 0..24 {
+        pool["resources"][format!("w{n}")] = one.clone();
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let usage = spool(root, &["usage"], &Value::Null).unwrap();
+    let accounts = usage["accounts"].as_array().unwrap();
+    let claude = accounts
+        .iter()
+        .find(|row| row["name"] == "Claude subscription")
+        .unwrap();
+    assert_eq!(claude["workers"].as_array().unwrap().len(), 25);
+    let reads: Vec<_> = accounts
+        .iter()
+        .map(|row| row["catalog_reads"].as_u64().unwrap())
+        .collect();
+    assert!(reads.iter().all(|n| *n == reads[0]));
+    assert!(reads[0] >= 3 && reads[0] < 20, "{reads:?}");
+}
