@@ -486,9 +486,9 @@ def stop(child):
             return False
         return True
 
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=0.5)
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(timeout=0.5)
         if not group_exists():
             return
         with suppress(ProcessLookupError, PermissionError):

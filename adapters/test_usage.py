@@ -437,6 +437,31 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
         self.assertLessEqual(len(sleeps), 5)
         self.assertAlmostEqual(sum(sleeps), 0.5)
 
+    def test_stop_does_not_wait_again_before_sigkill(self):
+        now = 0.0
+        alive = [True]
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def killpg(pid, sig):
+            if sig == usage.signal.SIGKILL:
+                alive[0] = False
+            elif sig == 0 and not alive[0]:
+                raise ProcessLookupError
+
+        child = Mock(pid=1234)
+        child.wait.side_effect = subprocess.TimeoutExpired("cli", 0.5)
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(killpg=Mock(side_effect=killpg)),
+            time=Mock(monotonic=lambda: now, sleep=sleep),
+        ):
+            usage.stop(child)
+        self.assertEqual(child.wait.call_count, 1)
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch", why=NO_READING)
