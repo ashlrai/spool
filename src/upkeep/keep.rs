@@ -475,6 +475,7 @@ pub(super) fn why(reason: &str) -> String {
         "in_use" => "It starts once nobody uses the old one",
         "at_work" => "It starts once the agents make a pause",
         "with_app" => "It comes together with the app",
+        "homebrew" => "Homebrew brought it, so run brew upgrade spool",
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
         }

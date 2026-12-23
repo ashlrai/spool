@@ -67,8 +67,18 @@ impl Options {
     }
 }
 
+/// Homebrew replaces what it brought. Nobody else may do that.
+fn homebrew() -> bool {
+    let program = env::current_exe().and_then(|exe| exe.canonicalize());
+    program.is_ok_and(|program| program.components().any(|part| part.as_os_str() == "Cellar"))
+}
+
 pub fn run(opts: Options) -> Result<Value> {
     opts.validate()?;
+    ensure!(
+        !opts.activates() || !homebrew(),
+        "Homebrew manages this spool. Run: brew upgrade spool"
+    );
     match opts.action.as_str() {
         "on" => keep::turn(true),
         "off" => keep::turn(false),

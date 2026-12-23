@@ -1534,6 +1534,10 @@ class Keeper:
         app = Installer(self.home, kind, self.target, found, None if packaged else path)
         old = self.data["places"].get(str(path), {})
         row = {"kind": kind, "version": found}
+        if "Cellar" in path.parts:
+            # Homebrew replaces what it brought.
+            self.plan(row, old, now)
+            return {**row, "state": "manual", "reason": "homebrew"} if "to" in row else {**row, "state": "current"}
         try:
             if not packaged:
                 require(os.access(path.parent, os.W_OK)
