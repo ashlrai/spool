@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Everything Spool can check on Windows: one build, then all of it at once.
-`2/4` runs the second quarter. `compile` only compiles it, on any system, before a change lands.
+`2/4` runs the second quarter. `compile` only compiles and lints it, on any system, before a change lands.
 
 Other test files still depend on Unix signals, shell programs or file modes.
 """
@@ -287,8 +287,8 @@ def check_stop():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["compile"]:
-        sys.exit(subprocess.run(["cargo", "check", "--locked", "--profile", "test", "--target", "x86_64-pc-windows-gnu",
-                                 "--bin", "spool", *targets(TESTS), *sys.argv[2:]]).returncode)
+        sys.exit(subprocess.run(["cargo", "clippy", "--locked", "--profile", "test", "--target", "x86_64-pc-windows-gnu",
+                                 "--bin", "spool", *targets(TESTS), *sys.argv[2:], "--", "-D", "warnings"]).returncode)
     if sys.argv[1:] == ["check-stop"]:
         sys.exit(check_stop())
     sys.exit(main(*map(int, sys.argv[1].split("/"))) if sys.argv[1:] else main())
