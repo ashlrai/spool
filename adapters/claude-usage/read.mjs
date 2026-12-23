@@ -125,14 +125,28 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
+const EFFORTS = ["low", "medium", "high", "max"];
+
+function efforts(row) {
+  const levels = row?.supportedEffortLevels;
+  if (levels === undefined) return levels;
+  check(Array.isArray(levels) && levels.length <= EFFORTS.length);
+  const copy = [...levels];
+  check(copy.every((level) => EFFORTS.includes(level)));
+  return copy;
+}
+
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const ids = new Set();
   const aliases = new Map();
+  const byValue = new Map();
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
-  for (const { value, resolvedModel } of rows) {
+  for (const row of rows) {
+    const { value, resolvedModel } = row;
     check(typeof value === "string");
+    if (!byValue.has(value)) byValue.set(value, row);
     const key = value.replace(/\[1m\]$/, "");
     const alias = order.includes(key);
     if (!alias && !exact.test(key)) continue;
@@ -147,32 +161,30 @@ function inventory(rows) {
     ids.add(id);
   }
   check(ids.size > 0);
-  return [...ids].map((id) => [id, order.filter((name) => aliases.get(name) === id)]);
+  const short = new Map();
+  for (const name of order) {
+    const id = aliases.get(name);
+    if (!id) continue;
+    const names = short.get(id);
+    if (names) names.push(name);
+    else short.set(id, [name]);
+  }
+  const models = {};
+  let place = 0;
+  for (const id of ids) {
+    for (const name of short.get(id) ?? [id]) {
+      models[name] = { model: id, place, efforts: efforts(byValue.get(name)) };
+    }
+    place++;
+  }
+  return models;
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
 // The limits count without it.
-const EFFORTS = ["low", "medium", "high", "max"];
-
 async function aliases(stream) {
   try {
-    const rows = await stream.supportedModels();
-    const efforts = (name) => {
-      const levels = rows.find((row) => row.value === name)?.supportedEffortLevels;
-      if (levels === undefined) return levels;
-      check(Array.isArray(levels) && levels.length <= EFFORTS.length);
-      const copy = [...levels];
-      check(copy.every((level) => EFFORTS.includes(level)));
-      return copy;
-    };
-    return Object.fromEntries(
-      inventory(rows).flatMap(([id, short], place) =>
-        (short.length ? short : [id]).map((name) => [
-          name,
-          { model: id, place, efforts: efforts(name) },
-        ]),
-      ),
-    );
+    return inventory(await stream.supportedModels());
   } catch {
     return undefined;
   }

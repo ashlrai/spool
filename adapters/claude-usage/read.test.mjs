@@ -269,6 +269,53 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
   }
 });
 
+test("a full model list is read in one pass instead of rescanning for every model", async () => {
+  let reads = 0;
+  const rows = Array.from({ length: 256 }, (_, i) => {
+    if (i === 0) {
+      return {
+        get value() {
+          reads++;
+          return "opus";
+        },
+        resolvedModel: "claude-opus-1",
+        supportedEffortLevels: ["low"],
+      };
+    }
+    if (i === 1) {
+      return {
+        get value() {
+          reads++;
+          return "opus";
+        },
+        resolvedModel: "claude-opus-1",
+        supportedEffortLevels: ["max"],
+      };
+    }
+    const id = `claude-sonnet-${i}`;
+    return {
+      get value() {
+        reads++;
+        return id;
+      },
+      supportedEffortLevels: ["low", "high"],
+    };
+  });
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.equal(reads, rows.length);
+  assert.equal(Object.keys(sample.models.claude).length, 255);
+  assert.deepEqual(sample.models.claude.opus, {
+    model: "claude-opus-1",
+    place: 0,
+    efforts: ["low"],
+  });
+  assert.deepEqual(sample.models.claude["claude-sonnet-255"], {
+    model: "claude-sonnet-255",
+    place: 254,
+    efforts: ["low", "high"],
+  });
+});
+
 test("a late result does not make the usage report look newer", async (t) => {
   let clock = 1893456000000;
   t.mock.method(Date, "now", () => clock);
