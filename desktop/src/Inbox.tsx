@@ -225,9 +225,9 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   if(first)return ask
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
     {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
-      {rest.length>0&&<><div className="tableWrap"><table className="results asks"><tbody>{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
-        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton">{others.length&&x.all?x.all.ask:parts(app,x)[0]}</button></td>
+      {rest.length>0&&<><div className="tableWrap"><table className="results asks"><tbody>{rest.slice(0,shown).map(([x,...others])=>{const said=others.length&&x.all?x.all.ask:parts(app,x)[0];return <tr key={x.id} onClick={()=>pick(x.id)}>
+        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton" title={said}>{said}</button></td>
         <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,20)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
-        <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</tbody></table></div>{more(rest.length)}</>}</section>}
+        <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>})}</tbody></table></div>{more(rest.length)}</>}</section>}
     <Own app={app} offer={left>0}/></>
 }
