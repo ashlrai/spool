@@ -1,44 +1,47 @@
 /* The resource pool stands right below the places. Where it finds no room for all of
    it, it scrolls by itself. Marks stand below the icons of the places, and every line
    of text starts where the names of the places do and ends at one edge. */
-.rail .pool{flex:0 1 auto;min-height:92px;display:flex;flex-direction:column;margin:16px -6px 0 0;font-size:12px;line-height:16px}
+.rail .pool{flex:0 1 auto;min-height:92px;display:flex;flex-direction:column;margin:16px -4px 0 0;font-size:12px;line-height:16px}
 .account,.accountTip{--thread-left:var(--thread)}
 .poolHead{flex:none;display:flex;align-items:center;justify-content:space-between;height:28px;padding-left:4px}
-.poolHead h2{font-size:13px;font-weight:650;letter-spacing:0;white-space:nowrap}
+.poolHead h2{font-size:13px;font-weight:630;letter-spacing:0;white-space:nowrap}
 .poolHead .iconButton{width:28px;height:28px}
 /* What runs out first and what starts over next, while not all of it is in sight. */
 .poolFirst{flex:none;margin-bottom:8px}
-.poolFirst button{display:grid;grid-template-columns:29px minmax(0,1fr) auto;gap:0 9px;justify-items:start;width:100%;min-height:28px;padding:0 6px 0 4px;border-radius:9px;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
+.poolFirst button{display:grid;grid-template-columns:29px minmax(0,1fr) auto;gap:0 8px;justify-items:start;width:100%;min-height:28px;padding:0 4px;border-radius:9px;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
 .poolFirst button:hover{background:var(--hover)}
 .poolFirst button:focus-visible{outline-offset:-2px}
 .poolFirst button>:first-child{justify-self:center}
-.poolList{flex:0 1 auto;min-height:0;overflow:hidden auto;overscroll-behavior:contain;padding-bottom:14px;scroll-padding:26px 0 14px;
-  -webkit-mask:linear-gradient(#000 calc(100% - 14px),#0000);mask:linear-gradient(#000 calc(100% - 14px),#0000)}
-.poolList ul{list-style:none;margin:0;padding:0}
+.poolList{flex:0 1 auto;min-height:0;overflow:hidden auto;overscroll-behavior:contain;padding-bottom:16px;scroll-padding:24px 0 16px;
+  -webkit-mask:linear-gradient(#000 calc(100% - 16px),#0000);mask:linear-gradient(#000 calc(100% - 16px),#0000)}
 .poolList section+section{margin-top:12px}
-.poolList h3{position:sticky;top:0;z-index:1;padding:4px 6px 2px 4px;background:var(--bg);font-size:12px;line-height:16px;font-weight:560;letter-spacing:0;color:var(--soft);white-space:nowrap}
-.poolList h3,.limit{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(25px,auto);column-gap:4px}
+.poolList h3{position:sticky;top:0;z-index:1;padding:4px 4px 0;background:var(--bg);font-size:12px;line-height:16px;font-weight:550;letter-spacing:0;color:var(--soft);white-space:nowrap}
+.poolList h3,.limit{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(29px,auto);column-gap:4px}
 /* The two heads stand over their numbers, far enough apart to be two. */
-.poolList h3{column-gap:10px}
+.poolList h3{column-gap:12px}
 .poolList h3 span{text-align:right;font-weight:430;color:var(--quiet)}
-.account{display:grid;grid-template-columns:29px minmax(0,1fr);gap:0 9px;width:100%;padding:6px 6px 7px 4px;border-radius:9px;text-align:left;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
-.account:hover{background:var(--hover)}
+.account{display:grid;grid-template-columns:29px minmax(0,1fr);gap:0 8px;width:100%;padding:4px 4px 8px;border-radius:9px;text-align:left;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap}
+.account:hover,.poolList .moving{background:var(--hover)}
+.poolList .moving{border-radius:9px}
 .account:focus-visible{outline-offset:-2px}
 .account>*{grid-column:2;min-width:0}
 .account>:first-child:not(.ring){grid-area:1/1;place-self:center}
 /* The name is the one strong part. What stands below it has one size and one color. */
-.account b{font-size:13px;line-height:18px;font-weight:600;letter-spacing:-.1px;color:var(--ink);overflow:hidden;text-overflow:ellipsis}
+.account b{font-size:13px;line-height:20px;font-weight:550;letter-spacing:-.1px;color:var(--ink);overflow:hidden;text-overflow:ellipsis}
 /* Nobody ever read these, so they step back and say what helps. */
-.account.later b{font-weight:500;color:var(--soft)}
+.account.later b{font-weight:430;color:var(--soft)}
 .account.later>small{color:var(--brand)}
 .account.later:hover>small{text-decoration:underline}
-.account small{font-size:12px}
+/* It stands alone below the name, so it begins like a sentence. */
+.account>small{font-size:12px}
+.account>small::first-letter{text-transform:uppercase}
 .account .warn{color:var(--warn)}
 /* Nothing can be had from it now, so its mark steps back. */
 .account.resting>:first-child:not(.ring){opacity:.45}
 .limit{align-items:baseline;row-gap:2px;padding-top:4px;font-variant-numeric:tabular-nums}
 .limit>:first-child{overflow:hidden;text-overflow:ellipsis}
 .limit>:nth-child(n+2){text-align:right}
+.limit>time{padding-left:4px}
 .limit>em{grid-column:2/-1;font-style:normal}
 .limit>.strand{grid-column:1/-1}
 /* One line for each account: its name stands beside its number. */
@@ -59,15 +62,15 @@
 
 .poolList>p{padding:4px;font-size:12px}
 .poolList>p .link{font-size:inherit}
-.pool .poolMenu{position:fixed;z-index:9;left:0;top:0;flex:none;width:300px;max-height:calc(100vh - 16px);gap:18px;padding:16px;
+.pool .poolMenu{position:fixed;z-index:9;left:0;top:0;flex:none;width:300px;max-height:calc(100vh - 16px);gap:24px;padding:16px;
   border:1px solid var(--edge);border-radius:12px;background:var(--paper);box-shadow:0 14px 38px #0c12222e}
 .poolMenu h3{letter-spacing:0}
 
 /* Folded: the same threads, around the marks, like the rings on Home. */
-.mini .rail .pool{margin:8px -11px 0}
+.mini .rail .pool{margin:8px -12px 0}
 .mini .poolHead{justify-content:center;padding:0}
-.mini .poolList section+section{margin-top:5px}
-.mini .account{display:block;width:max-content;margin:0 auto;padding:3px;border-radius:50%}
+.mini .poolList section+section{margin-top:4px}
+.mini .account{display:block;width:max-content;margin:0 auto;padding:4px;border-radius:50%}
 .mini .account:focus-visible{outline-offset:-1px}
 .pool .ring{display:grid;place-items:center}
 .pool .ring:hover{background:none}
@@ -75,18 +78,18 @@
 .pool .ring.old .left{opacity:.5}
 .pool .ring g:not(:only-child) circle{stroke-width:2}
 .pool .ring g+g .left{stroke:var(--second)}
-.pool .ring em{position:absolute;right:-1px;top:-1px;width:14px;height:14px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:10.5px;font-style:normal;font-weight:700;line-height:14px;text-align:center}
+.pool .ring em{position:absolute;right:-2px;top:-2px;width:16px;height:16px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:12px;font-style:normal;font-weight:630;line-height:16px;text-align:center}
 
 /* What the tooltip of an account says. */
-.accountTip{display:flex;flex-direction:column;gap:9px}
-.accountTip header{display:flex;align-items:center;gap:11px;margin-bottom:1px}
-.accountTip header b,.accountTip header small{display:block;line-height:17px}
-.accountTip header b{font-size:13.5px;font-weight:630}
-.accountTip h4{display:flex;justify-content:space-between;gap:14px;margin:0;font-size:12.5px;font-weight:560;color:var(--ink)}
+.accountTip{display:flex;flex-direction:column;gap:12px}
+.accountTip header{display:flex;align-items:center;gap:12px}
+.accountTip header b,.accountTip header small{display:block;line-height:18px}
+.accountTip header b{font-size:13px;font-weight:630}
+.accountTip h4{display:flex;justify-content:space-between;gap:16px;margin:0;font-size:12px;font-weight:550;letter-spacing:0;color:var(--ink)}
 .accountTip h4 b{font-weight:430;font-variant-numeric:tabular-nums;color:var(--soft)}
 .accountTip h4 b.warn{color:var(--warn)}
-.accountTip .strand{display:block;margin:4px 0 5px}
+.accountTip .strand{display:block;margin:4px 0}
 .accountTip :is(p,li,small){font-size:12px;line-height:1.5;color:var(--soft)}
 .accountTip p.warn{color:var(--warn)}
 .accountTip ul{list-style:none;margin:0;padding:0}
-.accountTip li b{font-weight:560;color:var(--text)}
+.accountTip li b{font-weight:550;color:var(--text)}

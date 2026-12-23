@@ -81,7 +81,7 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
   align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit}
 .push{flex:1}
 .between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
-.modelLine{display:flex;align-items:center;gap:5px;min-width:0}
+small.modelLine{display:flex;align-items:center;gap:4px;min-width:0;font-size:12px}
 .modelLine>span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .between,.filterRow,.sectionHead{justify-content:space-between}
 .between{min-width:0}
@@ -90,8 +90,8 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
 .number,time,.status,.badge,.summary b{font-variant-numeric:tabular-nums}
 /* The words set the line and the height, so they always agree with the text
    beside them. The icon is centered on them. */
-.inlineName{display:inline-flex;align-items:baseline;gap:7px;min-width:0}
-.inlineName>:not(b,span:last-child),.inlineName>.workerMark{align-self:center;margin-block:-3px}
+.inlineName{display:inline-flex;align-items:baseline;gap:8px;min-width:0}
+.inlineName>:not(b,span:last-child),.inlineName>.workerMark{align-self:center;margin-block:-4px}
 .inlineName span:last-child{overflow:hidden;text-overflow:ellipsis}
 .inlineName svg{color:inherit}
 .status{display:inline-flex;align-items:baseline;gap:7px;font-size:12px;font-weight:500;white-space:nowrap}
@@ -140,7 +140,7 @@ textarea{resize:vertical}
 /* Both sides stand back behind the page, so no line has to part them. */
 .rail{display:flex;flex-direction:column;background:var(--bg);padding:0 12px;gap:4px;overflow:auto}
 .brand{display:flex;align-items:center;gap:9px;height:var(--bar);padding:0 6px;flex-shrink:0}
-.workspace,.railLink{justify-content:start;text-align:left;gap:9px;padding:0 9px 0 4px;border-radius:19px;font-weight:530;color:var(--text)}
+.workspace,.railLink{justify-content:start;text-align:left;gap:8px;padding:0 8px 0 4px;border-radius:19px;font-weight:530;color:var(--text)}
 .workspace:hover,.railLink.command:hover{background:var(--hover);color:var(--ink)}
 .workspace{max-width:100%;margin-top:2px;min-height:37px;color:var(--soft)}
 .workspace b{font-size:13px;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

@@ -32,32 +32,32 @@
 .customize{position:fixed;right:0;top:0;bottom:0;width:min(348px,96vw);z-index:8;display:flex;flex-direction:column;background:var(--paper);border-left:1px solid var(--rule);box-shadow:-14px 0 38px #0c122221;outline:none}
 .leaderLeft .customize{border-left:1px solid var(--rule)}
 .customize:focus-visible{outline:none}
-.customize>header,.customize>footer{display:flex;align-items:center;justify-content:space-between;flex:none;padding:0 14px 0 20px;height:var(--bar)}
+.customize>header,.customize>footer{display:flex;align-items:center;justify-content:space-between;flex:none;padding:0 12px 0 16px;height:var(--bar)}
 .customize>header{border-bottom:1px solid var(--rule)}
 .customize>footer{height:48px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}
-.customizeBody{overflow-y:auto;flex:1;min-height:0;padding:20px;display:flex;flex-direction:column;gap:27px}
+.customizeBody{overflow-y:auto;flex:1;min-height:0;padding:16px;display:flex;flex-direction:column;gap:24px}
 .customizeBody section{display:flex;flex-direction:column;align-items:stretch;gap:12px}
 .customizeBody h3{font-size:13px}
 .customizeBody .segmented{align-self:stretch}
 .customizeBody .segmented button{flex:1;justify-content:center}
-.choice{display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:12.5px}
+.choice{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .choice .segmented{width:196px;align-self:center}
-.dyes{display:flex;align-items:center;gap:9px}
-.dyes button{width:26px;height:26px;border-radius:50%;background:var(--dye);box-shadow:inset 0 0 0 1px #0000001f}
+.dyes{display:flex;align-items:center;gap:8px}
+.dyes button{width:28px;height:28px;border-radius:50%;background:var(--dye);box-shadow:inset 0 0 0 1px #0000001f}
 .dyes button[aria-pressed=true]{box-shadow:0 0 0 2px var(--paper),0 0 0 4px var(--dye)}
-.dyes span{margin-left:auto;font-size:12.5px;color:var(--soft)}
+.dyes span{margin-left:auto;color:var(--soft)}
 .arrange{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:10px;overflow:hidden}
-.arrange li{display:flex;align-items:center;gap:2px;min-height:37px;padding:0 6px 0 9px;background:var(--paper);cursor:grab;font-size:12.5px}
+.arrange li{display:flex;align-items:center;gap:2px;min-height:36px;padding:0 4px 0 8px;background:var(--paper);cursor:grab}
 .arrange li+li{border-top:1px solid var(--rule)}
-.arrange li>svg{color:var(--faint);margin-right:7px}
-.arrange li>span{flex:1;color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arrange li>svg{color:var(--faint);margin-right:8px}
+.arrange li>span{flex:1;color:var(--ink);font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .arrange li.off>span{color:var(--quiet);text-decoration:line-through}
 .arrange li.dragging{background:var(--tint)}
-.arrange .iconButton{width:27px;height:27px}
+.arrange .iconButton{width:28px;height:28px}
 .arrange .iconButton svg{width:15px;height:15px}
-.promptList{display:flex;flex-direction:column;gap:7px}
+.promptList{display:flex;flex-direction:column;gap:8px}
 .promptList div{display:flex;align-items:center;gap:4px}
-.promptList input{flex:1;font-size:12.5px}
+.promptList input{flex:1}
 
 :root[data-density=compact]{--bar:50px;--pad:clamp(16px,1.6vw,26px)}
 :root[data-density=compact] .view{gap:16px;padding-top:17px}

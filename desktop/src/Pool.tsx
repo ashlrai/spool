@@ -72,8 +72,9 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
       const rows=accounts.filter(a=>shown.includes(a.id))
       return rows.length>0&&<section key={name} aria-label={name}>
         {!mini&&<h3>{name}{name===top?.name&&<><span>{pool.used?'used':'left'}</span><span>resets</span></>}</h3>}
-        <ul>{rows.map(a=><li key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
-          <Row app={app} a={a} mini={mini} brief={pool.brief} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></li>)}</ul>
+        {/* An account is as high as its limits need, so these are groups and no rows of a list. */}
+        {rows.map(a=><div key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
+          <Row app={app} a={a} mini={mini} brief={pool.brief} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></div>)}
       </section>})}
       {!shown.length&&!mini&&<p>{ids.length?'All accounts are hidden.':<>No account is connected yet. <button className="link" onClick={()=>app.navigate('integrations')}>Connect one</button></>}</p>}
     </div>

@@ -23,22 +23,22 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:15, weight:9, distance:31, press:2},
-  Home:{size:13, weight:15, distance:30, press:2},
-  Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},
-  Queue:{size:8, weight:5, contrast:1, distance:19, rows:1, press:1},
-  Changes:{size:4, weight:2, distance:11, press:1},
+  Frame:{size:15, weight:9, distance:27, press:2},
+  Home:{size:13, weight:14, distance:27, press:2},
+  Live:{size:9, weight:7, distance:15, rows:1, box:1, press:3},
+  Queue:{size:8, weight:5, contrast:1, distance:17, rows:1, press:1},
+  Changes:{size:4, weight:2, distance:9, press:1},
   Everything:{size:15, weight:3, contrast:2, distance:18, press:6},
-  Usage:{size:5, weight:7, distance:15, press:2},
+  Usage:{size:5, weight:7, distance:12, press:2},
   Models:{size:10, weight:3, distance:16, press:2},
-  Compute:{size:22, weight:12, distance:23, press:1},
+  Compute:{size:22, weight:12, distance:21, press:1},
   Connections:{size:8, weight:6, contrast:0, distance:16, press:1},
-  Routes:{size:1, weight:4, distance:9, press:1},
+  Routes:{size:1, weight:4, distance:6, press:1},
   'Shared memory':{size:8, weight:5, distance:13, filled:1, press:1},
   Network:{size:14, weight:4, contrast:1, distance:27, press:2},
-  Analytics:{size:11, weight:13, distance:38, line:1, press:8},
-  Improve:{size:19, weight:10, distance:34, line:1, filled:1},
-  Updates:{size:20, weight:9, contrast:1, distance:44, filled:2, press:3},
+  Analytics:{size:11, weight:13, distance:36, line:1, press:8},
+  Improve:{size:19, weight:10, distance:32, line:1, filled:1},
+  Updates:{size:20, weight:9, contrast:1, distance:40, filled:2, press:3},
   Contribute:{size:6, weight:2, contrast:1, distance:14, line:1},
   'Sign-ins':{size:9, weight:5, distance:17},
   Mailbox:{size:7, weight:5, distance:14, filled:1, press:1},
@@ -47,19 +47,20 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Settings:{size:4, weight:3, contrast:1, distance:16, line:2, press:2},
   'Phone access':{size:2, weight:2, distance:15, press:1},
   'Switch factory':{weight:2, distance:12},
-  'Leader order':{size:6, weight:1, distance:14, line:1},
-  Agent:{size:12, weight:2, distance:16, press:2},
+  'Leader order':{size:6, weight:1, distance:11, line:1},
+  Agent:{size:12, weight:2, distance:12, press:2},
   Search:{size:4, distance:15, cut:1},
   'Queue controls':{size:1, weight:1, distance:8},
-  Job:{size:6, weight:2, distance:14},
-  Notes:{size:4, weight:2, contrast:1, distance:15},
-  Trace:{size:10, weight:6, distance:26},
-  Patch:{size:3, weight:2, distance:22},
-  Tool:{size:7, weight:2, distance:13},
+  Job:{size:6, weight:2, distance:12},
+  Notes:{size:4, weight:2, contrast:1, distance:13},
+  Trace:{size:10, weight:6, distance:24},
+  Patch:{size:3, weight:2, distance:20},
+  Tool:{size:7, weight:2, distance:12},
   'New key':{size:1, weight:4, distance:18, line:1, press:1},
-  'New factory':{size:3, weight:3, distance:18, press:1},
-  Challenge:{size:6, weight:2, distance:18, press:1},
-  Customize:{size:7, weight:2, distance:14, press:2},
+  'New factory':{size:3, weight:3, distance:17, press:1},
+  Challenge:{size:6, weight:2, distance:15, press:1},
+  Customize:{size:2, distance:4, press:1},
+  'Resource pool':{distance:2},
   Welcome:{size:3, weight:1, distance:10},
 }
 /** What the factory says otherwise in a view. */
@@ -91,6 +92,8 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
+  ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
+  ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
 ]
 
@@ -216,7 +219,8 @@ async function look(part:string):Promise<Breaks>{
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
       break
     }
-    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=document.elementsFromPoint(x,y)
+    // What lets a press through is never found at its own place.
+    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=css(e).pointerEvents==='none'?[]:document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
     if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
