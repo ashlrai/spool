@@ -220,6 +220,16 @@ class PypiRepairTests(unittest.TestCase):
                 self.single()
         self.assertEqual(self.tested, ["good-pkg"] * 3)
 
+    def test_pipenv_finds_pins_in_quoted_and_spaced_tables(self):
+        for packages, develop in (("[ packages ]", "[ dev-packages ]"),
+                                  ('["packages"]', "[ 'dev-packages' ]")):
+            with self.subTest(packages=packages):
+                manifest = self.manifest.replace("[packages]", packages).replace("[dev-packages]", develop).encode()
+                _, pins, _ = news.pipenv_pins(manifest, json.dumps(self.lock).encode())
+                for name, category, version in (("good-pkg", "default", "1.0"), ("pytest", "develop", "8.0")):
+                    locked, group, _, start, end = pins[name]
+                    self.assertEqual((locked, group, manifest[start:end]), (version, category, version.encode()))
+
     def test_pipenv_can_load_user_site_packages_with_an_isolated_home(self):
         home = self.repo / "home"
         workspace = self.repo / "workspace"

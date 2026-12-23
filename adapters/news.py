@@ -1268,9 +1268,12 @@ def pipenv_pins(manifest, raw):
     declared, editable = {}, {}
     offset = 0
     for section in re.split(rb"(?m)^(?=[ \t]*\[)", manifest):
-        header = re.match(rb"^[ \t]*\[(packages|dev-packages)\][ \t]*(?:#[^\n]*)?\r?\n", section)
+        header = re.match(
+            rb"""^[ \t]*\[[ \t]*(["']?)(packages|dev-packages)\1[ \t]*\][ \t]*(?:#[^\n]*)?\r?\n""",
+            section,
+        )
         if header:
-            category = "default" if header[1] == b"packages" else "develop"
+            category = "default" if header[2] == b"packages" else "develop"
             body = section[header.end():]
             for pin in re.finditer(rb"""(?m)^[ \t]*(["']?)([A-Za-z0-9_.-]+)\1[ \t]*=[ \t]*([^\r\n]*)""", body):
                 name = pypi_name(pin[2].decode("ascii"))
