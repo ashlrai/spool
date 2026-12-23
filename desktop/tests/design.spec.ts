@@ -1,11 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-<<<<<<< HEAD
-import { calm, demo, keeps, offered } from './demo'
-=======
-import { calm, demo, offered, stuck } from './demo'
->>>>>>> flywheel
+import { calm, demo, keeps, offered, stuck } from './demo'
 import { views } from '../src/model'
 import type { Snapshot } from '../src/types'
 
@@ -36,11 +32,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
-<<<<<<< HEAD
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Choose who answers':{snapshot:offered},
-=======
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
->>>>>>> flywheel
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
