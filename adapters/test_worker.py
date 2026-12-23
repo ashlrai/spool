@@ -7,6 +7,8 @@ import os
 import signal
 import socket
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -417,7 +419,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -447,7 +449,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, steps=worker.Steps())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, release=None, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1726,6 +1728,19 @@ print("You are not authenticated.")
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
         return port, ("ollama", "--port", str(port), "--models", str(self.home / "models"), "--model")
+
+    @unittest.skipIf(worker.WINDOWS, "a link needs special rights there")
+    def test_a_running_call_keeps_the_folder_it_began_with(self):
+        for kit in ("old", "new"):
+            (self.home / kit).mkdir()
+            for name in ("worker.py", "devin_inventory.py"):
+                shutil.copy(Path(worker.__file__).with_name(name), self.home / kit)
+        link = self.home / "kit"
+        link.symlink_to("old")
+        running = runpy.run_path(str(link / "worker.py"))
+        link.unlink()
+        link.symlink_to("new")
+        self.assertEqual(running["devin_companion"](), (self.home / "old/devin_inventory.py").resolve())
 
     @unittest.skipIf(worker.WINDOWS, "a stand-in for Ollama needs a shebang")
     def test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too(self):

@@ -1,7 +1,7 @@
 //! One table of agents, with a line for each. Those of the kind `acp` or `command`
 //! need nothing else: `--connect NAME --project REPOSITORY` writes their worker from
 //! it. A persistent one has a computer of its own, and nothing here starts it.
-use crate::spec::{Action, Group, Pool, Resource, find};
+use crate::spec::{Action, Group, Pool, Resource, find, unlimited};
 use anyhow::{Context, Result, bail, ensure};
 use clap::builder::PossibleValuesParser;
 use serde::Deserialize;
@@ -9,12 +9,10 @@ use serde_json::{Value, json};
 use std::{
     env,
     fmt::Write,
+    io::{IsTerminal, stderr, stdin},
     path::{Path, PathBuf},
     sync::LazyLock,
 };
-
-/// Where nobody can read what is left of the plan, a person raises it.
-const LIMIT: u64 = 20;
 
 #[derive(Deserialize)]
 pub struct Agent {
@@ -84,6 +82,7 @@ pub fn connect(
     worker: [&str; 2],
     project: &Path,
     agents: &[&Agent],
+    may_cost_money: bool,
 ) -> Result<String> {
     ensure!(
         cfg!(unix),
@@ -92,6 +91,9 @@ pub fn connect(
     let project = find(project)?;
     let project = project.to_str().context("expected a UTF-8 project path")?;
     let home = PathBuf::from(env::var_os("HOME").context("HOME is not set")?);
+    let (read, unread): (Vec<_>, Vec<_>) =
+        (agents.iter()).partition(|agent| pool.collectors.contains_key(&agent.id));
+    let free = unread.is_empty() || may_cost_money || asked(&list(&unread))?;
     for agent in agents {
         let (id, name) = (&agent.id, &agent.name);
         let docs = agent.docs.as_deref().unwrap_or_default();
@@ -115,14 +117,19 @@ pub fn connect(
         command.extend(keep.iter().flat_map(|folder| ["--keep", folder]));
         command.extend(["--", program]);
         command.extend(agent.args.iter().map(String::as_str));
-        // What `--track` reads of a plan takes the place of a number of calls.
         let windows = pool.collectors.get(id).map(|c| c.windows.clone());
+        // Nobody reads who pays for it. A plan ends by itself, but a key of its own never
+        // does. So without a yes it only works where a person allows paid work.
+        let billing = match windows.is_some() || free {
+            true => "subscription",
+            false => "api",
+        };
         let group = Group {
             name: None,
-            limit: windows.as_ref().map_or(LIMIT, |_| u32::MAX.into()),
+            limit: unlimited(),
             windows: windows.unwrap_or_default(),
             slots: 1,
-            billing: "subscription".into(),
+            billing: billing.into(),
             spare: None,
             shared: false,
             expires_at: None,
@@ -163,8 +170,10 @@ pub fn connect(
         pool.actions.insert(id.clone(), action);
     }
     pool.validate()?;
-    let (read, unread): (Vec<_>, Vec<_>) =
-        (agents.iter()).partition(|agent| pool.collectors.contains_key(&agent.id));
+    let (free, paid) = match free {
+        true => (unread, vec![]),
+        false => (vec![], unread),
+    };
     let new = agents
         .iter()
         .filter(|agent| agent.tried.is_none())
@@ -172,9 +181,15 @@ pub fn connect(
     let mut text = String::from("Their own settings decide who pays.");
     for (some, before, after) in [
         (
-            unread,
-            "",
-            " may make 20 calls each. Then raise the limit in pool.json.",
+            free,
+            "Work goes to ",
+            " until its provider refuses it. That can cost money.",
+        ),
+        (
+            paid,
+            "Work goes to ",
+            " only with --allow api, because Spool cannot see who pays for it. If that may \
+             cost money, write \"subscription\" as its billing in pool.json.",
         ),
         (
             read,
@@ -199,8 +214,30 @@ fn list(agents: &[&&Agent]) -> String {
     names.join(", ")
 }
 
+/// Whether a person in front of a terminal lets them work. Nobody there is a no.
+fn asked(names: &str) -> Result<bool> {
+    if !(stdin().is_terminal() && stderr().is_terminal()) {
+        return Ok(false);
+    }
+    eprint!(
+        "Spool cannot see who pays for {names}. It can be a plan that stops by itself, a plan \
+         that goes on for money when it is used up, or a key that is paid by use.\n\
+         May Spool give it work until its provider refuses, although that can cost money? [y/N] "
+    );
+    let mut answer = String::new();
+    stdin().read_line(&mut answer)?;
+    Ok(["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str()))
+}
+
 /// Connect agents to a pool that is already there.
-pub fn add(path: &Path, ids: &[String], project: &Path, track: &[String]) -> Result<Value> {
+pub fn add(
+    path: &Path,
+    ids: &[String],
+    project: &Path,
+    track: &[String],
+    may_cost_money: bool,
+) -> Result<Value> {
+    let mut file: Value = crate::spec::read(path)?;
     let mut pool: Pool = crate::spec::read(path)?;
     let agents = described(ids);
     if let Some(own) = ids.iter().find(|id| !agents.iter().any(|a| a.id == **id)) {
@@ -214,8 +251,25 @@ pub fn add(path: &Path, ids: &[String], project: &Path, track: &[String]) -> Res
         .context("the pool has no worker.py of this computer")?;
     let usage = Path::new(&script).with_file_name("usage.py");
     crate::meter::configure(&mut pool, &usage, track)?;
-    let told = connect(&mut pool, [&python, &script], project, &agents)?;
-    crate::store::save(path, &pool)?;
+    let told = connect(
+        &mut pool,
+        [&python, &script],
+        project,
+        &agents,
+        may_cost_money,
+    )?;
+    // All that was there stays as a person wrote it. The fingerprint leaves some of it
+    // out, so the pool in memory cannot give it back.
+    for (part, new) in pool.file()?.as_object().context("expected a pool")? {
+        let Some(new) = new.as_object() else { continue };
+        let old = file.as_object_mut().context("expected a pool")?;
+        let old = old.entry(part.clone()).or_insert_with(|| json!({}));
+        for (id, entry) in new {
+            let old = old.as_object_mut().context("expected a pool")?;
+            old.entry(id.clone()).or_insert_with(|| entry.clone());
+        }
+    }
+    crate::store::save(path, &file)?;
     Ok(json!({
         "connected": ids,
         "pool": path,

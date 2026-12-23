@@ -57,6 +57,8 @@ pub(crate) struct Call {
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
+    #[serde(skip)]
+    pub(crate) cancelled: bool,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
@@ -168,6 +170,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
                 if let Some(uses) = uses(detail) {
                     call.uses = Some(uses);
@@ -214,6 +217,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         end: None,
                         elapsed_ms: None,
                         outcome: "working",
+                        cancelled: false,
                         why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });

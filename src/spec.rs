@@ -31,7 +31,12 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     crate::io_counts::read(bytes.len());
-    serde_json::from_slice(&bytes)
+    parse(path, &bytes)
+}
+
+/// `path` is only for the error.
+pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes)
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
@@ -146,6 +151,11 @@ pub struct Pool {
     pub teammates: Map<crate::teammates::Teammate>,
 }
 
+/// The largest number that older pools can hold stands for no limit.
+pub(crate) fn unlimited() -> u64 {
+    u32::MAX.into()
+}
+
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
@@ -158,6 +168,10 @@ pub struct Group {
     pub windows: Vec<String>,
     #[schemars(range(min = 1))]
     pub slots: u32,
+    /// How many units it may spend in all. Left out, only the provider sets a limit.
+    // Always part of the fingerprint, so jobs that wait stay valid when a pool leaves
+    // out what it had as the largest number.
+    #[serde(default = "unlimited")]
     pub limit: u64,
     #[schemars(regex(pattern = "^(local|credit|api|subscription)$"))]
     pub billing: String,
@@ -427,6 +441,19 @@ impl Action {
 }
 
 impl Pool {
+    /// As a file for people, without a number that no person has set.
+    pub(crate) fn file(&self) -> Result<serde_json::Value> {
+        let mut file = serde_json::to_value(self)?;
+        for (id, group) in &self.groups {
+            if group.limit == unlimited() {
+                file["groups"][id]
+                    .as_object_mut()
+                    .map(|g| g.remove("limit"));
+            }
+        }
+        Ok(file)
+    }
+
     /// Whether the models of this group are one's own and there for what the
     /// plans leave.
     pub fn spare(&self, group: &str) -> bool {

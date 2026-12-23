@@ -543,7 +543,77 @@ fn every_choice_is_told_in_one_sentence() {
     let sha = plan(&["--allow", "ssh"], two_computers)["pool_sha256"].clone();
     f.measured(&sha, &[("local", 9000, json!({})), ("box", 0, json!({}))]);
     let moved = plan(&["--allow", "ssh"], two_computers);
-    assert_eq!(moved["why"], "a runs on the least busy computer.");
+    let room = "a goes first because its computer has room, and that of b is busy.";
+    assert_eq!(moved["why"], room);
+}
+
+#[test]
+fn a_busy_computer_gets_less_but_no_plan_and_no_money_is_lost_for_it() {
+    let f = Fleet::new(&["b", "a"]);
+    f.mission("job");
+    let pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    let (busy, room) = (json!({"load_1m":8.5}), json!({"load_1m":8.0}));
+    let soonest = "b goes first because its allowance resets soonest.";
+    let elsewhere = "a goes first because its computer has room, and that of b is busy.";
+    // When the plan here ends, who pays for the other one, and how busy both computers are.
+    for (hours, billing, here, there, why) in [
+        (5, "subscription", &busy, &room, elsewhere),
+        (5, "subscription", &room, &room, soonest),
+        (5, "subscription", &busy, &busy, soonest),
+        (1, "subscription", &busy, &room, soonest),
+        (5, "api", &busy, &room, soonest),
+        (
+            11,
+            "api",
+            &busy,
+            &room,
+            "a goes first because its allowance resets soonest.",
+        ),
+    ] {
+        let mut pool = pool.clone();
+        pool["groups"]["b"]["expires_at"] = json!(now() + hours * 3600);
+        pool["groups"]["a"]["expires_at"] = json!(now() + 9 * 3600);
+        pool["groups"]["a"]["billing"] = json!(billing);
+        pool["resources"]["a"]["host"] = json!("box");
+        pool["resources"]["a"]["command"] = json!(["worker"]);
+        fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+        for all in [&[][..], &["--all-in"]] {
+            let allowed = ["--allow", "ssh,subscription,api"];
+            let plan = || f.json(&[&["plan", "m.json"], &allowed[..], all].concat());
+            let sha = plan()["pool_sha256"].clone();
+            f.measured(
+                &sha,
+                &[("local", 0, here.clone()), ("box", 0, there.clone())],
+            );
+            assert_eq!(
+                plan()["why"],
+                why,
+                "{hours} {billing} {here} {there} {all:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn between_equals_goes_first_who_needed_less_time_for_such_work() {
+    let f = Fleet::new(&["usual", "a", "b"]);
+    let path = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["usual"]["limit"] = json!(0);
+    fs::write(&path, pool.to_string()).unwrap();
+    f.remember(&[
+        ("a", 20, true),
+        ("a", 20, true),
+        ("b", 14, true),
+        ("b", 14, true),
+    ]);
+    f.add("one");
+    f.json(&["queue", "work", "--allow", "subscription", "--learn"]);
+    assert_eq!(f.calls(), "one b\n");
+    let why = "b goes first: 2 of 2 such jobs succeeded at about 14 s each, \
+        a 2 of 2 at about 20 s.";
+    assert_eq!(f.json(&["queue", "status", "one"])["why"], why);
 }
 
 #[test]

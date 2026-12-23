@@ -267,6 +267,11 @@ pub struct Ledger {
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub off: std::collections::BTreeSet<String>,
+    /// How much of each account Spool may use, if that is not everything.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub uses: crate::share::Choices,
+    #[serde(skip)]
+    pub lost: crate::share::Lost,
     /// Which model each worker last said it works with. Only for people to read,
     /// like what the tools list as their models.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -290,6 +295,9 @@ pub struct Ledger {
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Computers that have no room for more work at this moment.
+    #[serde(skip)]
+    pub crowded: std::collections::BTreeSet<String>,
     /// Accounts whose plan is used up before it starts over anyway. Others go first, or
     /// what they have left would be lost.
     #[serde(skip)]
@@ -514,6 +522,12 @@ impl Ledger {
                 }
             }
         }
+        for id in pool.windows.keys() {
+            let kept = self.kept(pool, id, at);
+            if kept > 0 {
+                rows[id]["kept"] = json!(kept);
+            }
+        }
         for key in &self.unavailable {
             if observed(pool, key) {
                 rows[key]["remaining"] = json!(0);
@@ -558,10 +572,12 @@ impl Ledger {
 
     fn look(state: &Path) -> Result<Self> {
         let path = state.join(LEDGER);
-        if !path.try_exists()? {
-            return Ok(Self::default());
-        }
-        let mut ledger: Self = read(&path)?;
+        let mut ledger = if path.try_exists()? {
+            read(&path)?
+        } else {
+            Self::default()
+        };
+        ledger.lost.state = Some(state.to_owned());
         // An agent that nobody hears from again gives its place back once it has
         // ended.
         ledger.pending.retain(|run, call| call.holds(state, run));
@@ -653,6 +669,7 @@ impl Ledger {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
             ensure!(self.first || !self.off.contains(key), "{key} is turned off");
+            self.may_use(pool, key, at)?;
             if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
                 anyhow::bail!(why);
             }
@@ -692,9 +709,9 @@ impl Ledger {
                 "no free slots in {}",
                 r.group
             );
-            let used = self.spent.entry(r.group.clone()).or_default();
+            let used = self.spent.get(&r.group).copied().unwrap_or(0);
             ensure!(
-                g.limit.saturating_sub(*used) >= u64::from(r.units),
+                g.limit.saturating_sub(used) >= u64::from(r.units),
                 "quota exhausted in {}",
                 r.group
             );
@@ -707,8 +724,8 @@ impl Ledger {
                     "collector unavailable for {id}"
                 );
             }
-            self.usage.charge(pool, key, at)?;
-            *used += u64::from(r.units);
+            self.charge(pool, key, at)?;
+            *self.spent.entry(r.group.clone()).or_default() += u64::from(r.units);
             groups.push(r.group.clone());
         }
         Ok(groups)

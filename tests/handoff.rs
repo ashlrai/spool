@@ -1054,7 +1054,7 @@ fn all_in_starter_can_allocate_the_last_basis_point_without_enabling_other_accou
     let mut pool: Value =
         serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
     assert_eq!(pool["windows"]["grok-week"]["limit"], 10000);
-    assert_eq!(pool["groups"]["grok"]["limit"], u32::MAX);
+    assert!(pool["groups"]["grok"]["limit"].is_null());
     assert_eq!(pool["groups"]["devin"]["limit"], 5);
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)

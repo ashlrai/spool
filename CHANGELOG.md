@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.15 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Show Meta Muse and Devin Bot as themselves on the website`
+- `Let the leader stand right, left, at the bottom or over the page`
+- `A companion on the desktop that shows the jobs at work`
+- `Let the story move on every phone`
+- `Watch the factory as a picture of characters in the terminal`
+- `Show what stands still and what crashed, and cancel a job at work`
+- `Do not let a full computer fail a change that has nothing to do with it`
+- `Read a ledger that a newer Spool wrote, and wait for one that cannot be read`
+- `Let the place you are in open into the page`
+- `Draw the front page's plans and models as the app does`
+- `Stop ui/design from measuring the search tooltip`
+- `Make the sidebar wider and narrower at its edge`
+- `Ask GitHub's merge queue once, and say when it lets go of a request`
+- `Open no tip under a pointer that rests`
+- `Name the offers that fit the accounts of a pool`
+- `Keep a persistent agent supplied with work, one message at a time`
+- `Read Duet's credit with one press, and sign in from the phone with a code`
+- `Let the leader always answer, whatever the jobs do`
+- `Index terminal queue counts for O(active) summary and status (#125)`
+- `Show the loop, the spools and the fleet map where the docs explain them`
+- `Give each Mac a disk image that opens as a window`
+- `Hand one issue to a persistent agent in one clear message`
+- `Connect OpenClaw and six more agents, and go on from Conductor's workspaces`
+- `Close the resource pool to one line, or show every limit`
+- `Use python3 -m pytest and defer packaging-only pyproject.toml to make test`
+- `Show on the website and in the README what is proven`
+- `Reuse outcomes cache and pool validation across queue dispatches (#125)`
+- `Provide writable GOCACHE and XDG_CACHE_HOME in default OS fences`
+- `Draw the public pictures from the app and the factory that builds Spool`
+- `Never delete a small test app while macOS looks through it`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.15)
+
 ## v0.1.14 (2026-12-23)
 
 What changed since v0.1.13, in the words of those who did it.
