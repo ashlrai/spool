@@ -554,6 +554,11 @@ fn agents_that_cost_money_or_have_tools_never_help() {
         &|pool| pool["resources"]["private_worker"]["command"] = json!(["my-agent"]),
         nobody,
     );
+    // The project may be a private one of the person.
+    refused(
+        &|pool| pool["groups"]["here"]["shared"] = json!(true),
+        nobody,
+    );
     // The project's code never runs without a sandbox.
     refused(
         &|pool| drop(pool.as_object_mut().unwrap().remove("check_inside")),
