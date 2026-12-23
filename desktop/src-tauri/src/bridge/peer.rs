@@ -64,7 +64,9 @@ impl Report {
             && match self.status.as_str() {
                 "custom" | "missing" | "unsafe" | "unavailable" => installed.is_none(),
                 "current" => installed == Some(&self.worker_sha256),
-                "update" | "unmanaged" => installed.is_some_and(|old| old != &self.worker_sha256),
+                // The worker can be the one of today, and only its fence older.
+                "update" => installed.is_some(),
+                "unmanaged" => installed.is_some_and(|old| old != &self.worker_sha256),
                 _ => false,
             }
     }
@@ -83,7 +85,7 @@ impl Report {
                         && receipt.installed_sha256.as_ref() == Some(&self.worker_sha256)
                         && receipt.backup_sha256 == self.installed_sha256
                 }
-                "changed" | "unsafe" | "unconfirmed" => {
+                "changed" | "unsafe" | "busy" | "unconfirmed" => {
                     receipt.installed_sha256.is_none() && receipt.backup_sha256.is_none()
                 }
                 _ => false,
@@ -167,7 +169,7 @@ fn setup_with(
         return Ok(prior.stopped(status));
     }
     let detail = format!(
-        "SSH host: {host}\nDestination: $HOME/spool-home/worker.py\n\nCurrent SHA-256: {}\n\nNew SHA-256: {}",
+        "SSH host: {host}\nDestination: $HOME/spool-home/worker.py, with fence.py beside it\n\nCurrent SHA-256: {}\n\nNew SHA-256: {}",
         prior.installed_sha256.as_deref().unwrap_or("file missing"),
         prior.worker_sha256
     );
@@ -331,6 +333,25 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_fence_is_an_update_too() -> Result<()> {
+        let gate = Gate::default();
+        let with = |status: &str, key: &str| {
+            let mut row = sample(status);
+            row[key] = json!(new());
+            row
+        };
+        let checked = |_: &[&str]| Ok(with("update", "installed_sha256"));
+        setup_with(&gate, &pool(), HOST, None, checked, |_| unreachable!())?;
+        let call = |args: &[&str]| match args.last() {
+            Some(&"--check") => checked(args),
+            _ => Ok(with("upgraded", "backup_sha256")),
+        };
+        let done = setup_with(&gate, &pool(), HOST, Some(&review()), call, |_| true)?;
+        assert_eq!(done["status"], "upgraded");
+        Ok(())
+    }
+
+    #[test]
     fn rejected_or_superseded_reviews_never_start_an_install() -> Result<()> {
         let gate = Gate::default();
         for status in ["custom", "current", "unsafe", "unmanaged", "unavailable"] {
@@ -404,6 +425,7 @@ mod tests {
             ("custom", None, "changed"),
             ("update", Some("unsafe"), "unsafe"),
             ("update", Some("changed"), "changed"),
+            ("update", Some("busy"), "busy"),
             ("update", Some("unconfirmed"), "unconfirmed"),
         ] {
             inspect(&gate, "update")?;

@@ -1,0 +1,25 @@
+import { useEffect, useState } from 'react'
+
+type Stood={kept?:Record<string,unknown>;scroll?:number}
+const told=window as {spoolStood?:Stood|null}
+/** This app was opened again after an update, or after the try of one. */
+export const restarted='spoolStood' in told
+// A reload runs the same script once more, and what it tells is old by then.
+const [load]=performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+/** Where the page stood before that. */
+export const stood=load?.type==='reload'?null:told.spoolStood
+
+const before=new Map(Object.entries(stood?.kept??{}))
+/** It was another factory that the page showed. */
+export const forget=()=>before.clear()
+/** What the page would have to find again if it ended now. */
+export const lasting:Record<string,unknown>={}
+
+/** Like useState, but the value is still there after Spool restarted for an update.
+ * It goes through a file, so never use it for a secret. */
+export function useLasting<T>(name:string,first:T){
+  const [value,set]=useState<T>(()=>before.has(name)?before.get(name) as T:first)
+  // Whoever comes to this page later begins as usual.
+  useEffect(()=>{before.delete(name);lasting[name]=value;return()=>{delete lasting[name]}},[name,value])
+  return [value,set] as const
+}

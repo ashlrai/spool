@@ -170,7 +170,7 @@ enum Command {
     Providers(providers::Options),
     /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),
-    /// Update Spool and your agents while nothing new starts.
+    /// Keep Spool and your agents up to date.
     Upkeep {
         #[command(subcommand)]
         command: upkeep::Action,
@@ -263,6 +263,9 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Read what is left of its plan, and give it work only then. Repeat for more.
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        track: Vec<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -480,12 +483,12 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
     }
-    if let Command::Upkeep {
-        command: upkeep::Action::SelfUpdate(opts),
-    } = cmd
-    {
-        return upkeep::standalone(opts, &cli.pool);
-    }
+    let cmd = match cmd {
+        Command::Upkeep { command } if command.alone(&cli.pool) => {
+            return upkeep::standalone(command, &cli.pool);
+        }
+        other => other,
+    };
     let wakes = matches!(
         cmd,
         Command::Service {
@@ -582,7 +585,7 @@ fn app(cli: Cli) -> Result<Value> {
             command: queue::Command::Work(_)
         }
     );
-    let _lease = if uses_tools {
+    let lease = if uses_tools {
         kit::renew(path.parent().unwrap(), state);
         if shift {
             None
@@ -612,7 +615,12 @@ fn app(cli: Cli) -> Result<Value> {
     )
     .then(awake::Awake::here);
     if let Command::Queue { command } = cmd {
-        return queue::run(command, state, &path);
+        let report = queue::run(command, state, &path)?;
+        if let Some(rest) = report.get("goes_on") {
+            drop(lease);
+            return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
+        }
+        return Ok(report);
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
@@ -744,9 +752,10 @@ fn app(cli: Cli) -> Result<Value> {
             on,
             connect,
             project,
+            track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project);
+                return agents::add(&path, &connect, &project, &track);
             }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
@@ -906,6 +915,24 @@ fn app(cli: Cli) -> Result<Value> {
 #[cfg(unix)]
 static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
 
+impl Command {
+    /// Whether an agent or a check may have started this, and no person, or it
+    /// is a step of an update itself.
+    fn inner(&self) -> bool {
+        match self {
+            Self::Upkeep { command } => !matches!(command, upkeep::Action::Status(_)),
+            other => matches!(
+                other,
+                Self::Prove(_)
+                    | Self::CheckLead
+                    | Self::CheckReading
+                    | Self::CheckVerdict
+                    | Self::Hands(_)
+            ),
+        }
+    }
+}
+
 /// How this person's own programs create files.
 #[cfg(unix)]
 fn umask() -> libc::mode_t {
@@ -975,6 +1002,9 @@ fn serve() -> std::process::ExitCode {
         )
     );
     cores::begin(shift, work);
+    if cli.command.as_ref().is_some_and(|command| !command.inner()) {
+        upkeep::begin(&cli.pool);
+    }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     // A paused improvement pass finished on purpose. It is not a failed job.
@@ -993,6 +1023,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),

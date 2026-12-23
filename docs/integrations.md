@@ -60,7 +60,7 @@ spool upkeep apply --tool codex --expect-current 0.172.0 --expect-available 0.17
 Spool only updates a program that was installed in a way it knows: with npm, with Homebrew,
 with the maker's own updater, or, on a Mac, as an app whose signature it can check. It
 never installs a new program, asks for an administrator or closes an app. With
-`DISABLE_UPDATES=1` in its environment it updates none of them.
+`DISABLE_UPDATES=1` in its environment it updates none of them, and not itself.
 
 | State | What to do |
 | --- | --- |
@@ -76,6 +76,9 @@ a folder `.spool-recovery-NAME` next to the program. Delete it once the program 
 Until then Spool leaves that program alone.
 
 ## Let it happen by itself
+
+Spool [updates itself](releases.md#keep-spool-up-to-date) without being asked. For
+everything else it needs your word:
 
 ```sh
 spool upkeep configure --all-tools --integrations
@@ -102,4 +105,6 @@ in one command:
   one a small job with a known answer, which [uses your plan](providers.md#follow-new-models).
 - `--news` follows the [change logs](news.md).
 - `--cleanup` [frees disk space](storage.md), as a shift does.
-- `--spool-cli` [updates Spool](releases.md), and `--spool-desktop` with it the app.
+- `--spool-cli` lets releases replace a Spool that you
+  [built and registered](releases.md#use-a-build-of-your-own), and `--spool-desktop` with it
+  the app.

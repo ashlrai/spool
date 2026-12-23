@@ -3,6 +3,7 @@ import {
   ArrowUpRight, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
   Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon,
 } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
 import { absolute, count, elapsed, pretty } from './model'
@@ -164,7 +165,7 @@ function Result({row}:{row:Entry}) {
 function Listings({nodes,snapshot,found,filtered,onWorker}:Pick<Props,'snapshot'|'onWorker'> & {
   nodes:Node[]; found:Entry[][]; filtered:boolean
 }) {
-  const [limit,setLimit]=useState(perPage)
+  const [limit,setLimit]=useLasting('connections.limit',perPage)
   const [selected,setSelected]=useState<string|null>(null)
   const rows=useMemo(()=>nodes.flatMap(n=>n.entries),[nodes])
   const current=selected?rows.find(row=>row.key===selected):null
@@ -265,8 +266,8 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useState<'tools'|'access'>('tools')
-  const [filters,setFilters]=useState<Filters>(initial)
+  const [tab,setTab]=useLasting<'tools'|'access'>('connections.tab','tools')
+  const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
   const nodes=useMemo(()=>data?inventory(data):[],[data])
   const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools'
