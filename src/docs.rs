@@ -44,7 +44,7 @@ const ELSEWHERE: [(&str, &str); 18] = [
         "run plan patch resume settle status doctor schema experiment cycle",
     ),
     ("assistants", "docs"),
-    ("team", "mcp"),
+    ("team", "mcp teammates"),
     ("hosted", "community"),
 ];
 
