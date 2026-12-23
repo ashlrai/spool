@@ -115,6 +115,7 @@ class Mission:
         require(self.path.stat().st_size <= MAX)
         spec = decode(self.path.read_bytes())
         root = self.path.parent / spec["root"]
+        require(root.resolve().is_relative_to(self.path.parent))
         self.root = pins.roots[root] = locate(root, "source_root")
         require(self.root.is_relative_to(self.path.parent))
         if not self.root.is_dir():
@@ -122,9 +123,11 @@ class Mission:
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:
-            target = locate(self.path.parent / check, "verify_file")
+            check_path = self.path.parent / check
+            require(check_path.resolve().is_relative_to(self.path.parent))
+            target = locate(check_path, "verify_file")
             require(target.is_relative_to(self.path.parent))
-            pins.pin(self.path.parent / check, "verify_file")
+            pins.pin(check_path, "verify_file")
         files = spec["files"]
         require(isinstance(files, list) and 1 <= len(files) <= 512)
         self.sources = []
