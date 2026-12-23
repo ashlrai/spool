@@ -488,6 +488,24 @@ fn forecast_reports_a_failed_job_whose_saved_check_passed() {
     assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
 }
 
+#[test]
+fn forecast_explains_unreadable_queue_entries() {
+    let f = Fleet::new();
+    f.add("broken", &["a"]);
+    let job_dir = f.dir.path().join(".spool/queue/jobs/broken");
+    for entry in fs::read_dir(&job_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            fs::write(path, "{").unwrap();
+        }
+    }
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("spool queue status --all"), "{next}");
+}
+
 fn wave() -> Fleet {
     let mut f = Fleet::new();
     for key in ["c", "d"] {
