@@ -179,7 +179,7 @@ pub struct Repair {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum RepairEcosystem {
+pub(crate) enum RepairEcosystem {
     Npm,
     Go,
 }
@@ -890,11 +890,7 @@ pub fn repair(options: &Repair) -> Result<Value> {
     )
 }
 
-pub(crate) fn repair_all(project: &Path) -> Result<Value> {
-    repair_batch(project, RepairEcosystem::Npm)
-}
-
-fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
+pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
     run_repair(
         project,
         match ecosystem {

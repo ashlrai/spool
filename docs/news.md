@@ -136,8 +136,8 @@ the fixed version. Run it only if you trust the project's tests: Spool runs
 
 `--all` tries each pin independently and suggests removing or replacing a
 module when OSV lists no fix. A failed test produces no patch. Go repair
-reports say reachability is unknown. Go repairs do not feed into
-`improve.json` or open pull requests yet.
+reports say reachability is unknown. To propose or publish passing patches,
+see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Have it read for you
 
