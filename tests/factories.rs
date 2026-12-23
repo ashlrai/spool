@@ -459,3 +459,24 @@ fn an_unreadable_factory_record_is_left_in_place() {
     assert_eq!(row["name"], "steady");
     assert_eq!(row["pool"], json!(dir.join("pool.json")));
 }
+
+#[test]
+fn a_record_with_an_empty_pool_is_not_listed() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let records = here.path("config/spool/factories");
+    fs::write(
+        records.join("empty.json"),
+        json!({"pool": "", "name": "ghost"}).to_string(),
+    )
+    .unwrap();
+
+    let list = here.run(&here.path(""), &["factories", "--names"]);
+    assert_eq!(list["factories"].as_array().unwrap().len(), 1);
+    assert_eq!(list["factories"][0]["name"], "steady");
+    assert_eq!(here.records(), 2);
+
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.records(), 1);
+}

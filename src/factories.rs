@@ -144,8 +144,8 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
                 return None;
             };
             let (mut one, repair) = match serde_json::from_slice::<Factory>(&bytes) {
-                Ok(one) => (one, false),
-                Err(_) => match pool_kept(&bytes) {
+                Ok(one) if !one.pool.as_os_str().is_empty() => (one, false),
+                _ => match pool_kept(&bytes) {
                     Some(one) => (one, true),
                     None => {
                         if check {
