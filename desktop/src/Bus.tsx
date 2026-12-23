@@ -178,7 +178,7 @@ function Delivery({row,people,controls,saved}:{row:Receipt; people:People; contr
   const kind=kinds.get(row.state)
   const agent=people.agents.has(row.agent)?name(row.agent):'unknown member'
   return <div className="bsDelivery" role="group" aria-current={saved||undefined}
-    aria-label={(saved?'Your saved reply · ':'')+'Delivery for '+agent+' · '+absolute(row.at)}>
+    aria-label={(saved?'Your saved reply. ':'')+'Delivery for '+agent+', '+absolute(row.at)}>
     <div className="bsMain">
       {saved&&<strong className="bsSaved">Your saved reply</strong>}
       <span className={'status '+(kind?.tone??'dim')}><Dot tone={kind?.tone??'dim'}/>{kind?.label??'Unknown'}</span>
@@ -264,7 +264,7 @@ function DeviceRow({row,people,now,edit}:{row:Device; people:People; now:number;
   const age=now-row.observed_at
   const state=row.state==='observed'&&(age<0||age>45)?'stale':row.state
   const focused=people.selected&&people.selected!==row.agent
-  return <div className="bsDevice" role="group" aria-label={label+' · '+name(row.agent)}>
+  return <div className="bsDevice" role="group" aria-label={label+', '+name(row.agent)}>
     <div className="bsLine">
       <div className="bsMain"><Icon size={16}/><span><b>{label}</b>{platform&&' on '+platform}</span></div>
       <State state={state}/>

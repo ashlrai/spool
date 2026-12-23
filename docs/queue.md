@@ -239,8 +239,10 @@ on with the job. The `timeout_ms` of the job stays the limit for every call.
 
 If three calls of an agent in a row break off, while others do the same kind of job, it
 rests for ten minutes. Then it gets one job. An answer ends the rest, and one more
-failure doubles it, up to two hours. `spool status` says until when it rests, and
-`spool pool --on ID` ends that at once.
+failure doubles it, up to two hours. If the third call ends within five seconds, nobody
+else has to show that the job can be done, because the agent has not even read it. Such a
+rest stays at ten minutes until somebody else answers, as this computer may be offline.
+`spool status` says until when an agent rests, and `spool pool --on ID` ends that at once.
 
 ## Keep computers awake
 
