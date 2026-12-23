@@ -706,6 +706,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,

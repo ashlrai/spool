@@ -181,6 +181,15 @@ impl Task {
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
         }
+        mission.source.at.clone_from(&entry.identity.origin);
+        if let Some((dir, _)) = &mut mission.source.at
+            && !dir.is_dir()
+        {
+            *dir = root;
+        }
+        if queue.closed().contains(&entry.run) {
+            mission.source.close();
+        }
         Ok(Self {
             mission,
             files,
@@ -298,6 +307,9 @@ impl Task {
             .lock()
             .expect("review projections")
             .remove(&entry.run);
+        if mission.source.closed() {
+            queue.closed().insert(entry.run.clone());
+        }
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
         }
@@ -368,6 +380,10 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
 }
 
 impl Queue<'_> {
+    fn closed(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.closed.lock().expect("runs that are not public")
+    }
+
     fn replace(
         &self,
         old: &Entry,
@@ -686,6 +702,12 @@ fn prepare(
             return Ok(None);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
+        if workers(&pool.actions[&choice.action]).any(|id| engine.may_get(id).is_err())
+            && task.mission.source.closed()
+        {
+            queue.closed().insert(e.run.clone());
+            return prepare(queue, pool, opts, e, ledger, cache, peers);
+        }
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
         task.entry.why = Some(choice.why.clone());

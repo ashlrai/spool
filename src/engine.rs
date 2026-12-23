@@ -516,12 +516,26 @@ impl Engine<'_> {
             m.requires.iter().all(|need| r.capabilities.contains(need)),
             "capability missing: {id}"
         );
-        // What the operator said of an earlier change is not public, even if the files are.
         ensure!(
-            !self.pool.groups[&r.group].shared || m.public && m.revision.is_none(),
-            "{id} shares what it gets with its maker, and this job is not public"
+            !self.pool.groups[&r.group].shared || m.shareable(),
+            "{id} shares what it gets with its maker, and {}",
+            if m.source.closed() {
+                "GitHub does not say anymore that this repository is public"
+            } else {
+                "this job is not public"
+            }
         );
         Ok(())
+    }
+
+    /// Whether it may get this job now. For an account that is shared that is up to
+    /// GitHub, because a repository can become private while its jobs wait.
+    pub(crate) fn may_get(&self, id: &str) -> Result<()> {
+        self.allowed(id)?;
+        if self.pool.groups[&self.pool.resources[id].group].shared {
+            self.mission.shareable_now();
+        }
+        self.allowed(id)
     }
 
     fn request(
@@ -1404,7 +1418,7 @@ impl Engine<'_> {
         }
         let mut units = 0;
         for key in keys {
-            self.allowed(key)?;
+            self.may_get(key)?;
             let r = &self.pool.resources[key];
             ensure!(
                 input.len() <= r.input_limit(),
@@ -1419,7 +1433,7 @@ impl Engine<'_> {
         // Recheck the writer before paying for readers and again at handoff.
         // Never wait for a process while holding the shared capacity lock.
         if let Some(writer) = projected_writer {
-            self.allowed(writer)?;
+            self.may_get(writer)?;
         }
         let required = || keys.iter().chain(projected_writer);
         // In a queue, somebody else can take the place right before this.
