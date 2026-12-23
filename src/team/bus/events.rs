@@ -37,6 +37,9 @@ fn signatures<T: Serialize>(data: &Map<T>) -> Result<Map<String>> {
         .map(|(key, value)| Ok((key.clone(), hash(value)?)))
         .collect()
 }
+fn snapshot<T, U>(data: &Map<T>, f: impl Fn(&T) -> U) -> Map<U> {
+    data.iter().map(|(id, v)| (id.clone(), f(v))).collect()
+}
 impl Before {
     pub(in crate::team) fn new(team: &Team) -> Result<Self> {
         Ok(Self {
@@ -46,30 +49,13 @@ impl Before {
             } else {
                 signatures(&team.agents)?
             },
-            memories: team
-                .memories
-                .iter()
-                .map(|(id, n)| (id.clone(), n.revision))
-                .collect(),
-            messages: team
-                .messages
-                .iter()
-                .map(|(id, m)| (id.clone(), m.acknowledged_at.is_some()))
-                .collect(),
+            memories: snapshot(&team.memories, |n| n.revision),
+            messages: snapshot(&team.messages, |m| m.acknowledged_at.is_some()),
             roster: team.roster.as_ref().map(|r| r.observed_at),
             routes: team.bus.routes.keys().cloned().collect(),
-            deliveries: team
-                .bus
-                .deliveries
-                .iter()
-                .map(|(id, d)| (id.clone(), d.delivered.is_some()))
-                .collect(),
+            deliveries: snapshot(&team.bus.deliveries, |d| d.delivered.is_some()),
             devices: signatures(&team.bus.devices)?,
-            proposals: team
-                .proposals
-                .iter()
-                .map(|(id, p)| (id.clone(), p.event()))
-                .collect(),
+            proposals: snapshot(&team.proposals, |p| p.event()),
         })
     }
     pub(in crate::team) fn record(self, team: &mut Team) -> Result<()> {
