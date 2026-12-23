@@ -206,6 +206,7 @@ function readDashboard(source, account, labels, offers) {
         if (openai && (!date.test(row[0]) || !(date.test(row[3]) || /^(?:[-–—]|Never|None|N\/A)$/.test(row[3])))) return null;
         const left = openai ? balance(row[2], " / ") : balance(row[1], " of ");
         if (left === null) return null;
+        if (!openai && !/^(?:API|Batch API)(?:, (?:API|Batch API))*$/.test(row[2])) return null;
         if (!openai || row[1] === "Active") {
           // Keep complete rows for native calendar and scope checks. Multiple
           // tranches may share a label, but identical deadlines are ambiguous.

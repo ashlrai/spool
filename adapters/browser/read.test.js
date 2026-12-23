@@ -177,6 +177,15 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
+test("reject grant scopes outside the fixed API names", () => {
+  for (const scope of ["API, private note", "private note", "API access"]) {
+    const row = [promo[0], promo[1], scope, promo[3], promo[4]];
+    assert.equal(run("anthropic", [button(), table([row], true)], { labels: [] }), null);
+  }
+  const batch = [promo[0], promo[1], "Batch API", promo[3], promo[4]];
+  assert.deepEqual(run("anthropic", [button(), table([batch], true)], { labels: [] }), [batch]);
+});
+
 test("retain complete overlapping credit rows without adding balances or inferring dates", () => {
   const later = ["Jan 8, 2031", "Active", "$40 / $60", "Feb 8, 2031"];
   const exhausted = ["Jan 1, 2031", "Active", "$0 / $20", "Feb 1, 2031"];
