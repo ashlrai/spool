@@ -483,6 +483,11 @@ impl Engine<'_> {
             m.requires.iter().all(|need| r.capabilities.contains(need)),
             "capability missing: {id}"
         );
+        // What the operator said of an earlier change is not public, even if the files are.
+        ensure!(
+            !self.pool.groups[&r.group].shared || m.public && m.revision.is_none(),
+            "{id} shares what it gets with its maker, and this job is not public"
+        );
         Ok(())
     }
 
@@ -1648,13 +1653,32 @@ impl Engine<'_> {
         Ok(verdict)
     }
 
+    /// Whether this is Spool's own command, and whether it proves a change.
+    fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
+        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
+        let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
+        (own, own && proof)
+    }
+
     /// Room for a check on this computer. Those of Spool only read the answer,
     /// except for the proof of a change, which runs tests. Without a change it
     /// ends before that. A factory in a temp folder leaves all others alone.
     fn turn(&self, files: &Map<String>, command: &[String]) -> Option<cores::Turn> {
-        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
-        let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
+        let (own, proof) = self.proves(files, command);
         ((!own || proof) && !crate::storage::trial(self.state)).then(|| cores::take(None))
+    }
+
+    /// The same, or false when another computer proved the change meanwhile. A
+    /// sandbox is set up for this computer alone, so its checks stay here.
+    fn room(&self, files: &Map<String>, command: &[String]) -> (Option<cores::Turn>, bool) {
+        let hosts = crate::fleet::checkers(self.pool);
+        let alone = hosts.is_empty() || self.pool.check_inside.is_some();
+        if alone || !self.proves(files, command).1 {
+            return (self.turn(files, command), true);
+        }
+        let turn = crate::checks::elsewhere(hosts, command, files);
+        let here = turn.is_some();
+        (turn, here)
     }
 
     fn test_command(
@@ -1665,8 +1689,18 @@ impl Engine<'_> {
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<(crate::transport::Output, Option<&'static str>)> {
         // It can take a while, so it is no part of the time for the check.
-        let _turn = self.turn(files, command);
+        let (_turn, here) = self.room(files, command);
         self.verify_inputs()?;
+        if !here {
+            admitted()?;
+            let proven = crate::transport::Output {
+                success: true,
+                code: Some(0),
+                signal: None,
+                stdout: vec![],
+            };
+            return Ok((proven, None));
+        }
         let once = || {
             let dir = crate::storage::Folder::new()?;
             materialize(dir.path(), files)?;

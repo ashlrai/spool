@@ -53,8 +53,8 @@ impl Agent {
     }
 }
 
-pub static ALL: LazyLock<Vec<Agent>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../adapters/agents.json")).unwrap());
+pub const TABLE: &str = include_str!("../adapters/agents.json");
+pub static ALL: LazyLock<Vec<Agent>> = LazyLock::new(|| serde_json::from_str(TABLE).unwrap());
 
 pub fn get(id: &str) -> Option<&'static Agent> {
     ALL.iter().find(|agent| agent.id == id)
@@ -124,6 +124,7 @@ pub fn connect(
             slots: 1,
             billing: "subscription".into(),
             spare: None,
+            shared: false,
             expires_at: None,
         };
         let resource = Resource {
