@@ -687,6 +687,21 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(wire.opens, 1)
         self.assertEqual(len(wire.sent), 20)
 
+    def test_an_oserror_during_inbox_sign_in_closes_the_connection(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                raise OSError("timed out")
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            self.trouble("offline", chat.Email(EMAIL).inbox)
+        self.assertEqual(mail.left, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

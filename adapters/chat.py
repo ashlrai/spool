@@ -463,6 +463,8 @@ class Email:
                 raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
         except OSError:
+            if box:
+                self.leave(box)
             raise Trouble("offline") from None
 
     @staticmethod
