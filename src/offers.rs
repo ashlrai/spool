@@ -292,7 +292,7 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
     // cannot order readings, and is never fresh enough to confirm one.
     ensure!(
         old.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
-        "out of order offer"
+        "Claude usage reading is older than the last saved one; take a new reading"
     );
     let coupled = matched(pool, l, p, at);
     let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
