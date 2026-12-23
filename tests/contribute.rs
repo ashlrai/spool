@@ -47,8 +47,13 @@ elif args[0] == "api":
 elif args[:2] == ["repo", "clone"]:
     subprocess.run(["git", "clone", str(root / "remote.git"), args[3]], check=True)
 elif args[:2] == ["pr", "list"]:
-    late = mode == "late-pull" and (root / "workers").exists()
-    print(json.dumps(state.get("open", []) + [dict(headRefName="spool/issue-1")] * late))
+    late = []
+    if (root / "workers").exists():
+        if mode == "late-pull":
+            late = [dict(headRefName="spool/issue-1")]
+        elif mode == "late-cap":
+            late = [dict(headRefName="spool/issue-9", author=dict(login="another-agent"))]
+    print(json.dumps(state.get("open", []) + late))
 elif args[:2] == ["issue", "list"]:
     print(json.dumps([
         dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
@@ -93,20 +98,54 @@ else:
 sys.exit(subprocess.run(command).returncode)
 "#;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const DEFAULT_FENCE: &str = r#"#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+folder = str(Path.cwd())
+if Path(sys.argv[0]).name == "bwrap":
+    assert args[:22] == ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                        "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
+                        "--chdir", folder, "--unshare-all", "--die-with-parent",
+                        "--new-session", "--", "env", "TMPDIR=/tmp"]
+    command = args[22:]
+else:
+    assert args[:3] == ["-D", f"DIR={folder}", "-p"]
+    assert "(deny network*)" in args[3] and "(deny file-write*)" in args[3]
+    assert args[4:6] == ["env", f"TMPDIR={folder}"]
+    command = args[6:]
+root = Path.cwd().parent
+with (root / "default-fence").open("a") as log:
+    print(Path(command[0]).name, file=log)
+os.execvp("python3", ["python3", "-I", str(root / "fence.py"), folder, "30", *command])
+"#;
+
 const WORKER: &str = r#"
 import json, os, sys, time
 from pathlib import Path
 
 root = Path(sys.argv[2])
+assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+task = json.load(sys.stdin)
+if "slots.py" in task["files"]:
+    print(json.dumps(dict(brief="", edits={"slots.py": task["files"]["slots.py"].replace("total + busy", "total - busy")})))
+    sys.exit(0)
 state = json.loads((root / "scenario").read_text())
 mode = state.get("mode")
-assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
-task = json.load(sys.stdin)
 project = json.loads(task["goal"].splitlines()[-1])
 assert project == dict(title="A title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"))
 assert task["version"] == 1 and task["role"] == "writer"
 # It reads the rules of the project, and changes neither them nor what steers other programs.
-assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
+if "manifests" in state:
+    expected = sorted(["code", "other", *state["manifests"]])
+    assert set(task["files"]) == {"AGENTS.md", *expected} and task["writable"] == expected
+else:
+    assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
 with (root / "workers").open("a") as log:
     print("asked", file=log)
 asked = len((root / "workers").read_text().splitlines())
@@ -140,6 +179,7 @@ sys.exit(mode == "never-passes" or mode == "check-fails" and changed)
 struct Lab {
     root: tempfile::TempDir,
     pool: Value,
+    search_path: bool,
 }
 
 impl Lab {
@@ -185,7 +225,11 @@ impl Lab {
             "actions":{"one":{"writer":"private_worker"}},
             "check_inside":["python3","-I",dir.join("fence.py"),"{dir}","{seconds}"]
         });
-        Self { root, pool }
+        Self {
+            root,
+            pool,
+            search_path: true,
+        }
     }
 
     fn dir(&self) -> &Path {
@@ -207,11 +251,9 @@ impl Lab {
         let dir = self.dir();
         fs::write(dir.join("scenario"), scenario.to_string()).unwrap();
         fs::write(dir.join("pool.json"), self.pool.to_string()).unwrap();
-        let path = std::env::join_paths(
-            [dir.to_path_buf()]
-                .into_iter()
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
+        let path = std::env::join_paths([dir.to_path_buf()].into_iter().chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|_| self.search_path),
+        ))
         .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
         command
@@ -444,6 +486,90 @@ fn spool_itself_is_checked_with_spool_check() {
 }
 
 #[test]
+fn detected_checks_run_in_manifest_order_unless_overridden() {
+    let manifests = [
+        (
+            "Cargo.toml",
+            "cargo test",
+            &["cargo", "test", "--locked"][..],
+        ),
+        ("go.mod", "go test", &["go", "test", "./..."][..]),
+        ("package.json", "npm test", &["npm", "test"][..]),
+        ("pyproject.toml", "pytest", &["pytest"][..]),
+        ("Makefile", "make test", &["make", "test"][..]),
+    ];
+    let pytest_ini = [("pytest.ini", "pytest", &["pytest"][..])];
+    let cases = (0..manifests.len())
+        .map(|index| (&manifests[index..], false))
+        .chain([(&pytest_ini[..], false), (&manifests[..], true)]);
+    for (project, override_check) in cases {
+        let lab = Lab::new();
+        let names: Vec<_> = project.iter().map(|(name, _, _)| *name).collect();
+        let source = lab.dir().join("source");
+        for name in &names {
+            fs::write(source.join(name), "").unwrap();
+        }
+        git(&source, &["add", "--all"]);
+        lab.rules("Run the detected check.\n");
+        for (_, _, command) in manifests {
+            let stub = lab.dir().join(command[0]);
+            fs::write(
+                &stub,
+                r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+with (root / "detected").open("a") as log:
+    print(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]), file=log)
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let out = lab.invoke(
+            json!({"issues":[1],"manifests":names}),
+            &["owner/project"],
+            &["--yes"],
+            "",
+            override_check,
+        );
+        let result = report(&out);
+        assert_eq!(result["opened"][0]["issue"], 1, "{names:?}: {result}");
+        let sent = lab.published();
+        if override_check {
+            assert!(lab.records("detected").is_empty());
+            assert_eq!(lab.records("checks"), ["before", "with a change"]);
+            assert!(body(&sent[0]).contains("Checks: a command of their own"));
+        } else {
+            let (_, label, command) = project[0];
+            let calls: Vec<Value> = lab
+                .records("detected")
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(calls, [json!(command), json!(command)], "{names:?}");
+            assert!(body(&sent[0]).contains(&format!("Checks: {label}")));
+        }
+    }
+}
+
+#[test]
+fn a_project_without_a_detected_check_needs_an_override() {
+    let lab = Lab::new();
+    let out = lab.invoke(
+        json!({"issues":[1]}),
+        &["owner/project"],
+        &["--yes"],
+        "",
+        false,
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Name the command after `--`"));
+    assert!(lab.calls("issue", "comment").is_empty());
+    lab.off();
+}
+
+#[test]
 fn odd_projects_and_limits_are_refused_before_anybody_is_asked() {
     let lab = Lab::new();
     for target in [
@@ -485,6 +611,7 @@ fn agents_that_cost_money_or_have_tools_never_help() {
     let refused = |change: &dyn Fn(&mut Value), why: &str| {
         let mut lab = Lab::new();
         change(&mut lab.pool);
+        lab.search_path = false;
         let out = lab.run(json!({"issues":[1]}), &["--yes", "--use-plan"], "");
         assert!(!out.status.success());
         let said = String::from_utf8_lossy(&out.stderr);
@@ -515,11 +642,106 @@ fn agents_that_cost_money_or_have_tools_never_help() {
         &|pool| pool["resources"]["private_worker"]["command"] = json!(["my-agent"]),
         nobody,
     );
+    // The project may be a private one of the person.
+    refused(
+        &|pool| pool["groups"]["here"]["shared"] = json!(true),
+        nobody,
+    );
     // The project's code never runs without a sandbox.
     refused(
         &|pool| drop(pool.as_object_mut().unwrap().remove("check_inside")),
         "your pool needs a sandbox",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn default_checks_are_fenced_unless_the_pool_names_a_fence() {
+    for setting in ["empty", "unset", "configured", "broken"] {
+        let mut lab = Lab::new();
+        match setting {
+            "empty" => lab.pool["check_inside"] = json!([]),
+            "configured" => {}
+            _ => {
+                lab.pool.as_object_mut().unwrap().remove("check_inside");
+            }
+        }
+        let program = if setting == "broken" {
+            "#!/bin/sh\nexit 1\n"
+        } else {
+            DEFAULT_FENCE
+        };
+        default_fence(&lab, program);
+        let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+        if setting == "broken" {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("so nothing was checked"));
+            assert!(lab.records("checks").is_empty());
+            assert!(lab.calls("repo", "clone").is_empty());
+            continue;
+        }
+        assert_eq!(report(&out)["opened"][0]["issue"], 1);
+        assert_eq!(lab.records("checks").len(), 2);
+        if setting == "configured" {
+            assert!(lab.records("default-fence").is_empty());
+        } else {
+            assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn default_fence(lab: &Lab, program: &str) {
+    let name = if cfg!(target_os = "linux") {
+        "bwrap"
+    } else {
+        "sandbox-exec"
+    };
+    let fence = lab.dir().join(name);
+    fs::write(&fence, program).unwrap();
+    fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_default_fence_does_not_lose_qualified_models() {
+    let mut lab = Lab::new();
+    lab.pool.as_object_mut().unwrap().remove("check_inside");
+    lab.pool["model_sources"]["lab"]["command"] = json!([
+        "python3",
+        "-I",
+        "-c",
+        "import json,time; print(json.dumps(dict(version=1, models=[dict(id='claude-opus-5-7', channels=['stable'])], observed_at=int(time.time()))))"
+    ]);
+    let worker = &mut lab.pool["resources"]["private_worker"];
+    worker["follow"] = json!({"source":"lab","channel":"stable","prefix":"claude-opus-"});
+    worker["probe"] = json!(true);
+    let dir = lab.dir();
+    fs::write(dir.join("pool.json"), lab.pool.to_string()).unwrap();
+    let qualified = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("TMPDIR", dir)
+        .args([
+            "--json",
+            "--pool",
+            "pool.json",
+            "models",
+            "--refresh",
+            "--qualify",
+            "--live",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        report(&qualified)["checks"]["private_worker"]["status"],
+        "verified"
+    );
+
+    default_fence(&lab, DEFAULT_FENCE);
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
 }
 
 #[test]
@@ -580,6 +802,31 @@ fn what_somebody_else_sent_meanwhile_does_not_slip_into_the_next_change() {
     assert_eq!(result["opened"][0]["issue"], 2);
     assert_eq!(lab.records("sent"), ["other"]);
     assert_eq!(lab.released(), 1);
+}
+
+#[test]
+fn a_cap_reached_while_the_agent_works_stops_before_pushing() {
+    let lab = Lab::new();
+    let out = lab.run(
+        json!({"mode":"late-cap","issues":[1, 2]}),
+        &["--yes", "--limit", "2", "--max-open-prs", "1"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(result["status"], "open_pr_limit");
+    assert_eq!(result["attempted"], 1);
+    assert_eq!(
+        result["skipped"],
+        json!([{"issue":1,"reason":"open_pr_limit"}])
+    );
+    assert_eq!(result["opened"], json!([]));
+    assert_eq!(lab.records("checks").len(), 2);
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+    assert_eq!(lab.released(), 1);
+    lab.off();
+
+    let again = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&again)["opened"][0]["issue"], 1);
 }
 
 #[test]

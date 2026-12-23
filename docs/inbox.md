@@ -52,7 +52,8 @@ below the first of them. In a terminal, put commas between the IDs.
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
-| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents |
+| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A sign-in that ends within a week | Sign in again before it does, or later |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
@@ -60,6 +61,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
+| An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
 | A script of Spool that you changed | Keep yours |
 | A pool file that changed | Allow the new version |
 
