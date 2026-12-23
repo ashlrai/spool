@@ -1271,6 +1271,15 @@ impl Bridge {
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
             }
+            Request::MayUse { accounts, how } => {
+                ws.trusted()?;
+                identifier(&how)?;
+                let all = accounts
+                    .iter()
+                    .map(|id| Ok(format!("{}={how}", identifier(id)?)));
+                let all = all.collect::<Result<Vec<_>>>()?.join(",");
+                call(&["pool", "--use", if all.is_empty() { &how } else { &all }])
+            }
             Request::History {} => {
                 ws.trusted()?;
                 call(&["lead", "--history", "--include-text", "--limit", "40"])
@@ -1366,6 +1375,7 @@ impl Bridge {
                 );
                 let count = jobs.to_string();
                 let duration = seconds.to_string();
+                let allowed = self.access(&ws.file);
                 let mut args = vec![
                     "queue",
                     "work",
@@ -1375,6 +1385,8 @@ impl Bridge {
                     &duration,
                     "--live",
                     "--learn",
+                    "--allowed-pool",
+                    path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
                 ws.rolling(&mut args);

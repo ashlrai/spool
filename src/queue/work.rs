@@ -1,5 +1,7 @@
 //! A local scheduler. Active workers own their frozen inputs. Operations on
 //! the queue lock are short, and the capacity ledger remains the final gate.
+mod along;
+mod edited;
 mod placement;
 
 use super::*;
@@ -19,10 +21,13 @@ use crate::{
     storage::Keeper,
     teammates, upkeep,
 };
+use edited::Source;
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     io::IsTerminal,
     sync::{
+        Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -61,6 +66,10 @@ pub struct Options {
     /// its pause counts too. This has to stay as well.
     #[arg(long, hide = true, overrides_with = "stops_before")]
     stops_before: Option<u64>,
+    /// For the app. It keeps in this file which version of the pool a person allowed, and
+    /// the shift uses no other.
+    #[arg(long, hide = true, value_name = "FILE")]
+    allowed_pool: Option<PathBuf>,
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
@@ -607,7 +616,7 @@ fn prepare(
                     "no_eligible_route"
                 } else {
                     // Time changes nothing about that, only a person.
-                    "no_agent_allowed"
+                    NOBODY
                 };
                 queue.defer(e, Status::Blocked, reason, Some(nobody.to_string()))?;
             } else {
@@ -721,6 +730,7 @@ struct Blocked {
     waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
+    uses: crate::share::Choices,
     full: BTreeSet<String>,
     signed_out: sign_ins::AllEnded,
     groups: Map<(u64, usize, Option<u64>)>,
@@ -779,6 +789,7 @@ impl Blocked {
             waits: None,
             until,
             off: ledger.off.clone(),
+            uses: ledger.uses.clone(),
             full: ledger.full.clone(),
             signed_out: ledger.signed_out.clone(),
             groups,
@@ -789,6 +800,7 @@ impl Blocked {
     fn changed(&self, pool: &Pool, ledger: &Ledger, at: u64) -> bool {
         at >= self.until
             || self.off != ledger.off
+            || self.uses != ledger.uses
             || self.full != ledger.full
             || self.signed_out != ledger.signed_out
             || self
@@ -829,11 +841,32 @@ impl Wait {
 
 // Dropping the consumer (including on an early error) must also wake the
 // discovery thread. A failed producer closes admissions while active jobs drain.
-#[derive(Default)]
-struct Signals {
+struct Signals<'a> {
     cancelled: AtomicBool,
     released: AtomicBool,
+    /// An edit puts another one here.
+    pool: Mutex<&'a Pool>,
+}
+
+/// What goes on beside the work for as long as a shift has the same pool.
+struct Beside {
+    awake: Awake,
     disks: Keeper,
+    _asks: [mpsc::Sender<()>; 2],
+}
+
+impl Beside {
+    fn new(queue: &Queue, pool: &Pool, opts: &Options) -> Self {
+        let (p, state) = (&opts.permissions, queue.state);
+        Self {
+            awake: Awake::shift(pool, p, queue.dir.join("awake.json")),
+            disks: Keeper::shift(pool, p, state, queue.dir.join("storage.json")),
+            _asks: [
+                sign_ins::follow(pool, p, state),
+                teammates::follow(pool, state),
+            ],
+        }
+    }
 }
 
 struct Cancel<'a>(&'a AtomicBool);
@@ -845,6 +878,7 @@ impl Drop for Cancel<'_> {
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
+    let source = Source::new(pool_path, queue.state, opts, pool)?;
     let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let (consumer, stops) = {
@@ -880,13 +914,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             countdown(opts.for_seconds)
         );
     }
-    let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
-    let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
-    let _teammates = teammates::follow(pool, queue.state);
-    let file = queue.dir.join("storage.json");
+    let beside = Beside::new(queue, pool, opts);
     let signals = Signals {
-        disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
-        ..Default::default()
+        cancelled: AtomicBool::new(false),
+        released: AtomicBool::new(false),
+        pool: Mutex::new(pool),
     };
     let began = Instant::now();
     let end = began + Duration::from_secs(opts.for_seconds);
@@ -914,10 +946,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             // What it needs a person for stays in the list.
             let _ = inbox::by_itself(pool, queue.state, pool_path);
         } else {
-            scope.spawn(|| inbox::follow(pool, queue.state, pool_path, &signals.cancelled));
+            scope
+                .spawn(|| inbox::follow(&signals.pool, queue.state, pool_path, &signals.cancelled));
         }
         let cancel = Cancel(&signals.cancelled);
-        let report = consume(queue, pool, pool_path, opts, end, &signals, meters);
+        let report = consume(queue, source, opts, end, &signals, meters, beside);
         drop(cancel);
         if let Some(handle) = background {
             scanned = handle
@@ -926,7 +959,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
-    drop(awake);
     let _ = fs::remove_file(speaks);
     drop(consumer);
     let mut summary = queue.summary(false)?;
@@ -967,10 +999,11 @@ struct Drain {
 }
 
 const MAX_PRODUCERS: usize = 4;
-const OTHER_POOL: &str = "Some jobs are skipped, because the pool changed after they were added. \
-                          Add them again\nwith new IDs, or undo the edit.";
-const POOL_CHANGED: &str =
-    "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
+const NOBODY: &str = "no_agent_allowed";
+const OTHER_POOL: &str = "Some plans, finds or team messages are skipped, because they were approved \
+                          for the pool\nas it was. Approve them again, or undo the edit.";
+const POOL_CHANGED: &str = "pool changed, and a campaign has its budget for one pool. Start it with \
+                            a new ID. The jobs stay and go on";
 
 #[derive(PartialEq, Eq)]
 struct PoolStamp {
@@ -991,45 +1024,6 @@ impl PoolStamp {
             #[cfg(unix)]
             identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
         })
-    }
-}
-
-#[derive(Default)]
-struct PoolCheck(Option<PoolStamp>);
-
-impl PoolCheck {
-    fn check(&mut self, path: &Path, digest: &str) -> Result<()> {
-        let mut tries = 0;
-        loop {
-            let before = PoolStamp::read(path);
-            if before.is_some() && before == self.0 {
-                return Ok(());
-            }
-            let read = read::<Pool>(path).and_then(|pool| {
-                let after = PoolStamp::read(path);
-                ensure!(
-                    before.is_none() || before == after,
-                    "pool changed while it was read"
-                );
-                Ok(pool)
-            });
-            match read {
-                Ok(pool) => {
-                    ensure!(hash(&pool)? == digest, POOL_CHANGED);
-                    self.0 = before;
-                    return Ok(());
-                }
-                // An editor can leave the file missing or cut off for a moment.
-                Err(_) if tries < 50 => {
-                    tries += 1;
-                    thread::sleep(Duration::from_millis(100));
-                }
-                Err(error) => {
-                    return Err(error)
-                        .context("cannot read the pool, repair it and restart the queue");
-                }
-            }
-        }
     }
 }
 
@@ -1066,13 +1060,13 @@ fn look(
     opts: &Options,
     (active, full): (&[Slot], bool),
     cache: &Checks,
-    signals: &Signals,
+    disks: &Keeper,
 ) -> Result<Vec<(String, &'static str, u64)>> {
     let mut ledger = Ledger::load(queue.state)?;
     for slot in active {
         reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
     }
-    ledger.full = signals.disks.full();
+    ledger.full = disks.full();
     let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
@@ -1130,20 +1124,21 @@ fn take_tools(state: &Path) -> Result<Option<File>> {
 
 fn consume(
     queue: &Queue,
-    pool: &Pool,
-    pool_path: &Path,
+    mut source: Source,
     opts: &Options,
     end: Instant,
     signals: &Signals,
     mut meters: meter::QueueMeters,
+    mut beside: Beside,
 ) -> Result<Drain> {
     let cancelled = &signals.cancelled;
+    let pool_path = source.path;
+    let mut pool = *signals.pool.lock().expect("pool of the shift");
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
-    let digest = hash(pool)?;
-    let mut pool_check = PoolCheck::default();
+    let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meter_keys = Map::new();
@@ -1167,24 +1162,27 @@ fn consume(
     .map(|p| queue.state.join(p));
     let mut last_saved = [None; 4];
     let mut record = Places::new(queue.state);
-    let mut left = false;
+    let (mut left, mut told) = (false, false);
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
-    let places = || pool.groups.values().map(|group| group.slots as usize).sum();
-    let most = opts.jobs.map_or_else(places, usize::from);
+    let places = |pool: &Pool| pool.groups.values().map(|group| group.slots as usize).sum();
+    let most = |pool: &Pool| opts.jobs.map_or_else(|| places(pool), usize::from);
+    let most_now = Cell::new(most(pool));
     // A job that is only checked needs no agent. If as many of them wait here as agents
     // work, this computer is what holds up the rest, and more answers would not help.
     // Who asks for one at a time wants each to know how the last one went.
-    let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
     let room = |active: &[Slot]| {
+        let most = most_now.get();
+        let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
         let checking = queue.checking.lock().expect("runs between calls");
         let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
         let checked = active.iter().filter(checked).count();
         most.saturating_sub(active.len() - checked)
-            .min(all - active.len())
+            .min(all.saturating_sub(active.len()))
     };
-    let (sender, notices) = mpsc::sync_channel(all + MAX_PRODUCERS);
+    // One that finds it full is noticed a moment later.
+    let (sender, notices) = mpsc::sync_channel(2 * most(pool) + MAX_PRODUCERS);
     let mut looker = Looker::new(queue.state);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
@@ -1286,13 +1284,47 @@ fn consume(
                 tools = take_tools(queue.state)?;
             }
             looker.look(pool, queue.state, |ledger| idle(pool, ledger));
-            let cleaning = signals.disks.cleaning();
+            let cleaning = beside.disks.cleaning();
             // A new job, a new plan, a changed ledger or room on a disk is worth
             // a look at once.
             let latest = watched.each_ref().map(|path| saved(path));
             if latest != last_saved {
                 last_saved = latest;
                 next_scan = Instant::now();
+            }
+            // An edit can add places, so this also looks while all are busy.
+            if !stopping && Instant::now() >= next_scan && !source.current() {
+                next_scan = Instant::now() + Duration::from_millis(500);
+                match source.edited() {
+                    Ok(None) => {}
+                    // A campaign has its budget for one pool.
+                    Ok(Some(_)) if watching => bail!(POOL_CHANGED),
+                    Ok(Some(next)) => {
+                        // What runs still needs the one before, and edits are few.
+                        pool = Box::leak(Box::new(next));
+                        digest = hash(pool)?;
+                        *signals.pool.lock().expect("pool of the shift") = pool;
+                        let (once, always) = (&opts.recover_window, &opts.rolling_return);
+                        meters = meter::QueueMeters::new(pool, once, always)?;
+                        readers.clear();
+                        beside.awake = Awake::default();
+                        beside = Beside::new(queue, pool, opts);
+                        most_now.set(most(pool));
+                        (meter_keys, checked, skipped) = Default::default();
+                        (cache, inbox) = Default::default();
+                    }
+                    Err(error) if timed => {
+                        if !told && std::io::stderr().is_terminal() {
+                            eprintln!("Nothing new starts, and what runs goes on. {error:#}");
+                        }
+                        told = true;
+                    }
+                    Err(error) if active.is_empty() && producers.is_empty() => return Err(error),
+                    Err(_) => {}
+                }
+                if source.current() {
+                    (next_scan, told) = (Instant::now(), false);
+                }
             }
             let mut started = false;
             if !stopping
@@ -1355,7 +1387,11 @@ fn consume(
                     {
                         continue;
                     }
-                    let other = if e.identity.pool_sha256 != digest {
+                    if skipped.get(&e.id).is_some_and(|why| why == NOBODY) {
+                        continue;
+                    }
+                    let moved = e.identity.pool_sha256 != digest;
+                    let other = if moved && e.pinned() {
                         Some("pool_changed")
                     } else if let Some(binding) = &e.binding
                         && *binding != job_binding(&e, &opts.permissions, opts.learn)?
@@ -1374,6 +1410,18 @@ fn consume(
                         e.set(Status::Paused, None);
                         queue.dropped(e)?;
                         continue;
+                    }
+                    if moved && other.is_none() {
+                        let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
+                            let why = "Its agent left the pool, and nobody else in it may go on.";
+                            queue.defer(&e, Status::Blocked, NOBODY, Some(why.into()))?;
+                            skipped.insert(e.id, NOBODY.into());
+                            continue;
+                        };
+                        e = next;
+                        if e.identity.pool_sha256 != digest {
+                            continue;
+                        }
                     }
                     if e.binding.is_some() && (other.is_some() || e.status == Status::Running) {
                         e = queue.defer(
@@ -1398,10 +1446,6 @@ fn consume(
                     skipped.insert(e.id, why.into());
                 }
                 left = !jobs.is_empty();
-                // A job skipped for its pool can mean that ours is the old one.
-                if left || skipped.values().any(|why| why == "pool_changed") {
-                    pool_check.check(pool_path, &digest)?;
-                }
                 if left {
                     // Poll on admission. A slow collector needed only by later work
                     // must not consume the shift while an earlier local job waits.
@@ -1427,7 +1471,7 @@ fn consume(
                             reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
                         }
                         // After the jobs that already run, which may finish.
-                        ledger.full = signals.disks.full();
+                        ledger.full = beside.disks.full();
                         ledger.crowded = crowded.clone();
                         ledger.early = early.clone();
                         ledger.given = given.clone();
@@ -1556,7 +1600,12 @@ fn consume(
                             checked.remove(&e.id);
                             continue;
                         }
-                        pool_check.check(pool_path, &digest)?;
+                        if !source.current() {
+                            // It gets its agent from the pool as it is now.
+                            checked.remove(&e.id);
+                            next_scan = Instant::now();
+                            break;
+                        }
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
@@ -1617,14 +1666,14 @@ fn consume(
             if record.due() || started {
                 // A look that fails now must not end the shift.
                 let jobs = (&active[..], room(&active) == 0);
-                let seen = look(queue, pool, opts, jobs, &cache, signals);
+                let seen = look(queue, pool, opts, jobs, &cache, &beside.disks);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
             let over = if timed {
                 Instant::now() >= end
             } else {
-                !(left && cleaning)
+                !(left && cleaning) && source.current()
             };
             if active.is_empty() && producers.is_empty() && over && !holding {
                 break;
