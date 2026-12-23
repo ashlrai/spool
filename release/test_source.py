@@ -336,6 +336,23 @@ class SourceTests(unittest.TestCase):
                                           "aarch64-apple-darwin", "--standalone", calls[2][-1], "--out"])
         self.assertEqual(calls[2][-2:], ["tests/platform_smoke.py", "target/desktop-engine/release/spool"])
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_missing_or_corrupt_checksum_file_is_reported_as_a_digest_mismatch(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        for body in (None, b"\xff"):
+            def simulate(root, env, argv, reason, timeout, body=body):
+                if "tests/desktop_bundle.py" in argv:
+                    folder = Path(argv[-1])
+                    folder.mkdir()
+                    (folder / "Spool.app.zip").write_bytes(b"package")
+                    if body is not None:
+                        (folder / "SHA256SUMS").write_bytes(body)
+            with self.subTest(body=body), patch.object(source.sys, "platform", "darwin"), \
+                    patch.object(Builder, "preflight"), patch.object(Builder, "run", side_effect=simulate), \
+                    self.assertRaisesRegex(Stop, "digest_mismatch"):
+                Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
         children = []
