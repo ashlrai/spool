@@ -48,7 +48,7 @@ _PREAMBLE = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const concealed = new Map();
+    const concealed = new Map(), blank = new Map();
     const hidden = el => {
         let result = false;
         const path = [];
@@ -58,6 +58,8 @@ _PREAMBLE = r"""
             const style = getComputedStyle(p);
             if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
                 EXTRA_HIDDEN) { result = true; break; }
+            blank.set(p, [style.color, style.webkitTextFillColor].some(
+                c => c && c.startsWith('rgba(') && c.endsWith(', 0)')));
         }
         for (const p of path) concealed.set(p, result);
         return result;
@@ -65,8 +67,7 @@ _PREAMBLE = r"""
 """
 
 # Text whose own fill is fully transparent shows nothing, whatever its color.
-_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN",
-    "[style.color, style.webkitTextFillColor].some(c => c && c.startsWith('rgba(') && c.endsWith(', 0)'))") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [];
     const range = document.createRange();
     let previous = null, count = 0, node;
@@ -86,7 +87,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN",
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el)) continue;
+        if (hidden(el) || blank.get(el)) continue;
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
         if (hit !== el) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
