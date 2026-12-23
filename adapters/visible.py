@@ -354,7 +354,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[1] and row[2].startswith("Resets "))
+                require(row[0] in _LABELS and row[2].startswith("Resets "))
+                require(re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,9})?%( used| remaining)?", row[1]))
         return rows
     except _UnsupportedPlatform:
         raise ValueError("Reading the browser directly is only supported on macOS.") from None
