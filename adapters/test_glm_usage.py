@@ -398,6 +398,17 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
 
+    def test_quota_bytes_are_parsed_without_a_unicode_copy(self):
+        details = [{"modelCode": "search", "usage": count} for count in range(100)]
+        row = dict(MCP, usageDetails=details)
+        raw = json.dumps(envelope(row, SHORT)).encode()
+        loads = glm_usage.json.loads
+        with patch.object(glm_usage.json, "loads", wraps=loads) as parse:
+            rows = glm_usage.limits(raw)
+        self.assertEqual(rows[0], row)
+        self.assertEqual(parse.call_count, 1)
+        self.assertIs(parse.call_args[0][0], raw)
+
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
         child = subprocess.run(
