@@ -229,8 +229,7 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
         many => {
             ensure!(
                 many.contains(&"origin"),
-                "this repository has several Git remotes ({}) and none is called origin, so it is not clear whose it is. Rename one with: git remote rename NAME origin",
-                many.join(", ")
+                "this repository has several Git remotes and none is called origin, so it is not clear whose it is"
             );
             "origin"
         }
@@ -355,7 +354,6 @@ pub fn act(options: As) -> Result<Value> {
     }
     // An editor's terminal answers here with the editor's own GitHub sign-in.
     command.env("GIT_ASKPASS", "");
-    command.env_remove("SSH_ASKPASS");
     command.env_remove("GIT_CONFIG_PARAMETERS");
     command.env("GIT_CONFIG_COUNT", git.len().to_string());
     for (i, (key, value)) in git.iter().enumerate() {

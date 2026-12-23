@@ -307,11 +307,6 @@ impl Vault {
     }
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
-        if self.list.keys.get(name).is_some_and(|k| k.hosts == hosts)
-            && self.value(name).ok().as_deref() == Some(value)
-        {
-            return Ok(());
-        }
         // Cut short after the value, the list must not send it to the old hosts.
         let old = self
             .list
@@ -840,10 +835,7 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             let other = match kept.get(name) {
                 Some(&(last, _)) => last != value,
                 // A person may keep another key under this name on purpose.
-                None => {
-                    different.contains(&name)
-                        || vault.list.keys.contains_key(name) && vault.value(name)? != value
-                }
+                None => vault.list.keys.contains_key(name) && vault.value(name)? != value,
             };
             if !other {
                 kept.insert(name, (value, host));

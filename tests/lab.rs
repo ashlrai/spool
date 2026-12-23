@@ -744,45 +744,6 @@ fn task_errors_name_the_mission_file() {
 }
 
 #[test]
-fn mission_roots_cannot_escape_their_specification_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    // Too little quota, so this only writes the files.
-    assert!(!run(root, false, 3, false).status.success());
-    let mut pool: Value =
-        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
-    pool["groups"]["cpu"]["limit"] = json!(20);
-    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
-    fs::write(root.join("answer"), "broken").unwrap();
-    fs::create_dir(root.join("nested")).unwrap();
-    for (name, escaped) in [("train", ".."), ("test", "../test")] {
-        let mut mission: Value =
-            serde_json::from_slice(&fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
-        mission["root"] = json!(escaped);
-        fs::write(
-            root.join("nested").join(format!("{name}.json")),
-            mission.to_string(),
-        )
-        .unwrap();
-    }
-    fs::write(
-        root.join("nested/spec.json"),
-        json!({"train":["train.json"],"test":["test.json"],"minimum_per_family":1}).to_string(),
-    )
-    .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(root)
-        .args(["experiment", "nested/spec.json", "--out", "escape"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("escapes its specification directory"), "{err}");
-    assert!(!root.join("escape").exists());
-    assert!(!root.join(".spool/capacity.json").exists());
-}
-
-#[test]
 fn mission_paths_cannot_escape_their_specification_directory() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

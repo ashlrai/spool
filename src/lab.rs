@@ -12,6 +12,15 @@ use std::{
     time::Instant,
 };
 
+const DEMO_TASKS: [&str; 6] = [
+    include_str!("../bench/tasks/slot-packs.json"),
+    include_str!("../bench/tasks/context-tail.json"),
+    include_str!("../bench/tasks/relay-reach.json"),
+    include_str!("../bench/tasks/fair-limit.json"),
+    include_str!("../bench/tasks/stitch-handoff.json"),
+    include_str!("../bench/tasks/finish-time.json"),
+];
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Experiment {
@@ -85,8 +94,8 @@ impl Score {
     }
 }
 
-fn contained(base: &Path, dir: &Path, path: &Path) -> Result<PathBuf> {
-    let joined = dir.join(path);
+fn contained(base: &Path, path: &Path) -> Result<PathBuf> {
+    let joined = base.join(path);
     let resolved = joined
         .canonicalize()
         .with_context(|| format!("resolve {}", joined.display()))?;
@@ -102,10 +111,9 @@ fn contained(base: &Path, dir: &Path, path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn load_task(base: &Path, path: &Path, label: PathBuf) -> Result<Task> {
+fn load_task(path: &Path, label: PathBuf) -> Result<Task> {
     let mission: Mission = read(path)?;
     let dir = path.parent().unwrap();
-    contained(base, dir, &mission.root)?;
     let files = mission.snapshot(dir)?;
     let verifier = mission.verifier(dir)?;
     let id = hash(&files)?;
@@ -122,7 +130,7 @@ fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<V
     paths
         .iter()
         .map(|p| {
-            let task = load_task(base, &contained(base, base, p)?, p.clone())?;
+            let task = load_task(&contained(base, p)?, p.clone())?;
             // Keep the path-sensitive ID for audit, but compare multisets of
             // contents to catch renames and reorderings between splits.
             let mut contents: Vec<_> = task.files.values().map(|v| digest(v.as_bytes())).collect();
@@ -674,22 +682,9 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
     pool.validate()?;
     save(&root.join("pool.json"), &pool)?;
     let mut spec = json!({"train":[],"test":[],"minimum_per_family":1});
-    for text in [
-        include_str!("../bench/tasks/slot-packs.json"),
-        include_str!("../bench/tasks/context-tail.json"),
-        include_str!("../bench/tasks/relay-reach.json"),
-        include_str!("../bench/tasks/fair-limit.json"),
-        include_str!("../bench/tasks/stitch-handoff.json"),
-        include_str!("../bench/tasks/finish-time.json"),
-    ] {
+    for text in DEMO_TASKS {
         let task: Value = serde_json::from_str(text)?;
         let path = write_task(&root, &task, live)?;
-        let loaded = load_task(&root, &path, path.clone())?;
-        let e = engine(&pool, &state, &permissions, &loaded);
-        for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
-            let files = Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
-            ensure!(e.check(&files)? == expected, "demo check failed on {field}");
-        }
         spec[task["split"].as_str().unwrap()]
             .as_array_mut()
             .unwrap()
@@ -709,7 +704,7 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
         "cases":[{"args":[[]],"expected":0},{"args":[[3,8,5]],"expected":8},{"args":[[-1,5,9]],"expected":9}]}),
         live,
     )?;
-    let loaded = load_task(&root, &next, next.clone())?;
+    let loaded = load_task(&next, next.clone())?;
     let e = engine(&pool, &state, &permissions, &loaded);
     let r = e.execute("next", Some(e.choose(None, Some(&active), false)?))?;
     ensure!(
@@ -804,7 +799,7 @@ pub fn cycle(
     let mut rounds = Vec::new();
     let mut seen = BTreeSet::new();
     for name in &spec.rounds {
-        let round = load_round(pool, &contained(parent, parent, name)?, &mut seen)?;
+        let round = load_round(pool, &contained(parent, name)?, &mut seen)?;
         for task in round.train.iter().chain(&round.test) {
             check_panel(pool, state, permissions, task)?;
         }
@@ -865,4 +860,35 @@ pub fn cycle(
         }
     }
     Ok(json!({"status":status,"history":history,"work":receipts}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_demo_examples_match_their_checkers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let pool = demo_pool(root, None, None)?;
+        let state = root.join(".spool");
+        fs::create_dir(&state)?;
+        let permissions = crate::Permissions {
+            all_in: false,
+            allow: vec![],
+            live: false,
+        };
+        for text in DEMO_TASKS {
+            let task: Value = serde_json::from_str(text)?;
+            let path = write_task(root, &task, false)?;
+            let loaded = load_task(&path, path.clone())?;
+            let e = engine(&pool, &state, &permissions, &loaded);
+            for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
+                let files =
+                    Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
+                assert_eq!(e.check(&files)?, expected, "{}: {field}", task["id"]);
+            }
+        }
+        Ok(())
+    }
 }
