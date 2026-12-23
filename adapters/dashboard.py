@@ -306,7 +306,8 @@ def main():
         action="append",
         required=True,
         metavar="LABEL=WINDOW",
-        help="meter label=window (use credit=WINDOW for anthropic and openai)",
+        help="meter label=window (use credit=WINDOW for anthropic and openai); "
+        "WINDOW is 1-96 letters, digits, '_' or '-',"
     )
     args = cli.parse_args()
     if (args.account is not None) != (args.source != "claude"):
@@ -337,7 +338,8 @@ def main():
         destinations(args.source, args.map)
     except Exception:
         raise InvalidCommand(
-            "--map must use unique LABEL=WINDOW pairs (credit=WINDOW for anthropic and openai)"
+            "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
+            "digits, '_' or '-' (credit=WINDOW for anthropic and openai)"
         )
     try:
         capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[

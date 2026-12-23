@@ -537,3 +537,22 @@ class Dashboard(unittest.TestCase):
         ):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+
+    def test_map_error_and_help_say_what_a_window_may_contain(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari", "--timezone",
+            "America/New_York", "--map", "This week=claude.main",
+        ]
+        with mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("1-96 letters, digits, '_' or '-'", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit):
+            D["main"]()
+        self.assertIn("1-96letters,digits,'_'or'-'", "".join(output.getvalue().split()))
