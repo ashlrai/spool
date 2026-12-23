@@ -63,6 +63,195 @@ const CHECKS: &str =
 const REASON: &str =
     "An empty list divided by zero before. The change returns zero and the test covers it.";
 
+#[cfg(unix)]
+fn first_change_fixture() -> Factory {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    for name in ["code_.py", "check.py", "whole.py", "checks.json"] {
+        fs::remove_file(app.join(name)).unwrap();
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in ["hello.py", "other.py", "test_hello.py", "test_other.py"] {
+        fs::copy(source.join("examples/checks").join(name), app.join(name)).unwrap();
+    }
+    fs::write(
+        app.join("Makefile"),
+        "test-hello:\n\tpython3 -B -m unittest test_hello\ntest-other:\n\tpython3 -B -m unittest test_other\n",
+    )
+    .unwrap();
+    f.commit("Use the bundled check demo");
+    f.program(json!({"aim":"Let a greeting name its recipient.",
+        "areas":[{"id":"hello","files":["hello.py"],"tests":["test_hello.py"],
+            "test":[PYTHON,"-B","-m","unittest","test_hello"]}],
+        "judges":["bob"],"budget":4}));
+    let test = fs::read_to_string(app.join("test_hello.py")).unwrap();
+    let test = format!(
+        "{test}\n    def test_greeting_can_name_someone(self):\n        self.assertEqual(greet(\"Ada\"), \"hello Ada\")\n"
+    );
+    let answer = json!({"brief":"Let a greeting name its recipient.", "edits":{
+        "hello.py":"def greet(name=None):\n    return f\"hello {name}\" if name else \"hello\"\n",
+        "test_hello.py":test
+    }});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let verdict = json!({"verdict":"land","reason":"The added case proves that greetings can name someone.",
+        "quote":"self.assertEqual(greet(\"Ada\"), \"hello Ada\")","next":""});
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":verdict.to_string()}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    f
+}
+
+#[cfg(unix)]
+fn first_change_clock(f: &Factory, args: &[&str]) -> std::process::Output {
+    Command::new(PYTHON)
+        .arg("-B")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/first_change.py"))
+        .arg(f.root().join("app"))
+        .args(["--spool", env!("CARGO_BIN_EXE_spool"), "--agent", "ann"])
+        .arg("--pool")
+        .arg(f.root().join("pool.json"))
+        .arg("--plan")
+        .arg(f.root().join("improve.json"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_times_setup_checks_and_a_proven_change() {
+    let f = first_change_fixture();
+    let head = f.git(&["rev-parse", "HEAD"]);
+    let run = first_change_clock(&f, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let stages = report["stages"].as_array().unwrap();
+    assert_eq!(
+        stages
+            .iter()
+            .map(|stage| stage["stage"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["init", "check --write", "check", "improve"]
+    );
+    assert!(
+        stages
+            .iter()
+            .all(|stage| stage["seconds"].as_f64().unwrap() >= 0.0)
+    );
+    assert_ne!(report["commit"], head);
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert_eq!(f.asked(true)[0]["by"], "bob");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(f.git(&["status", "--porcelain"]), "");
+    println!("{}", String::from_utf8_lossy(&run.stdout));
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_can_dispatch_a_writer_without_a_probe() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["resources"]["ann"]["probe"] = json!(false);
+    fs::write(&file, pool.to_string()).unwrap();
+
+    let run = first_change_clock(&f, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_inherits_a_null_area_judge() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["bob"]["billing"] = json!("credit");
+    fs::write(&file, pool.to_string()).unwrap();
+    let file = f.root().join("improve.json");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    plan["areas"][0]["judge"] = Value::Null;
+    fs::write(&file, plan.to_string()).unwrap();
+
+    let run = first_change_clock(&f, &["--timeout", "5"]);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !run.status.success() && err.contains("judge bob requires --allow credit"),
+        "{err}"
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert!(f.asked(true).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_does_not_require_a_paid_judge_for_a_later_area() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["bob"]["billing"] = json!("credit");
+    fs::write(&file, pool.to_string()).unwrap();
+    let file = f.root().join("improve.json");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    plan["areas"][0]["judge"] = json!("after");
+    plan["areas"].as_array_mut().unwrap().push(json!({
+        "id":"other","files":["other.py"],"tests":["test_other.py"],
+        "test":[PYTHON,"-B","-m","unittest","test_other"],"judge":"before"
+    }));
+    plan["budget"] = json!(8);
+    fs::write(&file, plan.to_string()).unwrap();
+
+    let run = first_change_clock(&f, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert!(f.asked(true).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_never_grants_paid_billing_without_permission() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["ann"]["billing"] = json!("api");
+    pool["groups"]["bob"]["billing"] = json!("credit");
+    fs::write(&file, pool.to_string()).unwrap();
+
+    for (args, message, writer_called) in [
+        (&[][..], "writer ann requires --allow api", false),
+        (
+            &["--allow", "api"][..],
+            "judge bob requires --allow credit",
+            true,
+        ),
+    ] {
+        let run = first_change_clock(&f, args);
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && err.contains(message), "{err}");
+        assert_eq!(!f.asked(false).is_empty(), writer_called);
+        assert!(f.asked(true).is_empty());
+    }
+    let run = first_change_clock(&f, &["--allow", "api,credit"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert_eq!(f.asked(true)[0]["by"], "bob");
+}
+
 struct Factory(tempfile::TempDir);
 
 impl Factory {
