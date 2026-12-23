@@ -2,15 +2,21 @@
 //! cannot authorize a call or transfer a user's provider identity.
 use crate::{
     fleet::{self, LOCAL, Scope, Snapshot},
-    inbox, integrations,
+    integrations,
     spec::{Map, Pool, hash, unique_map},
     store::{lock, now, save},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
+/// What the checks before calls found out about sign-ins.
+const CHECKED: &str = "signed-out.json";
 /// Each is also the name of its program. Cursor's is `cursor-agent`.
 pub(crate) const PROVIDERS: [&str; 17] = [
     "codex",
@@ -217,7 +223,7 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                 .map(|v| json!(v.providers[p]))
                 .unwrap_or_else(|| json!({"state":"unknown","evidence":"unavailable"}));
             if refresh && !failed && info["state"] == "signed_in" {
-                inbox::sign_ins(state, workers.iter().map(|id| (*id, true)));
+                let _ = learn(state, workers.iter().map(|id| (*id, true)));
             }
             info["workers"] = json!(workers);
             out["providers"][p] = info;
@@ -226,42 +232,96 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
     })
 }
 
-/// A tool that said nobody is signed in to it, and the workers that need it.
-pub(crate) struct Lapsed {
-    pub(crate) tool: &'static str,
-    pub(crate) host: String,
-    pub(crate) workers: Vec<String>,
-    pub(crate) at: u64,
-    /// Whether it said so a moment ago.
-    pub(crate) fresh: bool,
+/// Workers that a check before a call found signed out, and since when.
+fn checked(state: &Path) -> Map<u64> {
+    let saved = fs::read(state.join(CHECKED)).ok();
+    saved
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
 }
 
-/// What each tool said last. Only a person can change that, so it stands until
-/// somebody asks the tool again.
-pub(crate) fn lapsed(pool: &Pool, state: &Path) -> Vec<Lapsed> {
-    let mut out = vec![];
+/// Keep what such checks found out: whether somebody is signed in. A report
+/// that checks nothing could not say it, and no call depends on it.
+pub(crate) fn learn<'a>(
+    state: &Path,
+    found: impl Iterator<Item = (&'a String, bool)>,
+) -> Result<()> {
+    let known = checked(state);
+    let news: Vec<_> = found
+        .filter(|(id, signed_in)| known.contains_key(*id) == *signed_in)
+        .collect();
+    if news.is_empty() {
+        return Ok(());
+    }
+    let path = state.join(CHECKED);
+    let _change = lock(&path.with_extension("lock"))?;
+    let mut known = checked(state);
+    for (id, signed_in) in news {
+        if signed_in {
+            known.remove(id);
+        } else {
+            known.insert(id.clone(), now());
+        }
+    }
+    save(&path, &known)
+}
+
+/// Workers that need a sign-in which nobody has made.
+pub(crate) struct Lapsed {
+    pub(crate) workers: Vec<String>,
+    pub(crate) at: u64,
+    /// Whether that is from a moment ago or from the last check.
+    fresh: bool,
+    /// Whether the tool itself said so. Then it can be asked again.
+    pub(crate) asked: bool,
+}
+
+/// Every missing sign-in by its tool and computer. A worker that Spool does not
+/// know has its own ID for a tool. Only a person can change it, so it stands
+/// until somebody asks or checks again.
+pub(crate) fn lapsed(pool: &Pool, state: &Path) -> BTreeMap<(String, String), Lapsed> {
+    let mut out = BTreeMap::new();
     for (host, row) in scan(pool, state, &fleet::machines(pool), false) {
         for tool in PROVIDERS {
             let said = &row["providers"][tool];
-            let workers = said["workers"].as_array().into_iter().flatten();
-            let workers = workers.filter_map(Value::as_str).map(str::to_owned);
             if said["state"] == "signed_out" {
-                out.push(Lapsed {
-                    tool,
-                    host: host.clone(),
+                let workers = said["workers"].as_array().into_iter().flatten();
+                let workers = workers.filter_map(Value::as_str).map(str::to_owned);
+                let lapsed = Lapsed {
                     workers: workers.collect(),
                     at: row["observed_at"].as_u64().unwrap_or(0),
                     fresh: row["fresh"] == true,
-                });
+                    asked: true,
+                };
+                out.insert((tool.to_owned(), host.clone()), lapsed);
             }
+        }
+    }
+    for (id, at) in checked(state) {
+        let Some(r) = pool.resources.get(&id) else {
+            continue;
+        };
+        let tool = integrations::adapter(r, &pool.groups[&r.group].billing).1;
+        let host = r.host.as_deref().unwrap_or(LOCAL);
+        let tool = out
+            .entry((tool.unwrap_or(&id).to_owned(), host.to_owned()))
+            .or_insert(Lapsed {
+                workers: vec![],
+                at,
+                fresh: true,
+                asked: false,
+            });
+        tool.fresh = true;
+        if !tool.workers.contains(&id) {
+            tool.workers.push(id);
         }
     }
     out
 }
 
-/// Workers whose tool said so a moment ago.
+/// Workers that nobody is signed in for.
 pub(crate) fn signed_out(pool: &Pool, state: &Path) -> BTreeSet<String> {
-    let fresh = lapsed(pool, state).into_iter().filter(|tool| tool.fresh);
+    let fresh = lapsed(pool, state).into_values().filter(|tool| tool.fresh);
     fresh.flat_map(|tool| tool.workers).collect()
 }
 

@@ -1,7 +1,7 @@
 //! Short-lived observations are advisory until rechecked at reservation.
 //! Never carry readiness across runs or expose a worker's raw diagnostics.
 use crate::{
-    Permissions, inbox,
+    Permissions, access,
     spec::*,
     store::{Ledger, now},
     transport,
@@ -160,7 +160,6 @@ impl Observation {
 }
 
 /// Only probe eligible resources, once per snapshot, with bounded parallelism.
-/// Who is signed out stays in the inbox. That lets nobody run or not run.
 pub fn inspect<'a>(
     pool: &Pool,
     state: &Path,
@@ -191,8 +190,9 @@ pub fn inspect<'a>(
             }
         });
     }
+    // What cannot be kept now comes along with the next check.
     let told = |(id, seen): (_, &Observation)| Some((id, seen.signed_in()?));
-    inbox::sign_ins(state, reports.iter().filter_map(told));
+    let _ = access::learn(state, reports.iter().filter_map(told));
     reports
 }
 

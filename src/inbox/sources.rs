@@ -435,25 +435,9 @@ impl<'a> See<'a> {
 
     fn sign_ins(&self) -> Vec<Entry> {
         let workers = &self.data["workers"];
-        // The last part says whether the tool told it when it was asked.
-        let mut tools = BTreeMap::<(String, String), (Vec<String>, u64, bool)>::new();
-        for tool in access::lapsed(self.pool, self.state) {
-            let key = (tool.tool.into(), tool.host);
-            tools.insert(key, (tool.workers, tool.at, true));
-        }
-        // The check before a call can learn it, too.
-        for (id, at) in &self.book.signed_out {
-            let row = &workers[id];
-            let host = row["peer"].as_str().unwrap_or(LOCAL);
-            let tool = row["provider"].as_str().unwrap_or(id);
-            let key = (tool.into(), host.into());
-            let (ids, ..) = tools.entry(key).or_insert((vec![], *at, false));
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
         let mut out = vec![];
-        for ((tool, host), (mut ids, at, asked)) in tools {
+        for ((tool, host), lapsed) in access::lapsed(self.pool, self.state) {
+            let mut ids = lapsed.workers;
             // Those that are off need no sign-in.
             ids.retain(|id| workers[id]["off"] == false);
             let Some(first) = ids.first() else { continue };
@@ -461,7 +445,7 @@ impl<'a> See<'a> {
                 let mut ids = ids.iter();
                 ids.any(|id| mission.permits(id, &self.pool.resources[id]))
             });
-            let check: &[&str] = if asked {
+            let check: &[&str] = if lapsed.asked {
                 &["access", "--refresh", "--host", &host]
             } else {
                 &["doctor", "--all-in", "--live"]
@@ -469,7 +453,7 @@ impl<'a> See<'a> {
             let (name, place) = (topology::title(&tool), on(&host));
             out.push(Entry {
                 waiting: waits.count(),
-                since: Some(at),
+                since: Some(lapsed.at),
                 answers: vec![
                     Answer::open("Sign in", "signin", check),
                     Answer::new("done", "I signed in", check)

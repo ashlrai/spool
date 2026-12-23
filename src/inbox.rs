@@ -370,8 +370,6 @@ struct Book {
     questions: Map<Question>,
     /// The kinds that Spool answers by itself.
     always: BTreeSet<String>,
-    /// Workers that nobody was signed in for when Spool last checked, and since when.
-    signed_out: Map<u64>,
     /// What a person let go, and when.
     gone: Map<u64>,
     /// How often Spool gave an answer by itself, and when it last did.
@@ -461,28 +459,6 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let done = done.map(|(id, (_, says, at))| json!({"id":id,"says":says,"at":at}));
     let done: Vec<_> = done.collect();
     json!({"entries":entries,"done":done,"always":book.kinds()})
-}
-
-/// Keep what a check of these workers learned: whether somebody is signed in. A
-/// report without a check could not say it, and no question comes and goes.
-pub(crate) fn sign_ins<'a>(state: &Path, found: impl Iterator<Item = (&'a String, bool)>) {
-    let Ok(book) = Book::load(state) else { return };
-    let news = found.filter(|(id, signed_in)| book.signed_out.contains_key(*id) == *signed_in);
-    let news: Vec<_> = news.collect();
-    if news.is_empty() {
-        return;
-    }
-    // The next check says it again.
-    let _ = Book::edit(state, |book| {
-        for (id, signed_in) in news {
-            if signed_in {
-                book.signed_out.remove(id);
-            } else {
-                book.signed_out.insert(id.clone(), now());
-            }
-        }
-        Ok(())
-    });
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {

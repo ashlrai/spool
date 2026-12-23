@@ -832,6 +832,7 @@ fn what_a_check_learned_about_a_sign_in_stays_until_the_next_one() {
     let entry = f.entry("signin");
     assert_eq!(entry["ask"], "Sign in to b on this computer.");
     assert_eq!(entry["provider"], Value::Null);
+    assert_eq!(f.json(&["status"])["workers"]["b"]["signed_out"], true);
     let still = f.refused(&["inbox", "answer", "signin-b-local", "done"]);
     assert_eq!(still, "it still does not work");
     // One that could not tell changes nothing.
