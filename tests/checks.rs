@@ -856,6 +856,28 @@ fn a_first_plan_reads_the_repository_once_across_all_checks() {
 }
 
 #[test]
+fn a_first_plan_tries_a_check_that_asks_for_git_once() {
+    let repo = Repo::plain(&[("a.txt", "1\n")]);
+    let runs = repo.0.path().join("runs");
+    let makefile: String = (0..5)
+        .map(|n| {
+            format!(
+                "test-{n}:\n\techo x >> '{}' && echo 'fatal: not a git repository' >&2 && exit 128\n",
+                runs.display()
+            )
+        })
+        .collect();
+    repo.write("Makefile", &makefile);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "nothing found", "{said}");
+    assert_eq!(said["left_out"].as_array().unwrap().len(), 5, "{said}");
+    for n in 0..5 {
+        assert!(left(&said, &format!("make test-{n}")).contains("asks for Git"));
+    }
+    assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 5);
+}
+
+#[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
     for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {

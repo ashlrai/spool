@@ -755,6 +755,13 @@ impl<'a> Project<'a> {
                 passed =
                     room.command(&name, &group.run, &group.env, &[], group.seconds, &kept.dir)?;
                 draft.seconds = began.elapsed().as_secs_f64();
+                if !passed
+                    && String::from_utf8_lossy(&fs::read(room.log(&name))?)
+                        .to_lowercase()
+                        .contains("not a git repository")
+                {
+                    break;
+                }
             }
         }
         let seen = seen();
