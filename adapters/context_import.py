@@ -152,9 +152,9 @@ def read_source(args):
     path = Path(args.input)
     limit = JSON_LIMIT if args.source == "chatgpt" else TEXT_LIMIT
     archive = path.suffix.lower() == ".zip"
-    require(archive == bool(args.member), "select_one_member")
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
+    require(archive == bool(args.member), "select_one_member")
     name = args.member.split("/")[-1] if archive else path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")

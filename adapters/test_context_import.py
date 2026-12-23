@@ -149,6 +149,14 @@ class Import(unittest.TestCase):
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
 
+    def test_zip_for_unsupported_source_reports_unsupported_archive(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("note.md", ANS)]))
+        args = self.args("markdown", bundle)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_archive"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
+
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("summary.md", ANS)])[:20])
