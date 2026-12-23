@@ -107,6 +107,17 @@ def integer(text):
     return int(text)
 
 
+class Real:
+    __slots__ = ("text",)
+
+    def __init__(self, text):
+        self.text = text
+
+
+def constant(_):
+    raise ValueError()
+
+
 def number(text):
     require(len(text) <= 64)
     value = Decimal(text)
@@ -120,8 +131,8 @@ def limits(raw):
         raw.decode("utf-8"),
         object_pairs_hook=unique,
         parse_int=integer,
-        parse_float=number,
-        parse_constant=number,
+        parse_float=Real,
+        parse_constant=constant,
     )
     require(isinstance(data, dict) and "error" not in data)
     require("code" in data or "success" in data)
@@ -146,9 +157,9 @@ def reset_time(milliseconds, now, period):
     return None
 
 
-def summary_state(row, reset, now, period):
+def summary_state(row, used, reset, now, period):
     if reset is not None:
-        return "exhausted" if row["percentage"] == 100 else "reported"
+        return "exhausted" if used == 100 else "reported"
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reset_missing"
@@ -182,6 +193,8 @@ def readings(rows, now, *, summary=False):
             continue
         require(row.get("disabled", False) is False)
         used = row["percentage"]
+        if type(used) is Real:
+            used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
@@ -190,7 +203,7 @@ def readings(rows, now, *, summary=False):
             reset = now + 900
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, reset, now, period)
+            windows[period]["state"] = summary_state(row, used, reset, now, period)
     if not windows:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if summary:

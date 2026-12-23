@@ -416,6 +416,14 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
 
+    def test_unused_floats_do_not_build_decimals(self):
+        details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
+        raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
+        with patch.object(glm_usage, "number", wraps=glm_usage.number) as parse_decimal:
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW)
+        self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
+        self.assertEqual(parse_decimal.call_count, 1)
+
     def test_limits_rejects_non_utf8_bom_and_lone_surrogates(self):
         text = json.dumps(envelope(SHORT))
         for bad in (
