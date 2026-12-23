@@ -50,6 +50,7 @@ function Choice<T extends string>({name,options,value,run}:{name:string;options:
 export function PoolSettings({app,state}:{app:App;state:LayoutState}){
   const {pool}=state.layout,{rows,ids,groupOf,set}=arranged(app,state)
   return <><section><h3>Resource pool</h3>
+    <Choice name="Shows" options={{full:'All limits',line:'One line',shut:'Closed'}} value={pool.shut?'shut':pool.full?'full':'line'} run={v=>set({shut:v==='shut',...v!=='shut'&&{full:v==='full'}})}/>
     <Choice name="Groups" options={groupings} value={pool.by} run={by=>set({by})}/>
     <Choice name="Order" options={{own:'As below',soon:'Ends first'}} value={pool.soon?'soon':'own'} run={v=>set({soon:v==='soon'})}/>
     <Choice name="Percent" options={{left:'Left',used:'Used'}} value={pool.used?'used':'left'} run={v=>set({used:v==='used'})}/></section>
