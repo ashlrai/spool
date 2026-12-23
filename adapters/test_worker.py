@@ -1638,9 +1638,13 @@ print("You are not authenticated.")
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
             self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
-        feedback["previous_edits"] = {"other": "bad"}
-        with self.assertRaises(worker.Refusal):
-            worker.task_text(dict(REQUEST, feedback=json.dumps(feedback)))
+        # Long edits come as a diff. Without a hint, a message says what happened.
+        told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
+        shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
+        self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
+        for bad in (dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]), dict(message=1)):
+            with self.assertRaises(worker.Refusal):
+                worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")
         self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
 
