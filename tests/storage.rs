@@ -424,6 +424,11 @@ fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
     for name in folders() {
         let note = fs::read_to_string(lock(&name)).unwrap();
         assert!(note.starts_with("Spool made this folder for one program"));
+        let marker = place.path("tmp").join(&name).join(".metadata_never_index");
+        assert_eq!(
+            fs::read(&marker).ok().as_deref(),
+            cfg!(target_os = "macos").then_some(b"".as_slice())
+        );
     }
 }
 
