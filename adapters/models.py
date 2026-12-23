@@ -45,7 +45,6 @@ SOURCES = {
     "grok": "https://docs.grok.com/developers/models.md",
     "glm": "https://docs.z.ai/api-reference/llm/chat-completion.md",
 }
-WINDOWS = os.name == "nt"
 
 
 def require(value):

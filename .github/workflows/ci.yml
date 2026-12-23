@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Each request again, together with those that land before it. `main` then moves to
+  # that very commit, so what passed there is not repeated.
+  merge_group:
 permissions:
   contents: read
 concurrency:
