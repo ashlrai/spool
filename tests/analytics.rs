@@ -119,11 +119,11 @@ fn one(id: &str, revision: &str, at: u64) -> Value {
         vec![
             (
                 "dispatch",
-                json!({"step":1,"role":"writer","workers":["a"],"units":1,"models":{"a":"vendor/a:1"}}),
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"writer","worker":"a","tokens":4}),
+                json!({"step":1,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
             ),
             ("joined", json!({"step":1,"role":"writer","elapsed_ms":75})),
             (
@@ -146,34 +146,34 @@ fn credits_only_the_winning_writer_across_a_quota_handoff() {
             (
                 "dispatch",
                 json!({"step":1,"role":"reader","workers":["x","y"],"units":5,
-            "worker_units":{"x":2,"y":3},"groups":{"x":"local","y":"local"},"models":{"x":"read","y":"read"}}),
+            "worker_units":{"x":2,"y":3},"groups":{"x":"local","y":"local"}}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"reader","worker":"x","tokens":10,"elapsed_ms":30}),
+                json!({"step":1,"role":"reader","worker":"x","tokens":10,"elapsed_ms":30,"model":"read"}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"reader","worker":"y","tokens":5,"elapsed_ms":20}),
+                json!({"step":1,"role":"reader","worker":"y","tokens":5,"elapsed_ms":20,"model":"read"}),
             ),
             ("joined", json!({"step":1,"role":"reader","elapsed_ms":45})),
             (
                 "dispatch",
-                json!({"step":1,"role":"writer","workers":["a"],"units":1,"models":{"a":"old"}}),
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
             ),
             (
                 "reply",
-                json!({"step":1,"role":"writer","worker":"a","tokens":1}),
+                json!({"step":1,"role":"writer","worker":"a","tokens":1,"model":"old"}),
             ),
             ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
             ("check", json!({"step":1,"changed":false,"passed":false})),
             (
                 "dispatch",
-                json!({"step":2,"role":"writer","workers":["a"],"units":1,"models":{"a":"old"}}),
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
             ),
             (
                 "quota_paused",
-                json!({"step":2,"role":"writer","worker":"a"}),
+                json!({"step":2,"role":"writer","worker":"a","model":"old"}),
             ),
             ("joined", json!({"step":2,"role":"writer","elapsed_ms":600})),
             (
@@ -182,11 +182,11 @@ fn credits_only_the_winning_writer_across_a_quota_handoff() {
             ),
             (
                 "dispatch",
-                json!({"step":2,"role":"writer","workers":["b"],"units":4,"models":{"b":"new"}}),
+                json!({"step":2,"role":"writer","workers":["b"],"units":4}),
             ),
             (
                 "reply",
-                json!({"step":2,"role":"writer","worker":"b","tokens":8,"elapsed_ms":40}),
+                json!({"step":2,"role":"writer","worker":"b","tokens":8,"elapsed_ms":40,"model":"new"}),
             ),
             ("joined", json!({"step":2,"role":"writer","elapsed_ms":50})),
             (
@@ -255,9 +255,12 @@ fn historical_revisions_keep_original_attribution_and_window_boundaries() {
             (
                 "dispatch",
                 json!({"step":1,"role":"writer","workers":["a"],"units":7,
-            "groups":{"a":"pre_move"},"worker_units":{"a":7},"models":{"a":"past-v2"}}),
+            "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
             ),
-            ("unknown", json!({"step":1,"worker":"a","elapsed_ms":890})),
+            (
+                "unknown",
+                json!({"step":1,"worker":"a","elapsed_ms":890,"model":"past-v2"}),
+            ),
             ("held", json!({"step":1})),
         ],
     );
@@ -340,82 +343,19 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
-fn a_qualification_does_not_look_up_its_leader() {
-    let p = Fleet::new();
-    // Each lookup of a damaged marker adds one to the unreadable count.
-    for c in ["a", "b", "c"] {
-        let id = format!("model-{}", c.repeat(64));
-        let mut q = one(&id, &p.current, p.now);
-        q["events"][2]["detail"]["family"] = json!("model-qualification");
-        fs::create_dir(p.save(&id, &q).join("lead.json")).unwrap();
-    }
-    let path = p.save("ordinary", &one("ordinary", &p.current, p.now));
-    fs::create_dir(path.join("lead.json")).unwrap();
-    let r = p.analytics(&[]);
-    assert_eq!(r["coverage"]["unreadable"], 1);
-    assert_eq!(r["coverage"]["records"], 3);
-    assert_eq!(r["qualifications"]["calls"], 3);
-    assert_eq!(r["workload"]["calls"], 0);
-}
-
-#[test]
-fn a_qualification_retried_after_a_quota_stop_is_not_user_work() {
-    let p = Fleet::new();
-    // Only a retry of the same step is still a qualification.
-    for (c, step) in [("a", 1), ("b", 2)] {
-        let id = format!("model-{}", c.repeat(64));
-        let dispatch = |step| {
-            json!({"step":step,"role":"writer","workers":["a"],"units":1,
-                "family":"model-qualification","models":{"a":"vendor/a:1"}})
-        };
-        let events = vec![
-            ("dispatch", dispatch(1)),
-            (
-                "quota_paused",
-                json!({"step":1,"role":"writer","worker":"a"}),
-            ),
-            ("joined", json!({"step":1,"role":"writer"})),
-            ("dispatch", dispatch(step)),
-            ("reply", json!({"step":step,"role":"writer","worker":"a"})),
-            ("joined", json!({"step":step,"role":"writer"})),
-            (
-                "check",
-                json!({"step":step,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
-            ),
-        ];
-        p.save(&id, &record(&id, &p.current, p.now, events));
-    }
-    let r = p.analytics(&[]);
-    assert_eq!(r["coverage"]["unreadable"], 0);
-    for part in ["qualifications", "workload"] {
-        assert_eq!(r[part]["runs"], 1, "{part}");
-        assert_eq!(r[part]["calls"], 2, "{part}");
-        assert_eq!(r[part]["quota_pauses"], 1, "{part}");
-        assert_eq!(r[part]["verified"], 1, "{part}");
-    }
-}
-
-#[test]
-fn separates_leader_and_qualification_receipts_from_user_work() {
+fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
     fs::write(lead.join("lead.json"), "PRIVATE_conversation").unwrap();
-    let id = format!("model-{}", "a".repeat(64));
-    let mut q = one(&id, &p.current, p.now);
-    q["events"][2]["detail"]["family"] = json!("model-qualification");
-    p.save(&id, &q);
-    let own_id = format!("model-{}", "b".repeat(64));
-    p.save(&own_id, &one(&own_id, &p.current, p.now));
-    p.save("model-project", &one("model-project", &p.current, p.now));
+    p.save("project", &one("project", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["lead"]["verified"], 1);
-    assert_eq!(r["qualifications"]["verified"], 1);
-    assert_eq!(r["workload"]["verified"], 2);
-    assert_eq!(r["models"]["vendor/a:1"]["calls"], 2);
-    assert_eq!(r["coverage"]["records"], 4);
+    assert_eq!(r["workload"]["verified"], 1);
+    assert_eq!(r["models"]["vendor/a:1"]["calls"], 1);
+    assert_eq!(r["coverage"]["records"], 2);
     // All of them cost something. The pool says that this account is a computer here.
     let spend = &r["spend"]["models"][0];
-    assert_eq!((&spend["calls"], &spend["tokens"]), (&json!(4), &json!(16)));
+    assert_eq!((&spend["calls"], &spend["tokens"]), (&json!(2), &json!(8)));
     assert!(spend["unpriced_calls"].is_null());
 }
 
@@ -424,7 +364,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..10 {
+    for i in 0..9 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -433,10 +373,9 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             2 => rec["events"][2]["detail"]["groups"] = json!({"a":"wrong"}),
             3 => rec["units"] = json!(2),
             4 => rec["candidate_sha256"] = json!("a".repeat(64)),
-            5 => rec["events"][2]["detail"]["models"] = json!({"a":"PRIVATE arg"}),
-            6 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
-            7 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
-            8 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
+            5 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
+            6 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
+            7 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -446,7 +385,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 12);
+    assert_eq!(r["coverage"]["unreadable"], 11);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }
@@ -597,11 +536,11 @@ fn caps_resource_rows_without_losing_overall_counts() {
         let id = format!("w{i}");
         events.push((
             "dispatch",
-            json!({"step":1,"role":"writer","workers":[id],"units":1,"models":{&id:id}}),
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
         ));
         events.push((
             "quota_paused",
-            json!({"step":1,"role":"writer","worker":id}),
+            json!({"step":1,"role":"writer","worker":id,"model":id}),
         ));
         events.push(("joined", json!({"step":1,"role":"writer","elapsed_ms":5})));
     }
@@ -621,17 +560,17 @@ fn repeated_handoffs_keep_the_original_writers_model_and_group() {
     let id = "repeated_handoff";
     let to_b = |step| {
         json!({"step":step,"role":"writer","workers":["b"],"units":4,
-            "groups":{"b":"team_b"},"models":{"b":"new"}})
+            "groups":{"b":"team_b"}})
     };
     let events = vec![
         (
             "dispatch",
             json!({"step":1,"role":"writer","workers":["a"],"units":1,
-            "groups":{"a":"team_a"},"models":{"a":"old"}}),
+            "groups":{"a":"team_a"}}),
         ),
         (
             "quota_paused",
-            json!({"step":1,"role":"writer","worker":"a"}),
+            json!({"step":1,"role":"writer","worker":"a","model":"old"}),
         ),
         ("joined", json!({"step":1,"role":"writer"})),
         (
@@ -782,10 +721,9 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         "bad",
         &paid("bad", p.now, json!({}), ("reply", two), Some(false)),
     );
-    // Here only the pool says which model it was.
-    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other",
-        "models":{"a":"claude-haiku-4-5"}});
-    let one = json!({"used":[{"cached":0,"output":M/50,"requests":1}]});
+    // Here only the call says which model it was.
+    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other"});
+    let one = json!({"used":[{"cached":0,"output":M/50,"requests":1}],"model":"claude-haiku-4-5"});
     p.save(
         "key",
         &paid("key", p.now - DAY, key, ("worker_stopped", one), None),
@@ -899,8 +837,8 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
         ),
         (
             "nothing",
-            json!({"models":{"a":"vendor/model"}}),
             json!({}),
+            json!({"model":"vendor/model"}),
             "The tool told nothing.",
         ),
         (

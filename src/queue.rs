@@ -1611,9 +1611,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(Value::Null)
         }
         cmd => {
-            let mut pool: Pool = read(pool_path)?;
+            let pool: Pool = read(pool_path)?;
             pool.validate()?;
-            crate::models::attach(&mut pool, state)?;
             match cmd {
                 Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
                 Command::Repair(options) => {

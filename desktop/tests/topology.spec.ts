@@ -12,7 +12,7 @@ function graph(now:number,refreshed:boolean,channels:string[]){
   add('host:Studio','Studio','stale',{observed_at:now-90000})
   add('worker:devin','devin','available',{provider:'devin'})
   add('worker:reviewer','reviewer','configured')
-  add('model:swe','SWE 2.1 High','observed',{provider:'devin',evidence:['Qualified model']})
+  add('model:swe','SWE 2.1 High','observed',{provider:'devin'})
   add('account:shared','Devin Pro','configured',{provider:'devin',reset_at:now+86500})
   add('window:week','Weekly','observed',{remaining_bps:refreshed?0:7433,observed_at:now-23,reset_at:now+800})
   add('window:past','Old reading','stale',{remaining_bps:9120,observed_at:now-2500})
@@ -41,7 +41,7 @@ function graph(now:number,refreshed:boolean,channels:string[]){
   edge('worker:devin','host:local','launched_from')
   edge('worker:reviewer','host:Studio','runs_on')
   edge('worker:devin','tool:local:devin','uses')
-  edge('worker:devin','model:swe','qualified_for')
+  edge('worker:devin','model:swe','uses')
   edge('worker:devin','account:shared','draws_from')
   edge('account:shared','window:week','limited_by')
   edge('account:shared','window:past','limited_by')
@@ -91,6 +91,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true,chan
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='models')return {work:[]}
     if(r.op==='keys'&&trusted)return {keys:[],accounts:[]}
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)

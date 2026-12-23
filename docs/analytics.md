@@ -22,7 +22,7 @@ charts, in **Insights → Analytics**.
 | **Workers**, **Groups**, **Models** | A row for each |
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
-| **Lead**, **Qualifications** | Questions to the [leader](lead.md) and tests of new models, which are in no other row |
+| **Lead** | Questions to the [leader](lead.md), which are in no other row |
 | **Way**, **Places** | [What a change waits for](#see-what-a-change-waits-for), and what the agents do meanwhile |
 | **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |

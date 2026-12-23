@@ -18,7 +18,7 @@ type Stats = {
 type Day = Stats & {day_start:number}
 export type AnalyticsReport = {
   version:number; pool_sha256:string; days:number; since:number; as_of:number
-  workload:Stats; current:Stats; previous:Stats; lead:Stats; qualifications:Stats; trend:Day[]
+  workload:Stats; current:Stats; previous:Stats; lead:Stats; trend:Day[]
   workers:Record<string,Stats>; groups:Record<string,Stats>; models:Record<string,Stats>
   coverage:{records:number; unreadable:number; truncated:boolean; ungrouped_calls:number; unmodeled_calls:number; unattributed_units:number}
   spend?:Spending
@@ -209,7 +209,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
 
 function Coverage({report:r}:{report:AnalyticsReport}){
   const c=r.coverage
-  const rows:[string,Stats][]=[['With the pool as it is now',r.current],['Before the pool changed',r.previous],['Chats with the leader',r.lead],['Tests of models',r.qualifications]]
+  const rows:[string,Stats][]=[['With the pool as it is now',r.current],['Before the pool changed',r.previous],['Chats with the leader',r.lead]]
   return <details className="anCoverage">
     <summary><ChevronRight size={16}/>About these numbers<span>{count(c.records,'record')} read</span></summary>
     <div>
