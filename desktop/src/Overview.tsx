@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useMemo } from 'react'
-import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
 import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
@@ -231,21 +231,20 @@ export function Community({app}:{app:App}){
   const catalog=app.catalog
   const challenges=catalog?.challenges.filter(c=>(all||c.status==='open')&&matches(app.query,c.title,c.description,c.id))??[]
   return <div className="view">
-    <div className="intro"><div><h1>Contribute</h1><p>Help test how Spool shares scarce compute.</p></div>
+    <h1>Contribute</h1>
+    <div className="intro"><div><p className="lead">{!catalog?'Reading the challenges…':catalog.open?count(catalog.open,'challenge')+(catalog.open===1?' is':' are')+' open':'No challenge is open'}</p>
+      <p>Test how Spool shares scarce compute, with your own team or another assistant. Spool checks the result on this computer. You share only four numbers and their evidence.</p></div>
       <button className="btn" onClick={()=>app.perform(async()=>{
         const item=await app.call<import('./types').Case|null>({op:'checkCase'})
         if(item)app.open({type:'case',item})
-      })}><ClipboardCheck size={15}/>Check a case</button></div>
-    <div className="communityIntro"><BookOpen size={20}/><div><h3>One public challenge, four numbers</h3>
-      <p>Use your own team or copy a prompt for another assistant. Spool checks the result locally. Share only the numerical case and its replay evidence.</p></div></div>
+      })}><ClipboardCheck size={16}/>Check a case</button></div>
     <div className="filterRow"><div className="segmented">
       <button aria-pressed={!all} onClick={()=>setAll(false)}>Open <span>{catalog?.open}</span></button>
       <button aria-pressed={all} onClick={()=>setAll(true)}>All <span>{catalog?.challenges.length}</span></button>
-    </div><SearchBox app={app} what="challenges"/></div>
-    <div className="challengeList">{challenges.map(c=><button key={c.id} onClick={()=>app.open({type:'challenge',challenge:c})}>
-      <div className="between"><b>{c.title}</b>{c.status==='covered'?<span className="inlineName good"><Check size={14}/>Covered</span>:<ArrowUpRight size={16}/>}</div>
-      <p>{c.description}</p><code>{c.id}</code>
-    </button>)}</div>
+    </div><span className="push"/><SearchBox app={app} what="challenges"/></div>
+    {challenges.length>0&&<div className="challengeList">{challenges.map(c=><button key={c.id} title={c.id} onClick={()=>app.open({type:'challenge',challenge:c})}>
+      <b>{c.title}</b><span>{c.description}</span>{c.status==='covered'&&<span className="good">Covered</span>}<ChevronRight size={16}/>
+    </button>)}</div>}
     {!challenges.length&&<Empty icon={FileDiff} title="No open cases here" body="Review covered examples or try a different search."/>}
   </div>
 }

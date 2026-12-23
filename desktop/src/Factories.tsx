@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
+import { Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
 import { count, displayName, elapsed, meterName, workerName } from './model'
 import { Dot, IconButton, Modal, RadioItem, Spin } from './ui'
 import type { App } from './useSpool'
@@ -27,7 +27,7 @@ export function Notices({app}:{app:App}){
   const changed=app.page==='overview'?null:session?.changed,other=snapshot?.elsewhere
   if(!readError&&!changed&&!other)return null
   return <div className="notices">
-    {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool <ArrowRight size={15}/></button>}
+    {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool<ChevronRight size={16}/></button>}
     {changed&&<div className="notice warn" role="status">
       <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
       <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
