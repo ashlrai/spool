@@ -555,6 +555,30 @@ fn target_only_quotes_the_name_on_error() {
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
+#[test]
+fn a_find_that_is_too_broad_says_how_to_narrow_it() {
+    let text = |i: usize| view::Part {
+        role: "StaticText".into(),
+        value: Some(format!("Item {i}")),
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: (0..210).map(text).collect(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(Some("Item"));
+    assert!(
+        shown.contains("more lines. Use find with a longer text."),
+        "{shown}"
+    );
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]

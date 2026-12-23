@@ -662,12 +662,17 @@ impl View {
             return "The app has quit.\n".into();
         }
         let lines = find.map_or_else(|| self.texts(), |text| self.matching(text));
+        let hint = if find.is_some() {
+            " Use find with a longer text."
+        } else {
+            " Use find to see them."
+        };
         let mut text = match (lines.is_empty(), find) {
             (true, Some(find)) => format!("Nothing here contains {}.\n", quote(find, 80)),
             (true, None) => "No window to read. The app may still be starting, or its window is \
                              on another desktop.\n"
                 .into(),
-            _ => list(&lines, "", " Use find to see them."),
+            _ => list(&lines, "", hint),
         };
         if find.is_none() && !self.titles.is_empty() {
             text += &format!("menus: {}\n", self.titles.join(", "));
