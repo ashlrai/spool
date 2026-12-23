@@ -43,6 +43,10 @@ const PARTS: [(&str, &str); 11] = [
     ("github", "the checks at GitHub"),
 ];
 
+pub(crate) fn known(part: &str) -> bool {
+    PARTS.iter().any(|(id, _)| *id == part)
+}
+
 /// What the loop knows of a change that arrived.
 #[derive(Default)]
 pub(crate) struct Way<'a> {

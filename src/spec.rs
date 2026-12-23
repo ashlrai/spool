@@ -31,7 +31,12 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     crate::io_counts::read(bytes.len());
-    serde_json::from_slice(&bytes)
+    parse(path, &bytes)
+}
+
+/// `path` is only for the error.
+pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes)
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
@@ -100,13 +105,10 @@ pub struct Pool {
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
     pub collectors: Map<crate::meter::Collector>,
-    #[serde(
-        default,
-        skip_serializing_if = "Map::is_empty",
-        deserialize_with = "unique_map"
-    )]
-    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
-    pub model_sources: Map<crate::models::Source>,
+    #[serde(rename = "model_sources", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _model_sources: (),
     #[serde(deserialize_with = "unique_map")]
     #[schemars(extend("minProperties" = 1))]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
@@ -195,9 +197,10 @@ pub struct Resource {
         deserialize_with = "crate::topology::optional_target"
     )]
     pub target: Option<crate::topology::Target>,
-    /// Optional channel in an operator-controlled, read-only model inventory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub follow: Option<crate::models::Track>,
+    #[serde(rename = "follow", default, skip_serializing)]
+    #[serde(deserialize_with = "gone")]
+    #[schemars(skip)]
+    pub _follow: (),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
@@ -408,6 +411,10 @@ pub(crate) fn command_ok(cmd: &[String]) -> bool {
     cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
 }
 
+fn one_line(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
+}
+
 impl Action {
     /// A successor can require the original reviews in the original order,
     /// or none. Dispatch must still check for this attempt's complete replies.
@@ -527,9 +534,7 @@ impl Pool {
                 "only a local group can say whether it is spare, and {name} is none"
             );
             ensure!(
-                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
-                    && n.chars().count() <= 60
-                    && !n.chars().any(char::is_control)),
+                g.name.as_deref().is_none_or(|n| one_line(n, 60)),
                 "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
@@ -573,7 +578,6 @@ impl Pool {
         }
         crate::quota::validate(self)?;
         crate::meter::validate(self)?;
-        crate::models::validate(self)?;
         for (id, a) in &self.actions {
             ensure!(
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
@@ -632,21 +636,13 @@ impl Mission {
         ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
         if let Some(line) = &self.verify_failure_line {
             ensure!(
-                self.verify_hints.len() == 1
-                    && !line.trim().is_empty()
-                    && line.chars().count() <= 512
-                    && !line.chars().any(char::is_control),
+                self.verify_hints.len() == 1 && one_line(line, 512),
                 "verify_failure_line requires a single hint and a printable line of 1–512 characters"
             );
         }
         for (id, hint) in &self.verify_hints {
             identifier(id)?;
-            ensure!(
-                !hint.trim().is_empty()
-                    && hint.chars().count() <= 448
-                    && !hint.chars().any(char::is_control),
-                "invalid verifier hint"
-            );
+            ensure!(one_line(hint, 448), "invalid verifier hint");
         }
         ensure!(
             (1..=8).contains(&self.attempts)
@@ -795,6 +791,13 @@ impl InputSizes {
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.
+/// Two fields that a pool of an earlier version can still have.
+fn gone<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Spool finds new models by itself now. Take out model_sources and every follow",
+    ))
+}
+
 pub fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Map<T>, D::Error> {

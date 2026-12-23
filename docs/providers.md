@@ -182,8 +182,7 @@ job if not. Two other ways:
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
   [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
-- `--devin-preview UID` with `--follow-models` tries another model for as long as
-  Devin lists it as free.
+- `--devin-preview UID` uses that model for as long as Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
@@ -439,19 +438,19 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [Aider](https://aider.chat/docs/install.html) | `aider` | Yes, 0.86.2 |
 | [Pi](https://github.com/earendil-works/pi) | `pi` | Yes, 1.11.0 |
 | [Cline](https://docs.cline.bot/usage/cli-overview) | `cline` |  |
-| [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` |  |
+| [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` | Yes, 7.11.2 |
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
-| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` |  |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
 | [Amp](https://github.com/tao12345666333/amp-acp) | `amp` |  |
 | [Hermes](https://hermes-agent.nousresearch.com/docs/) | `hermes` |  |
-| [OpenHands](https://docs.openhands.dev/openhands/usage/cli/installation) | `openhands` |  |
+| [OpenHands](https://docs.openhands.dev/openhands/usage/cli/installation) | `openhands` | Yes, 1.16.0 |
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
-| [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` |  |
+| [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
 | [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
 | [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
@@ -620,23 +619,24 @@ the edit, so [add those again](queue.md#when-a-job-does-not-get-done).
 
 ## Follow new models
 
-The pool names no version for Claude, Codex and Grok, so the installed tool decides.
-With `--follow-models` beside `--connect`, Spool picks it for Claude, Codex, Antigravity and
-the included Devin model, and moves to a newer one of the same kind once that has
-proved itself:
+A worker that names no exact model follows by itself. The pool names none for Codex and
+Grok, `opus` or `sonnet` for Claude, `gemini-neon` for Antigravity and `swe-high` for
+Devin, so the newest of that kind is used as soon as the account's tool lists it. One that
+the tool no longer lists is replaced in the same way. With `--all-in --learn`, the queue
+also [tries models it does not know](queue.md#learn-from-results) and goes on with those
+that do best.
 
 ```sh
-spool models --refresh
-spool models --qualify --all-in --live
+spool models
 ```
 
-The first command reads which models your sign-ins offer. The second gives each
-new one a tiny repair, which costs one call. A worker that follows gets no work
-until its first model has passed, and none when the last good list is older than a
-day. Add `--retry-failed --resource ID` to the second command to try one again.
+**Offered** holds the models that each account's tool listed last, and their efforts.
+**Work** holds a row for each kind of job, agent and model of the last two weeks, with how
+many went well and the usual time. Its **state** says whether the queue uses this model,
+still tries it or has left it. The app shows the same in the details of an agent.
 
-`spool models --releases` reads the public model pages of five vendors and
-changes no worker.
+To keep an agent on one model, put its exact name behind `--model` in the worker's
+`command`.
 
 ## Check one worker
 

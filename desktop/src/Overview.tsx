@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useMemo } from 'react'
 import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ofPool, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import { allWork, countAtWork } from './model'
 import { useLasting } from './lasting'
+import { Count, Slide } from './motion'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
 import type { App } from './useSpool'
@@ -12,6 +13,8 @@ import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, Wor
 import { FleetMap } from './Topology'
 import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
+import { Leftovers } from './Leftovers'
+import { Shares } from './Share'
 import { Standstill } from './Factories'
 import { SpoolRack } from './Spools'
 import { doing, WorkingNow } from './Live'
@@ -27,7 +30,7 @@ function rangeCount(n:number,single:string){return n+' '+single+(n===1?'':'s')}
 /** What came out while nobody looked. `left` is 0 for a person who took no break. */
 function Summary({app,left}:{app:App;left:number}){
   const jobs=allWork(app.snapshot!),since=left||app.now-86400
-  const count=(status:string)=>formatNum(jobs.filter(j=>j.status===status&&j.updated_at>=since).length)
+  const count=(status:string)=>{const n=jobs.filter(j=>j.status===status&&j.updated_at>=since).length;return <Count n={n}>{formatNum(n)}</Count>}
   if(!jobs.length)return null
   return <div className="summary">
     <p>{left?<><span>Since you left</span><b>{elapsed(left,app.now)}</b></>:<><span>In the last</span><b>24 hours</b></>}</p>
@@ -45,9 +48,9 @@ function Results({app}:{app:App}){
   const s=app.snapshot!,rows=useMemo(()=>recent(allWork(s).filter(j=>ended.includes(j.status))).slice(0,6),[s])
   if(!rows.length)return <Empty icon={ListTodo} title="No results yet" body="What an agent did, and whether it passed its check, stands here once it is done.">
     <button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button></Empty>
-  return <div className="tableWrap"><table className="results" aria-label="Recent work"><tbody>{rows.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>
+  return <div className="tableWrap"><table className="results" aria-label="Recent work"><Slide as="tbody">{rows.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>
     <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button></td><td><Status state={j.status}/></td><td><WorkerLabel id={j.writer}/></td>
-    <td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td></tr>)}</tbody></table></div>
+    <td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td></tr>)}</Slide></table></div>
 }
 
 /** One line for all jobs that wait for the same. */
@@ -74,7 +77,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   return <div className="view">
     <Standstill app={app}/>
     {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
-      <div><h1>{headline(agents.length,all.length)}</h1>
+      <div><h1>{agents.length&&all.length?<><Count n={all.length}>{formatNum(all.length)}</Count> at work</>:headline(agents.length,all.length)}</h1>
         {agents.length?<><Calm app={app}/><p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
@@ -93,7 +96,7 @@ const since=(j:Job)=>j.calling?.at??j.updated_at
 /** A line for each job. One at work says who is on it, one that waits how long it has, and one that is over how it went. */
 function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;changes?:boolean}){
   const s=app.snapshot!
-  return <div className="tableWrap"><table className="jobs" aria-label={name}><tbody>{jobs.map(j=>{
+  return <div className="tableWrap"><table className="jobs" aria-label={name}><Slide as="tbody">{jobs.map(j=>{
     const works=j.status==='running',later=waits.includes(j.status),says=jobSays(s,j)
     const at=works?since(j):later&&j.submitted_ns?j.submitted_ns/1e9:j.updated_at
     return <tr key={j.id} title={later?says:undefined} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
@@ -104,7 +107,7 @@ function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;chan
       <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:j.writer&&<WorkerLabel id={j.writer}/>}</td>
       <td>{!works&&!later&&count(j.units,'unit')}</td>
       <td title={absolute(at)}>{works?duration(app.now-at):elapsed(at,app.now)}</td>
-    </tr>})}</tbody></table></div>
+    </tr>})}</Slide></table></div>
 }
 /** The first of them, and more on request. The browser styles every row again when a dialog opens. */
 function Some({few=25,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
@@ -146,7 +149,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const [earlier,setEarlier]=useLasting('queue.earlier',false)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
-  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
+  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
   const parts:Record<string,Job[]>=useMemo(()=>{
     const All=list.filter(j=>matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason,toReview(s,j)?'review':''))
     const is=(...states:string[])=>All.filter(j=>states.includes(j.status)&&!toReview(s,j))
@@ -157,7 +160,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     const go=jobs.filter(j=>!toReview(s,j)),now=go.filter(j=>j.status==='running')
     return [jobs.filter(j=>toReview(s,j)),now.sort((a,b)=>since(a)-since(b)),waiting(s,go),go.filter(j=>j.status!=='running'&&!waits.includes(j.status))]
   },[s,jobs])
-  const plans=q.other_pool_pending-q.jobs.filter(j=>j.pool_sha256!==s.pool_sha256&&(j.status==='running'||toReview(s,j))).length
+  const plans=q.other_pool_pending-q.jobs.filter(j=>!ofPool(s,j)&&(j.status==='running'||toReview(s,j))).length
   const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s)
   const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">
@@ -216,6 +219,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
+    {app.session?.access.allIn&&<><Shares app={app} s={s}/><Leftovers app={app} s={s}/></>}
     {own.length>0&&<section><div className="sectionHead"><h2>Your limits for Spool</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>

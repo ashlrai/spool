@@ -106,12 +106,8 @@ pub(crate) fn run(pool: &Pool, state: &Path, host: &str, row: &Value) -> Result<
             before(tool).is_some_and(|last| last.version == version && last.misread.is_empty())
         };
         if let Some(version) = version.filter(|version| !done(version)) {
-            // One without a model of its own yet does no work either.
-            let Ok(command) = models::command(worker) else {
-                continue;
-            };
             versions.insert(tool.to_owned(), version.to_owned());
-            commands.insert(id.clone(), command);
+            commands.insert(id.clone(), models::command(worker));
         }
     }
     if commands.is_empty() {

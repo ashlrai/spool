@@ -106,10 +106,8 @@ pub fn asked(r: &Resource) -> Use {
         return pick.uses.clone();
     }
     let own = |flag: &str| r.argument(|a| a == flag).map(str::to_owned);
-    // A followed model takes the place of the one in the command.
-    let active = r.follow.as_ref().and_then(|t| t.active.as_ref());
     Use {
-        model: active.map(|a| a.model.clone()).or_else(|| own("--model")),
+        model: own("--model"),
         effort: own("--effort"),
         fast: r.own().iter().any(|a| a == "--fast").then_some(true),
     }
@@ -189,6 +187,16 @@ pub fn way(worker: &str, used: &Value) -> String {
         fast,
     ];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+/// What `way` wrote, for a person: the worker, and what it worked with in words.
+pub fn told(way: &str) -> (&str, Option<String>) {
+    let mut parts = way.split(' ');
+    let (worker, model) = (parts.next().unwrap_or_default(), parts.next());
+    let (fast, effort): (Vec<_>, Vec<_>) = parts.partition(|part| *part == "fast");
+    let used = json!({"model":model, "effort":effort.first(), "fast":fast.first().map(|_| true)});
+    let words = noted(&used).and_then(|row| row["words"].as_str().map(str::to_owned));
+    (worker, words)
 }
 
 /// What `note` wrote down, in words. Who said it is not in the record.

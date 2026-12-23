@@ -419,16 +419,21 @@ fn a_queue_that_waits_says_so_and_how_to_end_it() {
     let nothing = "No queue is running now. If spool service or spool improve was going to start \
                    one, it no longer does.\n";
     assert_eq!(queue(true, &["stop"]), (0, nothing.into()));
-    // Nobody should learn only at the end of a long shift that a job is skipped.
+    // Nobody should learn only at the end of a long shift that a job is skipped. A step of
+    // a plan is, because it was approved for the pool as it was.
     let (code, shown) = queue(false, &["add", "demo/next/mission.json", "--id", "early"]);
     assert_eq!(code, 0, "{shown}");
+    let receipt = dir.path().join("demo/.spool/queue/jobs/early/receipt.json");
+    let mut job: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    job["plan"] = json!("steps");
+    fs::write(&receipt, job.to_string()).unwrap();
     let pool = dir.path().join("demo/pool.json");
     let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
     edited["groups"]["cpu"]["limit"] = json!(99);
     fs::write(&pool, edited.to_string()).unwrap();
     let (_, shown) = queue(true, &shift);
-    let note = "Some jobs are skipped, because the pool changed after they were added. Add them \
-                again\nwith new IDs, or undo the edit.\n";
+    let note = "Some plans, finds or team messages are skipped, because they were approved for \
+                the pool\nas it was. Approve them again, or undo the edit.\n";
     assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
 }
 
@@ -481,6 +486,96 @@ fn a_reader_that_left_does_not_fail_the_command() {
         .unwrap();
     let error = String::from_utf8(done.stderr).unwrap();
     assert_eq!((done.status.code(), error.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn a_reader_that_left_ends_a_watch_without_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    // The first report meets a reader that is already gone.
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(ours);
+    let done = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["--pool", "demo/pool.json", "usage", "--watch", "60"])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .output()
+        .unwrap();
+    let error = String::from_utf8(done.stderr).unwrap();
+    assert_eq!((done.status.code(), error.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn a_watch_writes_one_line_per_json_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["--pool", "demo/pool.json", "usage", "--watch", "60"])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    use std::io::Read;
+    ours.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let mut report = Vec::new();
+    let mut byte = [0];
+    while ours.read(&mut byte).unwrap() == 1 {
+        if byte[0] == b'\n' {
+            break;
+        }
+        report.push(byte[0]);
+    }
+    serde_json::from_slice::<Value>(&report).unwrap();
+    let extra = ours.read(&mut byte).unwrap_or(0);
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+    assert_eq!(extra, 0, "the report is followed by more output");
+}
+
+#[test]
+fn a_watch_table_report_ends_with_a_blank_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args([
+            "--pool",
+            "demo/pool.json",
+            "usage",
+            "--watch",
+            "60",
+            "--table",
+        ])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    use std::io::Read;
+    ours.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let mut report = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(read) = ours.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        report.extend_from_slice(&chunk[..read]);
+        if report.ends_with(b"\n\n") {
+            break;
+        }
+    }
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+    let shown = String::from_utf8(report).unwrap();
+    assert!(shown.ends_with("\n\n"), "{shown:?}");
 }
 
 #[test]
@@ -851,6 +946,40 @@ fn changelog_rejects_malformed_versions() {
     assert_eq!(code, 0, "{shown}");
     let report = serde_json::from_str::<Value>(&shown).unwrap();
     assert_eq!(report["releases"].as_array().unwrap().len(), 1, "{report}");
+}
+
+#[test]
+fn the_changelog_says_when_it_cannot_read_which_version_worked_here_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, first) = run(dir.path(), false, &["changelog"]);
+    assert_eq!(code, 0, "{first}");
+    let said = "so nobody knows which version worked here before.\n";
+    // No file is a first start, and that is not worth a word.
+    assert!(!first.contains(said), "{first}");
+    let (_, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&shown).unwrap()["unreadable"],
+        Value::Null
+    );
+    // One that a computer stopped in the middle of a write.
+    let file = dir.path().join("config/spool/version.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"now":"0.1.8","bef"#).unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("spool cannot read "), "{shown}");
+    assert!(shown.contains(said), "{shown}");
+    let all = "Every version: `spool changelog --all`\n";
+    assert!(shown.ends_with(all), "{shown}");
+    let (code, shown) = run(dir.path(), true, &["changelog"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("spool cannot read"), "{shown}");
+    // A program learns it too.
+    let (_, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    let path = report["unreadable"].as_str().unwrap();
+    assert!(path.ends_with("version.json"), "{report}");
+    assert_eq!(report["before"], Value::Null);
 }
 
 #[test]

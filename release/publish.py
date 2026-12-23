@@ -173,6 +173,7 @@ def commit(message, files, change):
 
 def checksums(tag):
     """SHA-256 of every file of a public release, from its SHA256SUMS."""
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
     text = run("gh", "release", "download", tag, "--repo", REPO, "--pattern", "SHA256SUMS",
                "--output", "-", timeout=120)
     found = {}
@@ -185,6 +186,8 @@ def checksums(tag):
 
 def formula_text(tag, sums):
     """The Homebrew formula for this release, with a checksum for each system."""
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
+
     def chunk(system):
         rows = []
         for os_name, cpu, target in BREW:

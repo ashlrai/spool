@@ -35,14 +35,17 @@ pub(super) fn out(rec: &Record, key: &str, step: u8, role: &str) -> bool {
 }
 
 // The mission and pool are pinned, so a route the plan did not exclude can
-// only lose its authority when a resume omits a permission.
+// only lose its authority when a resume omits a permission. A queued job can
+// come to a new pool, but never to a shift with other permissions.
 fn was_planned(rec: &Record, name: &str) -> bool {
-    rec.events.iter().any(|e| {
-        e["event"] == "plan"
-            && e["detail"]["excluded"]
-                .as_object()
-                .is_some_and(|excluded| !excluded.contains_key(name))
-    })
+    let moved = rec.events.iter().any(|e| e["event"] == "pool_changed");
+    !moved
+        && rec.events.iter().any(|e| {
+            e["event"] == "plan"
+                && e["detail"]["excluded"]
+                    .as_object()
+                    .is_some_and(|excluded| !excluded.contains_key(name))
+        })
 }
 
 fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
@@ -375,6 +378,12 @@ impl Engine<'_> {
                 e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
             })
         };
+        let active = self.permissions.all_in.then(|| ledger.occupancy(true));
+        let route = Routing {
+            ledger: &ledger,
+            active: active.as_ref(),
+            at,
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -400,7 +409,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
-                self.priority(a, &ledger, at),
+                self.priority(a, route),
                 cost(key),
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )

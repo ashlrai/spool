@@ -131,13 +131,22 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
-    /// Look up exact npm, RubyGems, crates.io or PyPI versions in OSV. No account or pool is needed.
+    /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// An npm, Bundler, Cargo or Pipenv lockfile. Sends registry names and versions to OSV.
+        /// An npm, Bundler, Cargo or Pipenv lockfile, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
         fixes: bool,
+    },
+    /// Test one npm security pin in a temporary copy and report its patch.
+    Repair {
+        /// The local Git project. Only its committed files are used.
+        project: PathBuf,
+        package: String,
+        advisory: String,
+        /// The exact version listed by OSV.
+        fixed: String,
     },
     /// Have one worker read the new entries and pick out what matters.
     Read {
@@ -323,6 +332,9 @@ impl News {
                 let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
+                let mut text = row.text;
+                let keep = floor(&text, excerpt(BATCH));
+                text.truncate(keep);
                 self.entries.insert(
                     row.id,
                     Entry {
@@ -331,7 +343,7 @@ impl News {
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
                         url: safe_url(row.url),
-                        text: wanted.then_some(row.text),
+                        text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
                     },
@@ -824,18 +836,51 @@ pub(crate) fn maintain(
 }
 
 pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
+    let flag = if fixes {
+        "--advisory-fixes"
+    } else {
+        "--advisories"
+    };
+    security_report(
+        |child| {
+            child.arg(flag).arg(lockfile);
+        },
+        60_000,
+        "the advisory check did not finish",
+    )
+}
+
+pub fn repair(project: &Path, package: &str, advisory: &str, fixed: &str) -> Result<Value> {
+    ensure!(
+        cfg!(unix),
+        "the npm repair needs Git and npm on macOS or Linux"
+    );
+    let path = std::env::var_os("PATH").context("the npm repair needs Git and npm on PATH")?;
+    let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
+    ensure!(!path.is_empty(), "the npm repair needs Git and npm on PATH");
+    security_report(
+        |child| {
+            child
+                .env("PATH", path)
+                .arg("--npm-repair")
+                .arg(project)
+                .args([package, advisory, fixed]);
+        },
+        20 * 60_000,
+        "the npm repair did not finish",
+    )
+}
+
+fn security_report(
+    args: impl FnOnce(&mut std::process::Command),
+    timeout: u64,
+    unfinished: &'static str,
+) -> Result<Value> {
     let script = transport::with_runtime(SCRIPT);
     let mut child =
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child
-        .arg(if fixes {
-            "--advisory-fixes"
-        } else {
-            "--advisories"
-        })
-        .arg(lockfile);
-    let unfinished = "the advisory check did not finish";
-    let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
+    args(&mut child);
+    let out = transport::run(child, b"", timeout, 4 * 1024 * 1024).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
@@ -850,6 +895,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         Action::Status => Ok(News::load(state)?.view(pool)),
         Action::Check { source, all } => check(pool, state, source, all),
         Action::Advisories { lockfile, fixes } => advisories(&lockfile, fixes),
+        Action::Repair {
+            project,
+            package,
+            advisory,
+            fixed,
+        } => repair(&project, &package, &advisory, &fixed),
         Action::Read {
             resource,
             permissions,

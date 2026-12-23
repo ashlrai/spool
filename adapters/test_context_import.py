@@ -163,6 +163,15 @@ class Import(unittest.TestCase):
         note = self.write(self.args("markdown", self.note, "--heading", "Summary"))
         self.assertEqual(note["text"], chosen)
 
+    def test_underlined_heading_ends_the_selected_section(self):
+        chosen = "## Summary\n" + ANS + "\n\n---\n- item\n---"
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for mark in ("===", "---"):
+            self.note.write_text(chosen + "\nPRIVATE_OTHER\n" + mark + "\nPRIVATE_BODY\n", encoding="utf-8")
+            with self.subTest(mark=mark):
+                self.assertEqual(self.convert(*args)["memories"][0]["bytes"], len(chosen.encode()))
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -228,8 +237,18 @@ class Import(unittest.TestCase):
                     converter.safe_text("x" * size)
             self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text("x" * converter.NOTE_LIMIT)
-        self.assertEqual(scan.call_count, converter.NOTE_LIMIT)
+            converter.safe_text("é" * (converter.NOTE_LIMIT // 2))
+        self.assertEqual(scan.call_count, converter.NOTE_LIMIT // 2)
+
+    def test_printable_ascii_skips_unicode_category_lookups(self):
+        category = converter.unicodedata.category
+        note = "Keep\t" + ANS
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text(note)
+        self.assertEqual(scan.call_count, 0)
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text(note + "é")
+        self.assertEqual(scan.call_count, 1)
 
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
@@ -397,6 +416,16 @@ class Import(unittest.TestCase):
                     self.convert(*args, "--expect", key, "--out", str(out))
                 self.assertFalse(os.path.lexists(out))
         self.assertEqual(read.call_count, 0)
+
+    def test_missing_or_file_output_parent_reports_output_path(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        for out in (self.root / "missing" / "packet.json", self.note / "packet.json"):
+            save = [*args, "--expect", key, "--out", str(out)]
+            with self.subTest(out=str(out)):
+                with self.assertRaisesRegex(converter.Refused, "output_path"):
+                    self.convert(*save)
+                self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
 
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):

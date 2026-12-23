@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
+import { TextSizes } from './Customize'
 import { CheckRow, Detail, IconButton, MeterName, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Tell } from './Inbox'
 import { mac } from './MacAccess'
@@ -70,7 +71,7 @@ export function Settings({app}:{app:App}){
         <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
         <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<MeterName id={id} s={s}/>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
-      <section className="formSection"><h3>This app</h3><MenuBar app={app}/><Companion app={app}/><Tell app={app}/></section>
+      <section className="formSection"><h3>This app</h3><div className="choice textSize"><span>Text size</span><TextSizes app={app}/></div><MenuBar app={app}/><Companion app={app}/><Tell app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
       <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={16}/>Open another pool</button>
@@ -101,14 +102,12 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   const [dual,setDual]=useState(false)
   const [claudeDual,setClaudeDual]=useState(false)
   const [opus,setOpus]=useState(false)
-  const [follow,setFollow]=useState(false)
   const [devinPlan,setDevinPlan]=useState('')
   const [metered,setMetered]=useState(false)
   const [pins,setPins]=useState<Record<string,string>>({})
   const enabled=allIn&&providers.length>0
   const has=(id:string)=>providers.includes(id)
   const active=(id:string)=>enabled&&has(id)
-  const canFollow=active('codex')||active('agy')||active('claude')||(active('devin')&&!metered)
   function select(id:string){
     const next=toggle(providers,id)
     if(id==='fable'&&next.includes('fable')&&!next.includes('claude'))next.push('claude')
@@ -137,7 +136,7 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
     if(active('claude')&&opus)connect.push('opus')
     const selected=(id:string)=>active(id)?pins[id]?.trim()??'':''
     void app.create({name,model:model.trim(),port:model&&port?Number(port):null,peers:model?peers.trim().split(/\s+/).filter(Boolean):[],
-      track,connect,allIn:enabled,followModels:canFollow&&follow,glmModel:selected('glm'),
+      track,connect,allIn:enabled,glmModel:selected('glm'),
       openaiModel:selected('openai'),anthropicModel:selected('anthropic'),devinModel:metered?selected('devin'):''})
   }
   const hasWorker=enabled||!!model.trim()
@@ -179,8 +178,6 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
           {active('glm')&&pin('glm','Included GLM model','Exact name on your Coding Plan','[gG][lL][mM]-[a-zA-Z0-9.\\-]+')}
           {active('openai')&&pin('openai','OpenAI grant model','gpt-…','gpt-[a-z0-9][a-z0-9._\\-]*')}
           {active('anthropic')&&pin('anthropic','Anthropic grant model','claude-…','claude-[a-z0-9][a-z0-9._\\-]*')}
-          {canFollow&&<CheckRow title="Follow new models" checked={follow} onChange={setFollow}
-            detail="Claude, Codex, Antigravity and the included Devin move to a newer model once it has passed a small repair. They get no work before the first one has, so check them on the Models page."/>}
         </div>}
         <div className="formSection"><h3>A model on this computer</h3>
           <div className="inputRow">
@@ -209,7 +206,6 @@ export function SetupGuide({app,setup}:{app:App;setup:Setup}){
           setup.tracking?'Spool shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
           'You can keep notes for your team here. For agents that work, create a factory with an account or a local model.'}</p></div>
       <Detail label="Pool file"><code>{setup.workspace.file}</code></Detail>
-      {setup.steps.some(step=>step.id==='qualify-models')&&<p>Agents that follow new models wait for a first check. <button className="link" onClick={()=>app.navigate('models')}>Open Models</button></p>}
       {installs.length>0&&<p>This is left to do in a terminal:</p>}
       {installs.map(step=><div key={step.id} className="codeBlock"><div className="between">
         <b>{step.why}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>

@@ -14,7 +14,7 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, railRange, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
+import { numbered, textSizes, placeOf, places, railRange, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
 import { Resize } from './Resize'
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
@@ -32,7 +32,6 @@ import './bus.css'
 import './compute.css'
 import './connections.css'
 import './factories.css'
-import './models.css'
 import './proposals.css'
 import './providers.css'
 import './team.css'
@@ -119,7 +118,7 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     case 'memory':case 'network':return <Together app={app}/>
     case 'queue':return <Work key="queue" app={app}/>
     case 'usage':return <UsageView key={app.session?.token} app={app}/>
-    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'models':case 'updates':
+    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'updates':
       return <FleetView key={app.session!.token+app.page} app={app}/>
     case 'changes':return <Work key="changes" app={app} changes/>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
@@ -173,14 +172,19 @@ function Desktop(){
       const key=e.key.toLowerCase()
       if(e.key==='Escape'&&!app.sheet&&window.innerWidth<1140&&app.panel)hideLeader()
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
-      if(key==='k'){e.preventDefault();app.open({type:'command'})}
+      if(/^[-+=]$/.test(key)){
+        e.preventDefault()
+        const next=textSizes[textSizes.findIndex(([size])=>size===app.textSize)+(key==='-'?-1:1)]
+        if(next)app.setTextSize(next[0])
+      }
+      else if(key==='k'){e.preventDefault();app.open({type:'command'})}
       else if(key==='l'){e.preventDefault();showLeader()}
       else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
       else if(key==='r'){e.preventDefault();void app.pull(true)}
-      else if(/^[0-9]$/.test(key)){e.preventDefault();app.navigate(numbered[(Number(key)||10)-1])}
+      else if(numbered[Number(key)-1]){e.preventDefault();app.navigate(numbered[Number(key)-1])}
     }
     window.addEventListener('keydown',keyboard);return()=>window.removeEventListener('keydown',keyboard)
   },[app,state])

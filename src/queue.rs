@@ -80,6 +80,8 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
+    /// Start a shift or an improvement loop again that ended without being told to.
+    Again,
     /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
@@ -242,6 +244,12 @@ impl Entry {
             self.status,
             Status::Queued | Status::Blocked | Status::Running | Status::Paused | Status::Uncertain
         )
+    }
+
+    /// Whether it was approved for one version of the pool: a step of a plan, a find or
+    /// a message of a team. Any other job outlives an edit of the pool.
+    fn pinned(&self) -> bool {
+        self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
     }
 
     /// Whether something can still become of it.
@@ -474,7 +482,7 @@ impl Queue<'_> {
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
-        Ok(self.hold()?.is_some())
+        Ok(crate::crashes::closed() || self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
         if let Some(hold) = self.hold()? {
@@ -530,6 +538,12 @@ impl Queue<'_> {
             Err(std::fs::TryLockError::WouldBlock) => Ok(true),
             Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
         }
+    }
+    /// Whether a shift runs and has something to do. What nobody works on holds nothing up.
+    pub(crate) fn at_work(&self) -> Result<bool> {
+        let open =
+            |e: &Entry| matches!(e.status, Status::Queued | Status::Running | Status::Paused);
+        Ok(self.consumer_active()? && self.entries_at(None)?.0.iter().any(open))
     }
     fn get(&self, id: &str) -> Result<Entry> {
         self.get_at(id, None)
@@ -877,9 +891,13 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
+        let mut known = existing.identity.clone();
+        if !existing.pinned() {
+            known.pool_sha256.clone_from(&identity.pool_sha256);
+        }
         ensure!(
-            &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission, with another mission, pool or priority. \
+            &known == identity && existing.priority == priority,
+            "ID belongs to a different submission, with another mission or priority. \
              Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
@@ -974,8 +992,8 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // The command now runs twice.
-        mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
+        // Allow two attempts with the change and one without it.
+        mission.timeout_ms = mission.timeout_ms.saturating_mul(3).min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
@@ -1459,7 +1477,8 @@ pub(crate) fn activity(
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
-        if e.identity.pool_sha256 == pool_hash {
+        // The next shift takes the others along to its pool.
+        if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
             *counts.entry(status.into()).or_default() += 1;
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
@@ -1531,6 +1550,10 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             });
             Ok(result)
         }
+        Command::Again => crate::again::all(state),
+        Command::Work(opts) if opts.background => {
+            crate::again::background(state, crate::again::SHIFT, opts.for_seconds, opts.wait)
+        }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);
             let _lock = queue.edit()?;
@@ -1588,9 +1611,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(Value::Null)
         }
         cmd => {
-            let mut pool: Pool = read(pool_path)?;
+            let pool: Pool = read(pool_path)?;
             pool.validate()?;
-            crate::models::attach(&mut pool, state)?;
             match cmd {
                 Command::Discover(options) => discover::run(&queue, &pool, pool_path, options),
                 Command::Repair(options) => {

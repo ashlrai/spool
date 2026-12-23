@@ -39,14 +39,17 @@ spool news advisories path/to/package-lock.json
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
 spool news advisories path/to/Pipfile.lock
+spool news advisories path/to/go.mod
+spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
 It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
-or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), and
-Pipenv lockfiles (`Pipfile.lock`, spec 6). It needs no account, pool or worker
-and does not install dependencies or run project code. Only scan projects whose
-dependency names and versions you are allowed to share.
+or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), and Go module files (`go.mod` and `go.sum`).
+It needs no account, pool or worker and does not install
+dependencies or run project code. Only scan projects whose dependency names and
+versions you are allowed to share.
 
 The report lists matching advisory IDs, the number of distinct versions checked
 and the number of lockfile entries skipped, such as local links or dependencies
@@ -58,6 +61,12 @@ local, Git and alternate registry entries are skipped.
 Pipenv entries must be exact version pins from the public PyPI index with TLS
 verification enabled. If the lockfile lists multiple indexes, entries without
 an explicit index are skipped.
+Go checks each file on its own. A `go.mod` scan checks exact requirements and
+versioned replacements, skipping local replacements and excluded versions.
+`go.sum` checks module archive entries, not metadata-only `/go.mod` checksums, and
+can include versions no longer in use. Neither scan resolves the selected build
+list, reads `go.work`, or checks the Go toolchain or standard library. Go versions
+are reported without the leading `v`, as used in OSV.
 A match means the version is affected, not that your code reaches the vulnerable
 behavior. The command does not change files or queue a repair.
 
@@ -71,6 +80,26 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
   no fix exists. Until one is known, remove or replace the dependency and verify
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
+
+## Test one npm repair
+
+```sh
+spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+```
+
+Pick a package, advisory and exact fixed version from `advisories --fixes`.
+This opt-in step needs Git and npm on Linux or macOS. It uses the project's
+committed files, without touching its checkout. The npm project may be inside
+a larger Git repository. It supports one exact direct
+public npm dependency or dev dependency in a standalone project with a version
+3 lockfile. It checks both versions with OSV and rejects a pin that would
+change another dependency. Installation scripts are disabled; run this only
+on a project whose own `npm test` command you trust.
+
+The result reports the test exit code and the number of tested repairs (zero
+or one). Only a passing test returns the patch. Nothing is applied, committed,
+queued, opened as a pull request or merged. This proves one candidate locally;
+it does not yet feed repairs into an `improve.json` area.
 
 ## Have it read for you
 
@@ -116,6 +145,9 @@ spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 If the folder holds only a few files of a larger project, `--project` names the Git
 repository to put them in, `--at` the commit and `--memory` a folder for what the
 tests build.
+
+If the test command fails with the change, Spool runs it once more in the same
+folder, reusing what it built. A timeout is reported without a retry.
 
 ## Let it run by itself
 

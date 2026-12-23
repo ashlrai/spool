@@ -267,14 +267,17 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     ensure!(meta.is_file(), "invalid browser profile");
     let profile: Profile = read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
+    let selected: Pool = read(&pool)?;
+    // Refuse a bad mapping before starting Python.
+    profile.checked(&selected)?;
     let binding = Binding {
         binary: std::env::current_exe()?,
-        pool_sha256: hash(&read::<Pool>(&pool)?)?,
+        pool_sha256: hash(&selected)?,
         python: python(&profile.timezone)?,
         pool,
         profile,
     };
-    let files = binding.files()?;
+    let files = binding.files_for(&selected)?;
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -384,12 +387,14 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let expected = manifest(&host, &origin);
     if register {
         let binding = load_binding(&dir)?;
+        // A changed pool is refused before starting Python.
+        let files = binding.files()?;
         ensure!(
             binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
             "prepare with the installed Spool and Python executables"
         );
-        verify_reader_files(&dir, binding.files()?)?;
+        verify_reader_files(&dir, files)?;
         let script = launcher(&binding, &dir, &origin)?;
         fs::create_dir_all(path.parent().unwrap())?;
         // An interrupted link can leave this exact launcher without a manifest.

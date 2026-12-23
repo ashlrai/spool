@@ -143,7 +143,7 @@ def run(exe, tool, args, folder, deadline):
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
         require(status or code == 0)
-        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).strip()
+        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").strip()
     except Exception:
         if child.returncode is None:
             try:
@@ -192,6 +192,8 @@ def classify(tool, code, text):
         said = re.findall(r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$", text)
         require(code == 0 and len(said) == 1)
         signed_in = said != ["not authenticated"]
+        # An error can be why it found no sign-in.
+        require(signed_in or not re.search(r"\b(?:error|failed)\b", text, re.I))
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
@@ -278,7 +280,7 @@ def inspect(tool, deadline):
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    probes = {name: background(inspect, name, end) for name in names}
+    probes = {name: background(inspect, name, end) for name in dict.fromkeys(names)}
     providers = {}
     for name, probe in probes.items():
         try:

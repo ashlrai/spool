@@ -521,11 +521,15 @@ def check_cli(path, target, expected):
 
 
 def check_info(data, expected):
-    info = plistlib.loads(data)
-    require(info["CFBundleIdentifier"] == "ai.ashlr.spool"
-            and info["CFBundleExecutable"] == "spool-desktop"
-            and info["CFBundlePackageType"] == "APPL"
-            and info["CFBundleShortVersionString"] == expected, "invalid_app")
+    try:
+        info = plistlib.loads(data)
+    except Exception as error:
+        raise Stop("invalid_app") from error
+    require(isinstance(info, dict)
+            and info.get("CFBundleIdentifier") == "ai.ashlr.spool"
+            and info.get("CFBundleExecutable") == "spool-desktop"
+            and info.get("CFBundlePackageType") == "APPL"
+            and info.get("CFBundleShortVersionString") == expected, "invalid_app")
 
 
 def inspect_package(path, target, expected):

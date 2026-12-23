@@ -1,7 +1,7 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, docs, factories, models, overview, service, show};
+use crate::{Cli, Permissions, docs, factories, overview, service, show};
 use anyhow::Result;
 use clap::builder::styling::{Style, Styles};
 use clap::error::{ContextKind, ErrorKind};
@@ -22,7 +22,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Work", "queue service run plan patch batch resume settle"),
     (
         "Watch",
-        "status map inbox activity factories trace analytics numbers remote",
+        "status map inbox activity outside factories trace analytics numbers remote",
     ),
     ("Talk", "lead team teammates ask words"),
     (
@@ -351,10 +351,9 @@ pub fn hello(path: &Path) -> Result<Value> {
         );
         return Ok(json!({"summary": summary, "next": next}));
     }
-    let mut pool: Pool = read(path)?;
+    let pool: Pool = read(path)?;
     pool.validate()?;
     let state = path.canonicalize()?.with_file_name(".spool");
-    models::attach(&mut pool, &state)?;
     let allowed = Permissions {
         all_in: true,
         ..Permissions::default()
@@ -411,6 +410,7 @@ spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
+spool queue again
 spool queue cancel first
 spool queue cancel-plan bounds
 spool queue retry first
@@ -486,6 +486,8 @@ spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revisi
 spool teammates
 spool teammates --refresh
 spool teammates --hand dot --issue 12
+spool outside
+spool outside --off
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -506,11 +508,12 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --use 80%
+spool pool --use claude=leftover
 spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models
-spool models --refresh
 spool integrations
 spool integrations --refresh --fleet
 spool offers
@@ -551,6 +554,7 @@ spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
 spool news advisories package-lock.json
+spool news repair . example-package GHSA-xxxx-yyyy-zzzz 1.2.3
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py
