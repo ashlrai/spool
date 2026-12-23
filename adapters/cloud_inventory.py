@@ -46,6 +46,11 @@ def search_path(entries):
     return os.pathsep.join(map(str, entries))
 
 
+@lru_cache(maxsize=1)
+def sandbox_exec(is_file):
+    return is_file(Path("/usr/bin/sandbox-exec"))
+
+
 class Invalid(Exception):
     """A command returned something outside the advertised protocol."""
 
@@ -131,7 +136,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile).resolve()
         env["CLAUDE_CONFIG_DIR"] = str(profile)
     argv = [str(exe), *args]
-    if MAC and Path("/usr/bin/sandbox-exec").is_file():
+    if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
         options = []
         if profile:

@@ -505,6 +505,41 @@ class InventoryTests(unittest.TestCase):
             self.assertTrue(cloud.computer_use()["freefall"])
         self.assertFalse(any("Freefall.app" in str(file) for file in checked))
 
+    def test_repeated_macos_runs_check_sandbox_exec_once(self):
+        checks = []
+
+        class FakeStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                return b"ok"
+
+        class FakeChild:
+            pid = 42
+            returncode = 0
+            stdout = FakeStream()
+
+            def wait(self, timeout=None):
+                return 0
+
+        def is_file(path):
+            checks.append(path)
+            return path.as_posix() == "/usr/bin/sandbox-exec"
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file), \
+                patch.object(os, "killpg", create=True), \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
+                patch.object(subprocess, "Popen", return_value=FakeChild()):
+            for _ in range(4):
+                self.assertEqual(cloud.run(self.root / "codex", ["--version"], self.root,
+                                           time.monotonic() + 5), "ok")
+        self.assertEqual(checks, [Path("/usr/bin/sandbox-exec")])
+
 
 if __name__ == "__main__":
     unittest.main()
