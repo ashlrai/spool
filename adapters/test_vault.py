@@ -394,6 +394,21 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 2)
 
+    def test_one_scrubber_cleans_an_answers_headers_and_body(self):
+        n = 0
+        real = vault.Scrub
+
+        def wrap(keys):
+            nonlocal n
+            n += 1
+            return real(keys)
+
+        with patch.object(vault, "Scrub", wrap):
+            reply = self.ask(Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(n, 1)
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):

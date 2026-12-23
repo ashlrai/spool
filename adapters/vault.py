@@ -266,11 +266,12 @@ class Door(BaseHTTPRequestHandler):
             upstream.close()
 
     def back(self, answer, host, secret):
-        clean = lambda text: Scrub(secret).feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         empty = self.command == "HEAD" or answer.status in (204, 304)
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
+        scrub = Scrub(secret)
+        clean = lambda text: scrub.feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         stream = not empty and self.request_version != "HTTP/1.0"
         drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         self.started = True
@@ -293,7 +294,6 @@ class Door(BaseHTTPRequestHandler):
         self.end_headers()
         if empty:
             return
-        scrub = Scrub(secret)
         while True:
             data = answer.read1(CHUNK)
             if not data and answer.length:
