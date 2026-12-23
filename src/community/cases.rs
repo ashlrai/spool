@@ -496,24 +496,21 @@ impl Challenge {
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {
-        if !self.rule.covers(values) {
-            return Ok(None);
+        if self.rule.covers(values)
+            && let Some((n, results)) = self.rule.expected(values)
+            && n == self.n
+        {
+            let shared_units = self.rule.confirm(values, results)?;
+            let [before, after] = results;
+            return Ok(Some(Evidence {
+                change: self.change().into(),
+                counts: self.counts(),
+                before,
+                after,
+                shared_units,
+            }));
         }
-        let Some((n, results)) = self.rule.expected(values) else {
-            return Ok(None);
-        };
-        if n != self.n {
-            return Ok(None);
-        }
-        let shared_units = self.rule.confirm(values, results)?;
-        let [before, after] = results;
-        Ok(Some(Evidence {
-            change: self.change().into(),
-            counts: self.counts(),
-            before,
-            after,
-            shared_units,
-        }))
+        Ok(None)
     }
 }
 
