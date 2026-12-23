@@ -940,3 +940,61 @@ fn stop_does_not_list_a_stopping_command_as_kept_going() {
     place.until("end of the queue", || place.kept().is_empty());
     place.end();
 }
+
+#[test]
+fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
+    let place = Place::new();
+    let gh = place.0.path().join("bin/gh");
+    executable(&gh, "#!/bin/sh\necho operator\n");
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(place.at("pool.json")).unwrap()).unwrap();
+    pool["resources"]["solo"]["command"] = json!(["python3", "worker.py", "claude"]);
+    fs::write(place.at("pool.json"), pool.to_string()).unwrap();
+    let yes = place.at(".spool/leftovers.json");
+    // Without --accounts, only plans would take part, and there is none.
+    let nobody = place.error(&["contribute", "--weekly", "--yes"]);
+    assert!(
+        nobody.contains("no worker of this pool can help"),
+        "{nobody}"
+    );
+
+    let begin = ["contribute", "--weekly", "--accounts", "here", "--yes"];
+    fs::write(place.0.path().join("refuses"), "not today").unwrap();
+    assert_eq!(place.run(&begin).status.code(), Some(2));
+    assert!(!yes.exists());
+    fs::remove_file(place.0.path().join("refuses")).unwrap();
+
+    let on = place.json(&begin);
+    let said = on["summary"].as_str().unwrap();
+    assert!(
+        said.contains("goes to ashlrai/spool, at most 50% of each"),
+        "{said}"
+    );
+    assert!(said.contains("spool contribute --stop"), "{said}");
+    assert_eq!(
+        (&on["runs"], place.kept()),
+        (&json!(true), vec!["contribute".into()])
+    );
+    assert_eq!(
+        place.json(&["status"])["leftovers"]["yes"]["accounts"],
+        json!(["here"])
+    );
+
+    place.json(&["contribute", "--stop"]);
+    assert!(!yes.exists());
+    place.until("end of the round", || place.kept().is_empty());
+
+    // Taken back while nothing runs, it does not begin again at the next sign-in either.
+    place.json(&begin);
+    place.system("power-off");
+    place.json(&["contribute", "--stop"]);
+    assert_eq!(place.kept(), Vec::<String>::new());
+    assert_eq!(place.entries(), Vec::<PathBuf>::new());
+    let off = place.json(&["contribute", "--results"]);
+    assert!(
+        off["summary"]
+            .as_str()
+            .unwrap()
+            .contains("spool contribute --weekly")
+    );
+}

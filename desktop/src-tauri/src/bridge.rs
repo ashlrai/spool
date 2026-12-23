@@ -399,6 +399,7 @@ impl Bridge {
             | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
+            | Request::TextSize { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -425,6 +426,8 @@ impl Bridge {
                 ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
+            // The window does it, see main.rs. Without one there is nothing to enlarge.
+            Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
@@ -1270,6 +1273,27 @@ impl Bridge {
                 ws.trusted()?;
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
+            }
+            Request::Leftovers { yes: None } => {
+                ws.trusted()?;
+                call(&["contribute", "--stop"])
+            }
+            Request::Leftovers { yes: Some(yes) } => {
+                ws.trusted()?;
+                ensure!(!yes.projects.is_empty(), "Name a project");
+                for project in &yes.projects {
+                    // The engine checks the rest. This only keeps it from being an option.
+                    ensure!(!project.starts_with('-'), "Name a project like OWNER/REPO");
+                }
+                for id in &yes.accounts {
+                    identifier(id)?;
+                }
+                let (accounts, most) = (yes.accounts.join(","), yes.most.to_string());
+                let open = yes.open.to_string();
+                let mut args = vec!["contribute", "--weekly", "--yes", "--accounts", &accounts];
+                args.extend(["--most", &most, "--max-open-prs", &open]);
+                args.extend(yes.projects.iter().map(String::as_str));
+                call(&args)
             }
             Request::MayUse { accounts, how } => {
                 ws.trusted()?;
