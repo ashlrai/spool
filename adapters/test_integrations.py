@@ -283,6 +283,13 @@ class Integrations(unittest.TestCase):
             scan.mcp(dict(SERVER, tools={})), scan.item("slack", tools=0, reachable=True)
         )
 
+    def test_non_string_runtime_status_does_not_crash_mcp_parsing(self):
+        for status in ({"state": "connected"}, ["connected"]):
+            self.assertEqual(
+                scan.mcp(dict(SERVER, runtimeStatus=status)),
+                scan.item("slack", tools=1),
+            )
+
     def test_failed_tool_lookup_does_not_discard_the_mcp_catalog(self):
         row = dict(SERVER, toolsError=PRIVATE)
         del row["tools"]
