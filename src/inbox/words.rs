@@ -340,6 +340,22 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, what is left is lost." },
+    Words { of: "ends.unused", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "You choose one that can use this account.", ""),
+            way("go", "", "What is left is lost.", "You let this credit end."),
+        ],
+        best: "",
+        nothing: "If you do nothing, what is left is lost." },
+    Words { of: "ends.duet", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "One message or one label is enough.", ""),
+            way("go", "", "The next week brings a new one.", "You let this week's credit end."),
+        ],
+        best: "",
+        nothing: "If you do nothing, what is left is lost." },
 
     // Other people, and what goes out.
     Words { of: "proposal", several: "",

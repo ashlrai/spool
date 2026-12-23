@@ -62,6 +62,8 @@ const DAY: u64 = 24 * HOUR;
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
+/// How a person gives work to an agent with a computer of its own.
+const DUET: &str = "https://spool.ashlr.ai/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -701,17 +703,19 @@ impl<'a> See<'a> {
     }
 
     /// What ends for good soon and only a person can use. The end is in the ID, so
-    /// each is there once. A limit that starts over is not among them.
+    /// each is there once. Of the limits that start over only the credit of Claude Duet is
+    /// among them, because no agent here can use what it leaves.
     fn endings(&self) -> Vec<Entry> {
         let mut out = vec![];
         let accounts = self.data["accounts"].as_array();
         for account in accounts.into_iter().flatten() {
             let (id, name) = (said(account, "id"), said(account, "name"));
             let entry = |what: &str, end: u64, ask: String, why: String, answers| Entry {
-                case: if what == "reset" {
-                    "ends.reset"
-                } else {
-                    "ends.credit"
+                case: match what {
+                    "reset" => "ends.reset",
+                    "credit" => "ends.credit",
+                    "unused" => "ends.unused",
+                    _ => "ends.duet",
                 },
                 account: Some(id.into()),
                 provider: account["mark"].as_str().map(str::to_owned),
@@ -746,13 +750,15 @@ impl<'a> See<'a> {
             let left = |row: &Value| row["percent_left"].as_f64().filter(|left| *left > 0.0);
             let credit = credit.filter_map(|row| Some((row["ends_at"].as_u64()?, left(row)?)));
             let soon = credit.filter(|(end, _)| (self.at..self.at + WEEK).contains(end));
+            let soon = soon.min_by_key(|(end, _)| *end);
+            let ask = format!("Use the credit of {name} before it ends?");
             if let Some(key) = account["needs_key"].as_str()
-                && let Some((end, left)) = soon.min_by_key(|(end, _)| *end)
+                && let Some((end, left)) = soon
             {
                 out.push(entry(
                     "credit",
                     end,
-                    format!("Use the credit of {name} before it ends?"),
+                    ask,
                     format!(
                         "{left:.0}% of it is left, and no agent can use it before it is connected."
                     ),
@@ -761,9 +767,70 @@ impl<'a> See<'a> {
                         Answer::go("Let it end"),
                     ],
                 ));
+            } else if let Some((end, left)) = soon.filter(|_| self.nobody(account)) {
+                out.push(entry(
+                    "unused",
+                    end,
+                    ask,
+                    format!("{left:.0}% of it is left, and no agent here draws on it."),
+                    vec![
+                        Answer::open("Add an agent", "factory", &["providers"]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
+            }
+            if let Some((end, left)) = self.duet(account) {
+                let who = match self.supplied() {
+                    Some(label) => format!("Duet takes the issues with the label {label}."),
+                    None => "Duet can work on issues of your project.".into(),
+                };
+                out.push(entry(
+                    "duet",
+                    end,
+                    "Give Claude Duet more to do?".into(),
+                    format!("About {left:.0}% of this week's credit would be left over, and none of it is carried over. {who}"),
+                    vec![
+                        Answer::open("See how to give it work", DUET, &["teammates", "--help"]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
             }
         }
         out
+    }
+
+    /// Whether an account was set up, but without an agent. One that is off is off because
+    /// somebody wanted that.
+    fn nobody(&self, account: &Value) -> bool {
+        let groups = account["groups"].as_array().into_iter().flatten();
+        let mut groups = groups.filter_map(Value::as_str).peekable();
+        let used = |id: &str| self.pool.resources.values().any(|r| r.group == id);
+        account["workers"].as_array().is_some_and(Vec::is_empty)
+            && account["kind"] != "Persistent agent"
+            && !groups.any(used)
+    }
+
+    /// How much of its credit Claude Duet leaves in the last two days of its week, and when
+    /// that is over.
+    fn duet(&self, account: &Value) -> Option<(u64, f64)> {
+        let mut limits = account["limits"].as_array()?.iter();
+        let week = limits.find(|row| row["id"] == "duet-week")?;
+        let end = week["resets_at"].as_u64()?;
+        // Without a forecast the last reading says it. What it does until then comes off.
+        let ahead = self.data["windows"]["duet-week"]["forecast"]["left_bps"].as_f64();
+        let left = ahead.map(|bps| bps / 100.0);
+        let left = left.or(week["percent_left"].as_f64())?;
+        let soon = (self.at..self.at + 2 * DAY).contains(&end);
+        (soon && left >= 10.0).then_some((end, left))
+    }
+
+    /// The label whose issues Spool hands to Claude Duet by itself.
+    fn supplied(&self) -> Option<&'a str> {
+        let mut mates = self.pool.teammates.values();
+        mates
+            .find(|mate| mate.kind == "claude-duet")?
+            .work
+            .as_deref()
     }
 
     /// One entry for all jobs that the same would help.
