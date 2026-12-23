@@ -6,6 +6,7 @@ mod worker;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -1317,4 +1318,15 @@ fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
     assert!(ask(&["queue", "add", "m.json", "--id", "third"]).0);
     f.json(&["queue", "work", "--allow", "subscription"]);
     assert_eq!(f.calls(), "job plan\njob open\njob open\n");
+    // What the person says of a change is not public, even if the change is.
+    let revise = ["queue", "revise", "third", "--id", "fourth"];
+    let mut asked = f.command(&revise).stdin(Stdio::piped()).spawn().unwrap();
+    let mut remark = asked.stdin.take().unwrap();
+    remark
+        .write_all(b"\"Our customer needs it shorter.\"")
+        .unwrap();
+    drop(remark);
+    assert!(asked.wait().unwrap().success());
+    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert_eq!(f.calls(), "job plan\njob open\njob open\njob plan\n");
 }
