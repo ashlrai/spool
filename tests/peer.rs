@@ -516,3 +516,48 @@ fn an_install_after_switching_to_a_custom_worker_is_reported_as_changed() {
         "inspect\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fence_only_update_is_accepted_and_upgraded() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let planned = peer(root, &[]);
+    let sha = planned["worker_sha256"].as_str().unwrap();
+    fs::write(
+        root.join("ssh"),
+        format!(
+            r#"#!/bin/sh
+data=$(/bin/cat)
+case "$data" in
+*"None, None)")
+    echo inspect >>"$HOME/calls"
+    if [ -e "$HOME/wrote" ]; then
+        echo '{{"version":1,"status":"current","installed_sha256":"{sha}","backup_sha256":null}}'
+    else
+        echo '{{"version":1,"status":"fence","installed_sha256":"{sha}","backup_sha256":null}}'
+    fi ;;
+*)
+    echo write >>"$HOME/calls"
+    : >"$HOME/wrote"
+    echo '{{"version":1,"status":"upgraded","installed_sha256":"{sha}","backup_sha256":"{sha}"}}' ;;
+esac
+"#
+        ),
+    )
+    .unwrap();
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "update");
+    assert_eq!(check["installed_sha256"], sha);
+    let digest = check["review_sha256"].as_str().unwrap();
+    let upgraded = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(upgraded["status"], "upgraded");
+    assert_eq!(upgraded["installed_sha256"], sha);
+    assert_eq!(upgraded["backup_sha256"], sha);
+    assert!(upgraded["review_sha256"].is_null());
+    assert_eq!(
+        fs::read_to_string(root.join("remote/calls")).unwrap(),
+        "inspect\ninspect\nwrite\ninspect\n"
+    );
+}

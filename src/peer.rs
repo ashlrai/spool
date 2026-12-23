@@ -229,7 +229,8 @@ impl<'a> Report<'a> {
         let mut found = self.review()? == expect;
         self.status = "update";
         // The worker can be the one of today, and only its fence older.
-        for old in PREVIOUS {
+        let own = self.worker_sha256.clone();
+        for old in std::iter::once(own.as_str()).chain(PREVIOUS.iter().copied()) {
             if found {
                 break;
             }
