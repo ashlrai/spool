@@ -432,7 +432,8 @@ def main():
     parser.add_argument("--seconds", type=int, default=240)
     args = parser.parse_args()
     if not WINDOWS:
-        os.nice(10)
+        # A shift already gives way, and that adds up.
+        os.nice(max(0, 10 - os.nice(0)))
     busy = args.free is not None and not alone()
     want = None if busy else args.free
     storage, freed = Storage(args.seconds), 0

@@ -294,6 +294,31 @@ fn recovery_requires_a_collector_and_only_subscription_consumers() {
 }
 
 #[test]
+fn a_window_that_cannot_recover_is_refused_by_name() {
+    let mut f = Fixture::new();
+    f.pool["groups"]["machine"]["windows"] = json!(["day"]);
+    f.pool["collectors"]["provider"]["windows"] = json!(["account", "day", "other"]);
+    fs::write(f.dir.path().join("pool.json"), f.pool.to_string()).unwrap();
+    for (windows, why) in [
+        ("wek", "not wek; available:"),
+        ("day", "account machine is not a subscription"),
+        ("other", "window other has none"),
+        ("account,account", "duplicate recovery window account"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(["queue", "work", "--all-in", "--live"])
+            .args(["--recover-window", windows])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(why), "{error}");
+    }
+    assert!(!f.dir.path().join("polls").exists());
+}
+
+#[test]
 fn rolling_return_requires_explicit_polling_and_all_in_work() {
     let f = Fixture::new();
     for (args, required) in [

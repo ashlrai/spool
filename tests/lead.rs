@@ -2113,12 +2113,17 @@ fn focus_rechecks_sharing_after_a_poll_or_probe_and_before_quota_handoff() {
             _ => "key == 'primary' and '--probe' not in sys.argv",
         };
         let code = format!(
-            r#"if {trigger}:
-    path=next((root/'.spool'/'team').glob('*/state.json'))
-    team=json.loads(path.read_text())
-    team['share_all']=False
-    team['revision']+=1
-    path.write_text(json.dumps(team))
+            r#"while {trigger}:
+    try:
+        path=next((root/'.spool'/'team').glob('*/state.json'))
+        team=json.loads(path.read_text())
+        team['share_all']=False
+        team['revision']+=1
+        path.write_text(json.dumps(team))
+        break
+    except PermissionError:
+        # On Windows, Spool can have the file open at that moment.
+        time.sleep(.01)
 if key == 'meter':"#
         );
         f.write(

@@ -224,15 +224,16 @@ fn a_sibling_cannot_override_a_deadline_billing_class_or_admission_check() {
 #[test]
 fn a_supported_learned_preference_still_wins() {
     let mut f = Fleet::new();
-    for name in ["a", "b"] {
-        f.pool["groups"][name]["limit"] = json!(3);
+    let train = [("a", 1), ("b", 5)];
+    for (name, jobs) in train {
+        f.pool["groups"][name]["limit"] = json!(jobs + 1);
     }
-    for id in ["train1", "train2"] {
-        for name in ["a", "b"] {
-            f.add(&format!("{id}{name}"), &[name]);
+    for (name, jobs) in train {
+        for n in 0..jobs {
+            f.add(&format!("train{n}{name}"), &[name]);
         }
     }
-    assert_eq!(f.drain()["finished"], 4);
+    assert_eq!(f.drain()["finished"], 6);
     f.add("flex", &[]);
     f.add("only", &["a"]);
     f.drain();

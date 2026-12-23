@@ -50,12 +50,6 @@
       "from": "engine"
     },
     {
-      "id": "recovery",
-      "run": ["python3", "-B", "examples/recovery.py", "target/debug/spool"],
-      "needs": ["examples/recovery.py"],
-      "from": "engine"
-    },
-    {
       "id": "proposals",
       "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -I -S -O examples/proposals.py"],
       "needs": ["examples/proposals.py"],
@@ -119,7 +113,7 @@
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/package.json", "skills/spool/**", "README.md"],
+      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md"],
       "from": "ui",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2

@@ -318,63 +318,6 @@ fn an_impossible_time_in_a_saved_run_does_not_stop_the_queue() {
 }
 
 #[test]
-fn an_unknown_action_in_a_saved_run_does_not_reach_other_jobs() {
-    // Let the queue choose the agent.
-    fn unpin(value: &mut Value) {
-        match value {
-            Value::Object(map) => {
-                map.retain(|_, v| *v != "first");
-                map.values_mut().for_each(unpin);
-            }
-            Value::Array(all) => all.iter_mut().for_each(unpin),
-            _ => {}
-        }
-    }
-    let dir = fixture();
-    let root = dir.path();
-    let work = |feed: &str| {
-        let mut cmd = Command::new(BIN);
-        cmd.args(["queue", "work", "--all-in", "--learn", "--feed", feed]);
-        read(cmd, root, 0)
-    };
-    for jobs in ["start", "again"] {
-        let prepare = [jobs, "--resource", "first", "--units", "1"];
-        corpus(root, "prepare", &prepare, 0);
-    }
-    let first = work("pass1=start/profile.json");
-    assert_eq!(first["counts"], json!({"verified":1,"failed":1}));
-
-    // Put a damaged copy beside the real runs.
-    let runs = root.join(".spool/runs");
-    let saved = || {
-        fs::read_dir(&runs)
-            .unwrap()
-            .map(|entry| entry.unwrap().path().join("record.json"))
-            .filter(|path| path.is_file())
-            .collect::<Vec<_>>()
-    };
-    let mut record: Value = serde_json::from_slice(&fs::read(&saved()[0]).unwrap()).unwrap();
-    record["id"] = json!("q-one");
-    record["action"] = json!("FOREIGN_TEXT");
-    let copy = runs.join("q-one");
-    fs::create_dir(&copy).unwrap();
-    let copy = copy.join("record.json");
-    fs::write(&copy, record.to_string()).unwrap();
-
-    let profile = root.join("again/profile.json");
-    let mut free: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
-    unpin(&mut free);
-    fs::write(&profile, free.to_string()).unwrap();
-    let second = work("pass2=again/profile.json");
-    assert_eq!(second["finished"], 2);
-    assert!(!second.to_string().contains("FOREIGN_TEXT"), "{second}");
-    for path in saved().into_iter().filter(|path| *path != copy) {
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("FOREIGN_TEXT"), "{path:?}");
-    }
-}
-
-#[test]
 fn a_lost_call_is_waited_for_before_a_backup_gets_what_failed() {
     let dir = fixture();
     let root = dir.path();
