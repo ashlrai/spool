@@ -1068,3 +1068,31 @@ fn clean_cache_loader_ignores_a_symlink_and_replaces_it_with_a_file() {
     assert_eq!(d.run(SCAN)["counts"], json!({"clean":1}));
     assert_eq!(d.read("checks").lines().count(), 2);
 }
+
+#[test]
+fn a_missing_discovery_grant_names_the_job_and_restoring_it_recovers() {
+    let d = Example::new();
+    let added = d.run(SCAN)["added"].take();
+    let id = added[0].as_str().unwrap();
+    let path = format!(".spool/queue/jobs/{id}/grant.json");
+    let original = d.read(&path);
+    fs::remove_file(d.root().join(&path)).unwrap();
+    for args in [
+        SCAN,
+        &["discover", "profile.json", "--id", "scan", "--plan"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        for expected in ["missing discovery grant", id] {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+    }
+    d.write(&path, &original);
+    assert_eq!(d.run(SCAN)["counts"], json!({"duplicate":2,"clean":1}));
+}

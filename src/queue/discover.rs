@@ -367,17 +367,22 @@ pub(super) struct Grant {
 
 impl Grant {
     fn load(path: &Path, entry: &Entry) -> Result<Self> {
-        ensure!(
-            path.symlink_metadata()?.is_file(),
-            "invalid discovery grant"
-        );
+        let meta = path
+            .symlink_metadata()
+            .with_context(|| format!("missing discovery grant for {}", entry.id))?;
+        ensure!(meta.is_file(), "invalid discovery grant for {}", entry.id);
         let grant: Self = read(path)?;
         ensure!(
             grant.job == entry.id && reserved(&entry.id) && !grant.target.paths().is_empty(),
-            "invalid discovery grant"
+            "invalid discovery grant for {}",
+            entry.id
         );
         if let Some(bound) = &entry.grant_sha256 {
-            ensure!(hash(&grant)? == *bound, "discovery grant changed");
+            ensure!(
+                hash(&grant)? == *bound,
+                "discovery grant changed for {}",
+                entry.id
+            );
         }
         Ok(grant)
     }
@@ -427,7 +432,7 @@ impl Capacity {
             }
             let path = q.path(&e.id).join("grant.json");
             if !path.try_exists()? {
-                ensure!(!reserved(&e.id), "missing discovery grant");
+                ensure!(!reserved(&e.id), "missing discovery grant for {}", e.id);
                 continue;
             }
             let grant = Grant::load(&path, &e)?;
