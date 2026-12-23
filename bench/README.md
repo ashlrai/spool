@@ -36,7 +36,16 @@ Put the decisions in a local JSON file. Use IDs from your report and public evid
 }
 ```
 
-Rerun the same window with `--review FILE`. Exactly 60:00 is on time. An unanswered arrival remains `hour_open` until it is an hour old, then becomes `unanswered_overdue` if no reply is waiting on review. If a possible earlier reply is unreviewed, the first useful answer is `review_pending`. An empty mature cohort or an unresolved mature rating produces a `null` rate; report it as N/A, not 100%. Keep the candidate, answered-late and overdue counts separate when reviewing the numbers before posting. Weekly browsing, review and publication are not automated by this command.
+Rerun the same window with `--review FILE`. Exactly 60:00 is on time. An unanswered arrival remains `hour_open` until it is an hour old, then becomes `unanswered_overdue` if no reply is waiting on review. If a possible earlier reply is unreviewed, the first useful answer is `review_pending`. An empty mature cohort or an unresolved mature rating produces a `null` rate; report it as N/A, not 100%. Keep the candidate, answered-late and overdue counts separate when reviewing the numbers before posting.
+
+For a readable weekly summary, keep the review decisions in `weekly.json` and run:
+
+```sh
+cutoff=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+python3 -B bench/reply_clock.py --until "$cutoff" --review weekly.json --format markdown
+```
+
+`--format markdown` prints each eligible newcomer's wait, the mature-cohort rate, and any items still awaiting review. It never decides whether a reply is useful. The rate says N/A when there are no mature arrivals or when newcomer/question or usefulness review could change the result. JSON remains the default format. The output is text only; the command does not post to GitHub.
 
 ## Check the collector
 
@@ -44,4 +53,4 @@ Rerun the same window with `--review FILE`. Exactly 60:00 is on time. An unanswe
 python3 -B -m unittest discover -s bench -p test_reply_clock.py
 ```
 
-Fixtures are synthetic, use no account and make no network requests.
+Fixtures are synthetic, use no account and make no network requests. Weekly collection, human review and posting are not automated by this command.
