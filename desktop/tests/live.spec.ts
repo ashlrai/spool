@@ -193,7 +193,8 @@ test('Home lists the six longest calls, keeps their places for a while and leads
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   const calls=async(open:number)=>{
     const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
-    await answer(page,'snapshot',{...s,as_of:now(),queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
+    // A true answer may still be on its way, and the page keeps the newer one.
+    await answer(page,'snapshot',{...s,as_of:now()+9,queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
       ({...s.queue.jobs[0],id:'job-'+i,run:'q-job-'+i,status:'running',calling:{workers:['local'],role:'writer',step:1,at:now()-100-i*60}}))}})
   }
   await calls(9)
