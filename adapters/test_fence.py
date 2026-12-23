@@ -163,6 +163,18 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_a_call_with_true_for_its_seconds_follows_the_schema(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true", seconds=True)))
+        line = json.dumps(call).encode() + b"\n"
+        said = io.StringIO()
+        # True is not a number, but it is an int to Python. So nothing may start.
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]), \
+                patch("os.fork", side_effect=BlockingIOError(11, "no process left")) as fork, redirect_stdout(said):
+            fence.serve({}, 0)
+        fork.assert_not_called()
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
