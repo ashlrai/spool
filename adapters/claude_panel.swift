@@ -588,11 +588,14 @@ extension UsageSite {
         """) }
 }
 
-struct ChromeUsage {
+final class ChromeUsage {
     let app: NSRunningApplication
     let site: UsageSite
     let allowOpen: Bool
     var dedicated: Bool { allowOpen || site != .claude }
+    private let alive: () -> Bool
+    private let compile: (String) throws -> () throws -> NSAppleEventDescriptor
+    private var scripts = [String: () throws -> NSAppleEventDescriptor]()
 
     init(site: UsageSite, allowOpen: Bool) throws {
         self.site = site
@@ -600,18 +603,46 @@ struct ChromeUsage {
         try check(AXIsProcessTrusted(), .accessibility)
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
         try check(!apps.isEmpty, .chromeNotRunning)
-        app = try only(apps)
-        let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+        let chrome = try only(apps)
+        app = chrome
+        let target = NSAppleEventDescriptor(processIdentifier: chrome.processIdentifier)
         // A refresh may run unattended. Never prompt for a new permission.
         try check(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr, .automation)
+        alive = { !chrome.isTerminated }
+        compile = { source in
+            let script = try NSAppleScript(source:source).unwrap()
+            var error: NSDictionary?
+            try check(script.compileAndReturnError(&error) && error == nil)
+            return {
+                var error: NSDictionary?
+                let result = script.executeAndReturnError(&error)
+                try check(error == nil)
+                return result
+            }
+        }
+    }
+
+    init(site: UsageSite, allowOpen: Bool, alive: @escaping () -> Bool,
+         compile: @escaping (String) throws -> () throws -> NSAppleEventDescriptor) {
+        self.app = NSRunningApplication.current
+        self.site = site
+        self.allowOpen = allowOpen
+        self.alive = alive
+        self.compile = compile
     }
 
     func execute(_ source: String) throws -> NSAppleEventDescriptor {
-        try check(!app.isTerminated)
-        let script = try NSAppleScript(source:source).unwrap()
-        var error: NSDictionary?
-        let result = script.executeAndReturnError(&error)
-        try check(error == nil && !app.isTerminated)
+        try check(alive())
+        let run: () throws -> NSAppleEventDescriptor
+        if let cached = scripts[source] {
+            run = cached
+        } else {
+            run = try compile(source)
+            try check(alive())
+            scripts[source] = run
+        }
+        let result = try run()
+        try check(alive())
         return result
     }
 

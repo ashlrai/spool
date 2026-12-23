@@ -187,6 +187,81 @@ precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("G
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
 precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
+// Refresh and open polling compile the tab-lookup AppleScript once per session.
+func descriptor(_ items: [NSAppleEventDescriptor]) -> NSAppleEventDescriptor {
+    let list = NSAppleEventDescriptor.list()
+    for (offset, item) in items.enumerated() { list.insert(item, at: offset + 1) }
+    return list
+}
+func tabDescriptor(_ item: UsageTab, tabs: Int32 = 1) -> NSAppleEventDescriptor {
+    descriptor([
+        NSAppleEventDescriptor(string: String(item.window)),
+        NSAppleEventDescriptor(string: String(item.tab)),
+        NSAppleEventDescriptor(string: item.url),
+        NSAppleEventDescriptor(boolean: item.loading),
+        NSAppleEventDescriptor(int32: tabs)
+    ])
+}
+var chromeAlive = true
+var compiles = [String: Int](), runs = [String: Int]()
+let reloadSource = try tab.reloadScript()
+let chrome = ChromeUsage(site: .claude, allowOpen: false, alive: { chromeAlive }) { source in
+    compiles[source, default: 0] += 1
+    return {
+        runs[source, default: 0] += 1
+        if source == findUsageTab {
+            let count = runs[source]!
+            if count == 28 { throw PanelError.unavailable }
+            return tabDescriptor(count >= 3 && count <= 26 ? busy : tab, tabs: 2)
+        }
+        precondition(source == reloadSource)
+        return NSAppleEventDescriptor(boolean: true)
+    }
+}
+let refreshedCached = try refreshed(selected: chrome.selected, prior: { url in
+    precondition(url == route)
+    return old
+}, reload: { target in
+    try chrome.execute(target.reloadScript(dedicated: chrome.dedicated)).booleanValue
+}, read: { url in
+    precondition(url == route)
+    return fresh
+}, pause: { true })
+precondition(refreshedCached == fresh.data)
+precondition(runs[findUsageTab] == 32 && compiles[findUsageTab] == 1)
+precondition(runs[reloadSource] == 1 && compiles[reloadSource] == 1)
+chromeAlive = false
+precondition((try? chrome.selected()) == nil && runs[findUsageTab] == 32)
+
+let grokURL = UsageSite.grok.urls[0]
+let grokBusy = try UsageTab(window: "21", tab: "31", url: grokURL, loading: true, site: .grok)
+let grokTab = try UsageTab(window: "21", tab: "31", url: grokURL, loading: false, site: .grok)
+var openCompiles = 0, openRuns = 0
+let opener = ChromeUsage(site: .grok, allowOpen: true, alive: { true }) { source in
+    precondition(source == UsageSite.grok.findUsageTab)
+    openCompiles += 1
+    return {
+        openRuns += 1
+        if openRuns <= 5 { return descriptor([NSAppleEventDescriptor(string: "absent")]) }
+        if openRuns <= 18 { return tabDescriptor(grokBusy) }
+        return tabDescriptor(grokTab)
+    }
+}
+let openedCached = try opened(target: grokBusy, lookup: opener.lookup, read: { _ in fresh }, pause: {})
+precondition(openedCached == fresh.data && openRuns == 22 && openCompiles == 1)
+
+var retryCompiles = 0, retryRuns = 0
+let retryChrome = ChromeUsage(site: .claude, allowOpen: true, alive: { true }) { _ in
+    retryCompiles += 1
+    if retryCompiles == 1 { throw PanelError.unavailable }
+    return {
+        retryRuns += 1
+        return tabDescriptor(tab, tabs: retryRuns == 2 ? 2 : 1)
+    }
+}
+precondition((try? retryChrome.selected()) == nil && retryCompiles == 1 && retryRuns == 0)
+precondition((try? retryChrome.selected()) == tab && retryCompiles == 2 && retryRuns == 1)
+precondition((try? retryChrome.selected()) == nil && retryCompiles == 2 && retryRuns == 2)
 print("ok")
 """
 
