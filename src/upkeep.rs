@@ -29,6 +29,7 @@ use std::{
     fs::{self, File},
     io::IsTerminal,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(clap::Subcommand)]
@@ -533,9 +534,6 @@ impl Rest {
             state: state.to_owned(),
             asked,
         }
-    }
-    fn into_lock(mut self) -> File {
-        self.lock.take().expect("software lock")
     }
 }
 
