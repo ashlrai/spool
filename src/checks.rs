@@ -514,6 +514,24 @@ fn first(group: &Group) -> String {
     format!("{}: first", group.id)
 }
 
+/// The checks that failed in what `spool check` said, here or on another
+/// computer. The last try of each one counts.
+pub(crate) fn failed(said: &str) -> Vec<String> {
+    let mut failed = BTreeSet::new();
+    for line in said.lines() {
+        let passed = line.contains("✓ ");
+        let after = line.split_once(if passed { "✓ " } else { "✗ " });
+        // Its name, and then how long it took.
+        let id = after.and_then(|(_, row)| row.trim_end().rsplitn(3, ' ').nth(2));
+        match id {
+            Some(id) if passed => _ = failed.remove(id),
+            Some(id) => _ = failed.insert(id.to_owned()),
+            None => {}
+        }
+    }
+    failed.into_iter().collect()
+}
+
 /// The end of a log, where the reason is.
 fn tail(log: &Path) -> String {
     let text = fs::read(log).unwrap_or_default();
@@ -1447,6 +1465,13 @@ mod tests {
         assert_eq!(some.keys().collect::<Vec<_>>(), ["a/x.py"]);
         assert_eq!(varying("a/test_{name}.py", "a/test_x.py"), Some("x"));
         assert_eq!(varying("a/test_{name}.py", "a/x.py"), None);
+    }
+
+    #[test]
+    fn a_log_names_the_checks_that_failed_in_the_end() {
+        let said = "job\tstep\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n✗ engine/b 2.0 s\r\n\
+            ✓ docs 0.1 s\n✓ engine/b 2.1 s\n✗ ui: first 60.0 s\n ✗ \nIt failed.";
+        assert_eq!(failed(said), ["engine/a", "ui: first"]);
     }
 
     #[test]
