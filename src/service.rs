@@ -471,7 +471,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
-        let names: Vec<_> = book.commands.into_keys().collect();
+        let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
             none if none.is_empty() => "Nothing is".into(),
             names => format!("This is: {names}"),

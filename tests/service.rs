@@ -938,3 +938,19 @@ fn starting_a_waiting_command_again_keeps_it_waiting() {
     place.until("end of the queue", || place.kept().is_empty());
     place.end();
 }
+
+#[test]
+fn stop_does_not_list_a_stopping_command_as_kept_going() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+
+    place.json(&["service", "stop", "queue"]);
+    let error = place.error(&["service", "stop", "other"]);
+    assert!(error.contains("Nothing is"), "{error}");
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the queue", || place.kept().is_empty());
+    place.end();
+}
