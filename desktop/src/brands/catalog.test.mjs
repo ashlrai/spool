@@ -131,7 +131,9 @@ test('all declared marks are local, attributed, and contain only static SVG geom
 })
 
 test('every agent that can be connected has a mark, found by its name in the pool', () => {
-  for (const agent of agents) {
+  // We may not pass on the picture of Instinct.
+  assert.deepEqual(agents.filter(agent => !agent.mark).map(agent => agent.id), ['instinct'])
+  for (const agent of agents.filter(agent => agent.mark)) {
     assert.ok(agent.mark in brandTones, agent.id)
     if (agent.kind) assert.equal(workerMarks(agent.id).tool, agent.mark, agent.id)
   }

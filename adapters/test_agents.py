@@ -57,8 +57,12 @@ class TableTests(unittest.TestCase):
     def test_one_line_says_all_about_an_agent(self):
         for name, row in TABLE.items():
             with self.subTest(name):
-                self.assertTrue(row["name"] and row["mark"])
+                self.assertTrue(row["name"])
                 if "kind" not in row:
+                    continue
+                if row["kind"] == "persistent":
+                    self.assertTrue(row["needs"] and row["docs"].startswith("https://") and "program" not in row)
+                    self.assertIn(row.get("uses", "claude"), TABLE)
                     continue
                 self.assertIn(row["kind"], worker.ANY)
                 self.assertTrue(row["program"] and row["docs"].startswith("https://") and row["keep"])
@@ -80,7 +84,7 @@ class TableTests(unittest.TestCase):
                 self.assertEqual((kept["agent"], kept["version"]), (row["id"], row["tried"]))
                 self.assertEqual(record.replay(row, kept), kept["expect"])
         # Cursor worked here before the first recording was kept.
-        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
+        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row and "program" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
 
 
 class MuseTests(Desk):

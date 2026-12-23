@@ -193,7 +193,7 @@ export function workerMarks(id: string, provider?: string | null, model?: string
 // Match whole names before prefixes, so Claude Code and GitHub Copilot keep
 // their own marks. The extra suffixes cover profiles, quotas and model IDs.
 const names = new Map<string, Key>(Object.entries(aliases))
-for (const agent of agents) if (!names.has(agent.id)) names.set(agent.id, agent.mark as Key)
+for (const agent of agents) if ('mark' in agent && !names.has(agent.id)) names.set(agent.id, agent.mark as Key)
 for (const key of Object.keys(brandTones) as Key[]) names.set(key, key)
 
 // Display only. An agent's name is never evidence about its provider. When
