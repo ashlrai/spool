@@ -4,6 +4,7 @@ exist, also those that the program prints, each command is one that the program
 accepts, and the index of `docs/` lists every page.
 """
 from functools import lru_cache
+import json
 from pathlib import Path
 import re
 import shlex
@@ -118,6 +119,11 @@ def main(room):
         if page.name != "README.md" and f"({page.name}" not in index:
             title = page.read_text(encoding="utf-8").partition("\n")[0].strip("# ")
             wrong.append(f"docs/README.md: add this to the row where it fits: · [{title}]({page.name})")
+    told = (ROOT / "docs/providers.md").read_text(encoding="utf-8")
+    for row in json.loads((ROOT / "adapters/agents.json").read_text(encoding="utf-8")):
+        line = f"| [{row['name']}]({row.get('docs')}) | `{row['id']}` | {'Yes, ' + row['tried'] if 'tried' in row else ''} |"
+        if "docs" in row and line not in told:
+            wrong.append(f"docs/providers.md: add this to the table of agents: {line}")
     print(*wrong, f"{len(pages)} pages, {count} commands, {len(wrong)} wrong", sep="\n")
     return bool(wrong) or not count
 

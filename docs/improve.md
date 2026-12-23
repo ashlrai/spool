@@ -137,10 +137,12 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 ```
 
 GitHub then runs the checks, on computers of its own. **Its workflows have to run all
-that `checks.json` names**, for example [with `spool check`](checks.md#in-ci). Before a
-change lands, only those run here that wait for no shared build, such as a formatter
-or a linter, and one of many tests gets 15 seconds. What runs out of time here blames
-no change.
+that `checks.json` names**, for example [with `spool check`](checks.md#in-ci). Before
+changes land, there is only a short look at them here, for a minute in all. It runs what
+waits for no shared build and is not known to take long. If a check fails and its log
+points at a change, as in step 5, the others land without it. That change gets a second
+try, and is given up if a log points at it again. What fails for any other reason, or
+runs out of time, is left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. More can land meanwhile. The next request begins
@@ -174,8 +176,8 @@ no change.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
    goes on top of the same pull request.
-8. What others merged in the meantime is taken in. A waiting change that no
-   longer fits, or breaks a check there, is left out and counts as overtaken.
+8. What others merged in the meantime is taken in, without a check here. A waiting
+   change that no longer fits is left out and counts as overtaken.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. To step in, push to the branch of the pull

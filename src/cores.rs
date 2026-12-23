@@ -298,6 +298,20 @@ mod tests {
         assert!(memory().is_some());
     }
 
+    /// `tests/cores.rs` shows it with whole programs, but needs a Unix shell.
+    #[test]
+    #[cfg(windows)]
+    fn what_gives_way_passes_that_on() {
+        give_way();
+        let ask = "(Get-Process -Id $PID).PriorityClass";
+        let mut shell = std::process::Command::new("powershell");
+        let said = shell
+            .args(["-NoProfile", "-Command", ask])
+            .output()
+            .unwrap();
+        assert_eq!(said.stdout.trim_ascii(), b"BelowNormal");
+    }
+
     #[test]
     fn a_program_started_in_a_turn_hears_how_many_cores_it_may_use() {
         let told = || {

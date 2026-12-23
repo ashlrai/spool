@@ -1656,7 +1656,8 @@ elif verb == "merge":
         words = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w./-]*#|gh-|https://\S+/(?:issues|pull)/)(\d+)"
         closed = re.findall(words, now["body"] + git("log", "--format=%B", "main..spool/improve"))
         issues.write_text(json.dumps([i for i in json.loads(issues.read_text()) if str(i["number"]) not in closed]))
-    made = git("commit-tree", head + "^{tree}", "-p", "main", "-p", head, "-m", "Merge")
+    both = git("merge-tree", "--write-tree", "main", head)
+    made = git("commit-tree", both, "-p", "main", "-p", head, "-m", "Merge")
     git("update-ref", "refs/heads/main", made)
     now.update(state="MERGED", mergeCommit=dict(oid=made))
 if now:
@@ -1675,11 +1676,7 @@ fn on_github() -> Factory {
 #[cfg(unix)]
 fn four_are_ready(file: &str, text: &str, log: &str) -> Factory {
     let f = four_wait("import a, b, c, d");
-    f.connect();
-    f.json(&["improve", "pause"]);
-    let program = fs::read(f.root().join("improve.json")).unwrap();
-    let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
-    f.program(json!({"areas":areas,"backlog":4,"ship":{"every_minutes":0}}));
+    f.ships();
     fs::write(f.root().join("said"), log).unwrap();
     f.checks(
         json!([{"name":"Linux","conclusion":"SUCCESS"}, {"name":"Windows","with":[file, text],
@@ -1707,6 +1704,15 @@ impl Factory {
         let hub = root.join("hub.git");
         self.git(&["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
         self.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
+    }
+    /// What waits goes to GitHub, where all is well. Nothing new is asked for.
+    fn ships(&self) {
+        self.connect();
+        self.json(&["improve", "pause"]);
+        let program = fs::read(self.root().join("improve.json")).unwrap();
+        let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        self.program(json!({"areas":areas,"backlog":4,"ship":{"every_minutes":0}}));
+        self.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
     }
     fn checks(&self, checks: Value) {
         fs::write(self.root().join("ci"), checks.to_string()).unwrap();
@@ -1992,6 +1998,69 @@ fn what_github_checks_waits_here_only_for_what_is_quick() {
 
 #[cfg(unix)]
 #[test]
+fn only_a_change_that_a_log_here_points_at_is_taken_out() {
+    // It names a file of one change, and a word that is new there.
+    let named = "assert c.value() == 0, 'check_c.py: case_of_c'";
+    let f = four_wait(&format!("import a, b, c, d\n{named}"));
+    f.ships();
+    // The others are out at once, and this one gets a second try.
+    let done = f.pass();
+    assert_eq!(count(&done), [3, 1, 0], "{done}");
+    assert_eq!(done["delivery"]["stage"], "checking");
+    let done = f.until("merged", json!(1));
+    assert_eq!(count(&done), [3, 0, 1], "{done}");
+    let recent = done["recent"].as_array().unwrap();
+    let broke = recent.iter().find(|c| c["state"] == "broke").unwrap();
+    let why = broke["why"].as_str().unwrap();
+    assert!(why.starts_with("whole failed with it. Its log says: "));
+    assert!(why.contains(named), "{why}");
+
+    // Here it names nobody. That is for GitHub to find, so nothing is searched
+    // for: it fails twice, and that is all.
+    let count_it = "import a, b, c, d\nopen('ROOT/runs', 'a').write('x')\n";
+    let f = four_wait(&format!("{count_it}assert c.value() == 0"));
+    f.counted("runs");
+    f.ships();
+    let done = f.pass();
+    assert_eq!(count(&done), [4, 0, 0], "{done}");
+    assert_eq!(done["delivery"]["stage"], "checking");
+    assert_eq!(f.counted("runs"), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_lands_together_is_put_in_order_once() {
+    let f = four_wait("import a, b, c, d");
+    let app = f.root().join("app");
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+    let fix = "printf x >> TIDIED; for f in ?.py; do sed 's/return 1$/return 1  # one/' $f > new; \
+        cat new > $f; done";
+    let fix = fix.replace("TIDIED", f.root().join("tidied").to_str().unwrap());
+    plan["groups"][0]["fix"] = json!(["sh", "-c", fix]);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+    f.commit("Another order");
+    f.ships();
+    f.counted("tidied");
+    let done = f.pass();
+    assert_eq!(count(&done), [4, 0, 0], "{done}");
+    assert_eq!(f.counted("tidied"), 1);
+    // It is a commit of its own, and no change that anyone has to read about.
+    let titles = f.git(&["log", "--format=%s", "main..spool/improve"]);
+    assert_eq!(titles.lines().count(), 5);
+    assert!(titles.starts_with("Put the latest changes in order\n"));
+    assert!(
+        f.git(&["show", "spool/improve:a.py"])
+            .ends_with("return 1  # one")
+    );
+    let request = f.request();
+    assert_eq!(request["title"], "Return one. Zero was wrong and 3 more");
+    assert!(!request["body"].to_string().contains("in order"));
+    assert_eq!(done["delivery"]["waits"].as_array().unwrap().len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_check_that_runs_out_of_time_here_blames_nobody() {
     let f = four_are_ready("a.py", "never there", "");
     let app = f.root().join("app");
@@ -2061,36 +2130,57 @@ fn the_next_request_begins_right_after_a_merge() {
 #[cfg(unix)]
 #[test]
 fn a_request_is_merged_while_a_landing_is_checked() {
-    let f = on_github();
-    // With the second change in, this waits until the first request is merged.
-    let whole = "import code_, time\nend = time.time() + 20\n\
-        while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \
-        assert time.time() < end\n    time.sleep(0.05)\n";
-    let calls = format!("{:?}", f.root().join("calls"));
-    fs::write(
-        f.root().join("app/whole.py"),
-        whole.replace("CALLS", &calls),
-    )
-    .unwrap();
-    f.commit("One that waits");
-    f.git(&["push", "-q", "origin", "main"]);
-    f.program(json!({"ship":{"every_minutes":0}}));
-    f.ci("");
-    assert_eq!(f.round()["delivery"]["stage"], "checking");
-    f.another();
-    f.turns(2);
-    f.ci("SUCCESS");
-    let run = ["improve", "run", "improve.json", "--for-seconds", "5"];
-    let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
-    assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(0)));
-    assert_eq!(done["delivery"]["merged"], 1);
-    // It is on top of what was merged.
-    f.git(&[
-        "merge-base",
-        "--is-ancestor",
-        "origin/main",
-        "spool/improve",
-    ]);
+    // What somebody else added to the project meanwhile can be in its way.
+    for (theirs, landed, overtaken) in [("", 2, 0), ("OTHER = 1\n", 1, 1)] {
+        let f = on_github();
+        // With the second change in, this waits until the first request is merged.
+        let whole = "import code_, time\nend = time.time() + 20\n\
+            while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \
+            assert time.time() < end\n    time.sleep(0.05)\n";
+        let calls = format!("{:?}", f.root().join("calls"));
+        let whole = whole.replace("CALLS", &calls);
+        fs::write(f.root().join("app/whole.py"), whole).unwrap();
+        f.commit("One that waits");
+        f.git(&["push", "-q", "origin", "main"]);
+        f.program(json!({"ship":{"every_minutes":0}}));
+        f.ci("");
+        assert_eq!(f.round()["delivery"]["stage"], "checking");
+        f.another();
+        f.turns(2);
+        if !theirs.is_empty() {
+            f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+            let code = f.root().join("other/code_.py");
+            fs::write(code, format!("{theirs}{CODE}")).unwrap();
+            f.git(&["-C", "../other", "commit", "-qam", "By somebody else"]);
+            f.git(&["push", "-q", "origin", "other:main"]);
+        }
+        f.ci("SUCCESS");
+        let run = ["improve", "run", "improve.json", "--for-seconds", "5"];
+        let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+        assert_eq!(count(&done), [landed, 0, 0], "{done}");
+        assert_eq!(done["overtaken"], overtaken);
+        assert_eq!(done["delivery"]["merged"], 1);
+        // It is on top of what was merged.
+        f.git(&[
+            "merge-base",
+            "--is-ancestor",
+            "origin/main",
+            "spool/improve",
+        ]);
+        let code = f.git(&["show", "spool/improve:code_.py"]);
+        assert!(code.starts_with(if overtaken == 0 {
+            "ANY = 1"
+        } else {
+            "OTHER = 1"
+        }));
+        // Nothing of a merge that was only tried is left.
+        let tree = f.root().join(".spool/improve/main/tree");
+        let left = f.git(&["-C", tree.to_str().unwrap(), "status"]);
+        assert!(
+            left.ends_with("working tree clean") && !left.contains("merg"),
+            "{left}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -2192,7 +2282,7 @@ fn a_job_that_github_does_not_list_yet_is_waited_for() {
 }
 #[cfg(unix)]
 #[test]
-fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
+fn a_merge_in_between_is_taken_in_and_waits_for_no_check_here() {
     let f = on_github();
     let root = f.root().to_owned();
     fs::write(root.join("app/far.py"), "FAR = 1\n").unwrap();
@@ -2250,24 +2340,28 @@ fn a_merge_in_between_is_taken_in_and_what_it_breaks_is_left_out() {
     let waits = &done["delivery"]["waits"];
     assert_eq!(waits, &json!(["Count both of the far things"]));
 
-    // This one still fits, but breaks a check that came with the next merge.
+    // This one still fits, but breaks a check that came with the next merge. So
+    // it goes out with it, and GitHub tells.
     let checks = CHECKS.replace(
         "[{",
         r#"[{"id":"strict","run":["python3","-B","strict.py"],"needs":["*.py"]},{"#,
     );
-    other(&[
-        ("checks.json", &checks),
-        ("strict.py", "import far\nassert far.FAR == 1\n"),
-    ]);
+    let count = format!("open({:?}, 'a').write('x')", root.join("strict"));
+    let strict = format!("import far\n{count}\nassert far.FAR == 1");
+    other(&[("checks.json", &checks), ("strict.py", &strict)]);
     ci("FAILURE");
     f.pass();
     let done = f.pass();
     assert_eq!(
         (&done["landed"], &done["overtaken"]),
-        (&json!(0), &json!(2)),
+        (&json!(1), &json!(1)),
         "{done}"
     );
-    assert_eq!(on_branch("far.py"), "FAR = 1");
+    assert_eq!(
+        (on_branch("far.py"), on_branch("strict.py")),
+        ("FAR = 2".into(), strict)
+    );
+    assert_eq!(f.counted("strict"), 0);
     assert_eq!(done["delivery"]["stage"], "checking");
 }
 
