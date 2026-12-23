@@ -175,10 +175,10 @@ def normalize(data, plan, now):
     require(type(data["version"]) is int and data["version"] == 1 and data["plan"] == plan)
     observed = data["observed_at"]
     require(type(observed) is int)
-    if not (0 < observed <= now and now - observed <= 30):
-        raise Stale()
     included = data["included"]
     require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
+    if not (0 < observed <= now and now - observed <= 30):
+        raise Stale()
     windows = {}
     ended = False
     for period, name in PLANS[plan].items():

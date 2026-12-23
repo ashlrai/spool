@@ -534,6 +534,9 @@ class IncludedTests(unittest.TestCase):
             self.read(reading, plan, now=NOW + 0.9, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
+        pro = desktop.demo("pro")["input"]
+        for bad_included in (None, {}, {"weekly": pro["included"]["weekly"]}):
+            self.read(dict(pro, included=bad_included), "pro", error=general)
 
     def test_reset_since_reading_is_named(self):
         message = "No reading. A limit reset after it was read. Read the balance again."
