@@ -187,6 +187,20 @@ class Readiness(unittest.TestCase):
             self.assertTrue(access.advertised(text, "codex", "login"))
         self.assertEqual(len(substitutions), 0)
 
+    def test_devin_status_scans_extra_lines_together(self):
+        lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
+                 *[f"  Detail {i}: ok" for i in range(40)]]
+        searches = []
+        real = access.re.search
+
+        def search(pattern, string, flags=0):
+            searches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "search", side_effect=search):
+            self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
+        self.assertEqual(len(searches), 2)
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",

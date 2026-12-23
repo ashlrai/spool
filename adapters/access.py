@@ -203,14 +203,15 @@ def classify(tool, code, text):
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
             re.fullmatch(r"(?:Logged in|Authenticated)(?: as .{1,512})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
-        for line in rest:
-            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", line, re.I))
+        if rest:
+            body = "\n".join(rest)
+            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
-            if signed_in and re.search(r"failed to fetch from server\W+connection failed\b", line, re.I):
-                continue
+            if signed_in:
+                body = re.sub(r"(?im)^.*failed to fetch from server[^\w\n]+connection failed\b.*$", "", body)
             require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
-                                  r"|could not|timed out", line, re.I))
+                                  r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
