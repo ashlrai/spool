@@ -121,6 +121,28 @@ test('a call that ended without an answer says why',async({page,native})=>{
   await expect(calls.last()).not.toContainText('Ended without an answer')
 })
 
+test('a trace tells the tokens and the cost of each call and of all of them',async({page,native})=>{
+  createFleet(native.root)
+  native.cli('queue','add','mission.json','--id','paid-job')
+  const {token}=await native.trust()
+  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  await native.load(page)
+  const start=1_800_000_000, call=(role:string,at:number,more:object)=>({worker:'local',role,step:1,start:start+at,end:start+at+30,elapsed_ms:30_000,notes:0,outcome:'replied',truncated:false,steps:null,...more})
+  const show=(...calls:object[])=>answer(page,'trace',[{event:'route',seq:1,at:start,run:'q-paid-job',detail:{step:1},calls}])
+  await show(call('writer',0,{tokens:182_400,micro_usd:310_000,billing:'subscription'}),call('reader',30,{tokens:4100,billing:'subscription'}))
+  await visit(page,'Queue')
+  await page.locator('table.jobs button',{hasText:'paid-job'}).click()
+  const dialog=page.getByRole('dialog'), rows=dialog.locator('.traceCall')
+  await dialog.getByRole('button',{name:'Trace'}).click()
+  await expect(dialog.locator('.traceTotal p')).toHaveText('1m of agent time in 2 calls, 186.5K tokens, at least $0.31, included in your plans')
+  await expect(rows.first().locator('summary')).toContainText('$0.31')
+  await rows.first().locator('summary').click()
+  await expect(rows.first().locator('.caption').last()).toHaveText('182.4K tokens, about $0.31, included in your plans.')
+  // What has no price has no number that looks like one.
+  await expect(rows.last().locator('summary')).not.toContainText('$')
+  await expect(rows.last().locator('.caption').last()).toHaveText('4,100 tokens.')
+})
+
 test('what an agent did in an app stands between its other steps',async({page,native})=>{
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','app-job')
