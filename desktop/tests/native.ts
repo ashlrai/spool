@@ -122,7 +122,7 @@ export function createFleet(root:string) {
     version:1,default:'local',resources,windows,
     collectors:{test:{command:cmd('meter'),windows:Object.keys(windows)}},
     groups:{
-      workstation:{billing:'local',limit:100,slots:2}, openai:group('codex-primary'),
+      workstation:{billing:'local',spare:false,limit:100,slots:2}, openai:group('codex-primary'),
       anthropic:group('claude-week'),google:group('google-week'),
     },
     actions:{...solo,team:{writer:'local',readers:['codex','claude']}},

@@ -100,10 +100,12 @@ impl Queue {
             json!({"group":id,"units":1,"context_bytes":8192,"probe":true,
             "command":["python3","-I","-S",worker,id]})
         };
-        let group = |class| json!({"billing":class,"slots":1,"limit":30});
+        let plan = json!({"billing":"subscription","slots":1,"limit":30});
+        // They work side by side and wait for no plan.
+        let own = json!({"billing":"local","spare":false,"slots":1,"limit":30});
         let pool = json!({"version":1,"default":"a",
             "resources":{"a":resource("a"),"b":resource("b"),"s":resource("s"),"t":resource("t")},
-            "groups":{"a":group("local"),"b":group("local"),"s":group("subscription"),"t":group("subscription")},
+            "groups":{"a":own,"b":own,"s":plan,"t":plan},
             "actions":{"a":{"writer":"a"},"b":{"writer":"b"},"s":{"writer":"s"},"t":{"writer":"t"}}});
         fs::write(q.root().join("fleet.json"), pool.to_string()).unwrap();
         q

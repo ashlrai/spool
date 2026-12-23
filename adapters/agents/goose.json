@@ -1,7 +1,5 @@
 {
   "agent": "goose",
-  "kind": "command",
-  "program": "goose",
   "version": "1.64.0",
   "argv": [
     "goose",
@@ -12,14 +10,10 @@
     "-t",
     "Reply with exactly OK"
   ],
-  "exit_code": 0,
   "stdout": "OK\n",
-  "stderr": "\nStats:\n  Time to first token: 17.47s\n  Tokens/sec: 0.11\n  Output tokens: 2\n",
-  "env": {
-    "GOOSE_MODEL": "qwen2.5-coder-1.5b-instruct"
-  },
   "expect": {
-    "model": "qwen2.5-coder-1.5b-instruct",
-    "mark": null
+    "model": null,
+    "said": null,
+    "tokens": null
   }
 }

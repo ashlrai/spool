@@ -1,0 +1,149 @@
+//! Connect agents from the table with one command. The programs are empty files
+//! on a PATH of their own, and nothing here starts them.
+#![cfg(unix)]
+use serde_json::Value;
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+struct Desk(tempfile::TempDir);
+
+impl Desk {
+    /// A computer with these programs and these settings folders.
+    fn new(programs: &[&str], folders: &[&str]) -> Self {
+        let desk = Self(tempfile::tempdir().unwrap());
+        for folder in ["bin", "home", "repo/.git"] {
+            fs::create_dir_all(desk.0.path().join(folder)).unwrap();
+        }
+        for name in programs {
+            let path = desk.0.path().join("bin").join(name);
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        for name in folders {
+            fs::create_dir_all(desk.0.path().join("home").join(name)).unwrap();
+        }
+        desk
+    }
+
+    /// What Spool said, and whether it did it.
+    fn spool(&self, words: &str) -> (bool, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(words.split(' '))
+            .current_dir(self.0.path())
+            .env_clear()
+            .env("HOME", self.0.path().join("home"))
+            .env(
+                "PATH",
+                format!("{}/bin:/usr/bin:/bin", self.0.path().display()),
+            )
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(said).unwrap())
+    }
+
+    fn pool(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.0.path().join("new/pool.json")).unwrap()).unwrap()
+    }
+
+    fn refuses(&self, words: &str, why: &str) {
+        let (done, said) = self.spool(words);
+        assert!(!done && said.contains(why), "{words}: {said}");
+    }
+}
+
+fn table() -> Vec<Value> {
+    serde_json::from_str(include_str!("../adapters/agents.json")).unwrap()
+}
+
+#[test]
+fn every_agent_of_the_table_is_connected_with_one_command() {
+    for agent in table().iter().filter(|agent| agent["kind"].is_string()) {
+        let id = agent["id"].as_str().unwrap();
+        let folder = agent["keep"][0].as_str().unwrap();
+        let desk = Desk::new(
+            &[agent["program"].as_str().unwrap()],
+            &[folder.strip_prefix("~/").unwrap()],
+        );
+        let (done, said) = desk.spool(&format!("init new --connect {id} --project repo"));
+        assert!(done, "{id}: {said}");
+        assert!(said.contains(agent["name"].as_str().unwrap()), "{said}");
+        assert_eq!(said.contains("not tried yet"), agent["tried"].is_null());
+        let pool = desk.pool();
+        let worker = &pool["resources"][id];
+        assert_eq!(worker["disabled"], false);
+        assert_eq!(pool["groups"][id]["limit"], 20);
+        let words: Vec<_> = worker["command"].as_array().unwrap()[3..]
+            .iter()
+            .map(|word| word.as_str().unwrap())
+            .collect();
+        let repo = desk.0.path().join("repo").canonicalize().unwrap();
+        let mut wanted = vec![
+            agent["kind"].as_str().unwrap(),
+            "--allow-remote",
+            "--project",
+            repo.to_str().unwrap(),
+            "--keep",
+            folder,
+            "--",
+            agent["program"].as_str().unwrap(),
+        ];
+        wanted.extend(
+            agent["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str),
+        );
+        assert_eq!(words, wanted);
+    }
+}
+
+#[test]
+fn an_agent_joins_a_factory_that_is_already_there() {
+    let desk = Desk::new(
+        &["pi", "goose"],
+        &[".pi", ".config/goose", ".local/share/goose"],
+    );
+    assert!(desk.spool("init new").0);
+    let add = "--pool new/pool.json pool --connect pi,goose --project repo";
+    let (done, said) = desk.spool(add);
+    assert!(done, "{said}");
+    assert!(said.contains("Pi, Goose may make 20 calls each"), "{said}");
+    let pool = desk.pool();
+    let text = pool["resources"]["goose"]["command"].to_string();
+    // It gets the folders that are there, of all that the table names.
+    assert!(text.contains(r#""--keep","~/.config/goose","--keep","~/.local/share/goose","--""#));
+    assert!(pool["resources"]["pi"].is_object());
+    desk.refuses(add, "pi is already in the pool");
+    assert_eq!(desk.pool(), pool);
+}
+
+#[test]
+fn it_says_what_is_missing_and_makes_nothing() {
+    let desk = Desk::new(&["aider"], &[]);
+    for (words, why) in [
+        (
+            "--connect muse --project repo",
+            "Muse Code is not installed: there is no muse on your PATH. Get it at https://dev.meta.ai/",
+        ),
+        (
+            "--connect aider --project repo",
+            "Start aider once and sign in",
+        ),
+        ("--connect aider", "--connect aider needs --project"),
+        ("--connect claude", "requires --track claude and --all-in"),
+        (
+            "--connect claude --project repo",
+            "--project is for agents without --track",
+        ),
+        ("--connect nobody --project repo", "possible values: claude"),
+    ] {
+        desk.refuses(&format!("init new {words}"), why);
+        assert!(!desk.0.path().join("new").exists(), "{words}");
+    }
+    assert!(desk.spool("init new").0);
+    desk.refuses(
+        "--pool new/pool.json pool --connect codex --project repo",
+        "codex is connected when you make a factory",
+    );
+}

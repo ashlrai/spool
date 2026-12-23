@@ -13,7 +13,7 @@ mod issues;
 mod look;
 mod ship;
 use super::{
-    tree::{Tree, Trial},
+    tree::{Glance, Tree, Trial},
     *,
 };
 use crate::{checks, transport};
@@ -544,9 +544,7 @@ struct Flight {
     base: String,
     /// The job behind each change, and the lines the project gains with it.
     changes: Vec<(String, i64)>,
-    patches: Vec<(Vec<u8>, String)>,
-    made: Vec<Option<String>>,
-    trial: JoinHandle<Result<Trial>>,
+    trial: JoinHandle<Result<(Glance, Trial)>>,
     /// Closes when the trial is over.
     over: Receiver<()>,
 }
@@ -1110,18 +1108,22 @@ impl Round<'_> {
         if changes.is_empty() {
             return Ok(());
         }
-        let (base, made) = (self.tree.head()?, self.tree.aside(&patches)?);
+        let base = self.tree.head()?;
         let (open, over) = channel::<()>();
-        let (tree, at, commits) = (self.tree.clone(), base.clone(), made.clone());
+        let (tree, at) = (self.tree.clone(), base.clone());
         let trial = spawn(move || {
             let _open = open;
-            tree.trial(&at, &commits)
+            let tree = tree.beside("landing", &at)?;
+            if tree.elsewhere {
+                return Ok((tree.glance(&at, &patches)?, Trial::Passed));
+            }
+            let made = tree.stack(&at, &patches, true)?;
+            let trial = tree.trial(&at, &made)?;
+            Ok(((made, BTreeMap::new()), trial))
         });
         self.flight = Some(Flight {
             base,
             changes,
-            patches,
-            made,
             trial,
             over,
         });
@@ -1139,22 +1141,31 @@ impl Round<'_> {
             return Ok(false);
         };
         let trial = flight.trial.join();
-        let trial = trial.map_err(|_| anyhow!("the checks of a landing ended early"))??;
-        let (head, mut made) = (self.tree.head()?, flight.made);
+        let trial = trial.map_err(|_| anyhow!("the checks of a landing ended early"))?;
+        let ((mut made, mut named), trial) = trial?;
+        let head = self.tree.head()?;
+        let mut last = made.iter().flatten().next_back().cloned();
         if matches!(trial, Trial::Passed) && head != flight.base {
             // A delivery took something in meanwhile. GitHub checks both together.
-            made = self.tree.aside(&flight.patches)?;
+            last = self.tree.meet(&mut made)?;
         }
-        if let (Trial::Passed, Some(last)) = (&trial, made.iter().flatten().last()) {
-            self.tree.advance(&head, last)?;
-            self.progress.sound.clone_from(last);
+        if let (Trial::Passed, Some(last)) = (&trial, last) {
+            self.tree.advance(&head, &last)?;
+            self.progress.sound = last;
         }
         self.progress.trouble = None;
         let rows = flight.changes.into_iter().zip(made).enumerate();
         for (index, ((job, lines), commit)) in rows {
             let change = self.progress.log.iter_mut().find(|c| c.job == job);
             let change = change.context("missing change")?;
+            let taken = named.remove(&index);
             match &trial {
+                // It can be another one's fault. So it gets a second try.
+                Trial::Passed if taken.is_some() && !change.suspect => change.suspect = true,
+                Trial::Passed if taken.is_some() => {
+                    change.turn(State::Broke);
+                    change.why = taken;
+                }
                 Trial::Passed if commit.is_some() => {
                     change.turn(State::Landed);
                     change.commit = commit;

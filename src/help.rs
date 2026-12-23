@@ -385,6 +385,7 @@ const EXAMPLES: &str = r#"spool up
 spool up trial --model qwen3:4b
 spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --model qwen3:4b
+spool init factory --connect opencode --project /absolute/path/to/repository
 spool docs
 spool docs queue
 spool docs --find "use two accounts"
@@ -400,7 +401,7 @@ spool queue patch first > change.patch
 spool queue land first urgent --plan
 spool queue land first urgent
 spool queue add mission.json --id urgent --priority 20
-spool queue work --all-in --live --jobs 3 --for-seconds 28800
+spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
 spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
@@ -416,7 +417,7 @@ spool queue retry first
 spool queue note first "Keep the old name working"
 spool queue notes first
 spool queue revise first --id first-again "Keep the old name as an alias"
-spool service start queue work --all-in --live --learn --jobs 6
+spool service start queue work --all-in --live --learn
 spool service start improve run improve.json
 spool service status
 spool service stop improve
@@ -494,6 +495,7 @@ spool usage --refresh --watch 120
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models

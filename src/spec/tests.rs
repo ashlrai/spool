@@ -104,6 +104,32 @@ fn odd_pools_are_refused_or_can_be_used() {
 }
 
 #[test]
+fn only_a_model_of_ones_own_can_be_spare_and_that_leaves_the_pool_as_it_is() {
+    let pool = |billing, spare: Option<bool>| {
+        let mut pool = json!({
+            "version":1,"default":"solo",
+            "groups":{"own":{"slots":1,"limit":9,"billing":billing}},
+            "resources":{"near":{"group":"own","command":["work"],"units":1,"context_bytes":4096}},
+            "actions":{"solo":{"writer":"near"}}
+        });
+        if let Some(spare) = spare {
+            pool["groups"]["own"]["spare"] = json!(spare);
+        }
+        serde_json::from_value::<Pool>(pool).unwrap()
+    };
+    let same = hash(&pool("local", None)).unwrap();
+    for spare in [true, false] {
+        let own = pool("local", Some(spare));
+        own.validate().unwrap();
+        assert_eq!(hash(&own).unwrap(), same);
+        for billing in ["subscription", "credit", "api"] {
+            let why = pool(billing, Some(spare)).validate().unwrap_err();
+            assert!(why.to_string().contains("spare, and own is none"), "{why}");
+        }
+    }
+}
+
+#[test]
 fn a_worker_elsewhere_hears_what_its_command_may_not_have() {
     let check = |command: &[&str], env: &[&str]| {
         let pool = json!({

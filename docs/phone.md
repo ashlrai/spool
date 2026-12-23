@@ -48,12 +48,12 @@ spool remote pair
 | Start work, for some hours or until the queue is empty | `--start` |
 | Ask the leader, and read the last 20 questions and answers | `--leader` with the workers that may answer |
 
-The computer decides which workers and accounts count, how many jobs run at once
-(`--jobs`, 3) and after how many hours at the latest no new one begins (`--max-hours`,
-8). A phone cannot add jobs or see code, patches, commands or the names of files. When
-you open a job, it gets the goal and your notes. A question of an agent is shown in full,
-with "a file" for each name of one. To sign in somewhere or to approve an update, somebody
-has to be at the computer.
+The computer decides which workers and accounts count, how many jobs agents work on at
+once (`--jobs`, as many as the pool has places) and after how many hours at the latest no
+new one begins (`--max-hours`, 8). A phone cannot add jobs or see code, patches, commands
+or the names of files. When you open a job, it gets the goal and your notes.
+A question of an agent is shown in full, with "a file" for each name of one. To sign in
+somewhere or to approve an update, somebody has to be at the computer.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
 can watch, write notes and pause, but starts and answers nothing until you allow the new

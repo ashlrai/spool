@@ -1,3 +1,5 @@
+import agents from '../../../adapters/agents.json' with { type: 'json' }
+
 // Asset filenames come exclusively from this catalog, never from a pool or model string.
 export const brandTones = {
   spool: 'color',
@@ -125,6 +127,18 @@ export const brandTones = {
   upstash: 'color',
   webflow: 'color',
   whatsapp: 'color',
+  aider: 'mono',
+  amp: 'color',
+  auggie: 'mono',
+  continue: 'mono',
+  droid: 'mono',
+  goose: 'mono',
+  hermes: 'mono',
+  junie: 'color',
+  muse: 'color',
+  openhands: 'mono',
+  pi: 'mono',
+  warp: 'mono',
 } as const
 
 type Key = keyof typeof brandTones
@@ -179,6 +193,7 @@ export function workerMarks(id: string, provider?: string | null, model?: string
 // Match whole names before prefixes, so Claude Code and GitHub Copilot keep
 // their own marks. The extra suffixes cover profiles, quotas and model IDs.
 const names = new Map<string, Key>(Object.entries(aliases))
+for (const agent of agents) if (!names.has(agent.id)) names.set(agent.id, agent.mark as Key)
 for (const key of Object.keys(brandTones) as Key[]) names.set(key, key)
 
 // Display only. An agent's name is never evidence about its provider. When
