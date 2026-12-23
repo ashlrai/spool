@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import cloud_inventory as cloud
+import together
 
 VERSION = {
     "codex": "codex-cli 0.179.0", "claude": "2.1.354 (Claude Code)",
@@ -196,6 +197,7 @@ class InventoryTests(unittest.TestCase):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
+        together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
                              ("import time;time.sleep(10)",(TimeoutError,FutureTimeout,subprocess.TimeoutExpired))]:
             with self.assertRaises(errors):
@@ -208,6 +210,7 @@ class InventoryTests(unittest.TestCase):
 
     @unittest.skipIf(cloud.WINDOWS, "process groups are POSIX only")
     def test_helper_left_by_an_exited_cli_is_stopped(self):
+        together.outside(self, "Another one")
         for status in (0, 4):
             late = f"import time;time.sleep(1);open('late{status}','w')"
             code = ("import subprocess,sys;"

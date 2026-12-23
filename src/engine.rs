@@ -294,9 +294,6 @@ pub struct Engine<'a> {
 /// after the others. Closer than that, the usual order decides.
 pub(crate) const SLOW: u64 = 2;
 
-/// A small job has at most this much to read, in bytes.
-const SMALL: usize = 48 << 10;
-
 /// A call of this consumer: the accounts it holds, how long it runs and how
 /// long such a call usually takes if that is known, in milliseconds.
 pub(crate) struct Running {
@@ -345,6 +342,8 @@ pub struct Choice {
     pub best: Option<String>,
     /// Nobody did this kind of job well yet, so such a try goes to who had none.
     pub unproven: bool,
+    /// In a trial of second tries, whether this one has them as they were before.
+    pub as_before: Option<bool>,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
     pub action: String,
@@ -428,7 +427,7 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
 }
 
 /// How the account of this worker is paid.
-fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
+pub(crate) fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
 }
 
@@ -645,21 +644,10 @@ impl Engine<'_> {
         free.any(|(id, a)| !excluded.contains_key(id) && self.plan(a))
     }
 
-    /// Whether it is a small job that only has to leave less code. A model of
-    /// one's own does those on the side.
-    fn tidies(&self) -> bool {
-        let mut check = self.mission.verify.iter().take_while(|arg| *arg != "--");
-        check.nth(1).is_some_and(|name| name == "prove")
-            && check.any(|arg| arg == "--shorter")
-            && self.files.values().map(String::len).sum::<usize>() <= SMALL
-    }
-
-    /// Whether what was learned may move a job there. It never costs more for
-    /// that, and never leaves a plan for a model of one's own. The other way it
-    /// goes only when that model lately had no result at all.
-    fn open(&self, from: &str, action: &Action, costs: &Costs) -> bool {
-        let spare = self.spare(&self.pool.actions[from]);
-        !self.paid(action) && (spare == self.spare(action) || spare && costs.fails(from))
+    /// Whether what was learned may move a job there. It never costs more for that, and
+    /// never goes between a plan and a model of one's own.
+    fn open(&self, from: &str, action: &Action) -> bool {
+        !self.paid(action) && self.spare(&self.pool.actions[from]) == self.spare(action)
     }
 
     // Among otherwise eligible routes, draw down the earliest expiring
@@ -672,14 +660,10 @@ impl Engine<'_> {
 
     fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
         let planned = self.planned(excluded);
-        let small = planned && self.tidies();
-        let mut free: Vec<_> = self.pool.actions.iter().collect();
-        free.retain(|(id, a)| {
-            let fits = || !planned || !self.spare(a) || small && !self.crowded(a, at);
-            !excluded.contains_key(*id) && fits()
-        });
-        let free = free.into_iter();
-        let free = free.min_by_key(|(id, a)| (small && !self.spare(a), self.order(id, ledger, at)));
+        let free = self.pool.actions.iter();
+        let free = free
+            .filter(|(id, a)| !excluded.contains_key(*id) && !(planned && self.spare(a)))
+            .min_by_key(|(id, _)| self.order(id, ledger, at));
         free.map(|(id, _)| id)
     }
 
@@ -692,9 +676,7 @@ impl Engine<'_> {
     fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
         let who = called(self.pool, id, ledger);
         let spare = |id: &String| self.spare(&self.pool.actions[id]);
-        if spare(id) && self.planned(excluded) {
-            return format!("{who} takes this small job, which only has to leave less code.");
-        } else if spare(id) {
+        if spare(id) {
             return format!("{who} steps in because no plan can take this job now.");
         }
         if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
@@ -760,7 +742,7 @@ impl Engine<'_> {
         let pool = self.pool;
         let mut out = choice.excluded.clone();
         let others = pool.actions.iter().filter(|(id, _)| **id != choice.action);
-        let closed = others.filter(|(_, a)| !self.open(&choice.action, a, costs));
+        let closed = others.filter(|(_, a)| !self.open(&choice.action, a));
         out.extend(closed.map(|(id, _)| (id.clone(), String::new())));
         let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
         let free: Vec<_> = free.collect();
@@ -824,7 +806,7 @@ impl Engine<'_> {
             .actions
             .iter()
             .filter(|(id, a)| {
-                choice.excluded.contains_key(*id) && self.open(free, a, costs) && costs.delivers(id)
+                choice.excluded.contains_key(*id) && self.open(free, a) && costs.delivers(id)
             })
             .filter_map(|(id, a)| {
                 let group = &pool.resources[&a.writer].group;
@@ -856,15 +838,14 @@ impl Engine<'_> {
         }))
     }
 
-    /// What a model of one's own lets go first, if it was chosen: a plan that only
-    /// a call of this consumer keeps busy, and whatever else its computer does.
+    /// What a model of one's own lets go first, if it was chosen: a plan that is only
+    /// busy, whoever keeps it so, and whatever else its computer does.
     pub(crate) fn stands_back(
         &self,
         choice: &Choice,
         costs: Option<&Costs>,
         ledger: &Ledger,
         at: u64,
-        desk: &Desk,
     ) -> Result<Option<Waits>> {
         let pool = self.pool;
         let own = &pool.actions[&choice.action];
@@ -884,18 +865,14 @@ impl Engine<'_> {
         let sizes = InputSizes::minimum(self.mission, &self.files)?;
         let mut idle = ledger.clone();
         idle.pending.clear();
-        let ours = |key| desk.running.iter().any(|r| r.groups.contains(group(key)));
-        let small = self.tidies();
-        let plans = pool.actions.iter().filter(|(id, a)| {
-            !small
-                && self.plan(a)
-                && workers(a).any(ours)
-                && self.eligible(id, idle.clone(), at, sizes).is_ok()
-        });
+        let can = |id: &String, l: &Ledger| self.eligible(id, l.clone(), at, sizes).is_ok();
+        let busy = |id: &String| !can(id, ledger) && can(id, &idle);
+        let plans = pool.actions.iter();
+        let plans = plans.filter(|(id, a)| self.plan(a) && busy(id));
         if let Some((plan, a)) = plans.min_by_key(|(id, _)| self.order(id, ledger, at)) {
             let work = costs.map_or(0, |costs| costs.ms[plan]);
             let why = format!(
-                "Waits for {}, which is only busy. {who} steps in when no plan can take the job.",
+                "Waits for {}, which is only busy. {who} steps in when no plan can take it.",
                 called(pool, plan, ledger)
             );
             return waits(&a.writer, work, why);
@@ -1131,6 +1108,7 @@ impl Engine<'_> {
             learning: None,
             best: None,
             unproven: false,
+            as_before: None,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
                 .permissions
@@ -1790,6 +1768,9 @@ impl Engine<'_> {
         }
         if c.unproven {
             plan["unproven"] = json!(true);
+        }
+        if let Some(as_before) = c.as_before {
+            plan["as_before"] = json!(as_before);
         }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers
