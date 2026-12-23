@@ -2,7 +2,7 @@
 // It needs desktop/node_modules. Run node --test site/page.test.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,13 @@ const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.
 const at = name => fileURLToPath(new URL(name, import.meta.url))
 const out = mkdtempSync(join(tmpdir(), 'spool-site-'))
 execFileSync('node', [at('build.mjs'), out])
+// Every system has a text face of its own, and a wide one leaves less room. The
+// tests bring one along, so that they find the same everywhere.
+copyFileSync(at('../desktop/public/fonts/hanken-grotesk.woff2'), join(out, 'text.woff2'))
+for (const name of ['site.css', 'docs.css']) {
+  const css = readFileSync(join(out, name), 'utf8').replaceAll('system-ui', 'Text')
+  writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
+}
 const { apps } = JSON.parse(readFileSync(at('release.json')))
 const policy = JSON.parse(readFileSync(at('vercel.json'))).headers[0].headers[0]
 // Safari's engine on a Mac and Chrome's elsewhere, as in the tests of the app.
