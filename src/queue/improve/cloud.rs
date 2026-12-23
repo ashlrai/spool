@@ -119,7 +119,12 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
         return Ok(None);
     };
     let job = offer.job.clone();
-    let rests = |id: &String| offers.resting.get(id).is_some_and(|(until, _)| now() < *until);
+    let rests = |id: &String| {
+        offers
+            .resting
+            .get(id)
+            .is_some_and(|(until, _)| now() < *until)
+    };
     let mut ids = p.program.cloud.clone();
     ids.retain(|id| !rests(id));
     for id in ids {

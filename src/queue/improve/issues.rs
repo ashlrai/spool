@@ -2,7 +2,7 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Area, Idea, Progress, Round, State, line,
+    Idea, Progress, Round, State, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
@@ -55,8 +55,8 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
-    /// Why the issues cannot be read or answered.
-    pub why: Option<String>,
+    /// Why the issues cannot be read.
+    why: Option<String>,
     issues: BTreeMap<u64, Issue>,
     /// Those that the loop itself opened for others.
     #[serde(default)]
@@ -116,8 +116,6 @@ pub struct Watch {
     /// When GitHub gave all of them, or zero.
     pub at: u64,
     pub offers: offer::Watch,
-    /// When to look again at what was handed in to another Spool.
-    pub answers: Option<Instant>,
 }
 
 /// Tell what is wrong, and not each time it still is.
@@ -341,7 +339,6 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
     let room = solo(p.pool).map(|(_, r)| r.input_limit()).min();
     let longest = LONGEST.min(room.unwrap_or(0) / 8);
     let mut unsorted = None;
-    tracker.offers.theirs.clear();
     for (number, found) in &watch.found {
         if tracker.offers.has(*number, &found.text) {
             continue;
@@ -371,31 +368,15 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
         if issue.taken.is_none() && found.taking.is_some() {
             issue.taken = Some(now());
         }
-        let change = log.iter().find(|c| Some(&c.job) == issue.change.as_ref());
-        issue.state = change.map(|c| c.state).or(issue.state);
-        let mut areas_here = p.program.areas.iter();
-        let label = |a: &&Area| found.labels.iter().any(|l| l.eq_ignore_ascii_case(&a.id));
-        let job = offer::theirs(&found.text);
-        let area = match &job {
-            // Whoever offers it merges no answer that changes another file.
-            Some((_, files)) => {
-                let named = |f: &String| files.contains(&f.as_str());
-                if found.doubt.is_none() {
-                    let files = files.iter().map(|f| (*f).to_owned());
-                    tracker.offers.theirs.extend(files);
-                }
-                let area = areas_here.find(|a| offer::files(a).all(named));
-                area.map(|a| &a.id)
-            }
-            None => areas_here.find(label).map(|a| &a.id).or(issue.area.as_ref()),
-        };
-        let status = match (found.doubt, issue.state, area) {
+        if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
+            issue.state = Some(change.state);
+        }
+        let label = |id: &&String| found.labels.iter().any(|l| l.eq_ignore_ascii_case(id));
+        let area = p.program.areas.iter().map(|a| &a.id).find(label);
+        let status = match (found.doubt, issue.state, area.or(issue.area.as_ref())) {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
-            (_, Some(state), _) if state.open() => match change.and_then(|c| c.pull) {
-                Some(pull) => format!("It was handed in as #{pull}."),
-                None => "It is being worked on.".into(),
-            },
+            (_, Some(state), _) if state.open() => "It is being worked on.".into(),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
                 "No change for it landed. Edit it, then set the label again.".into()
@@ -404,12 +385,6 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             _ if issue.taken.is_some_and(|at| now() < at + DAY) => "Somebody took it.".into(),
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")
-            }
-            _ if job.is_some() && p.program.ship.is_none() => {
-                "Another Spool offers it, and an answer needs `ship`.".into()
-            }
-            (.., None) if job.is_some() => {
-                "Another Spool offers it, and no area here has only files of this job.".into()
             }
             (.., None) => {
                 unsorted.get_or_insert(*number);
@@ -422,9 +397,8 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 let ideas = &mut areas.entry(area.clone()).or_default().ideas;
                 let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
                 let idea = Idea {
-                    text: job.as_ref().map_or(&*found.text, |(job, _)| job).into(),
+                    text: found.text.clone(),
                     issue: Some(*number),
-                    theirs: job.is_some(),
                     ..Idea::default()
                 };
                 ideas.insert(suggested.unwrap_or(ideas.len()), idea);
@@ -512,7 +486,7 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         None => Ok(BTreeMap::new()),
     });
     let unsorted = line_up(p, watch);
-    if p.program.ship.is_some() {
+    if p.program.offer > 0 {
         take(p);
     }
     // One at a time, and only with enough left for the change itself.

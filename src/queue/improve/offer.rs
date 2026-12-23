@@ -22,11 +22,6 @@ const LOOK: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(300);
 /// This comment keeps a job for whoever wrote it, for a day.
 pub const TAKING: &str = "Taking this.";
-/// By these words another Spool finds its way in a job, so they stay.
-const FILES: &str = "Only these files may change:";
-const PROOF: &str = "How to prove it";
-const HAND_IN: &str = "How to hand it in";
-const MARK: &str = "Job: ";
 pub const DAY: u64 = 86_400;
 /// What nobody took by then the loop does itself.
 const WEEK: u64 = 7 * DAY;
@@ -46,9 +41,6 @@ pub struct Offers {
     before: Vec<String>,
     /// Workers in the cloud that could start nothing, until when and why.
     pub resting: Map<(u64, String)>,
-    /// The files of the jobs that another Spool offers.
-    #[serde(default)]
-    pub theirs: BTreeSet<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -114,21 +106,6 @@ fn key(area: &str, idea: Option<&str>, angle: &str, source: &str) -> String {
     digest(format!("{area} {what}").as_bytes())[..16].into()
 }
 
-/// A job that another Spool offers, without how to hand it in, and its files.
-/// None for any other issue.
-pub fn theirs(text: &str) -> Option<(&str, Vec<&str>)> {
-    let mark = format!("{MARK}offer-");
-    text.lines().find(|l| l.trim().starts_with(&mark))?;
-    // From the end, because an idea that is quoted before can say the same.
-    let parts = || {
-        let (job, _) = text.rsplit_once(HAND_IN)?;
-        let (names, _) = job.rsplit_once(FILES)?.1.rsplit_once(PROOF)?;
-        Some((job, names.split_whitespace().collect()))
-    };
-    // What cannot be read names no file, and then it fits no area.
-    Some(parts().unwrap_or((text, vec![])))
-}
-
 /// An idea that is not for others: the operator's, an issue or a repair.
 fn own(idea: &Idea) -> bool {
     !idea.judge || idea.urgent
@@ -172,12 +149,6 @@ impl Offers {
                 .contains(&key(&area.id, text, angle, &track.source))
     }
 
-    /// Whether the loop leaves an area to another Spool, which offers a job in
-    /// its files. That job can be done here, and so can what the operator wants.
-    pub fn leaves(&self, area: &Area, track: &Track) -> bool {
-        !track.ideas.first().is_some_and(own) && files(area).any(|f| self.theirs.contains(f))
-    }
-
     pub fn view(&self) -> Vec<Value> {
         let open = self.jobs.iter();
         let open = open.filter(|(_, o)| o.over.is_none() || !o.pulls.is_empty());
@@ -207,7 +178,7 @@ impl Offer {
     }
 
     fn mark(&self) -> String {
-        format!("{MARK}{}", self.job)
+        format!("Job: {}", self.job)
     }
 
     fn wrote(&self, text: &str) -> bool {
@@ -245,8 +216,8 @@ impl Offer {
         format!(
             "**What to do**\n\n{what}\n\n\
              Make one change, the smallest that fully solves it. Prefer a real problem you can name over a likely one. Write in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting.\n\n\
-             **Where**\n\n{FILES}\n\n{}\n\
-             **{PROOF}**\n\nAdd a test in {} that fails without your change and passes with it. This runs it:\n\n```sh\n{}\n```\n\n",
+             **Where**\n\nOnly these files may change:\n\n{}\n\
+             **How to prove it**\n\nAdd a test in {} that fails without your change and passes with it. This runs it:\n\n```sh\n{}\n```\n\n",
             list.collect::<String>(),
             tests.join(" or "),
             words(&area.test),
@@ -256,7 +227,7 @@ impl Offer {
     fn body(&self, area: &Area, into: &str) -> String {
         format!(
             "Spool looks for improvements in this project. It leaves this one to you, and leaves these files alone while this issue is open.\n\n{}\
-             **{HAND_IN}**\n\n\
+             **How to hand it in**\n\n\
              1. Comment `{TAKING}` so that nobody does it twice. That keeps it for you for a day.\n\
              2. Branch from {into}.\n\
              3. Open a pull request into {into}. Its text says `Closes #` with the number of this issue, what went wrong before and how you know that it works now.\n\n\
@@ -273,7 +244,7 @@ impl Offer {
     pub fn told(&self, area: &Area, number: u64, maker: &str, into: &str, commit: &str) -> String {
         format!(
             "Do one job for this project: its issue #{number}, which is yours already. Nobody can answer questions, so decide yourself and say how you decided.\n\n{}\
-             **{HAND_IN}**\n\n\
+             **How to hand it in**\n\n\
              1. Start a new branch `{maker}/spool-{number}` at commit {commit} of `{into}`.\n\
              2. When the test passes, commit and push that branch. Push to no other one.\n\
              3. Open a pull request into `{into}`. Its text begins with `Closes #{number}`. Then it says what went wrong before, how you know that it works now and what you are not sure of. Where `gh pr create` is refused, use `gh api repos/{{owner}}/{{repo}}/pulls -F title=@FILE -f head={maker}/spool-{number} -f base={into} -F body=@FILE`.\n\
@@ -374,7 +345,9 @@ fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
 /// Why nobody should start on a job any more.
 fn void(p: &Round, offer: &Offer, kept: usize) -> Result<Option<&'static str>> {
     let Some(area) = p.program.area(&offer.area) else {
-        return Ok(Some("Spool no longer looks after this part of the project."));
+        return Ok(Some(
+            "Spool no longer looks after this part of the project.",
+        ));
     };
     let own_files: BTreeSet<_> = files(area).collect();
     let near = p.program.areas.iter();
@@ -516,8 +489,14 @@ mod tests {
     #[test]
     fn a_command_is_written_as_somebody_would_type_it() {
         let said = |all: &[&str]| words(&all.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
-        assert_eq!(said(&["cargo", "test", "--test", "mean"]), "cargo test --test mean");
-        assert_eq!(said(&["sh", "-c", "a && b's", ""]), r"sh -c 'a && b'\''s' ''");
+        assert_eq!(
+            said(&["cargo", "test", "--test", "mean"]),
+            "cargo test --test mean"
+        );
+        assert_eq!(
+            said(&["sh", "-c", "a && b's", ""]),
+            r"sh -c 'a && b'\''s' ''"
+        );
     }
 
     #[test]

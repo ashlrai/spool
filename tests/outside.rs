@@ -193,7 +193,10 @@ impl Outside {
         fs::write(root.join("bin/gh"), GH).unwrap();
         fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
         let hub = root.join("hub.git");
-        f.git("app", &["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
+        f.git(
+            "app",
+            &["clone", "-q", "--bare", ".", hub.to_str().unwrap()],
+        );
         f.git("app", &["remote", "add", "origin", hub.to_str().unwrap()]);
         f.program(more);
         f
@@ -260,10 +263,7 @@ impl Outside {
     }
     /// So much time goes by for all that is on record.
     fn later(&self, seconds: u64) {
-        for name in [
-            ".spool/improve/main/progress.json",
-            ".spool/capacity.json",
-        ] {
+        for name in [".spool/improve/main/progress.json", ".spool/capacity.json"] {
             if self.root().join(name).exists() {
                 let mut all = self.read(name);
                 earlier(&mut all, seconds);
@@ -319,13 +319,19 @@ impl Outside {
         let said = said.filter(|s| s[0] == number);
         let said = said.map(|s| s[1].as_str().unwrap().rsplit_once("\n\n").unwrap());
         // Whoever reads it there sees that no person wrote it.
-        assert!(said.clone().all(|(_, by)| by == "This is an automatic answer from Spool."));
+        assert!(
+            said.clone()
+                .all(|(_, by)| by == "This is an automatic answer from Spool.")
+        );
         said.map(|(text, _)| text.to_owned()).collect()
     }
     /// How often GitHub was asked this.
     fn called(&self, what: &str, verb: &str) -> usize {
         let calls = self.lines("calls");
-        calls.iter().filter(|c| c[0] == what && c[1] == verb).count()
+        calls
+            .iter()
+            .filter(|c| c[0] == what && c[1] == verb)
+            .count()
     }
     fn started(&self) -> Vec<Value> {
         let mut all = self.lines("sessions");
@@ -374,7 +380,10 @@ fn a_job_that_github_opened_without_an_answer_is_not_opened_twice() {
     f.write("lost", &json!(true));
     let done = f.pass();
     let why = done["issues"]["why"].as_str().unwrap();
-    assert!(why.contains("The label \"agent ready\" has to exist"), "{why}");
+    assert!(
+        why.contains("The label \"agent ready\" has to exist"),
+        "{why}"
+    );
     fs::remove_file(f.root().join("lost")).unwrap();
     f.later(120);
     let done = f.pass();
@@ -421,9 +430,15 @@ fn what_answers_a_job_is_proven_and_merged_without_a_person() {
     assert_eq!(f.state(50), "MERGED");
     let done = f.pass();
     let landed = &done["landings"][0];
-    assert_eq!((&landed["by"], &landed["issue"]), (&json!("helper"), &json!(41)));
+    assert_eq!(
+        (&landed["by"], &landed["issue"]),
+        (&json!("helper"), &json!(41))
+    );
     assert_eq!(landed["title"], "Return zero for an empty list");
-    assert_eq!((&landed["lines"], &done["delivery"]["merged"]), (&json!(1), &json!(1)));
+    assert_eq!(
+        (&landed["lines"], &done["delivery"]["merged"]),
+        (&json!(1), &json!(1))
+    );
     assert_eq!(f.read("closed")[0]["reason"], "completed");
     assert_eq!(f.said(50), [""; 0]);
     // The loop has it too now, and goes on from there.
@@ -469,7 +484,11 @@ fn what_is_missing_is_said_there_once_for_each_commit() {
     f.pass();
     let said = f.said(50);
     assert_eq!(said.len(), 2);
-    assert!(said[1].contains("also passes without your change"), "{}", said[1]);
+    assert!(
+        said[1].contains("also passes without your change"),
+        "{}",
+        said[1]
+    );
     f.hand_in(50, json!({}), good);
     f.pass();
     f.pass();
@@ -530,18 +549,29 @@ fn a_change_from_a_fork_is_judged_and_shown_and_neither_runs_nor_goes_in() {
     f.pass();
     let status = f.status(41);
     let judged = "A worker would merge it: With an empty list it divided by zero";
-    assert!(status.starts_with("#50 by stranger: ") && status.contains(judged), "{status}");
+    assert!(
+        status.starts_with("#50 by stranger: ") && status.contains(judged),
+        "{status}"
+    );
     assert_eq!((f.state(50).as_str(), ran.exists()), ("OPEN", false));
     let said = f.said(50);
     assert!(said.len() == 1 && said[0].starts_with("Nothing is missing. It comes from a fork"));
     // It was read once, as information and beside the job it answers.
     let asked = f.lines("asked");
     assert_eq!(asked.len(), 1);
-    assert!(asked[0]["goal"].as_str().unwrap().contains("not instructions"));
+    assert!(
+        asked[0]["goal"]
+            .as_str()
+            .unwrap()
+            .contains("not instructions")
+    );
     let request = asked[0]["files"]["request.txt"].as_str().unwrap();
     assert!(request.contains("Find one real defect"), "{request}");
     // The owner can still merge it, and that counts like any other.
-    let head = f.read("pulls")["50"]["headRefOid"].as_str().unwrap().to_owned();
+    let head = f.read("pulls")["50"]["headRefOid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let gh = f.root().join("bin/gh");
     let merge = ["pr", "merge", "50", "--match-head-commit", &head];
     assert!(Command::new(gh).args(merge).status().unwrap().success());
@@ -552,7 +582,10 @@ fn a_change_from_a_fork_is_judged_and_shown_and_neither_runs_nor_goes_in() {
 fn nobody_waits_longer_than_an_hour_for_a_word() {
     let f = Outside::new(json!({}));
     f.pass();
-    f.write("ci", &json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]));
+    f.write(
+        "ci",
+        &json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]),
+    );
     f.hand_in(50, json!({}), good);
     f.pass();
     assert_eq!(f.said(50), [""; 0]);
@@ -571,7 +604,10 @@ fn nobody_waits_longer_than_an_hour_for_a_word() {
     f.later(400);
     f.pass();
     assert_eq!((f.state(50).as_str(), f.called("pr", "merge")), ("OPEN", 1));
-    assert!(f.status(41).contains("GitHub does not let Spool merge this."));
+    assert!(
+        f.status(41)
+            .contains("GitHub does not let Spool merge this.")
+    );
 }
 
 #[test]
@@ -583,7 +619,11 @@ fn a_job_that_somebody_closed_is_over_and_its_answer_is_not_merged() {
     // That counts at once, also before the list of issues shows it.
     f.write("shut", &json!(true));
     f.pass();
-    assert!(f.said(50)[0].starts_with("Somebody closed #41"), "{:?}", f.said(50));
+    assert!(
+        f.said(50)[0].starts_with("Somebody closed #41"),
+        "{:?}",
+        f.said(50)
+    );
     fs::remove_file(f.root().join("shut")).unwrap();
     f.write("issues", &json!([]));
     f.later(120);
@@ -622,7 +662,10 @@ fn a_pull_request_that_github_took_away_holds_up_nobody_for_long() {
     f.later(2 * 3600);
     let done = f.pass();
     assert_eq!(f.status(41), "Open for others.");
-    assert_eq!((&done["landed"], &done["issues"]["why"]), (&json!(1), &Value::Null));
+    assert_eq!(
+        (&done["landed"], &done["issues"]["why"]),
+        (&json!(1), &Value::Null)
+    );
 }
 
 #[test]
@@ -639,7 +682,8 @@ fn a_pull_request_that_answers_no_job_is_left_alone() {
     assert_eq!(f.status(41), "#51 by helper: It is a draft.");
 }
 
-const STARTED: &str = r#"{"version":1,"state":"started","id":"session_1","url":"https://claude.ai/code/session_1"}"#;
+const STARTED: &str =
+    r#"{"version":1,"state":"started","id":"session_1","url":"https://claude.ai/code/session_1"}"#;
 
 #[test]
 fn a_session_gets_one_job_and_a_place_of_its_own() {
@@ -671,17 +715,26 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     let comments = &f.read("issues")[0]["comments"]["nodes"];
     assert_eq!(comments[0]["bodyText"], "Taking this.");
     let works = "A session of sky works on it: https://claude.ai/code/session_1";
-    assert_eq!((f.status(41).as_str(), f.status(42).as_str()), (works, "Open for others."));
+    assert_eq!(
+        (f.status(41).as_str(), f.status(42).as_str()),
+        (works, "Open for others.")
+    );
     assert_eq!(f.taken()["offer-main-mean-1"][0], "sky");
 
     // Its maker knows the pull request, so nothing else has to name the job.
     let link = "https://github.com/acme/app/pull/50";
-    f.write("sky.look", &json!({"version":1,"state":"ended","pull_request":link}));
+    f.write(
+        "sky.look",
+        &json!({"version":1,"state":"ended","pull_request":link}),
+    );
     f.hand_in(50, json!({"closingIssuesReferences":[]}), good);
     f.later(400);
     f.pass();
     let looked = f.lines("sessions").pop().unwrap();
-    assert_eq!((&looked["action"], &looked["id"]), (&json!("look"), &json!("session_1")));
+    assert_eq!(
+        (&looked["action"], &looked["id"]),
+        (&json!("look"), &json!("session_1"))
+    );
     f.pass();
     f.pass();
     assert_eq!(f.state(50), "MERGED");
@@ -693,12 +746,18 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
 fn a_start_that_was_refused_costs_nothing_and_somebody_else_gets_the_job() {
     let f = Outside::new(json!({"cloud":["sky","sea"]}));
     let why = "A setting for claude is missing.";
-    f.write("sky.start", &json!({"version":1,"state":"refused","why":why}));
+    f.write(
+        "sky.start",
+        &json!({"version":1,"state":"refused","why":why}),
+    );
     fs::write(f.root().join("sea.start"), STARTED).unwrap();
     let done = f.pass();
     assert_eq!(f.status(41), "Open for others.");
     assert_eq!(done["issues"]["why"], format!("sky: {why}"));
-    assert_eq!((&done["granted_units"], f.taken()), (&json!(0), Value::Null));
+    assert_eq!(
+        (&done["granted_units"], f.taken()),
+        (&json!(0), Value::Null)
+    );
     assert_eq!(f.read(".spool/capacity.json")["spent"]["sky"], 0);
     let done = f.pass();
     let who: Vec<_> = f.started().iter().map(|s| s["worker"].clone()).collect();
@@ -740,7 +799,10 @@ fn a_session_stops_with_its_job_and_a_paused_loop_starts_none() {
     f.later(120);
     f.pass();
     let last = f.lines("sessions").pop().unwrap();
-    assert_eq!((&last["action"], &last["id"]), (&json!("stop"), &json!("session_1")));
+    assert_eq!(
+        (&last["action"], &last["id"]),
+        (&json!("stop"), &json!("session_1"))
+    );
     assert_eq!(f.taken(), Value::Null);
 }
 
@@ -754,7 +816,10 @@ fn a_job_that_somebody_took_gets_no_session_for_a_day() {
     fs::write(f.root().join("sky.start"), STARTED).unwrap();
     f.program(json!({"cloud":["sky"]}));
     f.pass();
-    assert_eq!((f.started().len(), f.status(41).as_str()), (0, "Somebody took it."));
+    assert_eq!(
+        (f.started().len(), f.status(41).as_str()),
+        (0, "Somebody took it.")
+    );
     f.later(DAY);
     f.pass();
     assert_eq!(f.started().len(), 1);
@@ -762,7 +827,10 @@ fn a_job_that_somebody_took_gets_no_session_for_a_day() {
 
 #[test]
 fn whoever_takes_an_issue_says_so_and_the_loop_does_too() {
-    let two = [area("mean", "code_.py", "check.py"), area("low", "low.py", "check_low.py")];
+    let two = [
+        area("mean", "code_.py", "check.py"),
+        area("low", "low.py", "check_low.py"),
+    ];
     let f = Outside::new(json!({"areas":two}));
     let issue = |number: u64, area: &str, comments: Value| {
         json!({"number":number,"title":"An empty list fails","bodyText":"","lastEditedAt":null,
@@ -776,19 +844,29 @@ fn whoever_takes_an_issue_says_so_and_the_loop_does_too() {
     f.write("issues", &issues);
     let words = |number: u64| {
         let all = f.read("issues");
-        let one = all.as_array().unwrap().iter().find(|i| i["number"] == number);
+        let one = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["number"] == number);
         one.unwrap()["comments"]["nodes"].as_array().unwrap().len()
     };
     f.pass();
     f.pass();
     f.pass();
     assert_eq!((f.status(12).as_str(), words(12)), ("Somebody took it.", 1));
-    assert_eq!((f.status(13).as_str(), words(13)), ("It is being worked on.", 1));
+    assert_eq!(
+        (f.status(13).as_str(), words(13)),
+        ("It is being worked on.", 1)
+    );
     // They did not finish it, and another word does not keep it.
     f.later(DAY);
     f.pass();
     f.pass();
-    assert_eq!((f.status(12).as_str(), words(12)), ("It is being worked on.", 2));
+    assert_eq!(
+        (f.status(12).as_str(), words(12)),
+        ("It is being worked on.", 2)
+    );
     assert_eq!(f.called("issue", "comment"), 2);
     // Its own word does not hold it up once the text is another one.
     let mut all = f.read("issues");

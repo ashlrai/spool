@@ -227,7 +227,7 @@ fn shorten(text: &mut String, max: usize) {
 }
 
 /// The last letters of a text. A log says at its end what went wrong.
-pub fn end(text: &str, most: usize) -> String {
+fn end(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
     text.chars().skip(skip).collect()
 }
@@ -447,40 +447,6 @@ impl<'a> Hub<'a> {
         Ok(())
     }
 
-    /// The open pull request of our branch, if there is one.
-    fn known(&self) -> Result<Option<Value>> {
-        let what = "number,url,isCrossRepository";
-        let argv = ["gh", "pr", "list", "--state", "open", "--json", what];
-        let ours = ["--head", &self.tree.branch, "--base", self.target()];
-        let known = self.hub(&[&argv[..], &ours].concat(), &[])?;
-        // A fork can have a branch of the same name. That one is a stranger's.
-        let ours = |p: &&Value| p["isCrossRepository"] == false;
-        let known = known.as_array().and_then(|all| all.iter().find(ours));
-        Ok(known.cloned())
-    }
-
-    /// Open one for it. Returns its number and its address.
-    fn open(&self, title: &str, body: &str) -> Result<(u64, String)> {
-        let argv = ["gh", "pr", "create", "--title", title, "--body-file", "-"];
-        let ours = ["--head", &self.tree.branch, "--base", self.target()];
-        let made = self.text(&[&argv[..], &ours].concat(), body.as_bytes())?;
-        let url = made.lines().last().context("missing address")?.trim();
-        let number = url.rsplit('/').next().and_then(|n| n.parse().ok());
-        Ok((number.context("missing number")?, url.into()))
-    }
-
-    /// Send one commit and open a pull request for it, on a branch of its own.
-    /// None when that branch has one already.
-    pub fn alone(&self, commit: &str, title: &str, body: &str) -> Result<Option<u64>> {
-        if self.known()?.is_some() {
-            return Ok(None);
-        }
-        // An earlier try can have left something there.
-        let left = self.fetch(&self.tree.branch)?;
-        self.push(commit, left.as_deref())?;
-        self.open(title, body).map(|(number, _)| Some(number))
-    }
-
     /// Send the branch and open its pull request, or bring the open one up to date.
     fn send(&self, d: &mut Delivery) -> Result<()> {
         let branch = &self.tree.branch;
@@ -522,7 +488,27 @@ impl<'a> Hub<'a> {
             body.push_str(&text);
         }
         shorten(&mut body, 60_000);
-        if let Some(open) = self.known()? {
+        let (into, branch) = (self.ship.into.as_str(), branch.as_str());
+        let known = self.hub(
+            &[
+                "gh",
+                "pr",
+                "list",
+                "--head",
+                branch,
+                "--base",
+                into,
+                "--state",
+                "open",
+                "--json",
+                "number,url,isCrossRepository",
+            ],
+            &[],
+        )?;
+        // A fork can have a branch of the same name. That one is a stranger's.
+        let ours = |p: &&Value| p["isCrossRepository"] == false;
+        let known = known.as_array().and_then(|all| all.iter().find(ours));
+        if let Some(open) = known {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -540,8 +526,30 @@ impl<'a> Hub<'a> {
                 body.as_bytes(),
             )?;
         } else {
-            let (number, url) = self.open(&title, &body)?;
-            (d.number, d.url) = (Some(number), Some(url));
+            let made = self.text(
+                &[
+                    "gh",
+                    "pr",
+                    "create",
+                    "--head",
+                    branch,
+                    "--base",
+                    into,
+                    "--title",
+                    &title,
+                    "--body-file",
+                    "-",
+                ],
+                body.as_bytes(),
+            )?;
+            let url = made.lines().last().context("missing address")?.trim();
+            d.number = Some(
+                url.rsplit('/')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .context("missing number")?,
+            );
+            d.url = Some(url.into());
         }
         d.stage = Stage::Checking;
         d.at = store::now();
@@ -593,7 +601,7 @@ impl<'a> Hub<'a> {
     }
 
     /// Start what failed once more, where GitHub itself runs it.
-    pub fn repeat(&self, bad: &[&Value]) -> Result<bool> {
+    fn repeat(&self, bad: &[&Value]) -> Result<bool> {
         let runs: BTreeSet<_> = bad.iter().filter_map(|c| run(c)).collect();
         let mut any = false;
         for id in runs {
@@ -764,7 +772,7 @@ impl<'a> Hub<'a> {
     }
 
     /// The end of a failed check's log, as one line of text.
-    pub fn said(&self, check: &Value) -> String {
+    fn said(&self, check: &Value) -> String {
         let log = self.log(check);
         // Each line begins with its job, its step and the time.
         let plain = |l: &'_ str| {

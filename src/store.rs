@@ -995,10 +995,7 @@ mod tests {
         let path = state.path().join("capacity.json");
         for (until, free) in [(now() + 60, false), (now(), true)] {
             let sessions = json!({"job":["account", until]});
-            save(
-                &path,
-                &json!({"spent":{},"pending":{},"sessions":sessions}),
-            )?;
+            save(&path, &json!({"spent":{},"pending":{},"sessions":sessions}))?;
             let mut ledger = Ledger::load(state.path())?;
             let report = crate::meter::usage(&p, state.path(), false, &[], &[], &[])?;
             assert_eq!(report["groups"]["account"]["active"], u8::from(!free));

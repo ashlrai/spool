@@ -110,7 +110,15 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
     if jobs.is_empty() {
         return Ok(());
     }
-    let argv = ["gh", "pr", "list", "--base", hub.target(), "--state", "open"];
+    let argv = [
+        "gh",
+        "pr",
+        "list",
+        "--base",
+        hub.target(),
+        "--state",
+        "open",
+    ];
     let argv = [&argv[..], &["--limit", "1000", "--json", FIELDS]].concat();
     let listed: Vec<Listed> = serde_json::from_value(hub.hub(&argv, &[])?)?;
     let mut answers: BTreeMap<u64, BTreeMap<u64, Listed>> = BTreeMap::new();
@@ -164,7 +172,9 @@ use Stand::{Merges, Say, Wait};
 
 /// Nobody approves of the job any more.
 fn withdrawn(number: u64) -> Stand {
-    Say(format!("Somebody closed #{number} or took its label away, so Spool does not merge this. Somebody with rights in this project decides about it."))
+    Say(format!(
+        "Somebody closed #{number} or took its label away, so Spool does not merge this. Somebody with rights in this project decides about it."
+    ))
 }
 
 /// What is missing, as a list.
@@ -205,12 +215,7 @@ struct Desk<'r, 'a> {
 
 impl Desk<'_, '_> {
     /// All that answers one job.
-    fn tend(
-        &mut self,
-        number: u64,
-        offer: &mut Offer,
-        open: &BTreeMap<u64, Listed>,
-    ) -> Result<()> {
+    fn tend(&mut self, number: u64, offer: &mut Offer, open: &BTreeMap<u64, Listed>) -> Result<()> {
         let hub = self.hub;
         if let Some(commit) = &offer.merged
             && hub.within(commit, "HEAD")?
@@ -328,13 +333,7 @@ impl Desk<'_, '_> {
         }
     }
 
-    fn check(
-        &mut self,
-        number: u64,
-        offer: &mut Offer,
-        id: u64,
-        pull: &mut Pull,
-    ) -> Result<Stand> {
+    fn check(&mut self, number: u64, offer: &mut Offer, id: u64, pull: &mut Pull) -> Result<Stand> {
         if let Some(done) = offer.done {
             return Ok(Say(format!(
                 "#{done} did this job before, so there is nothing left to do here."
@@ -533,13 +532,7 @@ impl Desk<'_, '_> {
 
     /// Have a worker read what a stranger proposes, for whoever decides. Every
     /// answer costs something, so there is one a day for each job.
-    fn judge(
-        &mut self,
-        offer: &mut Offer,
-        area: &Area,
-        fit: Fit,
-        pull: &mut Pull,
-    ) -> Result<()> {
+    fn judge(&mut self, offer: &mut Offer, area: &Area, fit: Fit, pull: &mut Pull) -> Result<()> {
         if let Some(job) = &pull.judge {
             if pull.verdict.is_none()
                 && let Some(ended) = self.p.over(job)?

@@ -8,7 +8,6 @@
 //! Your checkout is never touched. Nothing leaves your computer unless the
 //! program says `ship`, and then nobody is asked again. With `issues` it also
 //! looks up on GitHub what people ask for.
-mod answer;
 mod cloud;
 mod issues;
 mod offer;
@@ -61,8 +60,6 @@ const ANGLES: &[(&str, &str)] = &[
     ),
 ];
 const SIMPLIFY: &str = "simplify";
-/// What another Spool offered. It is answered there and lands there.
-const JOB: &str = "job";
 const VERDICT: &str = "verdict.json";
 const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.";
 const DIFF: &str = "change.diff";
@@ -347,9 +344,6 @@ struct Idea {
     /// A pull request waits for it, so it goes before any issue.
     #[serde(default)]
     urgent: bool,
-    /// Its issue is a job that another Spool offers.
-    #[serde(default)]
-    theirs: bool,
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -394,8 +388,7 @@ struct Change {
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<String>,
-    /// It got a second try, because its review ended without a verdict or a
-    /// check of its own pull request failed.
+    /// The first review ended without a verdict, and this is the second.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -607,9 +600,7 @@ impl Round<'_> {
             if track.ideas.is_empty() && track.tried >= ANGLES.len() {
                 continue;
             }
-            if others && !self.progress.tracker.offers.fits(area, track)
-                || self.progress.tracker.offers.leaves(area, track)
-            {
+            if others && !self.progress.tracker.offers.fits(area, track) {
                 continue;
             }
             let key = (track.ideas.is_empty(), track.asked_at, index);
@@ -626,11 +617,10 @@ impl Round<'_> {
             .get_mut(&self.program.areas[index].id)
             .context("missing area")?;
         if !track.ideas.is_empty() {
-            let idea = track.ideas.remove(0);
             return Ok(Some(Next {
                 index,
-                angle: if idea.theirs { JOB } else { "idea" },
-                idea: Some(idea),
+                idea: Some(track.ideas.remove(0)),
+                angle: "idea",
                 text: "",
             }));
         }
@@ -1006,31 +996,6 @@ impl Round<'_> {
         Ok(moved)
     }
 
-    /// An accepted change, what its commit says, and the lines that the project
-    /// gains with it.
-    fn accepted(&self, change: &Change) -> Result<(Vec<u8>, String, i64)> {
-        let entry = self.q.get(&change.job)?;
-        let (before, after, brief) = self.q.verified(&entry)?;
-        let message = format!(
-            "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
-            unlinked(
-                change
-                    .title
-                    .as_deref()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("Improve this area")
-            ),
-            unlinked(&line(&brief, 1200)),
-            change.judged_by.as_deref().unwrap_or("another worker"),
-            unlinked(change.why.as_deref().unwrap_or_default()),
-            change.job,
-            change.by.as_deref().unwrap_or("unknown"),
-        );
-        let size = |files| crate::prove::size(files).0 as i64;
-        let lines = size(&after) - size(&before);
-        Ok((patch::diff(&before, &after)?, message, lines))
-    }
-
     /// Everything accepted so far takes off together, for one run of the checks.
     fn depart(&mut self) -> Result<()> {
         if self.grounded.is_some_and(|until| Instant::now() < until) {
@@ -1038,16 +1003,32 @@ impl Round<'_> {
         }
         let (mut changes, mut patches) = (vec![], vec![]);
         let waiting = self.progress.log.iter();
-        for change in waiting.filter(|c| c.state == State::Landing && c.angle != JOB) {
-            let (patch, message, lines) = self.accepted(change)?;
-            patches.push((patch, message));
-            changes.push((change.job.clone(), lines));
+        for change in waiting.filter(|c| c.state == State::Landing) {
+            let entry = self.q.get(&change.job)?;
+            let (before, after, brief) = self.q.verified(&entry)?;
+            let message = format!(
+                "{}\n\n{}\n\nReviewed by {}: {}\n\nSpool-Job: {}\nWritten-By: {}\n",
+                unlinked(
+                    change
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("Improve this area")
+                ),
+                unlinked(&line(&brief, 1200)),
+                change.judged_by.as_deref().unwrap_or("another worker"),
+                unlinked(change.why.as_deref().unwrap_or_default()),
+                change.job,
+                change.by.as_deref().unwrap_or("unknown"),
+            );
+            patches.push((patch::diff(&before, &after)?, message));
+            let size = |files| crate::prove::size(files).0 as i64;
+            changes.push((change.job.clone(), size(&after) - size(&before)));
         }
         if changes.is_empty() {
             return Ok(());
         }
-        let base = self.tree.head()?;
-        let made = self.tree.aside(&base, &patches)?;
+        let (base, made) = (self.tree.head()?, self.tree.aside(&patches)?);
         let (open, over) = channel::<()>();
         let (tree, at, commits) = (self.tree.clone(), base.clone(), made.clone());
         let trial = spawn(move || {
@@ -1406,7 +1387,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if p.flight.is_none() {
             moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
             p.tree.elsewhere = ship::checked(&p.program, &p.progress);
-            moved |= answer::step(&mut p, &mut found)?;
         }
         // What the latest merges left out has not landed after all.
         let left = p.tree.left_out("-9")?;
