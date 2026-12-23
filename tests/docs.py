@@ -108,12 +108,18 @@ def main(room):
                 continue
             count += 1
         wrong += [f"{page.relative_to(ROOT)}: {what}" for what in dict.fromkeys(found) if what]
+    # The program and the website take the pages from the folder and this index, so this is
+    # the only place that knows when one is missing.
     index = prose((ROOT / "docs/README.md").read_text(encoding="utf-8"))
-    wrong += [f"docs/README.md: does not list {page.name}" for page in sorted((ROOT / "docs").glob("*.md"))
-              if page.name != "README.md" and f"({page.name}" not in index]
+    for page in sorted((ROOT / "docs").glob("*.md")):
+        if page.name != "README.md" and f"({page.name}" not in index:
+            title = page.read_text(encoding="utf-8").partition("\n")[0].strip("# ")
+            wrong.append(f"docs/README.md: add this to the row where it fits: · [{title}]({page.name})")
     told = (ROOT / "docs/providers.md").read_text(encoding="utf-8")
-    wrong += [f"docs/providers.md: does not list {row['name']}" for row in json.loads((ROOT / "adapters/agents.json").read_text(encoding="utf-8"))
-              if "docs" in row and f"| [{row['name']}]({row['docs']}) | `{row['id']}` | {'Yes, ' + row['tried'] if 'tried' in row else ''} |" not in told]
+    for row in json.loads((ROOT / "adapters/agents.json").read_text(encoding="utf-8")):
+        line = f"| [{row['name']}]({row.get('docs')}) | `{row['id']}` | {'Yes, ' + row['tried'] if 'tried' in row else ''} |"
+        if "docs" in row and line not in told:
+            wrong.append(f"docs/providers.md: add this to the table of agents: {line}")
     print(*wrong, f"{len(pages)} pages, {count} commands, {len(wrong)} wrong", sep="\n")
     return bool(wrong) or not count
 
