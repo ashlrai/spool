@@ -186,7 +186,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 && group["remaining"]
                     .as_u64()
                     .is_some_and(|left| left >= r.units as u64)
-                && group["active"].as_u64().unwrap_or(0) < g.slots as u64
+                && group["active"].as_u64() < group["places"].as_u64()
                 && (opts.refresh
                     || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
         }),
@@ -278,7 +278,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             json!({
                 "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],"leader_blocked":row["leader_blocked"],
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
-                "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
+                "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":crate::extra::places(&ledger, pool, &r.group, at),
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
                 "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
                 "account":account(&r.group),

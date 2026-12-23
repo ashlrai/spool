@@ -10,7 +10,7 @@ use crate::{
     awake::Awake,
     compute,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
-    factories,
+    extra, factories,
     flow::places::{self, Places},
     health, inbox, meter,
     models::pick,
@@ -735,12 +735,12 @@ struct Blocked {
     uses: crate::share::Choices,
     full: BTreeSet<String>,
     signed_out: sign_ins::AllEnded,
-    groups: Map<(u64, usize, Option<u64>)>,
+    groups: Map<(u64, usize, u32, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
 
 impl Blocked {
-    fn group(ledger: &Ledger, id: &str, at: u64) -> (u64, usize, Option<u64>) {
+    fn group(pool: &Pool, ledger: &Ledger, id: &str, at: u64) -> (u64, usize, u32, Option<u64>) {
         let busy = ledger
             .pending
             .values()
@@ -750,6 +750,7 @@ impl Blocked {
         (
             ledger.spent.get(id).copied().unwrap_or_default(),
             busy,
+            extra::places(ledger, pool, id, at),
             ledger.paused_until(id, at),
         )
     }
@@ -779,7 +780,7 @@ impl Blocked {
             let id = &resource.group;
             groups
                 .entry(id.clone())
-                .or_insert_with(|| Self::group(ledger, id, at));
+                .or_insert_with(|| Self::group(pool, ledger, id, at));
             for window in pool.groups[id].windows.iter().chain(&resource.windows) {
                 windows
                     .entry(window.clone())
@@ -814,7 +815,7 @@ impl Blocked {
             || self
                 .groups
                 .iter()
-                .any(|(id, old)| *old != Self::group(ledger, id, at))
+                .any(|(id, old)| *old != Self::group(pool, ledger, id, at))
             || self
                 .windows
                 .iter()
@@ -1063,7 +1064,7 @@ fn idle(pool: &Pool, ledger: &Ledger) -> u32 {
         {
             counted.insert(group);
             let working = working.get(group).copied().unwrap_or(0);
-            free += pool.groups[group].slots.saturating_sub(working);
+            free += extra::places(ledger, pool, group, at).saturating_sub(working);
         }
     }
     free
@@ -1498,15 +1499,18 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let (early, given) = if opts.permissions.all_in {
-                        let at = now();
-                        (
-                            crate::leftover::early(pool, queue.state, &observed, at),
-                            crate::leftover::given(pool, queue.state, &observed, at),
-                        )
-                    } else {
-                        Default::default()
+                    let standing = match opts.permissions.all_in {
+                        true => crate::leftover::standing(pool, queue.state, &observed, now()),
+                        false => Default::default(),
                     };
+                    if extra::look(pool, queue.state, &mut observed, &standing.unused)? {
+                        actual = hash(&observed)?;
+                    }
+                    if opts.jobs.is_none() {
+                        most_now.set(extra::all(&observed, pool, now()));
+                    }
+                    // Work that runs keeps its place, and nothing new comes on top.
+                    let no_more = crate::cores::crowded();
                     let crowded = compute::History::all_crowded(queue.state, pool, now());
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
@@ -1516,8 +1520,12 @@ fn consume(
                         // After the jobs that already run, which may finish.
                         ledger.full = beside.disks.full();
                         ledger.crowded = crowded.clone();
-                        ledger.early = early.clone();
-                        ledger.given = given.clone();
+                        ledger.early = standing.early.clone();
+                        ledger.given = standing.given.clone();
+                        ledger.last = standing.last.clone();
+                        if no_more {
+                            extra::only_fewer(&mut ledger);
+                        }
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
@@ -1606,6 +1614,11 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
+                        // A judge has a priority, as has what a person puts first.
+                        ledger.leaves_last = e.priority == 0
+                            && e.units == 0
+                            && e.binding.is_none()
+                            && e.identity.revises.is_none();
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
                         else {
@@ -1636,7 +1649,7 @@ fn consume(
                                 .iter()
                                 .filter(|slot| slot.resume_group.as_ref() == Some(group))
                                 .count()
-                                >= pool.groups[group].slots as usize
+                                >= extra::places(&ledger, pool, group, now()) as usize
                         {
                             // Recheck after a peer exits even if its reservation
                             // never made it to disk, for example on probe failure.
@@ -1657,6 +1670,7 @@ fn consume(
                             continue;
                         }
                         meter_keys.remove(&e.id);
+                        ledger.leaves_last = false;
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
                         let history = if opts.learn {

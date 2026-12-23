@@ -582,6 +582,16 @@ impl<'a> View<'a> {
         forecast(levels, holdings::length(self.pool, id), held)
     }
 
+    fn early(&self) -> BTreeSet<String> {
+        let gone = |id: &String| {
+            let longest = self.chain(id).first().and_then(|id| self.forecast(id));
+            longest.is_some_and(|f| f.sure() && f.used_up_at.is_some())
+        };
+        let groups = self.pool.groups.iter();
+        let early = groups.filter(|(_, group)| group.windows.first().is_some_and(gone));
+        early.map(|(id, _)| id.clone()).collect()
+    }
+
     fn given(&self) -> BTreeSet<String> {
         let gave = |id: &String| {
             let levels = &self.all[id];
@@ -621,21 +631,43 @@ impl<'a> View<'a> {
 /// The accounts whose plan is used up before it starts over, if it goes on like this.
 pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
     let data = json!({"windows":ledger.balances(pool, at)});
-    let view = View::new(pool, load(state), &data, at);
-    let gone = |id: &String| {
-        let longest = view.chain(id).first().and_then(|id| view.forecast(id));
-        longest.is_some_and(|f| f.sure() && f.used_up_at.is_some())
-    };
-    let groups = pool.groups.iter();
-    let early = groups.filter(|(_, group)| group.windows.first().is_some_and(gone));
-    early.map(|(id, _)| id.clone()).collect()
+    View::new(pool, load(state), &data, at).early()
 }
 
-/// The accounts whose credit gave its share of the last 24 hours, which is what is left of
-/// it divided by the days until it ends. Nothing else keeps one busy hour from taking all.
-pub(crate) fn given(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
+/// How the accounts stand, for a shift that asks for all of it in every round.
+#[derive(Default)]
+pub(crate) struct Standing {
+    pub(crate) early: BTreeSet<String>,
+    /// The accounts whose credit gave its share of the last 24 hours, which is what is left
+    /// of it divided by the days until it ends. Nothing else keeps one busy hour from
+    /// taking all.
+    pub(crate) given: BTreeSet<String>,
+    pub(crate) unused: BTreeMap<String, u64>,
+    /// Those of `early` that have less than a tenth left.
+    pub(crate) last: BTreeSet<String>,
+}
+
+pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
     let data = json!({"windows":ledger.balances(pool, at)});
-    View::new(pool, load(state), &data, at).given()
+    let view = View::new(pool, load(state), &data, at);
+    let early = view.early();
+    let last = |id: &&String| {
+        let longest = view
+            .chain(pool.groups[*id].windows.first()?)
+            .first()
+            .copied()?;
+        Some(view.all[longest].last()?.left_bps < FULL / 10)
+    };
+    Standing {
+        last: early
+            .iter()
+            .filter(|id| last(id) == Some(true))
+            .cloned()
+            .collect(),
+        early,
+        given: view.given(),
+        unused: view.unused(),
+    }
 }
 
 /// The accounts whose plan will not be used up, if it goes on like this, and when what

@@ -727,6 +727,7 @@ pub(crate) fn snapshot(
         let expired=g.expires_at.is_some_and(|t|t<=at);
         (id.clone(),json!({"billing":g.billing,"windows":g.windows,"used":used,"limit":g.limit,
             "remaining":if expired{0}else{g.limit.saturating_sub(used)},"active":active,"slots":g.slots,
+            "places":crate::extra::places(ledger,pool,id,at),"places_why":crate::extra::why(ledger,pool,id,at),
             "expires_at":g.expires_at,"expired":expired,"paused_until":ledger.paused_until(id,at),
             "may_use":ledger.told(pool,id,at)}))
     }).collect();
