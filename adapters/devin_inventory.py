@@ -33,6 +33,10 @@ SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhi
 SWE_FAMILY = re.compile(r"swe(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?")
 
 
+class MissingCLI(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError("Devin inventory unavailable")
@@ -154,7 +158,9 @@ def inventory(included_only=False):
         env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
     name = "devin.exe" if os.name == "nt" else "devin"
     binary = shutil.which(name, path=path)
-    require(binary and Path(binary).is_absolute())
+    if not binary:
+        raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
+    require(Path(binary).is_absolute())
     if os.name == "nt":
         require(binary.lower().endswith(".exe"))
     deadline = time.monotonic() + 20
@@ -214,5 +220,7 @@ if __name__ == "__main__":
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
+    except MissingCLI as err:
+        sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")
