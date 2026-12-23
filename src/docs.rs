@@ -725,7 +725,9 @@ impl Versions {
     fn load() -> (Self, Option<PathBuf>) {
         let file = Self::file().ok();
         let meta = file.as_ref().and_then(|file| file.symlink_metadata().ok());
-        let link = meta.as_ref().is_some_and(|meta| meta.file_type().is_symlink());
+        let link = meta
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink());
         let said = file
             .as_ref()
             .filter(|_| !link)
