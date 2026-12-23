@@ -199,15 +199,16 @@ pub(in crate::queue) fn run(
         submit.as_ref().is_none_or(|id| id == &job),
         "repair inputs changed since preview; run without --submit to preview the current job"
     );
+    let preview = submit.is_none();
     let mut report = json!({
-        "version":1, "preview":submit.is_none(), "files":mission.files,
+        "version":1, "preview":preview, "files":mission.files,
         "writable":mission.writable, "resources":mission.allow_resources,
         "budget":mission.budget, "attempts":mission.attempts,
         "pinned_files":mission.verify_files.len(), "pool_sha256":campaign.pool_sha256,
     });
     let id = format!("repair-{}", &job[5..]);
-    // A known job needs only its own receipt, not a scan of the whole queue.
-    if q.path(&job).try_exists()? && (submit.is_none() || !(q.paused()? || q.stopping()?)) {
+    let scan = if q.path(&job).try_exists()? && (preview || !(q.paused()? || q.stopping()?)) {
+        // A known job needs only its own receipt, not a scan of the whole queue.
         let e = q.get(&job)?;
         ensure!(
             e.identity == campaign.snapshot(0)?.identity,
@@ -219,55 +220,49 @@ pub(in crate::queue) fn run(
             !owned || (grant.pin == campaign.pin && grant.units == mission.budget),
             "discovery profile changed"
         );
-        report["state"] = json!("duplicate");
-        report["job"] = json!(job);
-        report["status"] = json!(e.status);
-        if submit.is_none() {
-            report["campaign"] = json!(grant.id);
+        let mut item = json!({"state":"duplicate","job":job,"status":e.status});
+        if preview {
+            item["campaign"] = json!(grant.id);
         }
-        report["granted_units"] = json!(if owned { grant.units } else { 0 });
-        return Ok(report);
-    }
-    let opts = super::Options {
-        id,
-        profile: Source::Repair {
-            mission: Box::new(mission),
-            expected: job,
-        },
-        plan: submit.is_none(),
-        for_seconds: 0,
-        interval_seconds: 30,
-    };
-    let scan = if opts.plan {
-        // This campaign can only fund its own job, which is not queued yet.
-        // A preview has nothing to account for in the rest of the queue.
-        let cancelled = AtomicBool::new(false);
-        let mut scanner = Scanner {
-            q,
-            pool,
-            pool_path,
-            opts,
-            cancelled: &cancelled,
-            pin: campaign.pin.clone(),
-            end: None,
-            generation: 0,
-            clean: Default::default(),
-            check_errors: Default::default(),
-            added: vec![],
-        };
-        let item = scanner.inspect(&campaign, 0, &mut Capacity::default())?;
-        // Refuse inputs that changed while the checks ran.
-        scanner.reload()?;
-        json!({"items":[item],"granted_units":0})
+        json!({"items":[item],"granted_units":if owned { grant.units } else { 0 }})
     } else {
-        super::run(q, pool, pool_path, opts)?
+        let opts = super::Options {
+            id,
+            profile: Source::Repair {
+                mission: Box::new(mission),
+                expected: job,
+            },
+            plan: preview,
+            for_seconds: 0,
+            interval_seconds: 30,
+        };
+        if preview {
+            // This campaign can only fund its own job, which is not queued yet.
+            // A preview has nothing to account for in the rest of the queue.
+            let cancelled = AtomicBool::new(false);
+            let mut scanner = Scanner {
+                q,
+                pool,
+                pool_path,
+                opts,
+                cancelled: &cancelled,
+                pin: campaign.pin.clone(),
+                end: None,
+                generation: 0,
+                clean: Default::default(),
+                check_errors: Default::default(),
+                added: vec![],
+            };
+            let item = scanner.inspect(&campaign, 0, &mut Capacity::default())?;
+            // Refuse inputs that changed while the checks ran.
+            scanner.reload()?;
+            json!({"items":[item],"granted_units":0})
+        } else {
+            super::run(q, pool, pool_path, opts)?
+        }
     };
     let item = &scan["items"][0];
-    report["state"] = if item.is_null() {
-        scan["status"].clone()
-    } else {
-        item["state"].clone()
-    };
+    report["state"] = item.get("state").unwrap_or(&scan["status"]).clone();
     for key in ["job", "diagnostics", "status", "campaign"] {
         if let Some(value) = item.get(key) {
             report[key] = value.clone();
