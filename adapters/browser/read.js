@@ -63,10 +63,10 @@ function readDashboard(source, account, labels, offers) {
 
   function usage() {
     const requested = labels;
-    if (offers) labels = [...new Set([...labels, "This week"])];
-    if ((account != null && account !== "") || !labels.length ||
-        labels.length > names.length || new Set(labels).size !== labels.length ||
-        !labels.every(label => names.includes(label))) return null;
+    if ((account != null && account !== "") || (!offers && !requested.length) ||
+        requested.length > names.length || new Set(requested).size !== requested.length ||
+        !requested.every(label => names.includes(label))) return null;
+    if (offers) labels = [...new Set([...requested, "This week"])];
     // Never examine chat text, including on /new. Start only at an open dialog.
     const matches = [...document.querySelectorAll(dialog)].filter(d =>
       rendered(d) && [...d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].some(h =>

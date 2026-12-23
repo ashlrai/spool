@@ -257,6 +257,7 @@ test("reject missing, duplicate, obscured or malformed meters", () => {
   for (const labels of [[], null, ["Reading"], [week[0], week[0]], [week[0], daily[0]]]) {
     assert.equal(run("claude", [panel()], { labels }), null);
   }
+  assert.equal(run("claude", [panel()], { labels: [week[0], week[0]], offers: true }), null);
   for (const rows of [[week, week], [week.slice(0, 2), week], [[week[0], "101% used", week[2]]],
     [[week[0], "1% left", week[2]]], [[week[0], week[1], "Resets later"]],
     [[week[0], week[1], week[2] + "\n" + week[2]]]]) {
