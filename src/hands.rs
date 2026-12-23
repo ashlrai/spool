@@ -3,8 +3,10 @@
 //! presses a key or brings a window to the front, so a person can keep working.
 //! The pool file says which worker may use which app. See docs/hands.md.
 use crate::{
-    spec::{Pool, read},
+    fleet,
+    spec::{Pool, read, ssh_alias},
     store::{home, lock, now, run_dir},
+    transport,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
@@ -129,7 +131,13 @@ enum Command {
     /// Let agents use their hands again.
     Resume,
     /// Show what macOS allows and which apps each worker may use.
-    Status,
+    Status {
+        /// Ask one enabled SSH peer instead of this computer.
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "host")]
+        computer_only: bool,
+    },
 }
 
 // One definition for the command line, the tools an agent sees and what they
@@ -931,7 +939,112 @@ pub fn record(run: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Readiness {
+    version: u32,
+    stopped: bool,
+    macos: String,
+}
+
+fn readiness(shared: &Path) -> Result<Readiness> {
+    Ok(Readiness {
+        version: 1,
+        stopped: stopped(shared)?,
+        macos: match desk() {
+            Ok(_) => "ready".into(),
+            Err(why) => why.to_string(),
+        },
+    })
+}
+
+impl Options {
+    pub fn computer_only(&self) -> Result<bool> {
+        let only = matches!(
+            self.command,
+            Command::Status {
+                computer_only: true,
+                ..
+            }
+        );
+        ensure!(
+            !only
+                || (self.through.is_none()
+                    && self.worker.is_none()
+                    && self.run.is_none()
+                    && self.copy.is_none()
+                    && self.shared.is_none()),
+            "--computer-only does not take worker, run or folder options"
+        );
+        Ok(only)
+    }
+}
+
+pub fn computer_status() -> Result<Value> {
+    Ok(json!(readiness(&home()?)?))
+}
+
+fn peer_status(pool: &Path, host: &str) -> Result<Value> {
+    ssh_alias(host)?;
+    let pool: Pool = read(pool)?;
+    fleet::allowed(&pool, host)?;
+    let mut argv = transport::ssh(host);
+    argv.splice(
+        1..1,
+        [
+            "-oForwardX11=no",
+            "-oClearAllForwardings=yes",
+            "-oPermitLocalCommand=no",
+        ]
+        .map(String::from),
+    );
+    argv.push(r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#.into());
+    let out = transport::invoke(
+        &argv,
+        &std::env::temp_dir(),
+        b"",
+        15_000,
+        4096,
+        &transport::SSH_ENV.map(String::from),
+    )
+    .with_context(|| format!("Could not check Hands on {host}"))?;
+    ensure!(
+        out.success,
+        "Could not check Hands on {host}. Check SSH and install the current Spool CLI there."
+    );
+    let status: Readiness =
+        transport::object(&out.stdout).context("Expected a Hands status from the peer")?;
+    ensure!(
+        status.version == 1
+            && !status.macos.is_empty()
+            && !status.macos.chars().any(char::is_control),
+        "Invalid Hands status from the peer"
+    );
+    let mut report = json!(status);
+    report["host"] = json!(host);
+    report["workers"] = pool
+        .resources
+        .into_iter()
+        .filter(|(_, r)| !r.disabled && r.host.as_deref() == Some(host) && !r.apps.is_empty())
+        .map(|(id, r)| (id, json!(r.apps)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    Ok(report)
+}
+
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
+    if let Command::Status {
+        host: Some(host), ..
+    } = &options.command
+    {
+        ensure!(
+            options.through.is_none(),
+            "An agent can only see, press, type, open, wait, picture and close."
+        );
+        if host != fleet::LOCAL {
+            return peer_status(pool, host);
+        }
+    }
     let shared = options.shared.clone().map_or_else(home, Ok)?;
     let stop = shared.join(STOP);
     match (&options.command, &options.through) {
@@ -960,7 +1073,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             fs::write(&stop, "")?;
         }
         (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
-        (Command::Resume | Command::Status, None) => (),
+        (Command::Resume | Command::Status { .. }, None) => (),
     }
     let mut workers = json!({});
     for (id, r) in read::<Pool>(pool)?.resources {
@@ -968,10 +1081,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             workers[id] = json!(r.apps);
         }
     }
-    let mut report = json!({"version":1,"stopped":stopped(&shared)?,"workers":workers});
-    report["macos"] = match desk() {
-        Ok(_) => json!("ready"),
-        Err(why) => json!(why.to_string()),
-    };
+    let mut report = json!(readiness(&shared)?);
+    report["workers"] = workers;
     Ok(report)
 }

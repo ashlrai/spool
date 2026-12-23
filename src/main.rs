@@ -491,6 +491,7 @@ fn app(cli: Cli) -> Result<Value> {
     }
     let cmd = match cmd {
         Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Hands(ref options) if options.computer_only()? => return hands::computer_status(),
         Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
