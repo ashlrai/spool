@@ -844,6 +844,34 @@ impl<'a> See<'a> {
                 )
             });
         }
+        for app in upkeep::stuck(self.state, self.pool) {
+            let (name, to) = (crate::topology::title(&app.tool), &app.to);
+            let run = [
+                "upkeep",
+                "apply",
+                "--now",
+                "--tool",
+                &app.tool,
+                "--expect-current",
+                &app.from,
+                "--expect-available",
+                to,
+            ];
+            let restart = Answer::new("restart", "Restart it", &run);
+            out.push(Entry {
+                answers: vec![restart.here().slow("Restarting…", format!("{name} is {to} now."))],
+                ..Entry::new(
+                    "restart",
+                    &format!("{}-{to}", app.tool),
+                    format!("Restart {name}, so that its update to {to} goes in."),
+                    if app.tried {
+                        "Spool tried it without success. Something in it may not be saved, so look at it first."
+                    } else {
+                        "It waited a day for a moment in which nothing works in it. A restart ends what works in it."
+                    },
+                )
+            });
+        }
         if let Ok(Some(lapsed)) = upkeep::lapsed(self.state, self.pool) {
             let mut answers = vec![
                 Answer::open("Look at it", "updates", &["upkeep", "status"]),
