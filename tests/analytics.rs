@@ -720,8 +720,10 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         "bad",
         &paid("bad", p.now, json!({}), ("reply", two), Some(false)),
     );
-    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other"});
-    let one = json!({"used":[{"model":"claude-haiku-4-5","cached":0,"output":M/50,"requests":1}]});
+    // Here only the pool says which model it was.
+    let key = json!({"billing":{"a":"api"},"groups":{"a":"key"},"family":"other",
+        "models":{"a":"claude-haiku-4-5"}});
+    let one = json!({"used":[{"cached":0,"output":M/50,"requests":1}]});
     p.save(
         "key",
         &paid("key", p.now - DAY, key, ("worker_stopped", one), None),

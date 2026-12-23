@@ -245,7 +245,7 @@ again when there is more. The last one counts, also if the call is stopped.
   cost](analytics.md#see-what-it-costs).
 
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
-`truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
+`truncated` and the other steps are dropped. SSH servers on macOS, Debian and Ubuntu accept
 this variable. Where one does not, only the whole call is timed.
 
 ### Say whether it is ready

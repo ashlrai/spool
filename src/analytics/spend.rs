@@ -108,14 +108,16 @@ impl Spend {
             let split = !end.used.is_empty();
             // Without the parts of its tokens, a call still has a model.
             let total = [Used {
-                model: end.model.clone().or_else(|| call.route.model.clone()),
+                model: end.model.clone(),
                 fast: end.fast,
                 ..Used::default()
             }];
             for used in if split { &end.used[..] } else { &total } {
-                let Some(used) = used.clone().clean() else {
+                let Some(mut used) = used.clone().clean() else {
                     continue;
                 };
+                // The pool can say which one a worker has when its tool does not.
+                used.model = used.model.or_else(|| call.route.model.clone());
                 let tokens = match split {
                     true => Some(used.tokens()),
                     false => end.tokens.map(u64::from),

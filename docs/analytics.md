@@ -23,7 +23,7 @@ charts, in **Insights → Analytics**.
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
 | **Lead**, **Qualifications** | Questions to the [leader](lead.md) and tests of new models, which are in no other row |
-| **Spend** | [What it cost](#see-what-it-costs), in tokens and dollars |
+| **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
 
 In a row:
@@ -55,8 +55,9 @@ replies are not.
 
 ## See what it costs
 
-**Spend** adds up the tokens of all calls and what they cost at the public prices of the
-models' makers. Different kinds of money are never one number:
+**Spend** adds up the tokens of all calls, also those of the leader and of tests, and what
+they cost at the public prices of the models' makers. Different kinds of money are never
+one number:
 
 - **Included** is an estimate. Your plans include this work, and with an API key it would
   have cost about that much. With it you can compare models, and see what a plan is worth.
@@ -69,7 +70,7 @@ models' makers. Different kinds of money are never one number:
 | **Accounts**, **Models**, **Jobs** | A row for each account, for each model with its effort and fast mode, and for each kind of job, which is the `family` of a mission |
 | **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all |
 | **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too. With the lines that such a change adds and removes |
-| **Per landed change** | The same for a [project that improves itself](improve.md), with the reviews and all that did not land |
+| **Per landed change** | The same for the newest 400 changes of a [project that improves itself](improve.md), with their reviews and all that did not land |
 | **Unpriced** | Calls without a price, and why |
 | **Days** | A row for each day, in UTC. Only with `--all` |
 
