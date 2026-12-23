@@ -5,7 +5,7 @@
 use super::{
     Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
 };
-use crate::{spec, store::save, transport::PYTHON};
+use crate::{spec, store::save, transport};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -176,23 +176,20 @@ fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
     };
     let boot =
         "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
-    let mut command = Command::new(PYTHON);
+    let mut command =
+        transport::isolated_python(boot).context("Python 3 is needed for chat apps")?;
     command
-        .args(["-I", "-S", "-B", "-X", "utf8", "-c", boot])
-        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // Python's own search path and nothing else, not even a token meant for
     // another part of Spool.
-    for key in ["PATH", "SystemRoot", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+    for key in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-    let mut child = command
-        .spawn()
-        .context("Python 3 is needed for chat apps")?;
+    let mut child = command.spawn()?;
     let mut input = child.stdin.take().context("missing adapter input")?;
     input.write_all(format!("{}\n{code}{setup}\n", code.chars().count()).as_bytes())?;
     input.flush()?;
@@ -1291,7 +1288,7 @@ mod tests {
     }
 
     fn spawn_adapter(script: &str) -> Arc<Line> {
-        let mut child = Command::new(PYTHON)
+        let mut child = std::process::Command::new(transport::PYTHON)
             .args(["-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
