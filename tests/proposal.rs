@@ -752,6 +752,28 @@ fn a_malformed_close_digest_creates_no_lock_file() {
 }
 
 #[test]
+fn a_mismatched_close_digest_creates_no_lock_file() {
+    let t = Lab::new();
+    t.share();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    t.with_pin("close", &"a".repeat(64), 2);
+    assert_eq!(locks(), 0);
+    let row = t.row();
+    assert_eq!(
+        t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0)["status"],
+        "closed"
+    );
+    t.clean();
+}
+
+#[test]
 fn an_unready_verify_creates_no_lock_file() {
     let t = Lab::new();
     t.share();

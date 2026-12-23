@@ -435,6 +435,14 @@ impl Hub<'_> {
             pin(expected),
             "proposal changed, review the latest state before closing"
         );
+        ensure!(key(id), "invalid proposal ID");
+        let team = get(self.pool, self.state)?;
+        let p = team.proposals.get(id).context("unknown proposal")?;
+        ensure!(p.status != Status::Closed, "proposal closed");
+        ensure!(
+            p.row(id)?["close_sha256"] == expected,
+            "proposal changed, review the latest state before closing"
+        );
         let _lease = self.lease(id)?;
         self.update(|team| {
             let p = team.proposals.get_mut(id).context("unknown proposal")?;
