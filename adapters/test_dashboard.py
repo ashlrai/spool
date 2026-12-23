@@ -490,3 +490,14 @@ class Dashboard(unittest.TestCase):
         self.assertLessEqual(comparisons, 5)
         with self.assertRaises(ValueError):
             D["destinations"]("claude", ["Meter 1=same", "Meter 2=same"])
+
+    def test_claude_malformed_rows_raise_value_error(self):
+        valid = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        for rows in (
+            [[]],
+            [[], valid],
+            [[["This week"], "0% used", "Resets Thursday 6:00 PM"]],
+            ["abc"],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])

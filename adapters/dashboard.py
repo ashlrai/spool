@@ -245,6 +245,11 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     by_label = {}
     if source == "claude":
         for row in rows:
+            require(
+                isinstance(row, (list, tuple))
+                and len(row) == 3
+                and isinstance(row[0], str)
+            )
             by_label.setdefault(row[0], []).append(row)
     for key, dest in mapped.items():
         evidence = None
