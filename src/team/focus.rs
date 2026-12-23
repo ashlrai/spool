@@ -64,7 +64,7 @@ impl Focus {
             self.pool_sha256 == hash(pool)?,
             "pool changed, review the selected team message again"
         );
-        let (_guard, team, selected) = self.select(pool, state, writers, true)?;
+        let (_guard, team, selected) = self.select(pool, state, writers, true, true)?;
         let packet = team.leader_packet(query, now(), 6144, context::Audience::FocusedLeader)?;
         Ok((selected, packet))
     }
@@ -77,7 +77,7 @@ impl Focus {
         saved: &Focused,
         fresh: bool,
     ) -> Result<File> {
-        let (guard, _, focused) = self.select(pool, state, writers, fresh)?;
+        let (guard, _, focused) = self.select(pool, state, writers, fresh, false)?;
         ensure!(focused == *saved, "selected team message changed");
         Ok(guard)
     }
@@ -89,6 +89,7 @@ impl Focus {
         state: &Path,
         writers: &[String],
         fresh: bool,
+        confirm: bool,
     ) -> Result<(File, Team, Focused)> {
         let guard = Self::read_lock(pool, state)?;
         let team = get(pool, state)?;
@@ -165,10 +166,10 @@ impl Focus {
             self.id,
             msg.from
         );
-        // Confirming a receipt rereads its saved run, so do it only for a
-        // reply that passed every other check.
-        if let (OPERATOR, Some(receipt), Some(parent)) =
-            (msg.to.as_str(), &msg.receipt, &msg.reply_to)
+        // Confirming a receipt rereads its saved run, so do it only once on
+        // freeze for a reply that passed every other check.
+        if let (true, OPERATOR, Some(receipt), Some(parent)) =
+            (confirm, msg.to.as_str(), &msg.receipt, &msg.reply_to)
         {
             let worker = author.worker.as_deref().context("unbound worker reply")?;
             receipt.confirm(pool, state, &team.messages[parent], worker, msg)?;

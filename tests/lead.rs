@@ -2810,6 +2810,31 @@ fn focus_refuses_a_linked_reply_without_rereading_its_saved_run() {
 }
 
 #[test]
+fn focus_recheck_does_not_reread_a_confirmed_worker_reply_run() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Worker request");
+    let response = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let request = f.focus(response["reply_id"].as_str().unwrap());
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    assert_eq!(f.cli(LEAD, &request.to_string(), 1)["status"], "paused");
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    // Freeze already confirmed the reply's saved run; recheck must not reread it.
+    let run = response["id"].as_str().unwrap();
+    f.write(&format!(".spool/runs/{run}/candidate/answer.json"), "{}");
+    let resumed = f.cli(RESUME, "", 0);
+    assert_eq!(resumed["status"], "verified");
+    assert_eq!(resumed["writer"], "next");
+    let rereads = usize::from(resumed["status"] != "verified");
+    assert_eq!(rereads, 0, "recheck reread the confirmed worker reply run");
+}
+
+#[test]
 fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
     let mut f = Fixture::new();
     f.pool["resources"]["primary"]["context_bytes"] = json!(4096);
