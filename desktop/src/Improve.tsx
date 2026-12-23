@@ -23,6 +23,7 @@ type Loop=Report&{
   open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null
 }
 
+/** Each part of the way, and what happens there. */
 const steps:[string,string,string][]=[
   ['writing','Being written','One agent makes a small change and a test that proves it.'],
   ['landing','Being checked','Every check of the project runs with it.'],
@@ -41,20 +42,19 @@ function started(row:Loop){
 function when(at:number){return new Date(at*1000).toISOString()}
 
 /** What landed today and yesterday where the reader is. The record keeps only the newest changes. */
-function lately({landings,landed}:Loop,now:number):[number,string]{
+function lately({landings,landed}:Loop,now:number):[number,string,string]{
   const day=new Date(now*1000);day.setHours(0,0,0,0)
   const today=day.getTime()/1000;day.setDate(day.getDate()-1)
   const before=day.getTime()/1000, times=landings.map(row=>row.at), kept=landed>times.length?Math.min(...times):0
   const here=times.filter(at=>at>=today).length, there=kept>=before?0:times.filter(at=>at>=before&&at<today).length
-  const all=landed>here+there?' '+count(landed,'change')+' so far.':''
-  if(here)return [here,(kept>=today?'At least ':'')+count(here,'change')+' landed today'+(there?' and '+formatNum(there)+' yesterday':'')+'.'+all]
-  if(there)return [0,'Nothing has landed today. Yesterday it was '+formatNum(there)+'.'+all]
-  return [0,landed?'Nothing has landed today or yesterday.'+all:'Nothing has landed yet.']
+  const says=(there?'Yesterday it was '+formatNum(there)+'. ':'')+(landed>here+there?count(landed,'change')+' landed so far. ':'')
+  if(here)return [here,(kept>=today?'At least ':'')+count(here,'change')+' landed today',says]
+  return [0,there?'Nothing landed today':landed?'Nothing landed today or yesterday':'Nothing has landed yet',says]
 }
 /** How all tries ended so far. */
 function ends(row:Loop){
   const all=tries(row), list=([[row.refused,row.refused===1?'was refused':'were refused'],[row.nothing,row.nothing===1?'failed its own test':'failed their own test'],
-    [row.broke,'broke another check'],[row.overtaken,'no longer fit what landed before']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
+    [row.broke,'broke another check'],[row.overtaken,(row.overtaken===1?'was':'were')+' overtaken by another change or a new pool']] as [number,string][]).filter(([n])=>n>0).map(([n,text])=>formatNum(n)+' '+text)
   const last=list.pop(), {found,repaired}=row.faults??{found:0,repaired:0}
   return Math.round(row.landed*100/all)+'% of all tries landed: '+formatNum(row.landed)+' of '+formatNum(all)+'.'+(last?' '+(list.length?list.join(', ')+' and ':'')+last+'.':'')
     +(found?' Reviews found '+count(found,'fault')+' in what landed. Repaired or taken back so far: '+formatNum(repaired)+'.':'')
@@ -72,7 +72,7 @@ function barsOf(rows:Change[]){
     const value=times.filter(time=>time>=start&&time<at.getTime()/1000).length
     bars.push({at:hours?day+', '+hour:day,tick:hours?hour:day,value,says:[formatNum(value)+' landed']})
   }
-  return {each:hours?'hour':'day',bars:bars.slice(-60)}
+  return bars.slice(-60)
 }
 
 /** The way of a change, and what is on it now. */
@@ -81,11 +81,11 @@ function Flow({row,today}:{row:Loop;today:number}){
   return <ol className="imFlow" aria-label="The way of a change">
     {steps.map(([state,label,says])=>{
       const areas=row.open.filter(item=>item.state===state).map(item=>item.area)
-      return <li key={state} className={areas.length?'now':''}><h2>{label}<ChevronRight size={14}/></h2><b>{areas.length}</b><p>{says}</p>
+      return <li key={state} className={areas.length?'now':''} title={says}><h2>{label}</h2><b>{areas.length}</b>
         {areas.length>0&&<small title={areas.join(', ')}>{areas.slice(0,3).join(', ')}{areas.length>3&&' and '+(areas.length-3)+' more'}</small>}</li>})}
-    <li className={today?'done':''}><h2>Landed today<ChevronRight size={14}/></h2><b>{today}</b><p>It is a commit of its own, and the next change builds on it.</p>
+    <li className={today?'done':''} title="It is a commit of its own, and the next change builds on it."><h2>Landed today</h2><b>{today}</b>
       {!!waits?.length&&<small>{waits.length} {waits.length===1?'waits':'wait'} to go out</small>}</li>
-    <li className={reads?'now':''}><h2>In review</h2><b>{reads}</b><p>An agent on another account reads it. What is wrong with it is repaired next.</p>
+    <li className={reads?'now':''} title="An agent on another account reads it. What is wrong with it is repaired next."><h2>In review</h2><b>{reads}</b>
       {first>0&&<small>{formatNum(first)} of them before landing</small>}
       {!!wrong&&<small>{count(wrong,'fault')} to repair</small>}</li>
   </ol>
@@ -130,11 +130,11 @@ function Changes({label,says,rows,now,refused=false}:{label:string;says:string;r
   return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2></div>
     <p className="caption">{says}</p>
     {list.length>0&&<ul className="imList">{list.map(row=><li key={row.job}><details>
-      <summary><ChevronRight size={14}/><b>{row.title||row.job}</b><time dateTime={when(row.at)}>{elapsed(row.at,now)}</time>
-        <span><span>{row.area}</span>{row.by&&<span>by <WorkerLabel id={row.by}/></span>}
-          <span>{row.judged_by?<>{refused?'refused by':row.fault?'fault found by':'reviewed by'} <WorkerLabel id={row.judged_by}/></>:'not reviewed'}</span>
-          {row.commit&&<Commit value={row.commit}/>}</span></summary>
-      <p>{refused?row.why||'No reason recorded':review(row,rows)}</p></details>
+      <summary><ChevronRight size={16}/><b title={row.title||row.job}>{row.title||row.job}</b><span title={row.area}>{row.area}</span>
+        <span>{row.by&&<WorkerLabel id={row.by}/>}</span><span className={row.fault?'warnText':undefined}>{!refused&&(row.fault?'Fault found':row.judged_by?'Reviewed':'')}</span>
+        <time dateTime={when(row.at)}>{elapsed(row.at,now)}</time></summary>
+      <p>{refused?row.why||'No reason recorded':review(row,rows)}</p>
+      <small>{row.judged_by&&<>{refused?'Refused by':row.fault?'Fault found by':'Reviewed by'} <WorkerLabel id={row.judged_by}/></>}{row.commit&&<Commit value={row.commit}/>}</small></details>
     </li>)}</ul>}{more(rows.length)}
   </section>
 }
@@ -186,25 +186,24 @@ export function Improve({app}:{app:App}){
     void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText('');if(row.noted)setNote('It goes first for '+row.noted+'.')})
   }
   const url=shown?.delivery.url, link=url&&<Phrase app={app} text={'['+(shown.delivery.number?'pull request '+shown.delivery.number:url)+']('+url+')'}/>
-  const [today,says]=shown?lately(shown,app.now):[0,''], {each,bars}=shown?.landings.length?barsOf(shown.landings):{each:'',bars:[]}
-  const best=bars.reduce((a,b)=>b.value>a.value?b:a,bars[0])
+  const going=!!shown&&started(shown), [today,lead,says]=shown?lately(shown,app.now):[0,'',''], bars=shown?.landings.length?barsOf(shown.landings):[]
   return <div className="view improve">
-    <div className="intro"><div><h1>Improve</h1>
-      <p>Agents improve this project on their own, one small change at a time.{shown&&started(shown)&&(shown.paused?' Paused now.':shown.running?' Running now.':' Not running now.')}</p></div>
-      {shown&&started(shown)&&<button type="button" className="btn" aria-pressed={shown.paused} disabled={acting} onClick={()=>void mutate({op:'improveHold',paused:!shown.paused})}>{shown.paused?'Continue':'Pause'}</button>}</div>
+    <h1>Improve</h1>
+    {going&&<div className="intro"><div><p className="lead">{lead}</p>
+      <p>{says}{shown.paused?'Paused now.':shown.running?'Agents go on by themselves, one small change at a time.':'Not running now.'}</p></div>
+      <button type="button" className="btn" aria-pressed={shown.paused} disabled={acting} onClick={()=>void mutate({op:'improveHold',paused:!shown.paused})}>{shown.paused?'Continue':'Pause'}</button></div>}
     {report.error&&<div className="errorBox" role="alert">{report.error} Run spool improve status. If the record is damaged, move .spool/improve aside and start again.</div>}
     {formError&&<div className="errorBox" role="alert">{formError}</div>}
-    {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!started(shown)?<Empty title="Nothing improves this project yet"
+    {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!going?<Empty title="Nothing improves this project yet"
       body="Describe what to improve in improve.json beside the pool, name the checks of the project in checks.json, and use workers on two accounts. Then run spool improve run improve.json.">
-      <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={14}/>Copy link to an example</button></Empty>:<>
+      <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>:<>
       <Holds row={shown} link={link} app={app}/>
       <Flow row={shown} today={today}/>
-      <Changes label="Landed" says={says+(shown.landings.length?' Open one to read what its review said.':'')} rows={shown.landings} now={app.now}/>
-      {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
-        <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}
-          {bars.length>1&&' The best '+each+' was '+best.at+', with '+formatNum(best.value)+'.'}</p>
-        {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
       <Delivery delivery={shown.delivery} link={link} now={app.now}/>
+      <Changes label="Landed" says={shown.landings.length?'Open one to read what its review said.':'What passes every check lands here.'} rows={shown.landings} now={app.now}/>
+      {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
+        <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}</p>
+        {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
       {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} refused/>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
@@ -225,7 +224,7 @@ export function Improve({app}:{app:App}){
       <div><button className="btn primary" disabled={!ready||acting}>Put this idea first</button></div>
       {note&&<p className="imNoted" role="status">{note}</p>}
     </form>}
-    {shown&&started(shown)&&<>
+    {going&&<>
       <Rates label="Workers" says="Whose changes landed." rows={shown.workers} workers/>
       <Rates label="Areas" says="Where the changes landed. An area rests when no question finds anything new in it." rows={[...shown.areas].sort((a,b)=>Number(!!b.missing)-Number(!!a.missing)||b.landed-a.landed||b.closed-a.closed)}/>
     </>}

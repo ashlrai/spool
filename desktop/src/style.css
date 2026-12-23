@@ -82,7 +82,7 @@ code{overflow-wrap:anywhere}
 kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:6px;padding:0 4px;display:inline-flex;
   align-items:center;gap:2px;font-size:12px;color:var(--soft);font-family:inherit}
 .push{flex:1}
-.between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:8px}
+.between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck{display:flex;align-items:center;gap:8px}
 .modelLine{display:flex;align-items:center;gap:4px;min-width:0}
 .modelLine>span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .between,.filterRow,.sectionHead{justify-content:space-between}
@@ -96,6 +96,8 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
 .inlineName>:not(b,span:last-child),.inlineName>.workerMark{align-self:center;margin-block:-4px}
 .inlineName span:last-child{overflow:hidden;text-overflow:ellipsis}
 .inlineName svg{color:inherit}
+/* Several names in one line. */
+.resourceNames{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 12px;white-space:normal}
 .status{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}
 .status>:first-child{align-self:center}
 .good{color:var(--good)}
@@ -225,8 +227,10 @@ textarea{resize:vertical}
 .segmented button[aria-pressed=true]{color:var(--ink);background:var(--paper)}
 .segmented button[aria-pressed=true] span{color:var(--text)}
 [data-theme=dark] .segmented button[aria-pressed=true]{background:var(--edge)}
-.filterRow{gap:12px;flex-wrap:wrap}
+.filterRow{gap:8px;flex-wrap:wrap}
 .filterRow select{height:32px;min-height:0;padding-block:0}
+/* The search gives way before anything needs a second line. */
+.filterRow .search{flex:1 1 96px;min-width:96px;max-width:200px}
 .search{display:flex;align-items:center;gap:8px;color:var(--soft);border:1px solid var(--edge);background:var(--paper);border-radius:10px;
   height:32px;min-width:140px;padding:0 12px;font-size:13px;width:200px}
 .search input,.search input:focus{height:100%;padding:0;border:none;outline:none;box-shadow:none;background:none;width:100%}

@@ -151,7 +151,7 @@ def on_mac(folders, program, local=False):
     with suppress(OSError):  # It could type into the terminal that this was started from.
         fcntl.ioctl(os.open("/dev/tty", os.O_RDWR), termios.TIOCNOTTY)
     aside(end_the_rest, name, os.getpid(), os.getppid())
-    return ["/usr/bin/sandbox-exec", *settings, "-p", rules, *program]
+    return ["/usr/bin/sandbox-exec", *settings, "-p", rules, "--", *program]
 
 
 def wait_for_the_rest(status, ours):
@@ -173,13 +173,12 @@ def on_linux(folders, program, local=False):
     # Sockets of other programs are mostly in these two.
     places = "/tmp", "/run" if local else "/run/user"
     hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
-    binds = [word for folder in folders for word in ("--bind", folder, folder)]
-    if local:
-        # By its name, a folder could be another one by the next call of a server.
-        # Bubblewrap closes what is open here before the program starts.
-        binds = ["--unshare-net", *(word for folder, held in folders.items() for word in ("--bind-fd", str(held), folder))]
-        for held in folders.values():
-            os.set_inheritable(held, True)
+    binds = ["--unshare-net"] * local
+    # By its name, a folder could be another one by the next call of a server.
+    # Bubblewrap closes what is open here before the program starts.
+    for folder, held in folders.items():
+        os.set_inheritable(held, local)
+        binds += ("--bind-fd", str(held), folder) if local else ("--bind", folder, folder)
     if os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [

@@ -171,10 +171,7 @@ impl Suite {
             definition_sha256: hash(&(&self.fingerprint, target, passing, remaining))?,
             input_sha256: hash(&(&mission, files, &self.verifier))?,
             pool_sha256: self.pool_sha256.clone(),
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
+            ..Identity::default()
         };
         Ok(Snapshot {
             mission,
@@ -252,7 +249,9 @@ fn restore(
         let target = suite.next(prior).context("unexpected extra promotion")?;
         monotone(prior, &promotion.passing, target, count)?;
         ensure!(promotion.job == key(id, index), "unexpected job");
-        let entry = queue.get(&promotion.job)?;
+        let entry = queue
+            .get(&promotion.job)
+            .with_context(|| format!("missing promoted job {}", promotion.job))?;
         let job = suite.job(target, prior, u64::from(suite.plan.budget) - spent, &files)?;
         files = candidate(queue, &entry, &job)?;
         ensure!(
@@ -387,7 +386,9 @@ impl Producer<'_> {
                 .next(history.passing())
                 .context("unexpected pending job")?;
             let job = suite.job(target, history.passing(), budget - spent, &files)?;
-            let e = queue.get(id)?;
+            let e = queue
+                .get(id)
+                .with_context(|| format!("missing pending job {id}"))?;
             ensure!(
                 job.identity == e.identity
                     && priority == e.priority

@@ -62,7 +62,7 @@ function factory(){
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,spool,compute,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
+  const state={workspace,snapshot,models,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
     halfDone:false,gone:false,answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
@@ -131,6 +131,7 @@ function factory(){
         return {}
       case 'topology':return {...header,nodes:[],edges:[]}
       case 'keys':return {keys:[],accounts:[]}
+      case 'tell':return {about:'everything',quiet:null,app:false,mac:'none'}
       case 'storage':
         if(state.lost&&req.free)throw Error('Connection lost')
         return {...header,machines:req.free?{[req.host!]:kept(20*gb)}:stores}
@@ -300,7 +301,23 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
 })
 
-test('changelogs are collected free, read by one worker and shown as short advice',async({page,fixture})=>{
+test('an app that has its update says that it waits for a restart, and since when',async({page,fixture})=>{
+  const now=fixture.snapshot.as_of
+  const row={manager:'app',current:'1.14.0',available:'1.15.0',observed_at:now},day=86400
+  const tools=fixture.machines.local.tools as Record<string,object>
+  tools['grok-bot']={...row,state:'available',detail:'restart_to_update',since:now-2*3600-60}
+  tools['claude-desktop']={...row,state:'running',detail:'process_running',since:now-3*day-60}
+  tools.chatgpt={...row,state:'running',detail:'process_running',since:now-600}
+  fixture.tools.push('grok-bot','claude-desktop','chatgpt')
+  await page.goto('/')
+  await visit(page,'Updates')
+  const line=(name:string)=>page.getByRole('table').getByRole('row',{name})
+  await expect(line('Grokbot')).toContainText(/1\.15\.0.*Waits for a restart.*For 2h 1m/)
+  await expect(line('Claude Desktop')).toContainText('Not downloaded for 3d 0h')
+  await expect(line('ChatGPT')).toContainText('Quit and check again')
+})
+
+test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Updates')
   const news=page.getByRole('region',{name:'What’s new'})
@@ -670,13 +687,13 @@ test('a queue with thousands of jobs shows the newest and more on request',async
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr')
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-0')
   await button(page,'Show 50 more').click()
-  await expect(rows).toHaveCount(100)
+  await expect(rows).toHaveCount(75)
   // Another view of the list starts at its top again.
   await page.getByRole('button',{name:/^Verified/}).click()
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-1')
 })
 
@@ -684,7 +701,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const {snapshot:s,snapshot:{queue}}=fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
-  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
+  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),

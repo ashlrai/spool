@@ -45,3 +45,8 @@
 /* Beside another page, New job stays the one filled button. */
 .first .ibAnswers .btn:first-child:enabled{border-color:var(--brand);color:var(--brand)}
 @media(min-width:1140px){.shell:has(.asking) .inbox.first{display:none}}
+/* Below the switch that it belongs to. */
+.ibTell{display:grid;gap:4px;padding-left:28px}
+.ibHours{display:flex;align-items:center;gap:12px;padding-left:28px}
+.ibHours label{display:flex;align-items:center;gap:8px}
+.ibHours input{padding-block:4px}

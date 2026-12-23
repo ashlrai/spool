@@ -11,7 +11,7 @@ use std::{fs, path::Path, process::Command};
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const WORKER: &str = r#"
-import json, sys
+import json, sys, time
 from pathlib import Path
 root, name = Path(__file__).parent, sys.argv[1]
 if "--probe" in sys.argv:
@@ -23,6 +23,7 @@ kind = next((k for k in ("verdict", "area", "faults") if k + ".json" in request[
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
 answer = json.loads((root / kind).read_text())
+time.sleep(answer.get("seconds", 0))
 if kind == "faults":
     diffs = {n: text for n, text in request["files"].items() if n.endswith(".diff")}
     found = lambda text: [n for n in diffs if text and text in diffs[n]]
@@ -233,6 +234,15 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     assert_eq!(done["workers"][0]["landed"], 1);
     assert_eq!(done["workers"][0]["closed"], 1);
     assert_eq!(done["pool_sha256"].as_str().unwrap().len(), 64);
+    // Without a pull request its way ends here.
+    let way = &f.json(&["analytics"])["way"];
+    assert_eq!(way["changes"], 1, "{way}");
+    assert!(
+        way["says"]
+            .as_str()
+            .unwrap()
+            .contains(" to spool/improve. ")
+    );
 
     let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
     assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
@@ -664,6 +674,22 @@ fn not_repaired() -> Factory {
 }
 
 #[test]
+fn a_repair_that_nobody_began_is_no_failed_try() {
+    let f = faulty();
+    for limit in [80, 81] {
+        assert_eq!(f.pass()["faults"]["open"], 1);
+        f.new_pool(limit);
+    }
+    let done = f.pass();
+    assert_eq!(
+        (&done["overtaken"], &done["nothing"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":1}));
+    assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1");
+}
+
+#[test]
 fn what_nobody_can_repair_is_taken_back() {
     let f = not_repaired();
     let done = f.pass();
@@ -810,6 +836,125 @@ fn a_change_from_before_goes_on_where_it_was() {
         assert_eq!(done["unread"]["changes"], usize::from(!says), "{reason}");
         let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
         assert_eq!(said.contains("Reviewed by"), says, "{said}");
+    }
+}
+
+/// Which parts have a change under way after one turn, if the loop chooses how many. Five
+/// parts, two plans with two places each, and a change to all but the last has landed.
+fn under_way(edit: impl FnOnce(&Factory, &mut Value, &mut Value)) -> (Factory, String) {
+    let f = four_parts("import a, b, c, d");
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(f.root().join(name)).unwrap()).unwrap()
+    };
+    let (mut program, mut pool) = (read("improve.json"), read("pool.json"));
+    program.as_object_mut().unwrap().remove("backlog");
+    let fifth =
+        json!({"id":"e","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]});
+    program["areas"].as_array_mut().unwrap().push(fifth);
+    for group in ["ann", "bob"] {
+        pool["groups"][group]["billing"] = json!("subscription");
+    }
+    f.json(&["improve", "pause"]);
+    f.pass();
+    f.json(&["improve", "continue"]);
+    let row = |area| {
+        json!({"job":format!("improve-main-{area}-90"),"area":area,"angle":"defect","at":1,
+            "state":"landed","by":"ann","judged_by":"bob"})
+    };
+    f.remember(|old| old["log"] = ["a", "b", "c", "d"].map(row).into());
+    edit(&f, &mut program, &mut pool);
+    fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    let open = open(&f);
+    (f, open)
+}
+
+fn open(f: &Factory) -> String {
+    let done = f.pass();
+    let rows = done["open"].as_array().unwrap().iter();
+    let mut areas: Vec<_> = rows.map(|r| r["area"].as_str().unwrap()).collect();
+    areas.sort_unstable();
+    areas.concat()
+}
+
+fn idea(f: &Factory, area: &str) {
+    f.json(&["improve", "idea", area, "Reject what is no number."]);
+}
+
+#[test]
+fn places_that_nobody_uses_get_more_work_that_is_worth_it() {
+    let (f, first) = under_way(|_, _, _| {});
+    assert_eq!(first, "abcd");
+    // They wait for the four places, so nothing is empty any more.
+    idea(&f, "e");
+    assert_eq!(open(&f), "abcd");
+
+    // Nobody knows whether a change to the last part would land.
+    let more = |pool: &mut Value| pool["groups"]["bob"]["slots"] = json!(3);
+    let (f, first) = under_way(|_, _, pool| more(pool));
+    assert_eq!(first, "abcd");
+    // But somebody asked for this one.
+    idea(&f, "e");
+    assert_eq!(open(&f), "abcde");
+
+    // The last changes to a part came to nothing, or had to be repaired.
+    for (key, value) in [("state", json!("nothing")), ("told", json!(true))] {
+        let edit = |old: &mut Value| old["log"][3][key] = value;
+        assert_eq!(under_way(|f, _, _| f.remember(edit)).1, "abc", "{key}");
+    }
+}
+
+#[test]
+fn no_more_work_starts_than_plans_and_the_computer_can_take() {
+    let usual = |edit: fn(&Factory, &mut Value, &mut Value)| {
+        assert_eq!(under_way(edit).1, "abc");
+    };
+    // Whoever says how many gets that many.
+    usual(|_, program, _| program["backlog"] = json!(3));
+    // A model on this computer has more tomorrow, and a key costs what it is used for.
+    usual(|_, _, pool| pool["groups"]["bob"]["billing"] = json!("local"));
+    usual(|_, _, pool| pool["groups"]["bob"]["billing"] = json!("api"));
+    // Somebody turned a worker off.
+    usual(|f, _, _| {
+        f.json(&["pool", "--off", "bob"]);
+    });
+    // A check waits for a free core.
+    let (_f, first) = under_way(|f, _, _| {
+        let cores = f.root().join("cache/spool/cores");
+        fs::create_dir_all(&cores).unwrap();
+        let door = fs::File::create(cores.join("door")).unwrap();
+        door.lock().unwrap();
+        // It stays until this test ends.
+        std::mem::forget(door);
+    });
+    assert_eq!(first, "abc");
+}
+
+#[test]
+fn a_plan_that_is_used_up_early_anyway_gets_no_more_work_than_usual() {
+    // What is left of its week, how much an hour takes, and what comes of it.
+    for (left, per_hour, expected) in [(5000, 50, "abcd"), (3000, 200, "abc")] {
+        let (_, first) = under_way(|f, _, pool| {
+            pool["windows"] =
+                json!({"claude-week":{"kind":"observed","limit":10_000,"max_age_seconds":300}});
+            pool["groups"]["bob"]["windows"] = json!(["claude-week"]);
+            fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            let end = now + 2 * 86400;
+            let level = |ago: u64| {
+                json!({"window":"claude-week","at":now - ago * 3600,
+                "left_bps":left + ago * per_hour,"ends_at":end})
+            };
+            let lines: Vec<_> = (1..=24).rev().map(|ago| level(ago).to_string()).collect();
+            fs::write(f.root().join(".spool/usage.jsonl"), lines.join("\n") + "\n").unwrap();
+            let sample = json!({"version":1,"observed_at":now,
+                "windows":{"claude-week":{"remaining_bps":left,"reset_at":end}}});
+            fs::write(f.root().join("sample"), sample.to_string()).unwrap();
+            let mut observe = f.spool(&["observe"]);
+            observe.stdin(fs::File::open(f.root().join("sample")).unwrap());
+            assert!(observe.output().unwrap().status.success());
+        });
+        assert_eq!(first, expected, "{left}");
     }
 }
 
@@ -1378,6 +1523,20 @@ fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     assert!(f.root().join(".spool/queue/jobs").exists());
 }
 
+fn edit(path: &Path, change: impl Fn(&mut Value)) {
+    let mut data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    change(&mut data);
+    fs::write(path, data.to_string()).unwrap();
+}
+
+impl Factory {
+    /// The queue goes on with no job from before.
+    fn new_pool(&self, limit: u64) {
+        let pool = self.root().join("pool.json");
+        edit(&pool, |pool| pool["groups"]["ann"]["limit"] = json!(limit));
+    }
+}
+
 #[test]
 fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
     for why in ["pool", "options"] {
@@ -1391,18 +1550,12 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
         let [old] = &jobs()[..] else {
             panic!("one change to an area at a time")
         };
-        let edit = |path: &Path, change: &dyn Fn(&mut Value)| {
-            let mut data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            change(&mut data);
-            fs::write(path, data.to_string()).unwrap();
-        };
         let receipt = old.join("receipt.json");
         if why == "pool" {
-            let pool = f.root().join("pool.json");
-            edit(&pool, &|pool| pool["groups"]["ann"]["limit"] = json!(80));
+            f.new_pool(80);
         } else {
             // So the queue leaves what a shift with other options began.
-            edit(&receipt, &|job| {
+            edit(&receipt, |job| {
                 job["status"] = json!("paused");
                 job["reason"] = json!("requires_original_mode");
             });
@@ -1639,6 +1792,8 @@ elif argv[0] == "api" and verb.startswith("repos/"):
     runs = root / "runs"
     started = json.loads((root / "ci").read_text()) != []
     print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
+elif argv[0] == "api" and "isInMergeQueue" in argv[-3]:
+    print(json.dumps(dict(isInMergeQueue=now["queued"], autoMergeRequest=None)))
 elif argv[0] == "api":
     said = issues.read_text()
     if not said.startswith("["):
@@ -1675,6 +1830,8 @@ elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
+elif verb == "merge" and (root / "queue").exists():
+    now.update(queued=True)
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     assert head == git("rev-parse", "spool/improve")
@@ -1901,6 +2058,24 @@ fn what_a_tool_can_repair_is_nobodys_fault() {
     assert!(mending.join("c.py").exists() && !mending.join("kept").exists());
 }
 
+#[test]
+fn a_repair_goes_before_an_idea_for_another_area() {
+    let f = four_parts("import a, b, c, d");
+    f.lands_first();
+    f.turns(1);
+    let wrong = "It gives one, but the total then counts twice.";
+    f.reads("", json!([["case_of_b", "Any call.", wrong]]));
+    f.turns(1);
+    f.json(&["improve", "idea", "a", "Give two."]);
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    f.program(json!({"areas":areas,"backlog":1,"judge":"after"}));
+    let done = f.pass();
+    assert_eq!(done["faults"]["open"], 1);
+    let open = done["open"].as_array().unwrap();
+    assert_eq!((open.len(), &open[0]["area"]), (1, &json!("b")), "{done}");
+}
+
 /// How many landed, wait to land and broke something.
 #[cfg(unix)]
 fn count(done: &Value) -> [usize; 3] {
@@ -1964,6 +2139,16 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
     f.turns(2);
     f.until("merged", json!(2));
     assert_eq!(f.called("\"create\""), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn whoever_wrote_the_line_that_a_log_names_is_left_out_at_once() {
+    // As a compiler says it. No word of it is new in that file.
+    let f = four_go_out("c", "error: no plain number here\n  --> .\\c.py:2:12");
+    let done = f.until("merged", json!(1));
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    assert_eq!(count(&done), [3, 1, 0]);
 }
 
 /// The log on GitHub points at a change that has nothing to do with it.
@@ -2668,6 +2853,49 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_that_arrived_says_what_it_waited_for() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let mac = |status: &str, conclusion: &str| {
+        f.checks(json!([{"name":"Mac","status":status,"conclusion":conclusion}]));
+    };
+    let answer = fs::read_to_string(f.root().join("change")).unwrap();
+    let mut slow: Value = serde_json::from_str(&answer).unwrap();
+    slow["seconds"] = json!(4);
+    fs::write(f.root().join("change"), slow.to_string()).unwrap();
+    // GitHub has no computer for it at first.
+    mac("QUEUED", "");
+    f.round();
+    f.pass();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    mac("IN_PROGRESS", "");
+    assert_eq!(f.pass()["delivery"]["merged"], 0);
+    assert_eq!(f.json(&["analytics"])["way"], Value::Null);
+    mac("COMPLETED", "SUCCESS");
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+
+    let line = fs::read_to_string(f.root().join(".spool/queue/arrived.jsonl")).unwrap();
+    let way: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!((&way["area"], &way["to"]), (&json!("mean"), &json!("main")));
+    assert!(way["took"]["computer"].as_u64() >= Some(1), "{way}");
+    let said = f.json(&["analytics"]);
+    assert_eq!(said["way"]["changes"], 1);
+    let first = said["says"].as_str().unwrap();
+    assert!(first.starts_with("A change takes "), "{first}");
+    assert!(
+        first.contains(" from the idea to main. The longest part is "),
+        "{first}"
+    );
+    // The shift saw one agent at work, and its other places without a job.
+    let places = said["places"]["places"].as_array().unwrap();
+    let ms = |does: &str| places.iter().find(|row| row["does"] == does)?["ms"].as_u64();
+    assert!(ms("works") >= Some(1000), "{places:?}");
+    assert!(ms("no_job") > ms("works"), "{places:?}");
+    assert_eq!(said["places"]["accounts"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
     let f = on_github();
     let then = "echo $SPOOL_COMMIT >> ../../../../released";
@@ -2706,6 +2934,36 @@ fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
     assert_eq!(done["delivery"]["waits"], json!([]));
     let released = fs::read_to_string(f.root().join("released")).unwrap();
     assert_eq!(released.trim(), merged);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    fs::write(f.root().join("queue"), "").unwrap();
+    f.turns(2);
+    f.until("queued", json!(true));
+    // It waits there, and is put in only once.
+    let done = f.pass();
+    assert_eq!(done["delivery"]["why"], "In GitHub's merge queue");
+    assert_eq!((f.tried(), f.called("\"merge\"")), (1, 1));
+
+    // Something else landed first, and the two do not go together.
+    f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+    fs::write(f.root().join("other/more.py"), "").unwrap();
+    f.git(&["-C", "../other", "add", "."]);
+    f.git(&["-C", "../other", "commit", "-qm", "By somebody else"]);
+    f.git(&["push", "-q", "origin", "other:main"]);
+    let mut back = f.request();
+    back["queued"] = json!(false);
+    fs::write(f.root().join("request"), back.to_string()).unwrap();
+    fs::remove_file(f.root().join("queue")).unwrap();
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["queued"], Value::Null);
+    assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
+    f.git(&["show", "spool/improve:more.py"]);
 }
 
 #[cfg(unix)]
@@ -2971,6 +3229,20 @@ fn an_issue_that_fits_nowhere_waits_for_an_area() {
     f.issues(&[issue(12, "Paint the door", &["Mean"])]);
     f.turns(3);
     assert_eq!(f.asked_for("Paint the door"), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_whose_job_nobody_began_goes_again() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.pass();
+    f.new_pool(80);
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(done["recent"][0]["issue"], 12);
 }
 
 #[cfg(unix)]
@@ -3659,4 +3931,54 @@ fn in_flight_writing_reserves_its_judging_budget() {
     let done = f.round();
     assert_eq!(done["landed"], 1);
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
+}
+
+/// Every proposal fails, so each job has a second try.
+#[test]
+fn a_trial_gives_half_of_the_second_tries_as_before_and_counts_both() {
+    let f = Factory::new();
+    let long: String = (0..400).map(|n| format!("# line {n}\n")).collect();
+    fs::write(f.root().join("app/code_.py"), format!("{long}{CODE}")).unwrap();
+    f.commit("Say more");
+    f.program(json!({"trial":true}));
+    f.change(&format!("{long}{CODE}# no repair\n"), "It is no repair.");
+    f.turns(6);
+    let status = f.pass();
+    let asked = fs::read_to_string(f.root().join("asked")).unwrap();
+    let asked: Vec<Value> = asked
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut tries = [0, 0];
+    for (n, pair) in asked.chunks(2).enumerate() {
+        let job = format!("improve-main-mean-{}", n + 1);
+        let as_before = f.json(&["queue", "status", &job])["as_before"] == true;
+        tries[usize::from(as_before)] += 1;
+        let told = pair[1]["feedback"].as_str().unwrap();
+        assert_eq!(told.contains("+# no repair"), !as_before, "{told}");
+        assert_eq!(told.contains("previous_edits_omitted"), as_before, "{told}");
+    }
+    let [now, before] = tries;
+    assert!(now > 0 && before > 0, "{tries:?}");
+    let trial = status["trial"].as_str().unwrap();
+    let both = [format!("Now 0 of {now} "), format!("before 0 of {before} ")];
+    assert!(both.iter().all(|half| trial.contains(half)), "{trial}");
+    // Without the setting there is none. The next job was already waiting.
+    f.program(json!({}));
+    f.turns(1);
+    f.pass();
+    let job = format!("improve-main-mean-{}", now + before + 2);
+    let job = f.json(&["queue", "status", &job]);
+    assert!(job["as_before"].is_null(), "{job}");
+}
+
+#[test]
+fn one_call_is_set_aside_for_all_that_is_judged_after_it_landed() {
+    for (when, open) in [("before", 2), ("after", 3)] {
+        let f = four_parts("import a, b, c, d");
+        let program = fs::read(f.root().join("improve.json")).unwrap();
+        let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        f.program(json!({"areas":areas,"backlog":4,"budget":10,"judge":when}));
+        assert_eq!(f.pass()["open"].as_array().unwrap().len(), open, "{when}");
+    }
 }

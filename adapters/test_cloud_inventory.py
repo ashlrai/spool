@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import cloud_inventory as cloud
+import together
 
 VERSION = {
     "codex": "codex-cli 0.179.0", "claude": "2.1.354 (Claude Code)",
@@ -196,6 +197,7 @@ class InventoryTests(unittest.TestCase):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
+        together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
                              ("import time;time.sleep(10)",(TimeoutError,FutureTimeout,subprocess.TimeoutExpired))]:
             with self.assertRaises(errors):
@@ -208,6 +210,7 @@ class InventoryTests(unittest.TestCase):
 
     @unittest.skipIf(cloud.WINDOWS, "process groups are POSIX only")
     def test_helper_left_by_an_exited_cli_is_stopped(self):
+        together.outside(self, "Another one")
         for status in (0, 4):
             late = f"import time;time.sleep(1);open('late{status}','w')"
             code = ("import subprocess,sys;"
@@ -386,6 +389,30 @@ class InventoryTests(unittest.TestCase):
         resolved = str(real_home / ".claude")
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
+
+    def test_missing_home_directory_does_not_lose_mac_report(self):
+        app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", side_effect=RuntimeError("no home")), \
+                patch.object(Path, "is_file", lambda file: file == app):
+            self.assertEqual(cloud.report()["computer_use"],
+                             {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
+    def test_windows_usage_line_with_extension_is_parsed(self):
+        with patch.object(cloud, "WINDOWS", True):
+            flags, commands = cloud.help_fields(
+                "Usage: codex.exe [OPTIONS]\nCommands:\n  exec  Run\n",
+                "codex",
+            )
+            self.assertEqual(commands, {"exec"})
+            self.assertEqual(flags, set())
+            flags, _ = cloud.help_fields(
+                "Usage: codex.exe exec [OPTIONS]\n  --cloud\n",
+                "codex exec",
+            )
+            self.assertEqual(flags, {"cloud"})
+            with self.assertRaises(cloud.Invalid):
+                cloud.help_fields("Usage: other.exe [OPTIONS]\n", "codex")
 
 
 if __name__ == "__main__":

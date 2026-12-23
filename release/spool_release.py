@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Python -I omits the script's own directory. Only import the checked-out
 # sibling, never a module from the runner working directory or user profile.
 sys.path.insert(0, str(ROOT / "release"))
+import signing_key  # noqa: E402
 from source_build import SourceBuild, SourceError  # noqa: E402
 
 TARGET = ROOT / "target"
@@ -38,7 +40,7 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 1), ("macOS", 2), ("Interface", 2), ("Windows", 4))
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 3), ("macOS", 2), ("Interface", 2), ("Windows", 4))
                for part in range(1, parts + 1)}
 # Named as Tauri reads them, except the last one, which Tauri wants as a file.
 # docs/signing.md says where each comes from.
@@ -310,17 +312,55 @@ def built_paths(checkout, target, exe):
     return native, engine
 
 
+def sign_alike(pem, desktop, app):
+    """Sign with the project's own certificate. macOS keeps what a person allowed for whoever meets the
+    requirement of the app that they allowed it to. A local signature requires these very bytes. This one
+    requires the name and the certificate, and the next release has both."""
+    certificate = signing_key.fingerprint(pem)
+    parts = (app / "Contents/MacOS/spool", "ai.ashlr.spool.cli"), (app, "ai.ashlr.spool")
+    with tempfile.TemporaryDirectory() as temp:
+        key, keychain, password = Path(temp) / "key.pem", Path(temp) / "spool.keychain-db", secrets.token_hex()
+        key.write_text(pem, encoding="ascii")
+        # codesign looks only into listed keychains. The list is in the home folder, so with another home the
+        # one of whoever runs this stays as it is.
+        env = {"PATH": os.defpath, "HOME": temp}
+        (Path(temp) / "Library/Preferences").mkdir(parents=True)
+        for step in (("create-keychain", "-p", password, keychain), ("unlock-keychain", "-p", password, keychain),
+                     ("list-keychains", "-d", "user", "-s", keychain),
+                     ("import", key, "-k", keychain, "-f", "pemseq", "-T", "/usr/bin/codesign"),
+                     ("set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", password, keychain)):
+            run("/usr/bin/security", *step, env=env)
+        # The app seals what is inside, so it comes last.
+        for part, name in parts:
+            run("/usr/bin/codesign", "--force", "--sign", certificate, "--keychain", keychain, "--identifier", name,
+                "--options", "runtime", "--entitlements", desktop / "src-tauri/Entitlements.plist",
+                "--timestamp=none", part, timeout=300, env=env)
+    for part, name in parts:
+        require(run("/usr/bin/codesign", "-d", "-r-", part) ==
+                f'designated => identifier "{name}" and certificate leaf = H"{certificate}"',
+                "macOS would take the next release for another app.")
+    print(f"Signed with the certificate {certificate} of the project.")
+
+
 def sign(env, desktop, engine, target=None):
+    # What this starts needs none of the secrets, except Tauri its own.
+    env = dict(env)
+    own = env.pop(signing_key.SECRET, "")
+    app = desktop / "src-tauri/target" / (target or "") / "release/bundle/macos/Spool.app"
     # GitHub passes a secret that does not exist as an empty text.
     missing = [name for name in SECRETS if not env.get(name)]
     if len(missing) == len(SECRETS):
-        print("There are no signing secrets. The Mac app keeps its local signature.")
+        # A trial has no secrets. It signs with a key of its own, so what is wrong shows before a release.
+        if not own and env["SPOOL_RELEASE_TAG"]:
+            print("There are no signing secrets. The Mac app keeps its local signature.")
+            return
+        sign_alike(own or signing_key.make(), desktop, app)
+        shutil.copy2(app / "Contents/MacOS/spool", engine)
         return
     require(not missing, "Missing signing secrets: " + ", ".join(missing))
     with tempfile.TemporaryDirectory() as temp:
         key = Path(temp) / "key.p8"
         # Tauri reads this key from the file, so neither it nor what it starts gets the text as well.
-        env = dict(env)
         key.write_text(env.pop("APPLE_API_PRIVATE_KEY"), encoding="ascii")
         # Only packages what is compiled already, so no build script runs beside the secrets.
         bundle = [desktop / "node_modules/.bin/tauri", "bundle", "--ci", "--bundles", "app"]
@@ -329,8 +369,7 @@ def sign(env, desktop, engine, target=None):
         run(*bundle, timeout=1800, cwd=desktop,
             env={**env, "APPLE_SIGNING_IDENTITY": "Developer ID Application", "APPLE_API_KEY_PATH": str(key)})
     # Apple's ticket for the app covers the engine inside. Offer that same file on its own.
-    folder = desktop / "src-tauri/target" / (target or "") / "release" if target else desktop / "src-tauri/target/release"
-    shutil.copy2(folder / "bundle/macos/Spool.app/Contents/MacOS/spool", engine)
+    shutil.copy2(app / "Contents/MacOS/spool", engine)
 
 
 def stage(tag, target, native, engine, output):
@@ -479,15 +518,12 @@ def draft(tag, sha, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="op", required=True)
-    commands.add_parser("gate")
-    commands.add_parser("extract")
-    commands.add_parser("sign")
+    for name in ("gate", "extract", "sign", "assemble", "draft"):
+        commands.add_parser(name)
     commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
-    commands.add_parser("assemble")
-    commands.add_parser("draft")
     args = parser.parse_args()
     trial = not os.environ["SPOOL_RELEASE_TAG"]
-    require(not trial or args.op in ("gate", "extract", "stage"), "A trial releases nothing.")
+    require(not trial or args.op in ("gate", "extract", "sign", "stage"), "A trial releases nothing.")
     stated = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     tag = os.environ["SPOOL_RELEASE_TAG"] or "v" + stated
     check_versions(tag, ROOT)
@@ -519,7 +555,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ReleaseError, SourceError) as error:
+    except (ReleaseError, SourceError, signing_key.Stopped) as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         sys.exit(f"Release stopped. Missing or malformed release inputs ({type(error).__name__}).")

@@ -377,6 +377,11 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=EXPIRED_RESET)
         self.spawn.assert_not_called()
 
+    def test_non_macos_platform_reports_unsupported_os(self):
+        self.mock("visible.sys.platform", "linux")
+        self.observe(error="Reading the browser directly is only supported on macOS.\n")
+        self.spawn.assert_not_called()
+
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,
         # mismatched labels and multiple visible matches.

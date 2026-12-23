@@ -111,6 +111,37 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pool = starter(tmp.path(), "devin-max-cli,grok-cli", &[]);
+    let kit = tmp.path().join("kit");
+    assert_eq!(
+        fs::read(kit.join("screen_usage.py")).unwrap(),
+        include_bytes!("../adapters/screen_usage.py")
+    );
+    let reader = |tool: &str, map: &str, more: &[&str]| {
+        let script = kit.canonicalize().unwrap().join("screen_usage.py");
+        let mut command = vec!["python3", "-I", script.to_str().unwrap(), tool];
+        command.extend(more);
+        command.extend(["--map", map]);
+        let window = map.split_once('=').unwrap().1;
+        json!({"command":command,"env":["HOME"],"windows":[window],"every_seconds":600})
+    };
+    let folder = tmp.path().join("trusted empty");
+    assert_eq!(
+        pool["collectors"],
+        json!({
+            "grok":reader("grok", "weekly=grok-week", &[]),
+            "devin":reader("devin", "weekly=devin-max-week", &["--folder", folder.to_str().unwrap()]),
+        })
+    );
+    // Devin can charge for what goes beyond the week, so that one needs its reading.
+    assert_eq!(pool["windows"]["grok-week"]["estimate"], true);
+    assert!(pool["windows"]["devin-max-week"]["estimate"].is_null());
+}
+
 #[test]
 fn explicit_model_stays_on_its_own_meter_and_requires_observation() {
     for (plan, uid, first) in [
@@ -251,7 +282,7 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "--devin-workspace",
                 workspace,
             ],
-            "--connect devin requires --track devin-pro or devin-max",
+            "--connect devin requires --track devin-pro, devin-max or devin-max-cli",
         ),
         (
             vec![
@@ -354,6 +385,17 @@ fn a_link_to_a_missing_folder_is_reported_as_already_there() {
 }
 
 #[test]
+fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("kit"), "taken").unwrap();
+    let err = invoke(root, &["init", "kit/"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("is already there. Delete it"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("kit")).unwrap(), "taken");
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -397,6 +439,31 @@ fn a_pinned_model_cannot_be_a_name_that_moves() {
         ("glm", "GLM-latest"),
     ] {
         let err = connect(id, model, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("pin an exact model"), "{model}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let workspace = empty.to_str().unwrap();
+    for model in ["latest", "glm-latest", "swe-auto", "swe-default"] {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                "kit",
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+                "--devin-model",
+                model,
+            ],
+            2,
+        );
         let text = err.as_str().unwrap();
         assert!(text.contains("pin an exact model"), "{model}: {text}");
         assert!(!root.join("kit").exists());
@@ -645,5 +712,40 @@ fn preview_is_exact_and_a_failed_refresh_cannot_retain_a_paid_variant() {
     assert_eq!(
         fs::read_to_string(home.join("calls")).unwrap(),
         "glm-5.3\nglm-5.3\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_subdirectory_does_not_block_script_renewal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    let reader = kit.join("claude-usage/read.mjs");
+    fs::create_dir(reader.parent().unwrap()).unwrap();
+    fs::write(&reader, include_bytes!("../adapters/claude-usage/read.mjs")).unwrap();
+    invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    fs::remove_dir_all(reader.parent().unwrap()).unwrap();
+    invoke(
+        &kit,
+        &[
+            "run",
+            "mission.json",
+            "--live",
+            "--all-in",
+            "--id",
+            "second",
+        ],
+        0,
+    );
+    assert_eq!(
+        fs::read(&reader).unwrap(),
+        include_bytes!("../adapters/claude-usage/read.mjs")
     );
 }

@@ -2,6 +2,7 @@
 //! Only the engine supplies candidates. A result cannot add a route or authorize
 //! a call.
 use crate::{
+    activity::calls,
     engine::{Engine, SLOW, called, workers},
     models::{name, pick::Way},
     spec::{Map, Pool, digest, hash},
@@ -60,9 +61,7 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
     {
         return None;
     }
-    let mut charged = 0;
     for step in 1..=attempts {
-        charged += initial.units(pool);
         for (role, workers) in [
             ("reader", initial.readers.as_slice()),
             ("writer", std::slice::from_ref(&initial.writer)),
@@ -123,7 +122,8 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
             return None;
         }
     }
-    (events.next().is_none() && charged == rec.units).then_some(attempts)
+    (events.next().is_none() && rec.units == u64::from(attempts) * initial.units(pool))
+        .then_some(attempts)
 }
 
 /// An operator's note or comment helped this agent. Its result says nothing
@@ -148,6 +148,11 @@ const ENOUGH: u64 = 5;
 const LOT: u64 = 20;
 /// What had this many jobs is known, and no job is for trying it any more.
 const TRIED: u64 = 20;
+/// A call ends that takes so many times as long as a good job of its worker usually
+/// does, but never before so many milliseconds. A worker stops itself after nine
+/// tenths of that, so that it can still say how it went.
+const FAR: u64 = 5;
+const SHORTEST: u64 = 10 * 60 * 1000;
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -161,13 +166,16 @@ enum Line {
 
 /// What one agent needed for one job.
 #[derive(Serialize, Deserialize)]
-struct Try {
+pub(crate) struct Try {
     job: String,
     family: String,
     way: String,
-    at: u64,
-    ms: u64,
+    pub(crate) at: u64,
+    pub(crate) ms: u64,
     passed: bool,
+    /// At API prices, whoever pays. Missing where a call of it has no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) micro_usd: Option<u64>,
 }
 
 /// Whom each action asks, by worker, model and effort. What is known about them
@@ -225,23 +233,39 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
 
 /// One write, so that the lines of two processes never mix.
 fn add(state: &Path, lines: &[Line]) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
     let mut text = String::new();
     for line in lines {
         text += &serde_json::to_string(line)?;
         text.push('\n');
     }
     let mut file = File::options()
+        .read(true)
         .create(true)
         .append(true)
         .open(state.join(FILE))?;
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        if file.read(&mut last)? == 1 && last[0] != b'\n' {
+            text.insert(0, '\n');
+        }
+    }
     Ok(file.write_all(text.as_bytes())?)
 }
 
 /// Remember how a finished job went.
 pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
+    let (asked, _) = calls(rec, &engine.state.join("runs").join(&rec.id), false);
     let tries = needed(rec).into_iter().filter_map(|(action, ms, passed)| {
+        let action = engine.pool.actions.get(action)?;
+        let own = asked
+            .iter()
+            .filter(|call| workers(action).any(|id| *id == call.worker));
         // It counts for the model that really answered, as the call's own event says.
-        let names = workers(engine.pool.actions.get(action)?).map(|id| {
+        let names = workers(action).map(|id| {
             let mut calls = rec.events.iter().rev().map(|e| &e["detail"]);
             let call = calls.find(|d| d["worker"] == **id && !d["model"].is_null());
             name::way(id, call.unwrap_or(&Value::Null))
@@ -253,6 +277,10 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
             at: now(),
             ms,
             passed,
+            micro_usd: own
+                .map(|call| call.bill.micro_usd)
+                .reduce(|sum, more| Some(sum? + more?))
+                .flatten(),
         }))
     });
     add(engine.state, &tries.collect::<Vec<_>>())
@@ -261,6 +289,32 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
 /// The change of this job passed its check and was still no good.
 pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
     add(state, &[Line::Lost { lost: job.into() }])
+}
+
+/// How many milliseconds a call of each worker may take for such a job. One that did
+/// too few of them is known by its other jobs whose kind has the same first word. For
+/// a worker that is not known at all, only the mission has a limit.
+pub(crate) fn limits(state: &Path, pool: &Pool, family: &str) -> Map<u64> {
+    let mut history = History::default();
+    // Without readable results, the limit of the mission is enough.
+    let _ = history.refresh(state);
+    let first = |family: &str| family.split('-').next().map(str::to_owned);
+    let usual = |id: &str, same: &dyn Fn(&str) -> bool| {
+        let all = history.tries.iter().filter(|((kind, way), _)| {
+            // The time of a team is that of all its workers.
+            same(kind) && way.split(' ').next() == Some(id) && !way.contains(", ")
+        });
+        let good = all.flat_map(|(_, tries)| tries).filter(|t| t.passed);
+        let recent = good.filter(|t| t.at.saturating_add(WEEKS) > now());
+        let (jobs, ms) = recent.fold((0, 0), |(jobs, ms), t| (jobs + 1, ms + t.ms));
+        (jobs >= ENOUGH).then(|| ms / jobs)
+    };
+    let limit = |id: &String| {
+        let own = usual(id, &|kind| kind == family);
+        let ms = own.or_else(|| usual(id, &|kind| first(kind) == first(family)))?;
+        Some((id.clone(), (FAR * ms).max(SHORTEST)))
+    };
+    pool.resources.keys().filter_map(limit).collect()
 }
 
 /// The latest results of each kind of job and way. Only new lines are read again.
@@ -319,12 +373,6 @@ impl Costs {
         self.sums.get(action).is_some_and(|sum| sum.passed > 0)
     }
 
-    /// Whether it had none, although it did enough jobs to tell.
-    pub(crate) fn fails(&self, action: &str) -> bool {
-        let failed = |sum: &Sum| sum.jobs >= ENOUGH && sum.passed == 0;
-        self.sums.get(action).is_some_and(failed)
-    }
-
     /// Whether at least half of its results of this kind were good lately. One without
     /// any gets the chance.
     pub(crate) fn mostly_good(&self, action: &str) -> bool {
@@ -360,6 +408,7 @@ impl History {
                     at,
                     ms,
                     passed: true,
+                    micro_usd: None,
                 }));
             }
         }
@@ -425,6 +474,21 @@ impl History {
                 passed: sum.passed + u64::from(t.passed),
                 ms: sum.ms + t.ms,
             })
+    }
+
+    /// The recent jobs that only these workers did, and since when none is missing.
+    pub(crate) fn of(&self, ids: &[&str], at: u64) -> (Vec<&Try>, u64) {
+        let own = |way: &str| {
+            let mut each = way.split(", ").map(|one| one.split(' ').next());
+            each.all(|id| id.is_some_and(|id| ids.contains(&id)))
+        };
+        let tries = self.tries.iter().filter(|((_, way), _)| own(way));
+        let tries: Vec<_> = tries.map(|(_, tries)| tries).collect();
+        let full = tries.iter().filter(|tries| tries.len() == LATEST);
+        let full = full.map(|tries| tries[0].at).max().unwrap_or(0);
+        let since = full.max(at.saturating_sub(WEEKS));
+        let recent = tries.into_iter().flatten().filter(|t| t.at > since);
+        (recent.collect(), since)
     }
 
     /// How long this way usually takes for such a job. None without a recent one.
@@ -515,7 +579,7 @@ impl History {
         picked
     }
 
-    /// Something new for one job in a few, from who is free and costs nothing extra: the
+    /// Something new for one job in a few, from who has room and needs no more money: the
     /// action, the pool in which its worker does it that way, and why.
     pub(crate) fn untried(
         &self,
@@ -713,6 +777,7 @@ mod tests {
                 at: *at,
                 ms: *ms,
                 passed: *passed,
+                micro_usd: None,
             }));
         }
         history
@@ -785,6 +850,95 @@ mod tests {
         fs::write(&path, format!("{next}\n"))?;
         assert_eq!(seen(&pool), (1, 1, 9000), "another file starts again");
         Ok(())
+    }
+
+    #[test]
+    fn a_job_keeps_what_all_calls_of_an_agent_cost() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let pool = accounts();
+        let call = |worker: &str, used: Value| {
+            let billing = json!({"fast":"subscription","api":"api"});
+            let asked = json!({"step":1,"workers":[worker],"billing":billing});
+            [
+                event("dispatch", 1, asked),
+                event("reply", 1, json!({"worker":worker,"used":used})),
+                event("joined", 1, json!({"elapsed_ms":1000})),
+            ]
+        };
+        // A dollar for a million tokens of input.
+        let told = |input: u64| json!([{"model":"claude-haiku-4-5","input":input}]);
+        let checked = |calls: Vec<[Value; 3]>| {
+            let end = event("check", 1, json!({"passed":true}));
+            json!(calls.concat().into_iter().chain([end]).collect::<Vec<_>>())
+        };
+        deciding_in(temp.path(), &pool, |engine| {
+            let keep =
+                |id: &str, action: &str, calls| keep(engine, id, &run(action, checked(calls)));
+            keep(
+                "two",
+                "fast",
+                vec![call("fast", told(300_000)), call("fast", told(200_000))],
+            )?;
+            // Somebody else's call is not on its bill.
+            keep(
+                "other",
+                "fast",
+                vec![call("fast", told(7)), call("api", told(1000))],
+            )?;
+            // With a call that has no price, nobody knows the sum.
+            keep(
+                "half",
+                "fast",
+                vec![call("fast", told(7)), call("fast", json!([]))],
+            )?;
+            keep("none", "fast", vec![])
+        })?;
+        let mut history = History::default();
+        history.refresh(temp.path())?;
+        let (jobs, since) = history.of(&["fast"], now());
+        let cost: Vec<_> = jobs.iter().map(|job| (&*job.job, job.micro_usd)).collect();
+        assert_eq!(
+            cost,
+            [("two", Some(500_000)), ("other", Some(7)), ("half", None)]
+        );
+        assert_eq!(since, now() - WEEKS);
+        Ok(())
+    }
+
+    #[test]
+    fn the_jobs_of_an_account_are_whole_since_the_time_it_says() {
+        let job = |way: &str, n: usize, at: u64| {
+            Line::Try(Try {
+                job: format!("{way}-{n}"),
+                family: FAMILY.into(),
+                way: way.into(),
+                at,
+                ms: 1,
+                passed: true,
+                micro_usd: None,
+            })
+        };
+        let mut history = History::default();
+        for n in 0..=LATEST {
+            history.take(job("a new-1 high", n, WEEKS + n as u64));
+        }
+        history.take(job("b", 0, WEEKS + 9));
+        history.take(job("a, b", 0, WEEKS + 9));
+        history.take(job("a, c", 0, WEEKS + 9));
+        let of = |ids: &[&str], at| {
+            let (jobs, since) = history.of(ids, at);
+            (jobs.len(), since)
+        };
+        assert_eq!(of(&["b"], WEEKS + 8), (1, 8));
+        assert_eq!(
+            of(&["b"], 2 * WEEKS + 9),
+            (0, WEEKS + 9),
+            "that was long ago"
+        );
+        // The oldest one that is kept can have had others in its second.
+        assert_eq!(of(&["a", "b"], WEEKS), (LATEST - 1 + 2, WEEKS + 1));
+        assert_eq!(of(&[], WEEKS), (0, 0));
     }
 
     /// Three plans and a paid API with two slots each. A paid reader can also
@@ -928,6 +1082,7 @@ mod tests {
                     at: AT,
                     ms: seconds * 1000,
                     passed: n < *good,
+                    micro_usd: None,
                 }));
             }
         }
@@ -1138,7 +1293,7 @@ mod tests {
             assert_eq!(
                 found.why,
                 "Waits for fast, which is busy but should deliver in about 37 s, sooner than \
-                 slow, which is free: 4 of 4 such jobs succeeded at about 100 s each."
+                 slow, which has room: 4 of 4 such jobs succeeded at about 100 s each."
             );
             // It decides again once that call took so long that slow would win.
             let spare = costs.ms["slow"] - costs.ms["fast"];

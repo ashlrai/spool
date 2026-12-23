@@ -387,8 +387,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "review one model candidate"
         );
     }
-    let write = opts.refresh || opts.releases || opts.qualify;
-    let _guard = if write {
+    let _guard = if opts.online() {
         fs::create_dir_all(state)?;
         Some(lock(&state.join("models.lock")).context("model update already running")?)
     } else {

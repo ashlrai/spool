@@ -1001,3 +1001,30 @@ fn installed_proposal_client_is_bound_to_one_reviewed_writer_request() {
     assert!(!folder.join(".spool/capacity.json").exists());
     assert!(!folder.join(".spool/queue").exists());
 }
+
+#[test]
+fn team_mcp_rejects_bidi_controls_and_bare_carriage_returns_in_text() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&["--contribute", "--structured"]);
+    for (id, text) in [(1, "safe\u{202e}spoof"), (2, "safe\rspoof")] {
+        let note = s.call(
+            id,
+            "remember",
+            json!({"id":format!("bad-{id}"),"text":text}),
+        );
+        assert_eq!(note["result"]["isError"], true, "{note}");
+        let advice = note["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(advice.contains("Invalid arguments"), "{advice}");
+        let sent = s.call(
+            id + 10,
+            "send",
+            json!({"id":format!("msg-{id}"),"to":"bob","text":text}),
+        );
+        assert_eq!(sent["result"]["isError"], true, "{sent}");
+        let advice = sent["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(advice.contains("Invalid arguments"), "{advice}");
+    }
+    s.finish();
+    assert_eq!(f.get(&["team", "status"])["revision"], 1);
+}
