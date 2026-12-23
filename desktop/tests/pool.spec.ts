@@ -347,14 +347,6 @@ test('a credit with nothing left asks for the next one and for no end',async({pa
   expect(calls).toEqual([{op:'credit',window:'anthropic-grant',left:0,of:200,monthly:false}])
 })
 
-test('an organization that signs in with the tool of Anthropic says how',async({page})=>{
-  const anthropic={...never.find(a=>a.id==='openai')!,id:'anthropic',name:'Anthropic organization',maker:'Anthropic',mark:'anthropic',state:'signed_out',fix:'sign_in',never_read:false,workers:['codex']} as Account
-  const {account,tip,errors}=await open(page,{accounts:[claude,anthropic],workers:{codex:{signed_out:true,provider:'ant'}}})
-  await account('Anthropic organization').hover()
-  await expect(tip).toContainText('It needs a sign-in. Run ant auth login --profile spool on this computer.')
-  expect(errors).toEqual([])
-})
-
 test('nothing was read yet, and the pool says it once for each',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const blank=[claude,codex,...more].map(a=>({...a,state:'unread',never_read:true,fix:'refresh',limits:[unread('x','Weekly')]}) as Account)

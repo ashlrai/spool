@@ -1891,6 +1891,9 @@ print("You are not authenticated.")
     def test_an_organization_that_reached_its_own_limit_says_until_when(self):
         until = b',"resets_at":1893456000}'
         self.expect_end(self.invoke_mock_http("anthropic", 400, self.LIMITED), 75, QUOTA_RECEIPT[:-1] + until)
+        # Nothing says when somebody pays.
+        low = dict(error=dict(message="Your credit balance is too low to access the Anthropic API."))
+        self.expect_end(self.invoke_mock_http("anthropic", 400, low), 75, QUOTA_RECEIPT)
         for text in ("PRIVATE", self.LIMITED["error"]["message"].replace("2030-01-01", "2030-13-41")):
             self.expect_failure(self.invoke_mock_http("anthropic", 400, dict(error=dict(message=text))))
         # Nobody else says it, and their answer is not even read.
@@ -1938,13 +1941,17 @@ sys.exit(int((home / "code").read_text()))
         self.expect_ok(says(*done, more=["--max-tokens", "900"]), tokens=21)
         self.assertEqual((self.home / "most").read_text(), "900")
 
-        # What Claude Code 2.1.355 makes of that refusal of the API.
+        # What Claude Code 2.1.355 makes of these refusals of the API.
         init, _, assistant, result = claude_refusal()
-        text = "API Error: 400 " + self.LIMITED["error"]["message"]
-        assistant.update(error="unknown")
-        assistant["message"]["content"][0]["text"] = text
-        result.update(result=text, api_error_status=400, stop_reason="stop_sequence")
-        self.expect_end(says(*session(init, assistant, result), code=1), 75, QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}')
+        for error, text, receipt in (
+            ("unknown", "API Error: 400 " + self.LIMITED["error"]["message"],
+             QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}'),
+            ("billing_error", "Credit balance is too low", QUOTA_RECEIPT),
+        ):
+            assistant.update(error=error)
+            assistant["message"]["content"][0]["text"] = text
+            result.update(result=text, api_error_status=400, stop_reason="stop_sequence")
+            self.expect_end(says(*session(init, assistant, result), code=1), 75, receipt)
         result.update(result="PRIVATE")
         assistant["message"]["content"][0]["text"] = "PRIVATE"
         self.expect_stopped(says(*session(init, assistant, result), code=1), "terminal")

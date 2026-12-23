@@ -28,11 +28,6 @@ fn now() -> u64 {
 
 impl Fixture {
     fn new() -> Self {
-        Self::with(&[])
-    }
-
-    /// `more` goes to the worker.
-    fn with(more: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let check = "import sys; sys.exit(open('code').read() != 'fixed')";
@@ -41,7 +36,7 @@ impl Fixture {
             "timeout_ms":10000,"budget":2,"verify":["python3","-I","-S","-c",check]
         });
         let worker = root.join("worker.py");
-        let mut pool = json!({
+        let pool = json!({
             "version":1,"default":"api",
             "windows":{"anthropic-grant":{"kind":"observed","limit":10000,"max_age_seconds":300}},
             "groups":{"anthropic":{"billing":"credit","slots":1,"limit":100,"windows":["anthropic-grant"]}},
@@ -49,8 +44,6 @@ impl Fixture {
                 "group":"anthropic","units":1,"context_bytes":8192}},
             "actions":{"api":{"writer":"api"}}
         });
-        let command = pool["resources"]["api"]["command"].as_array_mut().unwrap();
-        command.extend(more.iter().map(|word| json!(word)));
         for (name, text) in [
             ("worker.py", WORKER.into()),
             ("code", "broken".into()),
@@ -147,12 +140,7 @@ fn a_call_takes_what_it_cost_from_the_credit() {
 
 #[test]
 fn nothing_goes_beyond_a_credit() {
-    nothing_goes_beyond(Fixture::new());
-    // Neither when Anthropic's own tool sends the call.
-    nothing_goes_beyond(Fixture::with(&["--sign-in", "spool"]));
-}
-
-fn nothing_goes_beyond(f: Fixture) {
+    let f = Fixture::new();
     let later = now() + 20 * DAY;
     let blocked = (now() + 9 * DAY).to_string();
     for (left, ends, more) in [

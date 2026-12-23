@@ -786,10 +786,9 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
 
 #[test]
 fn an_organization_that_signs_in_needs_no_key() {
-    let mut anthropic = worker("anthropic", "anthropic");
+    let mut anthropic = worker("anthropic", "claude");
     let command = anthropic["command"].as_array_mut().unwrap();
-    command.extend(["--sign-in", "spool"].map(|word| json!(word)));
-    anthropic["env"] = json!(["HOME", "PATH"]);
+    command.extend(["--console", "~/made-up"].map(|word| json!(word)));
     let p = pool(json!({
         "windows":observed(&["anthropic-grant"]),
         "groups":{"anthropic":{"billing":"credit","windows":["anthropic-grant"]}},

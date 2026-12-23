@@ -769,7 +769,10 @@ def trust():
 
 def spending_limit(said):
     """Until when an organization at Anthropic refuses every call, because it reached
-    the limit that it set itself. None if this says something else."""
+    the limit that it set itself. 0 if it has no money left, which has no such end, and
+    None if this says something else."""
+    if re.match(r"(?:Your c|C)redit balance is too low", said):
+        return 0
     until = re.match(r"(?:API Error: 400 )?You have reached your specified API usage limits\. You will regain access "
                      r"on (\d{4}-\d\d-\d\d) at (\d\d:\d\d) UTC", said)
     with suppress(ValueError):
@@ -841,8 +844,8 @@ def api_request(args, task, role):
         if provider == "anthropic" and response.status == 400:
             with suppress(ValueError, KeyError, TypeError, RecursionError):
                 until = spending_limit(json.loads(response.read(LIMIT))["error"]["message"])
-                if until:
-                    raise QuotaPaused(until)
+                if until is not None:
+                    raise QuotaPaused(until or None)
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -1124,11 +1127,11 @@ def claude_result(text, code, *, reading=None, expected_model=None):
                 for error, http in retries
             )
         )
-        # An organization can also have reached a limit of its own.
+        # An organization can also have reached a limit of its own, or have no money left.
         http, limit = result["api_error_status"], spending_limit(result["result"])
-        require(type(http) is int and (http == 429 or http == 400 and limit))
+        require(type(http) is int and (http == 429 or http == 400 and limit is not None))
         require(result.get("terminal_reason", "api_error") == "api_error")
-        require(len(assistants) == 1 and (limit or assistants[0].get("error") == "rate_limit"))
+        require(len(assistants) == 1 and (limit is not None or assistants[0].get("error") == "rate_limit"))
         message = assistants[0]["message"]
         require(len(texts) == len(message["content"]) and strings(texts))
         require(result["result"] in ("", "".join(texts)))
