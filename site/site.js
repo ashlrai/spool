@@ -162,17 +162,17 @@ function story(canvas) {
 
   /* Every bar is a run from the table on the page. */
   function night(box) {
-    const lanes = [], runs = [], kept = []
+    const lanes = [], runs = [], kept = [], when = el => Date.parse(el.dateTime.slice(0, 19) + 'Z') // As the clock there said it.
     for (const tr of all('#night tbody tr')) {
       const landed = tr.dataset.state === 'landed'
       const mine = all('[data-lane]', tr).map(el => {
-        const [from, to] = all('time', el).map(t => Date.parse(t.dateTime)), id = el.dataset.lane
+        const [from, to] = all('time', el).map(when), id = el.dataset.lane
         let lane = lanes.find(l => l.id === id)
         if (!lane) lanes.push(lane = {id, name: el.firstChild.textContent.trim(), rows: [], tool: tools.findIndex(t => t.mark === el.dataset.tool)})
         return {from, to, lane, landed, froze: el.dataset.end === 'stopped', judged: el.parentElement.cellIndex === 2}
       })
       runs.push(...mine)
-      if (landed) kept.push({at: Date.parse(one('td:last-child time', tr).dateTime), runs: mine.filter(r => !r.froze)})
+      if (landed) kept.push({at: when(one('td:last-child time', tr)), runs: mine.filter(r => !r.froze)})
     }
     lanes.sort((a, b) => a.name.localeCompare(b.name))
     runs.sort((a, b) => a.from - b.from)
@@ -192,10 +192,10 @@ function story(canvas) {
       l.middle = l.y + l.rows.length * step / 2
       y = l.y + l.rows.length * step + 4
     }
-    // A clock takes long to find its first words, so they are ready before anybody scrolls.
     const x = t => mix(x0, x1, (t - start) / (stop - start)), hours = [], every = wide ? 18e5 : 36e5
-    const clock = new Intl.DateTimeFormat('en-US', {hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York'})
-    for (let h = Math.ceil(start / every) * every; h < stop; h += every) hours.push([clock.format(h), x(h)])
+    for (let h = Math.ceil(start / every) * every; h < stop; h += every) {
+      hours.push([`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? 30 : '00'} ${h / 36e5 % 24 < 12 ? 'AM' : 'PM'}`, x(h)])
+    }
     const base = y + step * 1.1, rails = [...lanes.flatMap(l => l.rows.map((_, r) => l.y + (r + .5) * step)), base]
     time = {named: head > 9, lanes, runs, kept, hours, step, x0, base, start, stop, x, y: r => r.lane.y + (r.row + .5) * step}
     return {
