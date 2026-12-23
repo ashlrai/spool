@@ -1220,7 +1220,9 @@ fn proposal_mcp_rejects_mismatched_digest_or_read_only_edits_before_calling_cli(
             json!({"request_sha256":"0".repeat(64),"edits":{"src/value.txt":"new\n"}}),
         );
         assert_eq!(wrong_digest["result"]["isError"], true, "{wrong_digest}");
-        let advice = wrong_digest["result"]["content"][0]["text"].as_str().unwrap();
+        let advice = wrong_digest["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
         assert!(advice.contains("Invalid arguments"), "{advice}");
         let read_only = writer.proposal(
             n * 2 + 3,
