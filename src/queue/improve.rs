@@ -329,6 +329,10 @@ struct Progress {
     /// repaired or taken back.
     #[serde(default)]
     faults: (usize, usize),
+    /// Accounts whose calls ended before they had read what they were to judge.
+    /// Until then, others are asked.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    silent: Map<u64>,
     /// The last commit known to pass every check.
     #[serde(default)]
     sound: String,
@@ -422,6 +426,9 @@ struct Change {
     /// second then, and the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_judge: Option<String>,
+    /// A judge was asked, and its calls ended before it had read this.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unheard: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +889,15 @@ impl Round<'_> {
         may.map(|(id, _)| id.clone()).collect()
     }
 
+    /// Those whose last calls did not end before they had read anything.
+    fn awake(&self, judges: &[String]) -> Vec<String> {
+        let silent = |id: &&String| {
+            let until = self.progress.silent.get(&self.pool.resources[*id].group);
+            until.is_some_and(|until| *until > now())
+        };
+        judges.iter().filter(|id| !silent(id)).cloned().collect()
+    }
+
     fn about(&self) -> String {
         match self.program.aim.trim() {
             "" => String::new(),
@@ -908,6 +924,9 @@ impl Round<'_> {
             self.progress.log[index].why = Some(NOBODY.into());
             return self.save();
         }
+        let judges = Some(self.awake(&judges))
+            .filter(|j| !j.is_empty())
+            .unwrap_or(judges);
         let diff = String::from_utf8(patch::diff(&before, &after)?)?;
         let mut files = Map::from([(DIFF.to_owned(), diff)]);
         for (name, text) in &after {
@@ -1042,6 +1061,7 @@ impl Round<'_> {
                 continue;
             };
             moved = true;
+            let had = change.state != State::Judging || look::had(self, job)?;
             match (change.state, ended) {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
@@ -1049,11 +1069,13 @@ impl Round<'_> {
                 // Where a change lands without one, it goes on.
                 (State::Judging, None)
                     if !self.program.before(&change.area)
-                        || change.first_judge.is_none()
+                        || (change.first_judge.is_none() || !had)
                             && self.affords(2)
                             && self.has(&change.by) =>
                 {
-                    self.progress.log[index].first_judge = change.judge;
+                    if had {
+                        self.progress.log[index].first_judge = change.judge;
+                    }
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;
                 }
@@ -1298,6 +1320,10 @@ fn view(
         row
     };
     let unread = || log.iter().filter(|c| c.unread());
+    let given_up = |c: &&Change| {
+        let why = c.why.as_deref();
+        c.state == State::Landed && (why == Some(NOBODY) || why == Some(UNFINISHED))
+    };
     let faulty = log.iter().filter(|c| look::faulty(log, c)).count();
     // Only its history is read, whatever its branch is called.
     let tree = Tree {
@@ -1328,7 +1354,8 @@ fn view(
         "nothing":count(State::Nothing), "broke":count(State::Broke),
         "overtaken":count(State::Overtaken), "granted_units":progress.granted,
         "lines":lines.sum::<i64>(),
-        "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min()},
+        "unread":{"changes":unread().count(), "since":unread().map(|c| c.at).min(),
+            "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
         "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty},
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
