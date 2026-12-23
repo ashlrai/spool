@@ -572,7 +572,7 @@ def processes():
 
 def in_use(path):
     """Whether this app is open. On Windows, whether anybody runs this program."""
-    if os.name != "nt":
+    if os.name != "nt" or path.suffix == ".app":
         return path / "Contents/MacOS/spool-desktop" in processes()
     # Nobody may write to a program that runs there. An app is two of them.
     for file in {path, path.with_name(path.name.replace("-desktop", ""))}:

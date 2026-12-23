@@ -279,8 +279,9 @@ fn remote(pool: &Pool, report: &Report, install: bool) -> Result<Receipt> {
     )?;
     if install {
         let before = report.installed_sha256.as_deref().unwrap_or("absent");
+        // The worker can be the right one while its fence is older.
         ensure!(
-            before == "absent" || PREVIOUS.contains(&before),
+            before == "absent" || before == sha || PREVIOUS.contains(&before),
             "unmanaged peer worker"
         );
         writeln!(script, "main('{sha}', '{before}', '{}')", hex(WORKER))?;
