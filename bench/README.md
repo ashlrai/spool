@@ -76,6 +76,21 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
   xvfb-run -a /usr/bin/python3 -B -m unittest discover -s bench -p test_hands_linux.py
 ```
 
+To check what an AT-SPI client actually sees, also install `at-spi2-core`
+and `gir1.2-atspi-2.0`. With the same temporary home, run the bus test
+with a fresh display and D-Bus session:
+
+```sh
+HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
+  XDG_DATA_HOME="$scratch" SPOOL_TEST_ATSPI=1 \
+  env -u NO_AT_BRIDGE -u AT_SPI_BUS_ADDRESS xvfb-run -a dbus-run-session -- \
+  /usr/bin/python3 -B -m unittest discover -s bench -p test_hands_linux.py
+```
+
+This starts Shop in a separate process and reads only its accessibility tree.
+It checks the roles and names of the input, popup, buttons and scrolling list
+without sending any input.
+
 ## Time steps in a Hands fixture
 
 [Issue #349](https://github.com/ashlrai/spool/issues/349) asks how often a
