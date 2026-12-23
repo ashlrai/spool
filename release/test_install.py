@@ -1473,6 +1473,20 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(len(report["places"]), 2)
         self.assertEqual(works.call_count, 1)
 
+    def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
+        keeper = updater.Keeper(self.home, self.target)
+        updater.tree(self.home, keeper.base, create=True)
+        parcel = {"rows": {"cli latest": {"tag": "v1.1.0"}},
+                  "notes": ["\x1b[31m" + "x" * 300]}
+        with patch.object(updater, "PARCEL", parcel):
+            with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                keeper.ask(100)
+        self.assertFalse(keeper.record.exists())
+        parcel["notes"] = ["A plain change"]
+        with patch.object(updater, "PARCEL", parcel):
+            keeper.ask(100)
+        self.assertEqual(json.loads(keeper.record.read_bytes())["notes"], ["A plain change"])
+
 
 if __name__ == "__main__":
     unittest.main()

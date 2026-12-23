@@ -1562,8 +1562,12 @@ class Keeper:
 
     def ask(self, now):
         row = published("cli", self.target)
+        notes = PARCEL.get("notes") if PARCEL else changes("latest")
+        require(isinstance(notes, list) and len(notes) <= 40
+                and all(isinstance(line, str) and len(line) <= 200
+                        and all(c.isprintable() for c in line) for line in notes), "invalid_metadata")
         self.save(checked_at=now, latest=row["tag"][1:] if row else None,
-                  notes=PARCEL["notes"] if PARCEL else changes("latest"))
+                  notes=notes)
 
     def visit(self, kind, path, now):
         """Bring one program up to date, as far as nobody is in its way."""
