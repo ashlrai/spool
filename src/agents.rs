@@ -22,8 +22,7 @@ pub struct Agent {
     pub name: String,
     /// Where it is not the name itself.
     pub maker: Option<String>,
-    /// Its picture in the catalog of the app, or nothing if we may not pass it on.
-    #[serde(default)]
+    /// Its picture in the catalog of the app.
     pub mark: String,
     /// How the worker asks it: `acp` or `command`. None for the workers of our own.
     pub kind: Option<String>,

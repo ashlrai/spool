@@ -57,7 +57,7 @@ class TableTests(unittest.TestCase):
     def test_one_line_says_all_about_an_agent(self):
         for name, row in TABLE.items():
             with self.subTest(name):
-                self.assertTrue(row["name"])
+                self.assertTrue(row["name"] and row["mark"])
                 if "kind" not in row:
                     continue
                 if row["kind"] == "persistent":

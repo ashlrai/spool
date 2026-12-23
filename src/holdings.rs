@@ -446,7 +446,7 @@ impl View<'_> {
         });
         let what = what.filter(|_| !local);
         let row = what.map(|(n, _)| &KNOWN[n]);
-        let mark = row.map(|k| k.mark).filter(|mark| !mark.is_empty());
+        let mark = row.map(|k| k.mark);
         let needs = |key: &str| {
             let mut all = members.iter();
             !members.is_empty() && all.all(|(_, r)| r.env.iter().any(|name| name == key))

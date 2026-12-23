@@ -428,7 +428,7 @@ fn every_persistent_agent_can_be_listed_and_waits_for_nothing() {
     assert_eq!(
         labels(&list),
         [
-            "Instinct | Persistent agent | - | Instinct | - | ",
+            "Instinct | Persistent agent | - | Instinct | instinct | ",
             "Grok Bot | Persistent agent | - | xAI | grokbot | ",
             "Devin Bot | Persistent agent | - | Cognition | devin | ",
             "Muse | Persistent agent | - | Meta | muse | ",

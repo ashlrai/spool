@@ -35,7 +35,13 @@ pages, only those of the dot and of Devin Bot speak of GitHub or pull requests. 
 Grok Bot did it here.
 
 An agent that is not in the table can join the same way. It needs a command line, a computer
-that stays on, and a GitHub account that may open pull requests in your repository.
+that stays on, and a GitHub account that may open pull requests in your repository. It can
+have a name and a picture of its own.
+
+## See whether it is there
+
+[Name it in the pool file](team.md#agents-with-a-computer-of-their-own), and Spool shows
+whether it works, waits for you or has not been seen for a week.
 
 ## Who pays
 
@@ -52,6 +58,6 @@ that stays on, and a GitHub account that may open pull requests in your reposito
 - Spool starts none of them and cannot stop one. Tell the agent itself.
 - [Notes](queue.md#steer-a-job-with-a-note) reach only agents that Spool started. Write a comment in
   the issue or the pull request.
-- Spool does not see their steps or their tokens.
+- Spool does not see their steps or their tokens, only what they leave on GitHub or in a file.
 - An agent that uses your own GitHub account looks like you. Ask it to begin the name of each
   branch with its own name.
