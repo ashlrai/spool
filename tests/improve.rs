@@ -267,6 +267,17 @@ fn the_next_request_carries_what_was_measured_on_the_same_files() {
 }
 
 #[test]
+fn the_queue_adds_no_second_note_about_the_same_files() {
+    let f = Factory::new();
+    f.round();
+    f.turns(1);
+    let asked = f.asked(false);
+    let goal = asked[1]["goal"].as_str().unwrap();
+    assert!(goal.contains("Recorded by Spool in the last "), "{goal}");
+    assert!(!goal.contains("Recorded by Spool the last time "), "{goal}");
+}
+
+#[test]
 fn the_totals_outlast_the_log_and_a_change_is_dated_when_it_ends() {
     let f = Factory::new();
     f.turns(1);
