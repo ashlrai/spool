@@ -173,7 +173,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await page.goto('/look')
     const said = page.locator('body > div:last-child')
     await expect(said).toContainText('Done', { timeout: 20_000 })
-    for (const line of [/^Less motion: asked for/m, /^Window: 390 by 844/m, /^Letters: here/m, /^Drawn: \d+ times a second/m, /^Story: plain calm, drawn 0, /m, /^Wrong: nothing/m]) {
+    for (const line of [/^Less motion: asked for/m, /^Window: 390 by 844/m, /^Letters: here/m, /^Drawn: \d+ times a second/m, /^Story: .*drawn 0, 0, /m, /^Wrong: nothing/m]) {
       await expect(said).toContainText(line)
     }
   }))

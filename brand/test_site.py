@@ -152,7 +152,7 @@ class Page(HTMLParser):
 
 PAGES = {page.address: page for page in map(Page, sorted(OUT.rglob("*.html")))}
 HOME = PAGES["/"]
-LISTED = {address: page for address, page in PAGES.items() if address != "/404"}
+LISTED = {address: page for address, page in PAGES.items() if address not in ("/404", "/look")}
 
 
 class Site(unittest.TestCase):
@@ -453,10 +453,11 @@ class Site(unittest.TestCase):
         config = json.loads((SITE / "vercel.json").read_text())
         accept = "text/markdown, text/html, */*"
 
-        def answer(path):
+        def answer(path, accept=accept, asks=()):
             for route in config["routes"]:
                 found = re.fullmatch(route["src"], path)
-                if found and all(re.fullmatch(part["value"], accept) for part in route.get("has", [])):
+                if found and all(part["key"] in asks if part["type"] == "query" else re.fullmatch(part["value"], accept)
+                                 for part in route.get("has", [])):
                     if "status" in route:
                         return route["headers"]["Location"]
                     path = route["dest"].replace("$1", found[1] if found.groups() else "")
@@ -467,6 +468,10 @@ class Site(unittest.TestCase):
             for path in (address, page.link("alternate")):
                 self.assertIn({"key": "Vary", "value": "Accept"}, [
                     header for rule in config["headers"] if re.fullmatch(rule["source"], path) for header in rule["headers"]])
+        # The first page can say what a browser does with it. That is the same page and one more script.
+        self.assertEqual((answer("/", "text/html", {"look"}), answer("/", "text/html")), ("/look", "/"))
+        look = re.sub(r'<meta name="robots" content="noindex">\s*<script src="/look\.\w+\.js"></script>\s*', "", PAGES["/look"].source)
+        self.assertEqual(look, HOME.source)
         for path in ("/about", "/contact", "/privacy"):
             self.assertIn(answer(path), PAGES)
         for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
