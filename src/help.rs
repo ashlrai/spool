@@ -558,6 +558,7 @@ spool news check
 spool news advisories package-lock.json
 spool news repair . example-package GHSA-xxxx-yyyy-zzzz 1.2.3
 spool news repair . --all
+spool news repair . --ecosystem go --all
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py

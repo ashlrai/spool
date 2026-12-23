@@ -284,6 +284,79 @@ fn npm_batch_repair_needs_no_pool_or_network_when_there_are_no_pins() {
 }
 
 #[test]
+#[cfg(unix)]
+fn go_repair_dispatches_both_modes_without_a_pool_or_network() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("go.mod"), "module example.org/project\n").unwrap();
+    fs::write(root.path().join("go.sum"), "").unwrap();
+    let go = root.path().join("go");
+    fs::write(
+        &go,
+        r#"#!/bin/sh
+[ "$*" = 'mod edit -json' ] || exit 1
+[ -z "$HOME" ] || exit 1
+for dir in "$GOPATH" "$GOCACHE" "$GOMODCACHE"; do
+    [ "${dir%/*}" = "${PWD%/*}" ] || exit 1
+done
+printf '%s\n' '{"Require":null}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "go.mod", "go.sum"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", &path)
+            .args(["news", "repair", ".", "--ecosystem", "go"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["example.org/missing", "GO-2026-1234", "v1.0.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("selected direct module in go.mod"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn go_module_files_need_no_project_code_or_pool() {
     let root = tempfile::tempdir().unwrap();
     for (name, content) in [

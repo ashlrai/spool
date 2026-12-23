@@ -66,6 +66,144 @@ LAYOUTS = {
 }
 
 
+class GoRepairTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.root = self.repo / "module"
+        self.root.mkdir()
+        self.manifest = ("module example.org/project\n\ngo 1.23\n\n"
+                         "require example.org/good v1.0.0\nrequire (\n"
+                         "\texample.org/broken v1.0.0\n\texample.org/unfixed v1.0.0\n"
+                         "\texample.org/leaf v1.0.0 // indirect\n)\n")
+        (self.root / "go.mod").write_text(self.manifest, encoding="utf-8")
+        (self.root / "go.sum").write_text("example.org/good v1.0.0 h1:old=\n", encoding="utf-8")
+        (self.root / "module_test.go").write_text("package project\n", encoding="utf-8")
+        self.command = news.repair_command
+        for args in (["init", "-q"], ["add", "module"],
+                     ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                      "commit", "-qm", "Fixture"]):
+            self.command(self.repo, ["git", *args])
+        self.drift = None
+        self.tested = []
+        self.patches = (
+            patch.object(news, "repair_command", side_effect=self.commands),
+            patch.object(news, "osv_matches", side_effect=self.matches),
+            patch.object(news, "osv_fixes", side_effect=self.fixes),
+        )
+        for mock in self.patches:
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def commands(self, root, args, **options):
+        if args[0] != "go":
+            return self.command(root, args, **options)
+        self.assertEqual(root.name, "module")
+        self.assertNotEqual(root, self.root)
+        self.assertEqual(options["env"]["GOWORK"], "off")
+        self.assertEqual(options["env"]["GOTOOLCHAIN"], "local")
+        caches = [Path(options["env"][key]) for key in ("GOPATH", "GOCACHE", "GOMODCACHE")]
+        self.assertEqual({path.parent for path in caches}, {root.parents[1]})
+        self.assertEqual(len(set(caches)), 3)
+        manifest = (root / "go.mod").read_text(encoding="utf-8")
+        entries = [(name, version, "// indirect" in line) for line in manifest.splitlines()
+                   if "example.org/" in line and " v1." in line
+                   for name, version, *_ in [line.removeprefix("require ").split()]]
+        command = args[1:]
+        if command == ["mod", "edit", "-json"]:
+            out = json.dumps({"Require": [{"Path": name, "Version": version, "Indirect": indirect}
+                                          for name, version, indirect in entries]}).encode()
+        elif command == ["list", "-mod=readonly", "-m", "all"]:
+            out = ("example.org/project\n" + "".join(f"{name} {version}\n"
+                   for name, version, _ in entries)).encode()
+            if self.drift == "graph" and "v1.0.1" in manifest:
+                out = out.replace(b"leaf v1.0.0", b"leaf v1.0.2")
+        elif command[:2] == ["mod", "download"]:
+            name, version = command[2].split("@")
+            self.assertIn(f"{name} {version}", manifest)
+            with (root / "go.sum").open("ab") as sums:
+                sums.write(f"{name} {version} h1:fixed=\n{name} {version}/go.mod h1:mod=\n".encode())
+                if self.drift == "sums":
+                    sums.write(b"example.org/leaf v1.0.2 h1:unexpected=\n")
+            out = None
+        else:
+            self.assertEqual(command, ["test", "-mod=readonly", "-count=1", "-json", "./..."])
+            fixed, = [name for name, version, _ in entries if version == "v1.0.1"]
+            self.tested.append(fixed)
+            if self.drift == "source":
+                (root / "module_test.go").write_text("package changed\n", encoding="utf-8")
+            if self.drift == "no_tests":
+                return subprocess.CompletedProcess(args, 0, b'{"Action":"pass","Package":"example.org/project"}\n')
+            if fixed.endswith("/broken"):
+                return subprocess.CompletedProcess(args, 1, b'{"Action":"fail","Test":"TestRepair"}\n')
+            out = b'{"Action":"pass","Test":"TestRepair"}\n'
+        return subprocess.CompletedProcess(args, 0, out)
+
+    def matches(self, versions, ecosystem):
+        self.assertEqual(ecosystem, "Go")
+        self.assertNotIn("example.org/leaf", dict(versions))
+        return [{"GO-2026-1234"} if version == "1.0.0" else set() for _, version in versions]
+
+    def fixes(self, advisory, names, ecosystem):
+        self.assertEqual((advisory, ecosystem), ("GO-2026-1234", "Go"))
+        return {name: [] if name.endswith("/unfixed") else ["v1.0.1"] for name in names}
+
+    def single(self, name="good"):
+        return news.go_repair(self.root, f"example.org/{name}", "GO-2026-1234", "v1.0.1")
+
+    def test_single_and_batch_test_independent_go_repairs_without_touching_checkout(self):
+        single = self.single()
+        self.assertEqual((single["tested_repairs"], single["fixed"]), (1, "1.0.1"))
+        self.assertEqual(single["reachability"], "unknown")
+        failed = self.single("broken")
+        self.assertEqual(failed["status"], "tests_failed")
+        self.assertNotIn("patch", failed)
+        unfixed = self.single("unfixed")
+        self.assertEqual(unfixed["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", unfixed["mitigation"])
+        with self.assertRaisesRegex(ValueError, "selected direct module"):
+            self.single("leaf")
+        batch = news.go_repair_all(self.root)
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 1, 1))
+        rows = {row["package"].split("/")[-1]: row for row in batch["repairs"]}
+        self.assertEqual(rows["good"]["patch"], single["patch"])
+        self.assertIn("+require example.org/good v1.0.1\n", single["patch"])
+        self.assertIn("+example.org/good v1.0.1 h1:fixed=", single["patch"])
+        self.assertNotIn("broken v1.0.1", single["patch"])
+        self.assertEqual(rows["broken"]["attempts"], [
+            {"fixed": "1.0.1", "status": "tests_failed", "test_exit": 1},
+        ])
+        self.assertNotIn("patch", rows["broken"])
+        self.assertEqual(rows["unfixed"]["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
+        subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
+        self.assertEqual(self.command(self.repo, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
+        for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),
+                                    ("source", "tests changed the repair diff"), ("no_tests", "passing project test")):
+            with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
+                self.single()
+        self.assertEqual(self.tested, ["example.org/good", "example.org/good"])
+
+    def test_go_repair_refuses_a_committed_vendor_tree_without_a_patch(self):
+        vendor = self.root / "vendor"
+        vendor.mkdir()
+        (vendor / "modules.txt").write_text("# example.org/good v1.0.0\n", encoding="utf-8")
+        for args in (["add", "module/vendor/modules.txt"],
+                     ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                      "commit", "-qm", "Vendor modules"]):
+            self.command(self.repo, ["git", *args])
+        for args in (["--go-repair", str(self.root), "example.org/good", "GO-2026-1234", "v1.0.1"],
+                     ["--go-repair-all", str(self.root)]):
+            out = io.StringIO()
+            with patch("sys.stdout", out):
+                news.main(args)
+            self.assertEqual(json.loads(out.getvalue()), {"error": "vendored modules not supported yet"})
+        self.assertEqual(self.tested, [])
+
+
 class NpmRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -334,7 +472,7 @@ class NpmRepairTests(unittest.TestCase):
                                  "commit", "-qm", "Add imports"])
         (self.root / "app.cjs").write_text("require('decoy');\n", encoding="utf-8")
         (self.root / "untracked.js").write_text("require('decoy');\n", encoding="utf-8")
-        with news.npm_checkout(self.root) as (clone, relative):
+        with news.repair_checkout(self.root) as (clone, relative):
             report = news.npm_import_evidence(clone / relative, ["@scope/real", "decoy"])
         self.assertEqual(report["@scope/real"]["reachability_location"], {"file": "app.cjs", "line": 2})
         self.assertEqual(report["decoy"]["reached"], "unknown")
