@@ -379,7 +379,10 @@ impl Hands {
             copy: options
                 .copy
                 .as_ref()
-                .map(|c| c.canonicalize())
+                .map(|c| {
+                    c.canonicalize()
+                        .with_context(|| format!("Cannot find --in folder {}", c.display()))
+                })
                 .transpose()?,
             held: HashMap::new(),
             client: None,

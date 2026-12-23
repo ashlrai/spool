@@ -541,6 +541,22 @@ fn closing_an_installed_app_is_refused_before_touching_it() {
 }
 
 #[test]
+fn a_missing_in_folder_says_what_was_not_found() {
+    let project = Project::new();
+    let (code, answer, why) = project.spool(&[
+        "hands",
+        "--worker",
+        "maker",
+        "--in",
+        "missing-copy",
+        "open",
+        "Demo",
+    ]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("Cannot find --in folder missing-copy"), "{why}");
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
