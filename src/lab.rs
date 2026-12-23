@@ -365,12 +365,17 @@ fn preflight(
         .max()
         .unwrap_or(1);
     check_quota(pool, state, base, train, test)?;
+    check_health(pool, state, permissions)?;
     // Checks can be slow, so run them only once the whole panel fits.
     if !checked {
         for task in train.iter().chain(test) {
             check_failing(pool, state, permissions, task)?;
         }
     }
+    Ok(peak)
+}
+
+fn check_health(pool: &Pool, state: &Path, permissions: &crate::Permissions) -> Result<()> {
     let panel = pool
         .actions
         .values()
@@ -383,7 +388,7 @@ fn preflight(
             a.readers.iter().chain([&a.writer]),
         )?;
     }
-    Ok(peak)
+    Ok(())
 }
 
 // A cycle checks every round with this before its first round spends.
@@ -811,6 +816,7 @@ pub fn cycle(
     }
     let mut policy = resolve_base(pool, incumbent)?;
     check_quota(pool, state, &policy, &rounds[0].train, &rounds[0].test)?;
+    check_health(pool, state, permissions)?;
     for round in &rounds {
         for task in round.train.iter().chain(&round.test) {
             check_failing(pool, state, permissions, task)?;

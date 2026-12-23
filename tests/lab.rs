@@ -985,3 +985,64 @@ fn insufficient_samples_names_the_split_and_counts() {
         "{err}"
     );
 }
+
+#[test]
+fn an_unhealthy_panel_runs_no_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let save = |name: &str, v: Value| fs::write(root.join(name), v.to_string()).unwrap();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(100);
+    pool["resources"]["second"]["probe"] = json!(true);
+    pool["resources"]["second"]["command"] = json!(["sh", "-c", "exit 1"]);
+    save("pool.json", pool);
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    let template: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    let mut train = Vec::new();
+    let mut test = Vec::new();
+    for i in 0..5 {
+        for (split, list) in [("train", &mut train), ("test", &mut test)] {
+            let dir_name = format!("t{i}-{split}");
+            fs::create_dir(root.join(&dir_name)).unwrap();
+            fs::write(root.join(&dir_name).join("answer"), &dir_name).unwrap();
+            let mut mission = template.clone();
+            mission["root"] = json!(dir_name);
+            mission["verify"] = json!(["sh", "-c", script]);
+            let file = format!("{dir_name}.json");
+            save(&file, mission);
+            list.push(file);
+        }
+    }
+    save(
+        "spec.json",
+        json!({"train":train,"test":test,"minimum_per_family":1}),
+    );
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/answer"), "work").unwrap();
+    let mut work = template;
+    work["root"] = json!("work");
+    save("work.json", work);
+    save(
+        "cycle.json",
+        json!({"version":1,"rounds":["spec.json"],"work":["work.json"]}),
+    );
+    for (command, spec, out_dir) in [
+        ("experiment", "spec.json", "result"),
+        ("cycle", "cycle.json", "rounds"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args([command, spec, "--out", out_dir, "--live"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let checks = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(checks.lines().count(), 0, "{command} ran checks first");
+        assert!(!root.join(out_dir).exists());
+    }
+}
