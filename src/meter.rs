@@ -709,6 +709,7 @@ pub fn usage(
         &signed_out,
         &Value::Null,
         &crate::vault::has,
+        &crate::teammates::view(pool, state, now()),
     );
     crate::cost::add(pool, state, now(), &mut usage["accounts"]);
     Ok(usage)
@@ -727,7 +728,7 @@ pub(crate) fn snapshot(
         (id.clone(),json!({"billing":g.billing,"windows":g.windows,"used":used,"limit":g.limit,
             "remaining":if expired{0}else{g.limit.saturating_sub(used)},"active":active,"slots":g.slots,
             "expires_at":g.expires_at,"expired":expired,"paused_until":ledger.paused_until(id,at),
-            "use":ledger.told(pool,id,at)}))
+            "may_use":ledger.told(pool,id,at)}))
     }).collect();
     let mut failed = Map::new();
     let mut collectors = Map::new();

@@ -297,8 +297,8 @@ pub fn table(report: &Value) -> String {
         write!(takes, "\n{name:width$}  {says}").unwrap();
     }
     let accounts = report["accounts"].as_array().into_iter().flatten();
-    let chosen = accounts.filter(|a| a["use"]["how"].as_str().is_some_and(|how| how != "all"));
-    let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["use"]["says"].as_str()?)));
+    let chosen = accounts.filter(|a| a["may_use"]["how"].as_str().is_some_and(|how| how != "all"));
+    let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["may_use"]["says"].as_str()?)));
     let chosen: Vec<_> = chosen.collect();
     let width = chosen.iter().map(|(name, _)| name.chars().count()).max();
     let width = width.unwrap_or(0);

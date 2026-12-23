@@ -218,6 +218,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut available = Map::new();
     let mut disabled = Map::new();
     let signed_out = sign_ins::needed(pool, &ledger);
+    let team = teammates::view(pool, state, at);
     let mut accounts = holdings::list(
         pool,
         &ledger,
@@ -225,6 +226,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &signed_out,
         &doctor["resources"],
         &crate::vault::has,
+        &team,
     );
     crate::cost::add(pool, state, at, &mut accounts);
     pick::offer(pool, &ledger, &mut accounts);
@@ -322,14 +324,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
-        "collectors":usage["collectors"],"accounts":accounts,"use":ledger.for_all(at),
+        "collectors":usage["collectors"],"accounts":accounts,"may_use":ledger.for_all(at),
         "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
-        "updates":upkeep::tools::waiting(state, pool),"teammates":teammates::view(pool, state, at),
+        "updates":upkeep::tools::waiting(state, pool),"teammates":team,
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();

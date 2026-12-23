@@ -47,7 +47,7 @@ impl Source<'_> {
     fn closed(self, pool: &Pool, id: &str, at: u64) -> bool {
         match self {
             Self::Report(data) => {
-                let choice = &data["groups"][id]["use"];
+                let choice = &data["groups"][id]["may_use"];
                 choice["how"] == "leftover" && choice["lost_until"].is_null()
             }
             Self::Live(l) => l.closed(pool, id, at),

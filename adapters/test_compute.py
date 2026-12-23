@@ -150,9 +150,11 @@ class ComputeTests(unittest.TestCase):
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if k in os.environ}
         env["SPOOL_PRIVATE_FIXTURE"] = "never include my private context"
         start = int(time.time())
-        result = subprocess.run(
-            [sys.executable, "-I", "-S", "-"], input=raw, env=env, capture_output=True, timeout=10,
-        )
+        with tempfile.TemporaryDirectory() as home:  # The Spool installed here would add its version.
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-"], input=raw, env={**env, "HOME": home, "USERPROFILE": home},
+                capture_output=True, timeout=10,
+            )
         self.assertEqual(result.returncode, 0)
         self.assertFalse(result.stderr)
         self.assertLess(len(result.stdout), 1024)

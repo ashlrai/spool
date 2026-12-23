@@ -828,7 +828,7 @@ fn app(cli: Cli) -> Result<Value> {
             if chose {
                 let rows = uses.iter().map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
                 let rows = rows.collect::<Vec<_>>().join("\n");
-                return Ok(json!({"version":1,"use":l.for_all(at),"uses":uses,
+                return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
                     "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));
             }
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
@@ -836,7 +836,7 @@ fn app(cli: Cli) -> Result<Value> {
                     "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
-                "resources":workers,"actions":pool.actions,"default":pool.default,"use":l.for_all(at),"uses":uses,"ledger":l}),
+                "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
             );
         }
         Command::Cycle {
