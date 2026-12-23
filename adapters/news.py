@@ -313,14 +313,14 @@ def cargo_versions(raw):
         lines = section.splitlines()
         if lines[0] != "[[package]]":
             continue
-        name = CARGO_NAME.fullmatch(lines[1]) if len(lines) > 1 else None
-        version = CARGO_VERSION.fullmatch(lines[2]) if len(lines) > 2 else None
+        if len(lines) < 4 or lines[3] not in CARGO_SOURCES:
+            skipped += 1
+            continue
+        name = CARGO_NAME.fullmatch(lines[1])
+        version = CARGO_VERSION.fullmatch(lines[2])
         if not name or not version:
             raise ValueError("invalid package in the Cargo lockfile")
-        if len(lines) > 3 and lines[3] in CARGO_SOURCES:
-            versions.add((name[1], version[1]))
-        else:
-            skipped += 1
+        versions.add((name[1], version[1]))
     return versions, skipped
 
 

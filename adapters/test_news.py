@@ -116,6 +116,32 @@ source = "git+https://example.test/repo#abcdef"
             "fixes": [{"advisory": "OSV-example", "status": "reported", "versions": ["1.0.1"]}],
         }])
 
+    def test_skips_unicode_local_cargo_names_and_checks_public_crates(self):
+        lock = """version = 4
+
+[[package]]
+name = "café"
+version = "1.0.0"
+dependencies = [
+ "example",
+]
+
+[[package]]
+name = "example"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch:
+            path = Path(folder) / "Cargo.lock"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}]}
+            report = news.advisories(path)
+            batch.assert_called_once_with([
+                {"package": {"ecosystem": "crates.io", "name": "example"}, "version": "1.0.0"},
+            ])
+        self.assertEqual((report["checked"], report["skipped"]), (1, 1))
+        self.assertEqual(report["findings"][0]["advisories"], ["OSV-example"])
+
     def test_checks_public_rubygems_versions_and_uses_ruby_fix_evidence(self):
         lock = """GIT
   remote: https://example.test/repo.git
