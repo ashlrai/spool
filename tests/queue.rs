@@ -2168,6 +2168,45 @@ fn a_job_on_hold_keeps_the_cost_of_its_broken_off_call() {
     assert_eq!(reason, "input_changed");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() {
+    let report = Command::new("python3")
+        .args([
+            "-B",
+            "bench/standby.py",
+            "--spool",
+            env!("CARGO_BIN_EXE_spool"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["target_seconds"], 30);
+    assert_eq!(report["mode"], "local_rehearsal");
+    assert_eq!(report["missing_jobs"], json!([]));
+    assert_eq!(report["duplicate_dispatches"], 0);
+    assert_eq!(report["unfinished_jobs"], json!(["interrupted"]));
+    assert_eq!(report["completed_local_rehearsal"], false);
+    assert_eq!(
+        report["jobs"]["interrupted"],
+        json!({"status":"uncertain","dispatches":1,"pending":true})
+    );
+    for job in ["standby", "returned"] {
+        assert_eq!(
+            report["jobs"][job],
+            json!({"status":"verified","dispatches":1,"pending":false})
+        );
+    }
+    for phase in ["failover_seconds", "handback_seconds"] {
+        assert!(report[phase].as_f64().is_some_and(|time| time >= 0.0));
+    }
+}
+
 #[test]
 fn a_shift_that_died_in_a_call_leaves_the_reservation_and_its_run_can_be_settled() {
     let q = Queue::new();
