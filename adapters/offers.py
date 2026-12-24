@@ -73,6 +73,8 @@ def end_time(label, zone, now, *, pacific=False):
             return end
         elif end <= now or day == "Feb 29":
             passed = True
+    if day == "Feb 29" and not (resolved or passed):
+        resolved = _resolve_year(2024, day, hour, minutes, am_pm, tz, zone, pacific) is not None
     require(resolved or passed)
     raise ValueError("date not within 100 days")
 
