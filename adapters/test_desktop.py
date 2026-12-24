@@ -99,6 +99,7 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
         self.killpg = self.mock("desktop.os.killpg")
+        self.mock("desktop.TOOLS_READY", False)
 
     def mock(self, key, *args, **kwargs):
         ctx = patch(key, *args, **kwargs)
@@ -153,6 +154,13 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
             self.assertEqual(call.kwargs["cwd"], "/")
         self.child.wait.assert_called_with(timeout=15)
+
+    def test_repeated_panel_reads_check_developer_tools_once(self):
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        self.display([WEEK], {"weekly": weekly})
+        self.display([WEEK], {"weekly": weekly})
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(self.tools.call_count, 1)
 
     def test_unsupported_inputs_never_launch(self):
         for args in (

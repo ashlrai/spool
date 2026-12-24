@@ -64,6 +64,7 @@ class PlanMismatch(ValueError):
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
+TOOLS_READY = False
 
 ERRORS = {
     # The demo clock is historical, so comparing with --demo cannot fix this.
@@ -103,6 +104,7 @@ def regular_file(path):
 
 
 def read_rows():
+    global TOOLS_READY
     options = {
         "stdin": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -110,13 +112,15 @@ def read_rows():
         "cwd": "/",
     }
     # Check that developer tools already exist before invoking the Swift shim.
-    subprocess.run(
-        ["/usr/bin/xcode-select", "--print-path"],
-        stdout=subprocess.DEVNULL,
-        timeout=2,
-        check=True,
-        **options,
-    )
+    if not TOOLS_READY:
+        subprocess.run(
+            ["/usr/bin/xcode-select", "--print-path"],
+            stdout=subprocess.DEVNULL,
+            timeout=2,
+            check=True,
+            **options,
+        )
+        TOOLS_READY = True
     with subprocess.Popen(
         ["/usr/bin/swift", str(HELPER)],
         stdout=subprocess.PIPE,
