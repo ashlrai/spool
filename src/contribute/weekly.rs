@@ -29,7 +29,7 @@ const ROUND: &str = "3600";
 const WEEK: u64 = 7 * DAY;
 /// So many of them are kept, the newest.
 const KEPT: usize = 500;
-const DISCORD: &str = "https://discord.gg/rtBcPuDJxG";
+pub(super) const DISCORD: &str = "https://discord.gg/rtBcPuDJxG";
 
 /// What the person said yes to. Nothing beyond it happens, also if the pool gets another
 /// account later.
@@ -298,7 +298,7 @@ fn whereabouts(done: &Done) -> Option<&'static str> {
 
 /// How many people had a change land there, the one who asks included. GitHub shows that
 /// to everybody.
-fn place(repo: &str) -> Option<usize> {
+pub(super) fn place(repo: &str) -> Option<usize> {
     #[derive(Deserialize)]
     struct Row {
         author: Option<Who>,
@@ -323,7 +323,7 @@ fn place(repo: &str) -> Option<usize> {
     Some(people.len()).filter(|many| *many > 0)
 }
 
-fn nth(n: usize) -> String {
+pub(super) fn nth(n: usize) -> String {
     let end = match (n % 10, n % 100) {
         (1, 1 | 21..) => "st",
         (2, 2 | 22..) => "nd",
