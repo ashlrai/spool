@@ -442,6 +442,26 @@ class WatchTests(unittest.TestCase):
         self.mock_spool(after="if action == 'add': reply['duplicate'] = 1")
         self.assertEqual(self.once(code=2)[0]["event"], "refused")
 
+    def test_reply_spool_rejected_is_not_resent(self):
+        # The first inspect hashes a half-written file; the next sees it whole.
+        self.mock_spool(
+            after="if action == 'inspect' and not (root / 'partial').exists():\n"
+            "    (root / 'partial').touch()\n"
+            "    reply['input_sha256'] = '0' * 64"
+        )
+        ticks = iter(range(1, 5))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["add_failed", "queued"],
+        )
+
     def test_invalid_spool_reply_is_explained(self):
         for after in (
             "reply['input_sha256'] = 'PRIVATE'",

@@ -307,6 +307,9 @@ class Mission:
             definition,
         )
         if code:
+            if code not in (124, os.EX_TEMPFAIL):
+                # Spool refused the reply it gave. Hash again instead of resending it.
+                self.pending = None
             return "add_failed", code
         try:
             require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
