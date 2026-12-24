@@ -151,13 +151,29 @@ fn a_huge_odd_text_does_not_flood_the_log() {
     };
     let short = named("[1]".to_string());
     assert!(
-        short.contains("the reader panicked before answering [1]"),
+        short.contains("the reader panicked before answering input 1 (3 bytes)"),
         "{short}"
     );
+    assert!(!short.contains("[1]"), "{short}");
     assert!(short.contains("fix the reader"), "{short}");
     let long = named("\0".repeat(100_000));
     assert!(long.len() < 20_000, "{} bytes in the log", long.len());
-    assert!(long.contains("of 100000 bytes"));
+    assert!(long.contains("(100000 bytes)"));
+}
+
+#[test]
+fn reader_input_is_not_copied_into_a_panic_log() {
+    let secret = "a-corpus-secret".to_string();
+    let input = secret.clone();
+    let bytes = secret.len();
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec![input], |_| panic!("broke"));
+    });
+    let error = failed.expect_err("a panicking reader was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(!error.contains(secret.as_str()), "{error}");
+    let wanted = format!("input 1 ({bytes} bytes)");
+    assert!(error.contains(wanted.as_str()), "{error}");
 }
 
 #[test]
@@ -280,9 +296,10 @@ fn a_refused_example_is_named_as_refused() {
     let error = failed.expect_err("a refused example was accepted");
     let error = error.downcast_ref::<String>().unwrap();
     assert!(
-        error.contains("an example is no longer valid: [2]"),
+        error.contains("an example is no longer valid: input 2 (3 bytes)"),
         "{error}"
     );
+    assert!(!error.contains("[2]"), "{error}");
     assert!(
         error.contains("broaden the reader or correct the example"),
         "{error}"
