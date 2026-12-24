@@ -579,15 +579,21 @@ class Site(unittest.TestCase):
             self.assertEqual(len(found), rows.count("<li>"), title)
             self.assertEqual(sorted(row["name"] for row in found), sorted(row["name"] for row in names))
             expected = {row["name"]: row for row in names}
-            said = text.partition(f"### {title}\n\n{about}\n\n")[2].partition("\n\n")[0]
-            plain = [f'- {row["name"]}: {row["status"] + ". " if row["status"] else ""}{row["how"]}' for row in found]
+            # llms.txt keeps the evidence; the human homepage no longer grades the agents.
+            count = sum(one["name"] in recorded for one in alone)
+            documented_about = f"{len(alone)} persistent agents listed. {count} have a contribution recorded here." if group == 1 else about
+            said = text.partition(f"### {title}\n\n{documented_about}\n\n")[2].partition("\n\n")[0]
+            def documented_status(row):
+                if group != 1:
+                    return ""
+                return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
+            plain = [f'- {row["name"]}: {documented_status(row)}{row["how"]}' for row in found]
             self.assertEqual(said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
                 path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
                 self.assertEqual(row["src"], path, row["name"])
                 self.assertTrue((OUT / path[1:]).is_file(), row["name"])
-                status = ""
                 if group == 0:
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "Starts the way its maker documents. Not tried here yet.") + f' `--connect {one["id"]} --project FOLDER`'
@@ -596,14 +602,13 @@ class Site(unittest.TestCase):
                         how = f'Has finished jobs here. Spool reads what is left of its plan. `--connect {one["id"]}`'
                         target = "docs/providers.md#choose-the-accounts"
                 elif group == 1:
-                    status = "Contribution recorded" if one["name"] in recorded else "Contribution not yet recorded"
                     how, target = one["needs"] + ".", "docs/persistent-agents.md#what-each-one-needs"
                 elif group == 2:
                     how = f'Connect an agent with one of its workspaces as the project. They are in `{one["folder"]}`.'
                     target = "docs/providers.md#go-on-from-another-app"
                 else:
                     how, target = one["how"], one["page"]
-                self.assertEqual(row["status"], status, row["name"])
+                self.assertEqual(row["status"], "", row["name"])
                 self.assertEqual(row["persistent"], group == 1, row["name"])
                 self.assertEqual(row["how"], how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
@@ -612,10 +617,9 @@ class Site(unittest.TestCase):
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
         self.assertIn(f" {len(known)} of these have ", parts[0][1])
         self.assertEqual(parts[0][2].count("Has finished jobs here."), len(known))
-        count = sum(one["name"] in recorded for one in alone)
-        self.assertEqual(parts[1][1], f"{len(alone)} persistent agents listed. {count} have a contribution recorded here.")
-        self.assertEqual(parts[1][2].count("Contribution recorded</small>"), count)
-        self.assertEqual(parts[1][2].count("Contribution not yet recorded</small>"), len(alone) - count)
+        self.assertEqual(parts[1][1], "One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.")
+        self.assertNotIn("Contribution recorded", parts[1][2])
+        self.assertNotIn("Contribution not yet recorded", parts[1][2])
         self.assertTrue((OUT / "marks/instinct.svg").is_file(), "the previous mark URL still works")
         self.assertEqual((OUT / "images/instinct.webp").read_bytes(), (SITE / "images/instinct.webp").read_bytes())
 

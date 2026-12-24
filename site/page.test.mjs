@@ -191,28 +191,30 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.deepEqual(await moving(page), [true, true, true, true])
   }, first))
 
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents keep their names and receipts at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents share one neutral group at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
     const section = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Persistent agents', exact: true }) })
     await section.scrollIntoViewIfNeeded()
-    await expect(section.locator('p')).toHaveText('6 persistent agents listed. 4 have a contribution recorded here.')
-    await expect(section.locator('.work-label')).toHaveText([
-      'Claude Duet Contribution recorded', 'OpenAI Dot Contribution recorded', 'Instinct Contribution recorded',
-      'Grok Bot Contribution not yet recorded', 'Devin Bot Contribution recorded', 'Meta Muse Contribution not yet recorded',
+    await expect(section.locator('p')).toHaveText('One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.')
+    assert.deepEqual(await section.locator('a').evaluateAll(links => links.map(a => [...a.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim())), [
+      'Claude Duet', 'OpenAI Dot', 'Instinct', 'Grok Bot', 'Devin Bot', 'Meta Muse',
     ])
-    const status = section.locator('.work-label small')
-    await expect(status).toHaveCount(6)
-    for (const label of await status.all()) await expect(label).toBeVisible()
+    await expect(section.locator('.work-label, small')).toHaveCount(0)
+    await expect(section).not.toContainText(/contribution (?:not yet )?recorded/i)
     const mark = section.locator('img[src="/images/instinct.webp"]')
     await expect(mark).toHaveCount(1)
     await mark.scrollIntoViewIfNeeded()
     await expect.poll(() => mark.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([135, 355])
     await expect(mark).toHaveCSS('object-fit', 'contain')
     await expect(mark).toHaveCSS('filter', colorScheme === 'dark' ? /invert\(1\)/ : 'none')
-    const link = section.getByRole('link', { name: /Instinct.*Contribution recorded/ })
+    const link = section.getByRole('link', { name: /^Instinct/ })
     await link.focus()
     await expect(link).toBeFocused()
     await expect(link).toHaveAttribute('href', '/docs/persistent-agents#what-each-one-needs')
-    assert.ok(await section.evaluate(el => [...el.querySelectorAll('a')].every(a => a.scrollWidth <= a.clientWidth + 1 && a.getBoundingClientRect().height >= 44)), 'the names and status must fit every link')
+    assert.ok(await section.evaluate(el => [...el.querySelectorAll('a')].every(a => a.scrollWidth <= a.clientWidth + 1 && a.getBoundingClientRect().height >= 44)), 'the names must fit every link')
+    const instinctTip = link.locator('.work-tip')
+    await expect(instinctTip).toHaveText('Give it a GitHub token for this repository that may write contents, pull requests and issues.')
+    if (width <= 900) await expect(instinctTip).toBeHidden()
+    else { await link.hover(); await expect(instinctTip).toHaveCSS('opacity', '1') }
     await expect(section.locator('a').filter({ hasText: 'Meta Muse' }).locator('.work-tip')).toHaveText('Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests.')
     const coding = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Coding agents', exact: true }) })
     const claude = coding.getByRole('link', { name: /^Claude Code/ })
