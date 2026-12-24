@@ -170,12 +170,15 @@ def unique(pairs):
 def classify(tool, code, text):
     require(code in (0, 1) and text)
     if tool == "agy":
-        *notes, text = text.splitlines()
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ .+ Failed to load stored token from keyring, falling back to file: exit status 36"
-        require(all(SSH and re.fullmatch(locked, line) for line in notes))
-        signed_in = bool(re.fullmatch(r"Signed in as [^\r\n]{1,512}", text))
-        signed_out = text == "Error: not signed in; run 'agy login' to sign in"
+        notes = rf"(?:{locked}\n)*" if SSH else ""
+        state = (r"(?:(?P<account>Signed in as [^\r\n]{1,512})"
+                 r"|(?P<error>Error: not signed in; run 'agy login' to sign in))")
+        found = re.fullmatch(notes + state, text)
+        require(found)
+        signed_in = bool(found.group("account"))
+        signed_out = bool(found.group("error"))
         require((code == 0 and signed_in) or (code == 1 and signed_out))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))

@@ -90,6 +90,21 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "SSH", False), self.assertRaises(access.Unavailable):
             access.classify("agy", 1, text)
 
+    def test_agy_status_checks_keychain_warnings_in_one_pass(self):
+        note = "W1 x Failed to load stored token from keyring, falling back to file: exit status 36"
+        text = "\n".join([note] * 40 + ["Signed in as PRIVATE"])
+        fullmatches = []
+        real = access.re.fullmatch
+
+        def fullmatch(pattern, string, flags=0):
+            fullmatches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access, "SSH", True), \
+                patch.object(access.re, "fullmatch", side_effect=fullmatch):
+            self.assertEqual(access.classify("agy", 0, text), IN)
+        self.assertEqual(len(fullmatches), 1)
+
     def test_a_sign_in_tells_from_when_on_it_can_end(self):
         said = '{"loggedIn":true,"loginExpiresAt":%s}'
         # The maker asks for a new one three days before the last moment.
