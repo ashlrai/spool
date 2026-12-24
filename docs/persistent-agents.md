@@ -85,7 +85,7 @@ spool teammates --go-on
 
 | Agent | What it needs once | A change of it that is part of Spool |
 | --- | --- | --- |
-| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Connect GitHub to it in its app |  |
+| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Connect GitHub to it in its app | [Attributed merge 652a594](https://github.com/ashlrai/spool/commit/652a594ebe3d4819fc66c4ffceb7f8b027634ae2) |
 | [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Install its GitHub plugin, connect it, and allow what it asks for the first time | [#118](https://github.com/ashlrai/spool/pull/118) |
 | [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
 | [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
@@ -93,9 +93,9 @@ spool teammates --go-on
 | [Meta Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
 | [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
 
-Where the last column is empty, no change in this repository says that it comes from that
-agent. Of these pages, only those of the dot and of Devin Bot speak of pull requests, and
-Meta's names GitHub. OpenClaw's skill for GitHub opens them with `gh`. Instinct did it here.
+The last column records a public contribution, not a test of the whole integration. An empty
+cell does not tell us whether the agent has been used. Of these pages, only those of the dot and
+of Devin Bot speak of pull requests, and Meta's names GitHub. OpenClaw's skill for GitHub opens them with `gh`. Instinct did it here.
 
 An agent that is not in the table can join the same way. It needs a command line, a computer
 that stays on, and a GitHub account that may open pull requests in your repository. It can
