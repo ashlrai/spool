@@ -509,6 +509,32 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`))
 
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Compute resources name the actual runtime and fit at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const places = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Where it runs', exact: true }) })
+    await expect(places.locator('p')).toHaveText('Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    for (const [name, mark, target, tip] of [
+      ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', 'Serve a local model through Ollama on compatible NVIDIA hardware. Ollama manages acceleration; GPU hardware is not separately tested here.'],
+      ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', 'See processor use, memory and disk pressure on your computers and approved SSH peers. Spool can prefer computers with room for work.'],
+      ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', "Authorized cloud sessions can build and test on a provider's computer. Use GitHub to hand back changes."],
+    ]) {
+      const row = places.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toHaveAttribute('href', target)
+      await expect(row.locator('.work-tip')).toHaveText(tip)
+      const image = row.locator('img')
+      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await row.scrollIntoViewIfNeeded()
+      await expect.poll(() => image.evaluate(el => el.naturalWidth)).toBeGreaterThan(0)
+      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height >= 44), name + ' must fit a tap target')
+      await row.focus()
+      await expect(row).toBeFocused()
+      assert.ok(plain.includes('- ' + name + ': ' + tip))
+    }
+    for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
+  }))
+
   test('Every page fits into the window', async () => {
     const pages = readdirSync(out, { recursive: true }).filter(name => name.endsWith('.html'))
     const workers = Math.min(4, pages.length)

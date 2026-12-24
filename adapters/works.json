@@ -25,6 +25,9 @@
     {"name": "Mac", "mark": "apple", "how": "The app, the command line and every agent here. It reaches your other ones over SSH.", "page": "docs/three-macs.md"},
     {"name": "Linux", "mark": "linux", "how": "The app, the command line and every agent here. It reaches your other ones over SSH.", "page": "docs/three-macs.md"},
     {"name": "Windows", "mark": "microsoft", "how": "The app and the command line. An agent that works in a copy of your project needs WSL2.", "page": "docs/providers.md#on-windows"},
+    {"name": "NVIDIA GPUs", "mark": "ollama", "how": "Serve a local model through Ollama on compatible NVIDIA hardware. Ollama manages acceleration; GPU hardware is not separately tested here.", "page": "docs/providers.md#local-models"},
+    {"name": "Compute pool", "mark": "spool", "how": "See processor use, memory and disk pressure on your computers and approved SSH peers. Spool can prefer computers with room for work.", "page": "docs/three-macs.md#see-how-busy-each-one-is"},
+    {"name": "Hosted agents", "mark": "github", "how": "Authorized cloud sessions can build and test on a provider's computer. Use GitHub to hand back changes.", "page": "docs/hosted.md#sessions-in-the-cloud"},
     {"name": "Tailscale", "mark": "tailscale", "how": "Opens the page for your phone, and nobody else can reach it. `spool remote serve`", "page": "docs/phone.md#set-it-up"},
     {"name": "GitHub", "mark": "github", "how": "Offers jobs as issues, checks what answers them and merges what is good, once you allow it.", "page": "docs/hosted.md"}
   ]

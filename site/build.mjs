@@ -222,7 +222,7 @@ const works = [
     JSON.parse(read('adapters/workbenches.json')).map(({ name, mark, folder }) => ({ name, mark, how: `Connect an agent with one of its workspaces as the project. They are in \`${folder}\`.`, page: 'docs/providers.md#go-on-from-another-app' }))],
   ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Ask how it goes, give a job a hint, start or stop work.', others.chat],
-  ['Where it runs', 'On what you have, and it lands on GitHub.', others.places],
+  ['Where it runs', 'Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.', others.places],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
