@@ -356,6 +356,15 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             return Ok(hold("preview_changed"));
         }
     }
+    if token.is_none()
+        && valid_paths
+        && let Action::Reconcile { ref review, .. } = opts.action
+        && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
+        && pending["sender_sha256"].as_str().is_some()
+        && pending["expect"] != review.expect
+    {
+        return Ok(hold("preview_changed"));
+    }
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));
     };

@@ -1034,6 +1034,23 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_mismatched_reconcile_digest_reports_preview_change_before_slack_authorization() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let wrong = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            "0".repeat(64)
+        );
+        assert_eq!(receipt(f.slack(&wrong), 1), hold("preview_changed"));
+        let right = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(receipt(f.slack(&right), 1), hold("missing_oauth"));
+    }
+
+    #[test]
     fn a_wrong_reconcile_digest_is_held_without_starting_the_adapter() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
