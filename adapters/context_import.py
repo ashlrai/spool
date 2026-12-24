@@ -225,12 +225,12 @@ def section(lines, title):
     fence = None
     for i, line in enumerate(lines):
         stripped = line.lstrip(" ")
-        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line) if stripped.startswith(("\x60\x60\x60", "~~~")) else None
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
         if marker:
             mark = marker[1]
             if fence is None:
                 # Backticks closed on the same line are inline code, not a fence.
-                if mark[0] == "~" or "\x60" not in marker[2]:
+                if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
             elif mark.startswith(fence) and not marker[2].strip():
                 fence = None
@@ -246,7 +246,7 @@ def section(lines, title):
         elif i and stripped.startswith(("=", "-")):
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|\x60{3}|~{3})[^ \t]"
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|`{3}|~{3})[^ \t]"
             if underline and re.match(text, lines[i - 1]):
                 headings.append((i - 1, 1 if underline[1][0] == "=" else 2, None))
     start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
@@ -281,8 +281,7 @@ def selected_text(args, raw):
         require(end <= len(lines), "invalid_lines")
         note = "\n".join(lines[start - 1:end]).strip(" \t\r\n")
     else:
-        lines = section(text.split("\n"), args.heading)
-        note = "\n".join(lines).strip(" \t\r\n")
+        note = "\n".join(section(text.split("\n"), args.heading)).strip(" \t\r\n")
     safe_text(note)
     return source, note
 
