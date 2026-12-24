@@ -1277,7 +1277,13 @@ fn a_version_fifo_is_neither_read_nor_written() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config/spool/version.json");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    assert!(Command::new("mkfifo").arg(&file).status().unwrap().success());
+    assert!(
+        Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
     let finish = |args: &[&str]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
             .args(args)
