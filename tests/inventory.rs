@@ -1101,7 +1101,7 @@ fn cleanup_only_policy_defers_while_busy_and_then_records_what_it_freed() {
     assert_eq!(receipt["status"], "complete");
     assert_eq!(
         receipt["last"]["storage"]["local"],
-        json!({"freed_bytes":30,"busy":false})
+        json!({"freed_bytes":30,"busy":false,"complete":false,"observed_at":p.now,"refused_count":0})
     );
     // Without a reading of the disk only what can never be used again may go.
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();

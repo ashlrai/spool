@@ -814,12 +814,24 @@ test('the queue can go on until somebody stops it',async({page,fixture})=>{
 test('a maintenance receipt tells what was freed, and an older one does not guess',async({page,fixture})=>{
   fixture.policy!.cleanup=true
   const at=fixture.snapshot.as_of
-  fixture.last={at,retry:false,releases:null,updates:{},storage:{local:{freed_bytes:gb,busy:false},studio:{freed_bytes:0,busy:false},
-    lab:{scan_failed:true},old:{state:'applied',reclaimed_bytes:gb}}}
+  fixture.last={at,retry:false,releases:null,updates:{},storage:{
+    local:{freed_bytes:gb,busy:false,complete:true,observed_at:at,refused_count:0},
+    studio:{freed_bytes:0,busy:false,complete:true,observed_at:at,refused_count:0},
+    lab:{scan_failed:true},
+    pending:{freed_bytes:0,busy:false,complete:false,observed_at:at,refused_count:0},
+    partial:{freed_bytes:gb,busy:false,complete:false,observed_at:at,refused_count:0},
+    refused:{freed_bytes:0,busy:false,complete:true,observed_at:at,refused_count:1},
+    busy:{freed_bytes:0,busy:true,complete:false,observed_at:at,refused_count:0},
+    old:{freed_bytes:0,busy:false},
+    earlier:{state:'applied',reclaimed_bytes:gb}
+  }}
   await page.goto('/')
   await visit(page,'Updates')
-  await page.getByText(/Last run, 3 results/).click()
-  for(const text of ['1 GiB freed','Nothing to clean','Cleaning unavailable'])await expect(page.getByText(text)).toBeVisible()
+  await page.getByText(/Last run, 9 results/).click()
+  for(const text of ['1 GiB freed','Nothing freed','Cleaning unavailable',
+    'Incomplete scan; Nothing freed','Incomplete scan; 1 GiB freed','Nothing freed; 1 root not searched',
+    'Another cleaning was at work','Scan coverage unknown; Nothing freed',
+    'Scan coverage unknown; Freed bytes unknown'])await expect(page.getByText(text,{exact:true})).toBeVisible()
 })
 
 test('untrusted factories cannot inspect, qualify, maintain or clean machines',async({page,fixture})=>{
