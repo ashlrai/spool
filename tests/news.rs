@@ -1232,6 +1232,42 @@ fn a_targeted_check_keeps_tools_observed_later() {
     assert_eq!(tools["codex"]["observed_at"], json!(recent), "{status}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_release_that_is_not_newer_is_not_an_update() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+        "current":"1.10.0","available":"1.9.0","manager":"npm","state":"available","detail":"checked"}}});
+    serve_changelog(f.root(), &page.to_string());
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["upkeep", "apply", "--tool", "claude"])
+        .args(["--expect-current", "1.10.0", "--expect-available", "1.9.0"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("newer target"), "{err}");
+    f.json(&["upkeep", "configure", "--tool", "claude"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["upkeep", "maintain"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let local = &done["last"]["updates"]["local"];
+    assert_eq!(local["status"], "unavailable", "{done}");
+    assert!(local.get("actions").is_none(), "{done}");
+}
+
 /// The fetch is a shell stand-in, so these checks never open a network connection.
 #[cfg(unix)]
 fn serve_changelog(root: &Path, page: &str) {
