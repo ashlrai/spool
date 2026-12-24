@@ -354,6 +354,7 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
     let f = Fixture::setup();
     f.get(&format!("bus claim --id handoff --expect {}", f.digest));
     assert_eq!(receipt(f.slack(&f.post()), 1), hold("local_hold"));
+    assert_eq!(receipt(f.slack("check"), 1), hold("local_hold"));
     assert_eq!(
         receipt(f.slack("check --pending"), 1),
         hold("missing_oauth")

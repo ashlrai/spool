@@ -343,7 +343,11 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let token = env::var(TOKEN)
         .ok()
         .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
-    if token.is_none() && valid_paths && matches!(opts.action, Action::Post(_)) {
+    let unclaimed_only = matches!(
+        opts.action,
+        Action::Post(_) | Action::Check { pending: false, .. }
+    );
+    if token.is_none() && valid_paths && unclaimed_only {
         if load(pool, &state).ok().flatten().is_some_and(|t| {
             t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
         }) {
@@ -375,10 +379,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
     // from the same ledger.
-    let unclaimed_only = matches!(
-        opts.action,
-        Action::Post(_) | Action::Check { pending: false, .. }
-    );
     let held = if unclaimed_only {
         match delivery::preview(pool, &state, opts.id.clone()) {
             Ok(preview) => {
