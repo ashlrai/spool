@@ -58,12 +58,13 @@ def codex_events(lines, *kinds):
     for line in lines:
         if need and not any(part in line for part in need):
             continue
-        try:
-            event = json.loads(line.decode("utf-8", "replace"))
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
+        for part in line.decode("utf-8", "replace").splitlines():
+            try:
+                event = json.loads(part)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                yield event
 
 
 def codex_start(args, job):

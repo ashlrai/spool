@@ -110,6 +110,13 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state=state))
             self.assertTrue(0 < sum(read) <= 1 << 16, sum(read))
 
+    def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        event = json.dumps(dict(type="turn.completed", text="before\u2028after"), ensure_ascii=False)
+        path.write_bytes(event.encode() + b"\n")
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+
     def test_codex_says_what_is_missing_and_can_be_asked_again(self):
         for how, why in [("Not logged in. Run `codex login`.", "codex login"), ("no such environment", "published")]:
             said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")
