@@ -1789,12 +1789,22 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
         "signed_in"
     );
     data["observed_at"] = json!(p.now);
+    data["providers"]["devin"]["version"] = json!("2.1.0");
+    write(&path, data.to_string());
+    let good = p.ok(&["access"]);
+    assert_eq!(good["machines"]["local"]["scan_failed"], false);
+    assert_eq!(
+        good["machines"]["local"]["providers"]["devin"]["version"],
+        "2.1.0"
+    );
     for corrupt in [
         json!({"state":"signed_in","evidence":"status","email":"PRIVATE_email"}),
         json!({"state":"signed_in","evidence":"missing"}),
         json!({"state":"signed_in","evidence":"status","ends_at":"PRIVATE_day"}),
         json!({"state":"signed_out","evidence":"status","ends_at":soon}),
         json!({"state":"PRIVATE_output","evidence":"status"}),
+        json!({"state":"signed_in","evidence":"status","version":""}),
+        json!({"state":"signed_in","evidence":"status","version":"1..2"}),
         Value::Null,
     ] {
         data["providers"]["devin"] = corrupt;

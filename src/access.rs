@@ -72,8 +72,12 @@ impl Snapshot for Access {
                 ) && s
                     .version
                     .as_ref()
-                    .is_none_or(|version| version.len() <= 20
-                        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))),
+                    .is_none_or(|version| {
+                        version.len() <= 20
+                            && version.split('.').all(|part| {
+                                !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                            })
+                    })),
             "invalid sign-in report"
         );
         Ok(())
