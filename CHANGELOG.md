@@ -3,6 +3,26 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.20 (2026-12-24)
+
+Spool shows what it last observed, what it could not read, and which agent actually answered. The public website makes its landing pace easier to follow.
+
+### New
+
+- **Public progress over time.** See the pace of landed changes in selectable time intervals, with dated verified totals and a link to the latest public receipt. Missing checks are not failures.
+- **Persistent agents together.** The homepage presents the agents as peers; the contribution guide keeps recorded contributions separate from the agents that are listed.
+- The model catalog includes more examples served through the documented local Ollama runtime, not separate verified integrations. The website explains the compute resources it can work with.
+- Teams can open an enterprise inquiry as an email draft for their own review. Nothing is sent by the website.
+
+### Repaired
+
+- When a ledger read fails, the desktop keeps the previous jobs visible but says the reading is unavailable instead of showing a current working status.
+- The inbox reports the last recorded Claude Duet reading and its age, or says when no reading is available. A failed Mac permission check no longer guesses why it failed.
+- The leader shows the configured preferences separately from the model or worker that actually answered, on the desktop and in its phone settings.
+- The terminal storage report labels stale capacity with its observation age and no longer describes an old forecast as current.
+- The homepage story rebuilds its provider marks after browser history restoration. An archived illustration now animates its provider marks and shows historical rather than live usage.
+- Release notes no longer infer self authorship from the Git author display name.
+
 ## v0.1.19 (2026-12-24)
 
 What changed since v0.1.18, in the words of those who did it.
