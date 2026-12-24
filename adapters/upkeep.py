@@ -830,19 +830,13 @@ def validate_cask(install, cask, target):
     require(cask.get("installed") == install.receipt, "plan_changed")
     checksum = cask.get("sha256")
     require(isinstance(checksum, str) and re.fullmatch("[a-f0-9]{64}", checksum), "unpinned_package")
-    require(not set(cask.get("depends_on", {})) - {"arch", "macos"}, "unexpected_package")
+    require(set(cask.get("depends_on", {})) <= {"arch", "macos"}, "unexpected_package")
     found = 0
     for item in cask["artifacts"]:
         require(
-            not set(item)
-            - {
-                "app",
-                "binary",
-                "command_wrapper",
-                "target",
-                "zap",
-                "uninstall",
-                "generate_completions_from_executable",
+            set(item) <= {
+                "app", "binary", "command_wrapper", "target", "zap",
+                "uninstall", "generate_completions_from_executable",
             },
             "unsupported_plan",
         )
@@ -944,7 +938,7 @@ def package_source(install, target, meta):
     arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
     require(arch, "unsupported_platform")
     requirements = meta.get("depends_on", {})
-    require(not set(requirements) - {"arch", "macos"}, "unsupported_package")
+    require(set(requirements) <= {"arch", "macos"}, "unsupported_package")
     if requirements.get("macos"):
         minimum = requirements["macos"]
         require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
