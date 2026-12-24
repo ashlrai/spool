@@ -125,12 +125,11 @@ impl Tool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b == b'_')
             && match self.state.as_str() {
-                "available" => {
-                    self.current
-                        .as_deref()
-                        .zip(self.available.as_deref())
-                        .is_some_and(|(current, available)| newer(available, current))
-                }
+                "available" => self
+                    .current
+                    .as_deref()
+                    .zip(self.available.as_deref())
+                    .is_some_and(|(current, available)| newer(available, current)),
                 "updated" | "current" => self.current.is_some() && self.available == self.current,
                 "missing" => self.current.is_none() && self.available.is_none(),
                 _ => true,
