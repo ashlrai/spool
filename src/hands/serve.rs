@@ -118,8 +118,13 @@ pub fn answer(hands: &mut Hands, frame: &Value) -> Option<Value> {
             "code": -32022, "message": "Unsupported protocol version",
             "data": {"supported":VERSIONS, "requested":version},
         })),
-        _ => reply(hands, frame["method"].as_str().unwrap_or_default(), params)
-            .ok_or_else(|| json!({"code":-32601,"message":"Method not found"})),
+        _ => match reply(hands, frame["method"].as_str().unwrap_or_default(), params) {
+            Some(Ok(result)) => Ok(result),
+            Some(Err(error)) => Err(json!({
+                "code": -32603, "message": format!("{error:#}")
+            })),
+            None => Err(json!({"code":-32601,"message":"Method not found"})),
+        },
     };
     Some(match result {
         Ok(mut result) => {
@@ -141,8 +146,14 @@ fn server() -> Value {
     json!({"name":"spool-hands","version":env!("CARGO_PKG_VERSION")})
 }
 
-fn reply(hands: &mut Hands, method: &str, params: &Value) -> Option<Value> {
-    Some(match method {
+fn reply(hands: &mut Hands, method: &str, params: &Value) -> Option<Result<Value>> {
+    if method == "tools/list" {
+        return Some(hands.apps().map(|apps| {
+            let names: Vec<_> = apps.iter().map(|a| app_name(a)).collect();
+            json!({"tools":tools(&names)})
+        }));
+    }
+    Some(Ok(match method {
         "ping" => json!({}),
         "initialize" => {
             let asked = VERSIONS.iter().find(|v| params["protocolVersion"] == **v);
@@ -154,11 +165,6 @@ fn reply(hands: &mut Hands, method: &str, params: &Value) -> Option<Value> {
         "server/discover" => json!({
             "supportedVersions": VERSIONS, "capabilities": {"tools":{}},
         }),
-        "tools/list" => {
-            let apps = hands.apps().unwrap_or_default();
-            let names: Vec<_> = apps.iter().map(|a| app_name(a)).collect();
-            json!({"tools":tools(&names)})
-        }
         "tools/call" => match call(hands, params) {
             Ok(content) => json!({"content":content,"isError":false}),
             Err(error) => {
@@ -166,7 +172,7 @@ fn reply(hands: &mut Hands, method: &str, params: &Value) -> Option<Value> {
             }
         },
         _ => return None,
-    })
+    }))
 }
 
 fn call(hands: &mut Hands, params: &Value) -> Result<Value> {

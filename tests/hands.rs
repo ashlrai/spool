@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
@@ -480,6 +480,45 @@ fn a_request_that_is_too_long_gets_one_answer() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(said[0]["error"]["code"], -32700);
     assert_eq!(said[1], json!({"jsonrpc":"2.0","id":2,"result":{}}));
+}
+
+#[test]
+fn tools_list_reports_a_pool_that_became_unreadable() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}").unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut first = String::new();
+    output.read_line(&mut first).unwrap();
+    assert!(serde_json::from_str::<Value>(&first).unwrap()["result"].is_object());
+
+    fs::write(project.path().join("pool.json"), "{").unwrap();
+    writeln!(input, "{list}").unwrap();
+    drop(input);
+    let mut second = String::new();
+    output.read_line(&mut second).unwrap();
+    assert!(server.wait().unwrap().success());
+    let answer: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(answer["id"], 2);
+    assert_eq!(answer["error"]["code"], -32603);
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()),
+        "{answer}"
+    );
 }
 
 #[test]
