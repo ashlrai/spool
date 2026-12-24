@@ -1234,6 +1234,30 @@ sys.exit(1)
 }
 
 #[test]
+fn usage_table_escapes_literal_backslashes_in_collector_reasons() {
+    let mut f = Fixture::new();
+    let script = r#"
+import json, sys
+print(json.dumps({"version": 1, "reason": "literal\\n"}))
+sys.exit(1)
+"#;
+    f.pool["collectors"]["provider"]["command"] = json!(["python3", "-I", "-S", "-c", script]);
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+    assert!(
+        stdout.contains(r"literal\\n"),
+        "{stdout:?}"
+    );
+}
+
+#[test]
 fn usage_snapshot_builds_collected_window_set_once() {
     let f = Fixture::new();
     let usage = f.usage();
