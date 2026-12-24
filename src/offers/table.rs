@@ -2,11 +2,11 @@
 //! small company. The table in docs/offers.md is the only one. Somebody read each page on
 //! the day it names. The page of an offer must still show what stands under "You get" as an
 //! amount or in bold.
-use crate::{docs, holdings, prices, spec::Map, spec::Pool, store, transport};
+use crate::{docs, holdings, prices, spec::Map, spec::Pool, store, trace::many, transport};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
 
 const PAGE: &str = include_str!("../../docs/offers.md");
 pub(super) const NEWS: &str = include_str!("../../adapters/news.py");
@@ -112,6 +112,53 @@ pub(super) fn rows(pool: &Pool, state: &Path, at: u64) -> Vec<Value> {
         .collect()
 }
 
+/// The offers for a person to read, each with all it says.
+pub(super) fn text(rows: &[Value], at: u64) -> String {
+    let mut out = String::new();
+    let mut part = "";
+    for row in rows {
+        let word = |key: &str| row[key].as_str().unwrap_or("");
+        if word("part") != part {
+            part = row["part"].as_str().unwrap_or("");
+            writeln!(out, "{}{part}", if out.is_empty() { "" } else { "\n" }).unwrap();
+        }
+        writeln!(out, "\n  {}, from {}", word("name"), word("from")).unwrap();
+        for (key, title) in [
+            ("for", "For"),
+            ("get", "Get"),
+            ("give", "Give"),
+            ("page", "Page"),
+        ] {
+            writeln!(out, "    {title:4}  {}", word(key)).unwrap();
+        }
+        let day = |key: &str| row[key].as_u64().unwrap_or(0) / DAY;
+        let gone = row["gone"].as_array().into_iter().flatten();
+        let gone: Vec<_> = gone.filter_map(Value::as_str).collect();
+        let today = at / DAY;
+        let mut read: String = match today.saturating_sub(day("read_at")) {
+            0 => "today".into(),
+            days => format!("{} ago", many(days, "day")),
+        };
+        if !gone.is_empty() {
+            read += &format!(". The page no longer shows {}", gone.join(", "));
+        } else if row["old"] == true {
+            read += ". Look there before you count on it";
+        }
+        writeln!(out, "    Read  {read}").unwrap();
+        if row["until"].is_u64() {
+            let ends = match day("until").saturating_sub(today) {
+                0 => "today".into(),
+                days => format!("in {}", many(days, "day")),
+            };
+            writeln!(out, "    Ends  {ends}").unwrap();
+        }
+    }
+    if rows.is_empty() {
+        out += "No maker of an account in this pool has an offer that Spool knows.\n";
+    }
+    out + "\nSpool claims nothing. You do that on the page of the maker.\nAll offers: spool docs offers"
+}
+
 /// What to look for on which page. Each one is read at most once a day.
 fn due<'a>(
     offers: impl Iterator<Item = Offer<'a>>,
@@ -192,6 +239,38 @@ mod tests {
 | [Devin](https://d.example/open) | Cognition | Maintainers | $500 | A form | 2026-12-23 | |
 ";
     const READ: u64 = 20_810 * DAY;
+
+    #[test]
+    fn a_person_reads_all_of_an_offer_and_what_speaks_against_it() {
+        let look = |gone: &[&str]| Look {
+            read_at: READ,
+            gone: gone.iter().map(|word| (*word).into()).collect(),
+            ..Look::default()
+        };
+        let offers: Vec<_> = table(TEXT).collect();
+        let rows = |at: u64| {
+            [
+                offers[0].row(Some(&look(&["$1,000"])), at),
+                offers[3].row(None, at),
+            ]
+        };
+        let page = text(&rows(READ + 2 * DAY), READ + 2 * DAY);
+        assert_eq!(
+            page,
+            "You have a plan\n\n  Credits, from Anthropic\n    For   Max\n    \
+             Get   $1,000, or $20 for each new seat\n    Give  No data\n    \
+             Page  https://a.example/plan\n    \
+             Read  2 days ago. The page no longer shows $1,000\n\n\
+             You pay for an API\n\n  Tokens, from OpenAI\n    For   All\n    \
+             Get   1 million\n    Give  Data\n    Page  https://o.example/api\n    \
+             Read  2 days ago\n    Ends  in 15 days\n\n\
+             Spool claims nothing. You do that on the page of the maker.\n\
+             All offers: spool docs offers"
+        );
+        let late = READ + OLD + DAY;
+        assert!(text(&rows(late)[1..], late).contains("ago. Look there before you count on it\n"));
+        assert!(text(&[], READ).starts_with("No maker of an account in this pool"));
+    }
 
     #[test]
     fn every_offer_has_a_page_a_day_and_something_to_look_for() {

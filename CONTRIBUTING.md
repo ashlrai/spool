@@ -84,9 +84,16 @@ holds the path of that browser. On a Mac with [the permission for
 it](docs/hands.md#allow-it), `cargo test --locked --test hands -- --ignored` builds
 a small app and uses it out of sight.
 
-A new behavior needs a test that fails without it. Tests use no network, no real
-account and nothing outside a temporary folder. If a new check is not covered by
-a group in `checks.json`, add one. List new tests and fixtures in
+A new behavior needs a test that fails without it. For a pull request from a fork,
+GitHub puts the changed tests into the project without the rest of the change, and
+one of them has to fail there. To try that yourself, commit your change first:
+
+```sh
+python3 -B tests/ci_prove.py target/debug/spool ../prove-memory "$(git merge-base origin/main HEAD)"
+```
+
+Tests use no network, no real account and nothing outside a temporary folder. If a
+new check is not covered by a group in `checks.json`, add one. List new tests and fixtures in
 `authorityFiles` in [`ashlr.verify.json`](ashlr.verify.json) as well. These are
 the files that decide whether a change is right.
 

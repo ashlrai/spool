@@ -635,7 +635,8 @@ fn app(cli: Cli) -> Result<Value> {
             let dir = past_run(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
             let mut summary = rec.summary(&dir)?;
-            let call = Ledger::load(state)?.pending.remove(id);
+            // A job of the queue goes by its own name too.
+            let call = Ledger::load(state)?.pending.remove(&rec.id);
             let alive = activity::alive(&dir);
             summary["status"] = json!(rec.state(alive));
             summary["pending"] = json!(call.is_some());
@@ -950,9 +951,19 @@ fn app(cli: Cli) -> Result<Value> {
                 .filter_map(|id| Some((id.clone(), l.told(&pool, id, at)?)))
                 .collect();
             if chose {
-                let rows = uses
+                // One that nobody connected gives nothing, unless somebody just named it.
+                let connected = |id: &String| {
+                    let mut workers = pool.resources.values();
+                    workers.any(|r| r.group == *id && !r.disabled)
+                };
+                let shown = uses
                     .iter()
-                    .map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
+                    .filter(|(id, told)| connected(id) || told["own"] == true);
+                let shown: Vec<_> = shown.collect();
+                let width = shown.iter().map(|(id, _)| id.len()).max().unwrap_or(0);
+                let rows = shown.iter().map(|(id, told)| {
+                    format!("{id:width$}  {}", told["says"].as_str().unwrap_or(""))
+                });
                 let rows = rows.collect::<Vec<_>>().join("\n");
                 return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
                     "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));
@@ -1226,6 +1237,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
         Some(Command::Numbers(_)) if person => Some(numbers::text),
+        Some(Command::Offers(_)) if person => Some(offers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

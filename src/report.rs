@@ -300,6 +300,8 @@ pub fn table(report: &Value) -> String {
         write!(takes, "\n{name:width$}  {says}").unwrap();
     }
     let accounts = report["accounts"].as_array().into_iter().flatten();
+    // An account that nobody connected gives nothing in any case.
+    let accounts = accounts.filter(|a| a["workers"].as_array().is_none_or(|w| !w.is_empty()));
     let chosen = accounts.filter(|a| a["may_use"]["how"].as_str().is_some_and(|how| how != "all"));
     let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["may_use"]["says"].as_str()?)));
     let chosen: Vec<_> = chosen.collect();
