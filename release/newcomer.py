@@ -293,7 +293,11 @@ def received(folder):
     for path in Path(folder).rglob("*.json"):
         try:
             row = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(row, dict) or not isinstance(row.get("system"), str) or not isinstance(row.get("failed"), dict):
+            if (not isinstance(row, dict)
+                    or not isinstance(row.get("system"), str)
+                    or not isinstance(row.get("failed"), dict)
+                    or any(step not in STEPS or not isinstance(log, str)
+                           for step, log in row["failed"].items())):
                 raise ValueError("not a result")
             yield row
         except (OSError, ValueError) as error:
