@@ -172,7 +172,10 @@ def main(argv=None):
                                       "then submit again." % args.target),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
                               "not symlinks, so this run wrote no claim and sent nothing. Resolve "
-                              "both paths to real files, then retry.")
+                              "both paths to real files, then retry."),
+            "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
+                               "run wrote no claim and sent nothing. Point --spool at that file, "
+                               "make it executable if needed, then retry.")
         }
         if str(reason) in guidance:
             result["next"] = guidance[str(reason)]
