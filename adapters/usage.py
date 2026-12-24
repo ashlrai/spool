@@ -458,7 +458,10 @@ def agy_models(binary, cwd, env):
     def expire():
         # A read has no timeout of its own, so after ten seconds end the CLI instead.
         with suppress(OSError):
-            child.kill()
+            if WINDOWS:
+                child.kill()
+            else:
+                os.killpg(child.pid, signal.SIGKILL)
 
     timer = Timer(10, expire)
     timer.start()

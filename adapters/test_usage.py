@@ -353,6 +353,27 @@ print(json.dumps(%r))
             with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
                 usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
 
+    def test_agy_models_ends_a_descendant_holding_stdout_open(self):
+        # The descendant inherits stdout, so ending only the CLI leaves the read open.
+        home = self.fake_cli(
+            "agy",
+            """
+import subprocess
+print("gemini-4-neon-low Gemini Neon (Low)", flush=True)
+subprocess.Popen([
+    sys.executable, "-I", "-S", "-c",
+    "import sys,time;time.sleep(3);open(sys.argv[1],'w').close()",
+    str(home / "helper"),
+])
+time.sleep(5)
+""",
+        )
+        soon = lambda seconds, expire: threading.Timer(0.5, expire)
+        with _DIRECT, patch.object(usage, "Timer", soon):
+            with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
+                usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
+        self.assertFalse((home / "helper").exists())
+
     def test_a_late_model_list_ends_the_fetch_at_the_deadline(self):
         # The list is optional, so its failure is quiet. Being late is not.
         self.fake_cli(
