@@ -1081,34 +1081,40 @@ fn reset_needs_fresh_grok_evidence_and_grant_before_automatic_placement() {
 }
 
 #[test]
-fn access_pool_pins_require_a_permission_request() {
+fn access_permission_requests_require_a_pool_pin() {
     let f = Reader::new();
-    let pin = "0".repeat(64);
-    let out = f
-        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
-        .args(["browser", "access", "--expect-pool", pin.as_str()])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
-    let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(wrong["help"], "spool browser access --help");
+    for action in ["accessibility", "automation"] {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .args(["browser", "access", "--request", action])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{action}");
+        assert!(out.stdout.is_empty());
+        let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(wrong["help"], "spool browser access --help", "{action}");
+    }
 }
 
 #[test]
-fn access_requests_reject_malformed_pool_pins_as_command_mistakes() {
+fn access_rejects_malformed_pool_pins_as_command_mistakes() {
     let f = Reader::new();
     for pin in ["0".repeat(63), "A".repeat(64), "g".repeat(64)] {
-        let out = f
-            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
-            .args(["browser", "access", "--request", "automation"])
-            .args(["--expect-pool", pin.as_str()])
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty());
-        let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
-        assert_eq!(wrong["help"], "spool browser access --help", "{pin}");
+        for request in [false, true] {
+            let mut command = f.command(Path::new(env!("CARGO_BIN_EXE_spool")));
+            command.args(["browser", "access", "--expect-pool", pin.as_str()]);
+            if request {
+                command.args(["--request", "automation"]);
+            }
+            let out = command.output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{pin} request={request}");
+            assert!(out.stdout.is_empty());
+            let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(
+                wrong["help"], "spool browser access --help",
+                "{pin} request={request}"
+            );
+        }
     }
 }
 

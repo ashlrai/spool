@@ -89,9 +89,9 @@ export function Tips(){
   const box=useRef<HTMLDivElement>(null),now=useRef<Shown|null>(null)
   now.current=shown
   useEffect(()=>{
-    let timer=0,closed=-NEXT,pointed:Element|null=null,held=false,tabbed=-NEXT,described:Element|null=null,was='',stays=false
+    let timer=0,closed=-NEXT,pointed:Element|null=null,held=false,tabbed=-NEXT,described:Element|null=null,was='',stays=false,inTip=false
     const hide=()=>{
-      clearTimeout(timer);pointed=null
+      clearTimeout(timer);pointed=null;inTip=false
       if(now.current){closed=performance.now();setShown(null)}
       described?.removeAttribute('aria-describedby');described=null
     }
@@ -109,16 +109,20 @@ export function Tips(){
     const over=(e:PointerEvent)=>{
       if(e.pointerType==='touch')return
       const target=e.target as Element
-      if(box.current?.contains(target))return clearTimeout(timer)
+      if(box.current?.contains(target)){
+        // The text can take the focus away from its trigger while being copied.
+        clearTimeout(timer);pointed=null;inTip=true;return
+      }
+      const leftTip=inTip;inTip=false
       for(const old of away)if(!old.contains(target))back(old)
       for(let t:Element|null=target.closest?.('[title]')??null;t;t=t.parentElement?.closest('[title]')??null)put(t)
       // The page changed under a pointer that rests, as after a press. That asks for nothing yet.
       if(stays=was===e.clientX+','+e.clientY){if(!target.contains(pointed)&&!pointed?.contains(target))hide();return}
       const at=find(target,e.clientX,e.clientY)
-      if(at&&at===pointed){if(now.current)clearTimeout(timer)}
+      if(at&&at===pointed){if(now.current?.at===at)clearTimeout(timer)}
       // A short wait, so that a way across others to the tip itself does not change it.
       else if(at)show(at,soon()?60:REST,e.clientX)
-      else if(pointed){pointed=null;clearTimeout(timer);if(now.current)timer=window.setTimeout(hide,LEAVE)}
+      else if(pointed||leftTip){pointed=null;clearTimeout(timer);if(now.current)timer=window.setTimeout(hide,LEAVE)}
     }
     // What is off says nothing itself, so its place is looked up on the way.
     const move=(e:PointerEvent)=>{
