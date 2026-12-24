@@ -1527,6 +1527,28 @@ fn a_missing_mailbox_keeps_inflight_results_and_names_the_rest() {
 }
 
 #[test]
+fn a_full_mailbox_names_the_requests_it_cannot_answer() {
+    let f = Fixture::new();
+    f.init();
+    f.send("last", "operator", "a", None);
+    let path = f.state();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for n in 0..2047 {
+        state["messages"][format!("fill{n:04}")] = json!({"from":"operator","to":"b","at":1,
+            "acknowledged_at":null,"reply_to":null,"text":"PRIVATE_REQUEST_fill"});
+    }
+    fs::write(path, state.to_string()).unwrap();
+    let report = f.ok(&["work", "--agent", "a", "--live"]);
+    assert_eq!(report["eligible"], 1);
+    assert_eq!(report["attempted"], 0);
+    assert_eq!(report["held"], 1);
+    assert_eq!(report["deferred"], 0);
+    assert_eq!(report["units"], 0);
+    assert_eq!(report["results"][0]["reason"], "mailbox_full");
+    assert!(f.events("calls").is_empty());
+}
+
+#[test]
 fn stale_team_revision_reports_current_revision_and_status_command() {
     let f = Fixture::new();
     f.init();

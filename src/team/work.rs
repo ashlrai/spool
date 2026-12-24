@@ -217,9 +217,13 @@ fn drain(
                             .get(r.key)
                             .is_none_or(|m| m.acknowledged_at.is_some())
                     });
+                    let room = state::MAX_MESSAGES.saturating_sub(current.messages.len());
+                    if room == 0 {
+                        report.hold_if(queue, "mailbox_full", |_| true);
+                    }
                     let cap = usize::from(opts.jobs)
                         .min(limit - report.attempted)
-                        .min(state::MAX_MESSAGES.saturating_sub(current.messages.len()));
+                        .min(room);
                     // A worker in flight may already own a ledger reservation.
                     // Count it exactly once and leave open slots available for
                     // independent accounts without waiting for a slow peer.
