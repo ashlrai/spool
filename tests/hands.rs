@@ -507,6 +507,38 @@ fn the_newest_supported_protocol_version_is_accepted() {
 }
 
 #[test]
+fn an_older_protocol_version_that_was_negotiated_is_accepted() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-11-25"}});
+    let ping = json!({"jsonrpc":"2.0","id":2,"method":"ping",
+        "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}\n{ping}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(said[1]["error"], Value::Null);
+    assert!(said[1]["result"].is_object());
+}
+
+#[test]
 fn long_app_lists_are_named_on_demand_not_repeated_in_every_schema() {
     let project = Project::new();
     let names: Vec<String> = (0..32)

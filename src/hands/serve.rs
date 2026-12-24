@@ -114,7 +114,7 @@ pub fn answer(hands: &mut Hands, frame: &Value) -> Option<Value> {
     let params = &frame["params"];
     let version = params["_meta"].get(format!("{NAMESPACE}protocolVersion"));
     let result = match version {
-        Some(version) if version != VERSIONS[0] => Err(json!({
+        Some(version) if !VERSIONS.iter().any(|v| version == *v) => Err(json!({
             "code": -32022, "message": "Unsupported protocol version",
             "data": {"supported":VERSIONS, "requested":version},
         })),
