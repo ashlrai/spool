@@ -14,6 +14,7 @@ use crate::{
     prove::{self, Proof},
     spec::digest,
     storage::Folder,
+    store::{self, lock_file},
 };
 use std::{
     io::{BufRead, BufReader, Read, Write, stdin, stdout},
@@ -35,6 +36,8 @@ const SILENCE: Duration = Duration::from_secs(12);
 const REST: Duration = Duration::from_secs(3);
 /// Contents there are sent anew when they take more than this.
 const CONTENTS: u64 = 1 << 30;
+/// Runs of this computer on one other at once, even if that says it has room for more.
+const MOST: usize = 16;
 /// Disk that a first build takes, where nobody knows better.
 pub(super) const BUILD: u64 = 3 << 30;
 /// Below the home folder there.
@@ -124,6 +127,23 @@ impl Peer {
             failed,
         };
         self.known.rows.insert(id.into(), row);
+    }
+
+    /// Runs at the same time learn about it too.
+    fn keep(&self) -> Result<()> {
+        fs::create_dir_all(self.file.parent().context("missing parent")?)?;
+        let _guard = store::wait(&self.file.with_extension("lock"))?;
+        let mut all: Known = read(&self.file).unwrap_or_default();
+        if all.tools != self.known.tools {
+            all = Known::default();
+        }
+        all.tools.clone_from(&self.known.tools);
+        for (id, row) in &self.known.rows {
+            if all.rows.get(id).is_none_or(|other| other.at <= row.at) {
+                all.rows.insert(id.clone(), row.clone());
+            }
+        }
+        save(&self.file, &all)
     }
 
     /// Seconds until it has done what it works on now.
@@ -329,8 +349,7 @@ impl<'a, 'b> Away<'a, 'b> {
         let mut rows = vec![];
         for peer in &self.peers {
             if !peer.known.rows.is_empty() || !peer.known.tools.is_empty() {
-                fs::create_dir_all(peer.file.parent().context("missing parent")?)?;
-                save(&peer.file, &peer.known)?;
+                peer.keep()?;
             }
             if peer.passed > 0 || peer.why.is_some() {
                 rows.push(json!({"computer":peer.host,"passed":peer.passed,
@@ -485,11 +504,21 @@ struct Hello {
     proof: Option<f64>,
 }
 
-/// A computer works for one Spool here at a time. So its builds stay warm, and it is
-/// not overrun. One that did not answer or had no room is left alone for a minute.
+/// A computer that works for this one. It takes as many runs at once as it has room for,
+/// which it says to each. They call one after the other, so that each finds there what the
+/// one before began. When it did not answer or had no room, it gets no more than it has
+/// for a minute.
 struct Place {
     host: String,
     file: PathBuf,
+}
+
+/// The place of one run on another computer, until this is dropped.
+struct Held {
+    n: usize,
+    _place: File,
+    /// Closed until the other computer has answered.
+    door: Option<File>,
 }
 
 impl Place {
@@ -502,14 +531,31 @@ impl Place {
         })
     }
 
-    fn hold(&self) -> Option<File> {
-        let until = read::<u64>(&self.file.with_extension("json"));
-        let rests = until.is_ok_and(|until| now() < until);
-        (!rests).then(|| lock(&self.file.with_extension("lock")).ok())?
+    fn at(&self, n: usize, of: &str) -> PathBuf {
+        self.file.with_extension(format!("{n}.{of}"))
     }
 
-    fn rest(&self) -> Result<()> {
-        save(&self.file.with_extension("json"), &(now() + 60))
+    fn hold(&self) -> Option<Held> {
+        let door = lock(&self.file.with_extension("door")).ok()?;
+        for n in 0..MOST {
+            let until = read::<u64>(&self.at(n, "json"));
+            if until.is_ok_and(|until| now() < until) {
+                return None;
+            }
+            if let Ok(place) = lock(&self.at(n, "lock")) {
+                return Some(Held {
+                    n,
+                    _place: place,
+                    door: Some(door),
+                });
+            }
+        }
+        None
+    }
+
+    /// Those that work there go on, and one of them can be followed by another.
+    fn rest(&self, held: &Held) -> Result<()> {
+        save(&self.at(held.n, "json"), &(now() + 60))
     }
 }
 
@@ -633,11 +679,14 @@ fn ask(
     while !over() && !hosts.is_empty() {
         let mut full = None;
         for (n, place) in hosts.iter().enumerate() {
-            let Some(_held) = place.hold() else { continue };
+            let Some(mut held) = place.hold() else {
+                continue;
+            };
             let mut first = || -> Result<Option<Value>> {
                 let Some((mut line, hello)) = call(&place.host, &source, &[], &over)? else {
                     return Ok(None);
                 };
+                held.door = None;
                 if !hello.warm.contains(prove::KEPT) && hello.room < BUILD {
                     full = Some(n);
                     return Ok(None);
@@ -654,7 +703,7 @@ fn ask(
             match first() {
                 Ok(Some(said)) => return Ok(heard(&said)),
                 Ok(None) => {}
-                Err(_) => place.rest()?,
+                Err(_) => place.rest(&held)?,
             }
             news.lock().expect("news").until = None;
             break;
@@ -789,20 +838,22 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             if !self.wanted(n, Duration::MAX, free) {
                 return Ok(());
             }
-            let ended = self.speak(n, &place.host).err();
+            let Some(mut held) = held else { continue };
+            let ended = self.speak(n, &place.host, &mut held).err();
             if ended.is_some() {
-                place.rest()?;
+                place.rest(&held)?;
             }
             self.gone(n, ended);
         }
     }
 
-    fn speak(&self, n: usize, host: &str) -> Result<()> {
+    fn speak(&self, n: usize, host: &str, held: &mut Held) -> Result<()> {
         let over = || self.board().finished();
         let source = &self.room.source;
         let Some((mut line, hello)) = call(host, source, &self.plan.tools, &over)? else {
             return Ok(());
         };
+        held.door = None;
         let mut board = self.board();
         let peer = &mut board.away.peers[n];
         if peer.known.tools != hello.tools {
@@ -1214,7 +1265,6 @@ pub(crate) fn serve() -> Result<Value> {
     for at in old.iter().skip(4) {
         let _ = fs::remove_file(at);
     }
-    cores::own(cores::all());
     // Nothing that a check or a tool keeps for itself lands in the person's own folders.
     let own = top.join("home");
     fs::create_dir_all(&own)?;
@@ -1237,6 +1287,7 @@ impl Trust {
 
     /// Whether a failure of these tests counts. A pass does in any case.
     fn note(memory: &Path, tests: &str, passed: bool) -> Result<bool> {
+        let _guard = store::wait(&memory.join("proofs.lock"))?;
         let at = memory.join("proofs.json");
         let mut all: Map<u32> = read(&at).unwrap_or_default();
         let failed = if passed {
@@ -1285,28 +1336,38 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
     if let Some(why) = sample.refuses(false) {
         anyhow::bail!("{why}");
     }
+    // It works for others too, and what these began just now is not in the sample yet.
+    let cores = cores::left();
+    ensure!(cores > 0, "it is busy");
     // A group has a time once its build was finished.
     let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
     let groups = habits.keys().filter_map(|id| id.split(['/', ':']).next());
-    let built = |&id: &&str| {
+    let built = |id: &str| {
         let name = if id == prove::KEPT { PROOF_BUILD } else { id };
-        memory.join("built").join(name).join("0.json").exists()
+        Kept::ready(&memory, name)
     };
+    let proof = habits.get(prove::KEPT).filter(|_| built(prove::KEPT));
     say(&serde_json::to_value(Hello {
-        cores: cores::all(),
+        cores,
         tools: tools.clone(),
-        warm: groups.filter(built).map(str::to_owned).collect(),
+        proof: proof.map(|h| h.seconds),
+        warm: groups.filter(|id| built(id)).map(str::to_owned).collect(),
         room: sample.room(),
-        proof: habits.get(prove::KEPT).map(|h| h.seconds),
     })?);
     while let Some(said) = line() {
         let mut work: Work = serde_json::from_value(said)?;
         let objects = memory.join("objects");
-        if weight(&objects) > CONTENTS {
+        let uses = memory.join("objects.lock");
+        if weight(&objects) > CONTENTS
+            && let Ok(_alone) = lock(&uses)
+        {
             fs::remove_dir_all(&objects)?;
         }
+        let uses = lock_file(&uses)?;
+        uses.lock_shared()?;
         fs::create_dir_all(&objects)?;
         let bare = memory.join("empty.git");
+        let first = store::wait(&memory.join("empty.lock"))?;
         if !bare.exists() {
             let init = ["init", "-q", "--bare", "empty.git"];
             let init = transport::project_command(&memory, &init)?;
@@ -1315,6 +1376,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
                 "git failed"
             );
         }
+        drop(first);
         let source = Source {
             objects: bare.join("objects"),
             repo: bare,
@@ -1326,8 +1388,6 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             Ok(Heard::Pack(pack)) => source.unpack(&pack)?,
             _ => return Ok(()),
         }
-        let at = memory.join("habits.json");
-        let mut habits: Map<Habit> = read(&at).unwrap_or_default();
         if let Some(mut proof) = work.proof {
             // So everything that the tests start ends with them.
             proof.seconds = proof.seconds.or(Some(3600));
@@ -1337,20 +1397,23 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
                 seconds: began.elapsed().as_secs_f64(),
                 wide: false,
             };
-            habits.insert(prove::KEPT.into(), habit);
-            save(&at, &habits)?;
+            learn(&memory, [(prove::KEPT.into(), habit)].into())?;
             let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
             say(&json!({"passed":why.is_none(),"why":why,"known":known}));
             continue;
         }
-        for id in work.wide {
-            let habit = habits.entry(id).or_insert(Habit {
-                seconds: 7200.0,
-                wide: true,
-            });
-            habit.wide = true;
-        }
-        save(&at, &habits)?;
+        let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
+        let wide = work.wide.into_iter().map(|id| {
+            let seconds = habits.get(&id).map_or(7200.0, |h| h.seconds);
+            (
+                id,
+                Habit {
+                    seconds,
+                    wide: true,
+                },
+            )
+        });
+        learn(&memory, wide.collect())?;
         for dir in ["passed", "logs"] {
             fs::create_dir_all(memory.join(dir))?;
         }

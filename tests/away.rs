@@ -277,6 +277,72 @@ fn a_project_that_a_factory_here_improves_needs_no_pool() {
     assert_eq!(said["elsewhere"][0]["computer"], "other", "{said}");
 }
 
+/// Is there until there is a file `go`. How often this ran there is in `at`.
+const STAYS: &str = "there || exit 1\necho $$ >> \"$top/at\"\nn=0\nuntil [ -e \"$top/go\" ]; do
+    sleep 0.1; n=$((n+1)); [ $n -lt 250 ] || exit 1\ndone";
+
+#[test]
+fn it_takes_as_many_runs_at_once_as_it_says_it_has_room_for() {
+    let place = Place::new(&[
+        ("one", STAYS),
+        ("two", STAYS),
+        ("three", "! there"),
+        ("four", "there"),
+    ]);
+    let plan = json!({"version":1,"groups":[{"id":"t","each":"{name}.sh","run":["sh","{name}.sh"],
+        "needs":["{name}.sh"],"first":["sh","-c","mkdir -p out && echo built >> out/log"],"keep":["out"]}]});
+    place.write("app/checks.json", &plan.to_string());
+    let here = &place;
+    thread::scope(|scope| {
+        let mut runs = vec![];
+        for (n, id) in ["t/one", "t/two"].into_iter().enumerate() {
+            runs.push(scope.spawn(move || here.away(&["--only", id])));
+            until(|| place.read("at").lines().count() > n);
+        }
+        place.state(json!({"cpu_busy_bps":9000}));
+        let third = place.away(&["--only", "t/three"]);
+        assert_eq!(third["status"], "passed", "{third}");
+        assert_eq!(third["elsewhere"][0]["ended"], "it is busy", "{third}");
+        place.write("go", "");
+        for run in runs {
+            let said = run.join().unwrap();
+            assert_eq!(said["status"], "passed", "{said}");
+            assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+        }
+    });
+    // Two that ended make room, although one was just turned away.
+    place.state(json!({}));
+    let four = place.away(&["--only", "t/four"]);
+    assert_eq!(four["elsewhere"][0]["passed"], 1, "{four}");
+    // What each of them did and learned is still known, here and there.
+    let all = place.away(&[]);
+    assert_eq!((&all["ran"], &all["known"]), (&json!(0), &json!(4)));
+    let learned = |top: &str, file: &str| {
+        let found = walk(&place.at(top)).into_iter().filter(|at| {
+            let text = fs::read_to_string(at).unwrap_or_default();
+            at.ends_with(file)
+                && ["t/one", "t/two", "t/four"]
+                    .iter()
+                    .all(|id| text.contains(id))
+        });
+        found.count()
+    };
+    assert_eq!(learned("there/spool-home/checks", "habits.json"), 1);
+    let builds = walk(&place.at("there/spool-home/checks"));
+    assert_eq!(
+        builds.iter().filter(|at| at.ends_with("out/log")).count(),
+        2
+    );
+}
+
+/// All files below a folder.
+fn walk(top: &Path) -> Vec<PathBuf> {
+    let items = fs::read_dir(top).into_iter().flatten().flatten();
+    let each = items.map(|item| item.path());
+    each.flat_map(|at| if at.is_dir() { walk(&at) } else { vec![at] })
+        .collect()
+}
+
 #[test]
 fn a_broken_connection_leaves_nothing_there_and_the_check_runs_here() {
     let work = "there || exit 0\necho $$ > \"$top/pid\"\npwd > \"$top/folder\"\nsleep 60";
@@ -426,6 +492,34 @@ fn a_change_is_proven_there_while_this_computer_is_full() {
     );
     // With the change and without it.
     assert_eq!(place.read("log"), "there\nthere\n");
+}
+
+#[test]
+fn two_changes_are_proven_there_at_once() {
+    let place = Place::new(&[("code", "broken"), ("test", STAYS)]);
+    let args = change(&place, "grep -q fixed code.sh");
+    let door = full(&place);
+    thread::scope(|scope| {
+        let runs = ["one", "two"].map(|id| {
+            let mut args = args.clone();
+            *args.last_mut().unwrap() = id.into();
+            let mut run = place.spool(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            scope.spawn(move || run.output().unwrap())
+        });
+        until(|| place.read("at").lines().count() == 2);
+        place.write("go", "");
+        for run in runs {
+            let said = run.join().unwrap();
+            assert!(
+                said.status.success(),
+                "{}",
+                String::from_utf8_lossy(&said.stderr)
+            );
+        }
+    });
+    drop(door);
+    // Each with the change and without it.
+    assert_eq!(place.read("at").lines().count(), 4);
 }
 
 #[test]
