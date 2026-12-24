@@ -86,6 +86,16 @@ const DIFF: &str = "change.diff";
 const WANTED: &str = "What we want now";
 const NOBODY: &str = "No worker on another account could judge it.";
 const UNFINISHED: &str = "Its review was never finished.";
+/// For a person who asks about a loop that never made a job.
+const FIRST: &str = "This loop has not begun yet. Start it beside its improve.json:
+  spool improve run improve.json --for-seconds 21600
+More: spool docs improve";
+/// Why a change came to nothing, where that says nothing about the change.
+const BROKE_OFF: &str = "Its calls broke off before an answer came.";
+const STOPPED: &str = "An error stopped it, and nobody tried it again.";
+const OPTIONS: &str = "It had begun in a shift with other options.";
+const CANCELLED: &str = "It was cancelled.";
+const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
 const LOG: usize = 400;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
@@ -1005,6 +1015,7 @@ impl Round<'_> {
                     c.area == area.id
                         && c.state == state
                         && (c.title.is_some() || state == State::Nothing)
+                        && !c.why.as_deref().is_some_and(|why| NO_FAULT.contains(&why))
                 })
                 .take(6)
                 .collect();
@@ -1128,18 +1139,20 @@ impl Round<'_> {
     }
 
     /// Whether a job is over, and whether it succeeded.
-    fn over(&self, job: &str, keep_held: bool) -> Result<Option<Option<Entry>>> {
+    /// A verified job, or one that ended without a change, with the reason where that
+    /// is not in its receipt afterwards.
+    fn over(&self, job: &str, keep_held: bool) -> Result<Option<Result<Entry, Option<String>>>> {
         if !self.q.has_job(job)? {
-            return Ok(Some(None));
+            return Ok(Some(Err(None)));
         }
         let entry = self.q.get(job)?;
         Ok(match entry.status {
-            Status::Verified => Some(Some(entry)),
+            Status::Verified => Some(Ok(entry)),
             Status::Failed
             | Status::Unanswered
             | Status::Abandoned
             | Status::Cancelled
-            | Status::AlreadyPassing => Some(None),
+            | Status::AlreadyPassing => Some(Err(None)),
             Status::Running => None,
             // Something stopped it, and nobody may ever try it again. This shift does not
             // go on with one that began with other options. One whose agent asked something
@@ -1149,7 +1162,8 @@ impl Round<'_> {
                     || keep_held && entry.reason.as_deref() == Some("lost_calls")))
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
-                self.q.control(job, false).is_ok().then_some(None)
+                let left = self.q.control(job, false).is_ok();
+                left.then_some(Err(entry.reason))
             }
             _ => None,
         })
@@ -1357,11 +1371,11 @@ impl Round<'_> {
             moved = true;
             let had = change.state != State::Judging || look::had(self, job)?;
             match (change.state, ended) {
-                (State::Writing, Some(entry)) => self.judge(index, &entry)?,
-                (State::Judging, Some(entry)) => self.hear(index, &entry)?,
+                (State::Writing, Ok(entry)) => self.judge(index, &entry)?,
+                (State::Judging, Ok(entry)) => self.hear(index, &entry)?,
                 // A review changes nothing, so it does no harm to ask once more.
                 // Where a change lands without one, it goes on.
-                (State::Judging, None)
+                (State::Judging, Err(_))
                     if !self.program.before(&change.area)
                         || (change.first_judge.is_none() || !had)
                             && self.affords(2)
@@ -1373,9 +1387,10 @@ impl Round<'_> {
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;
                 }
-                (state, _) => {
+                (state, ended) => {
                     let job = self.q.get(&change.job);
-                    let ended = (state == State::Writing).then(|| self.ended(&change.job));
+                    let held = ended.err().flatten();
+                    let ended = (state == State::Writing).then(|| self.ended(&change.job, held));
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
                         // Somebody took it back before an agent had it, so nobody failed.
@@ -1401,7 +1416,7 @@ impl Round<'_> {
     }
 
     /// Who wrote it, and why it failed, in Spool's own words.
-    fn ended(&self, job: &str) -> (Option<String>, Option<String>) {
+    fn ended(&self, job: &str, held: Option<String>) -> (Option<String>, Option<String>) {
         let Ok(entry) = self.q.get(job) else {
             return (None, Some("The job is gone.".into()));
         };
@@ -1423,16 +1438,20 @@ impl Round<'_> {
             .collect();
         let why = if !told.is_empty() {
             told.join(" ")
-        } else if let Some(reason) = entry.reason.as_deref() {
+        } else if let Some(reason) = held.as_deref().or(entry.reason.as_deref()) {
             match reason {
                 "no_new_change" => "It made no new change.".into(),
                 "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
+                "lost_calls" => BROKE_OFF.into(),
+                "execution_error" => STOPPED.into(),
+                "requires_original_mode" => OPTIONS.into(),
                 other => other.into(),
             }
         } else {
             match entry.status {
                 Status::Abandoned => "Its agent stopped.".into(),
-                Status::Cancelled => "It was cancelled.".into(),
+                Status::Cancelled => CANCELLED.into(),
+                Status::Unanswered => "No agent gave an answer that could be used.".into(),
                 Status::AlreadyPassing => "It already passed and left no change.".into(),
                 Status::Held => "It was held.".into(),
                 _ => "No attempt passed its own test.".into(),
@@ -1740,6 +1759,13 @@ fn view(
             row.0 += 1;
         }
     }
+    let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    for change in log.iter().filter(|c| c.state == State::Nothing) {
+        let why = change.why.as_deref().unwrap_or("No reason was kept.");
+        *reasons.entry(why).or_default() += 1;
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_by_key(|(_, changes)| std::cmp::Reverse(*changes));
     let mut report = json!({
         "version":1, "as_of":now(), "pool_sha256":hash(pool)?,
         "paused":dir.join("paused").try_exists()?, "running":live,
@@ -1752,6 +1778,7 @@ fn view(
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
         "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty},
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
+        "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree, all),
@@ -1912,7 +1939,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let opts = match action {
         Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
-            let mut out = view(&load(&dir)?, None, &dir, pool, running(&dir), all)?;
+            let progress = load(&dir)?;
+            let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
+            if progress.serial == 0 && out["running"] == false && out["paused"] == false {
+                out["summary"] = json!(FIRST);
+            }
             if let Some(newest) = newest::view(state) {
                 out["newest"] = newest;
             }
