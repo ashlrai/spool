@@ -889,6 +889,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.sweep("--free", "all")["kinds"]["caches"]["items"], 1)
         self.assertEqual(list((self.work / "app").iterdir()), [])
 
+    def test_an_interrupted_work_removal_is_finished_once_its_note_is_gone(self):
+        folder = self.made()
+        told, row = self.seen(folder, "work")
+        rmdir = os.rmdir
+
+        def refused(path, **more):
+            if storage.ASIDE.fullmatch(os.path.basename(path)):
+                raise PermissionError(13, "in use")
+            return rmdir(path, **more)
+
+        with patch.object(storage.os, "rmdir", refused):
+            self.assertEqual(told.remove(row), 0)
+        aside, = self.temp.iterdir()
+        self.assertTrue(storage.ASIDE.fullmatch(aside.name) and not list(aside.iterdir()))
+        report = self.sweep(hours=0)
+        self.assertEqual(report["kinds"]["work"]["items"], 1)
+        self.assertNotIn("leftovers", report)
+        self.assertEqual(self.sweep("--free", 0, hours=0)["kinds"]["work"]["items"], 1)
+        self.assertEqual(list(self.temp.iterdir()), [])
+
     def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"): 
         """What Ollama leaves of a model whose layers have these names and sizes."""
         layers = [dict(digest=digest, size=size) for digest, size in layers]

@@ -83,6 +83,12 @@ def folders(path):
         return []
 
 
+def empty(path):
+    with contextlib.suppress(OSError):
+        return not os.listdir(path)
+    return False
+
+
 def start(path, size):
     """How a file begins, if it is a real file of this user."""
     try:
@@ -467,8 +473,9 @@ class Storage:
         for base in {os.path.realpath(path) for path in (GIVEN["WORK"] or "/tmp", GIVEN["TEMP"] or TEMPS[0])}:
             for item in folders(base):
                 own = item.name.startswith("spool-")
-                if (own or ASIDE.fullmatch(item.name)) and noted(item.path):
-                    yield Row("work", item.path, noted, quiet=600 if own else 0, dead=True)
+                aside = bool(ASIDE.fullmatch(item.name))
+                if (own and noted(item.path)) or (aside and (noted(item.path) or empty(item.path))):
+                    yield Row("work", item.path, noted if own else None, quiet=600 if own else 0, dead=True)
 
     def checks(self):
         """The caches of `spool check`: a whole one when its repository is gone,
@@ -592,7 +599,9 @@ class Storage:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
                         if not item.is_symlink()
-                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))]
+                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
+                        and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
+                                 and empty(item.path))]
         except OSError as error:
             # What went before this still has to be reported.
             self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
