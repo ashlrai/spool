@@ -500,7 +500,13 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str) -> Result<()> {
+fn console_worker(
+    pool: &mut Pool,
+    worker: [&str; 2],
+    folder: &Path,
+    model: &str,
+    all_in: bool,
+) -> Result<()> {
     ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
     ensure!(
         crate::providers::public_id(model)
@@ -519,13 +525,16 @@ fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str
         name: None,
         windows: vec![],
         slots: 1,
-        limit: 5,
+        limit: if all_in { crate::spec::unlimited() } else { 5 },
         billing: "credit".into(),
         expires_at: None,
         spare: None,
         shared: false,
     });
     ensure!(group.billing == "credit", "anthropic needs credit billing");
+    if all_in {
+        group.limit = crate::spec::unlimited();
+    }
     if group.windows.is_empty() {
         group.windows.push("anthropic-grant".into());
     }
@@ -533,7 +542,7 @@ fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str
         pool.windows
             .entry("anthropic-grant".into())
             .or_insert(crate::quota::Window::Observed {
-                limit: 100,
+                limit: if all_in { 10_000 } else { 100 },
                 max_age_seconds: 300,
                 estimate: false,
             });
@@ -620,7 +629,7 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             _ => None,
         })
         .context("the pool has no worker.py of this computer")?;
-    console_worker(&mut pool, [&python, &script], &state.join(CONSOLE), model)?;
+    console_worker(&mut pool, [&python, &script], &state.join(CONSOLE), model, false)?;
     pool.validate()?;
     let mut original: Value = crate::spec::read(path)?;
     let configured = pool.file()?;
@@ -1058,6 +1067,7 @@ pub fn init(options: Options) -> Result<Value> {
             [PYTHON, script.to_str().context("expected a UTF-8 path")?],
             &root.join(".spool").join(CONSOLE),
             anthropic_model.as_deref().unwrap(),
+            all_in,
         )?;
     }
     pool.validate()?;

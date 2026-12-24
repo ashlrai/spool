@@ -113,6 +113,33 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
 
 #[cfg(unix)]
 #[test]
+fn console_all_in_spends_the_whole_observed_credit_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = invoke(
+        home,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["claude-console"]));
+    let pool: Value =
+        serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
+    assert!(pool["groups"]["anthropic"]["limit"].is_null(), "{pool}");
+    assert_eq!(pool["windows"]["anthropic-grant"]["limit"], json!(10_000));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
     let tmp = tempfile::tempdir().unwrap();
     let pool = starter(tmp.path(), "devin-max-cli,grok-cli", &[]);
