@@ -199,42 +199,39 @@ def arguments(name, fields, actor, proposal=None):
     return argv, body
 
 
+def pick(row, keys):
+    return {key: row[key] for key in keys if row.get(key) is not None}
+
+
 def profile(row):
     require(matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
             and matches(row["channel"], KEY) and matches(row["role"], KEY))
-    value = {key: row[key] for key in ("id", "provider", "channel", "role")}
     if "reporting" in row:
         require(row["reporting"] in ("root", "unknown", "configured"))
-        value["reporting"] = row["reporting"]
     if "pending" in row:
         require(number(row["pending"], 0, 2048))
-        value["pending"] = row["pending"]
     for key, pattern in (("parent", KEY), ("worker", r"[A-Za-z0-9_-]{1,96}")):
         if row.get(key) is not None:
             require(matches(row[key], pattern))
-            value[key] = row[key]
-    return value
+    return pick(row, ("id", "provider", "channel", "role", "reporting", "pending", "parent", "worker"))
 
 
 def note(row, revision):
     require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
             and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
             and plain(row["text"]) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
-    value = {key: row[key] for key in ("id", "author", "source", "revision", "updated_at", "text", "sha256")}
     if "expires_at" in row:
         require(number(row["expires_at"], row["updated_at"] + 1))
-        value["expires_at"] = row["expires_at"]
-    return value
+    return pick(row, ("id", "author", "source", "revision", "updated_at", "text", "sha256", "expires_at"))
 
 
 def message(row, actor):
     require(matches(row["id"], KEY) and matches(row["from"], KEY)
             and row["to"] == actor and row["from"] != actor
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"]))
-    value = {key: row[key] for key in ("id", "from", "to", "at", "text")}
     if row.get("reply_to") is not None:
         require(matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
-        value["reply_to"] = row["reply_to"]
+    value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
     # Relay bodies are external content; keep the warning on partial responses.
     reserved = matches(row["id"], RELAY)
     if reserved or "relay" in row:
@@ -244,7 +241,7 @@ def message(row, actor):
                 and relay.get("transport") == "slack" and relay.get("untrusted") is True
                 and matches(relay.get("source"), r"inbound-[0-9a-f]{48}")
                 and matches(relay.get("root"), KEY) and relay["root"] not in (row["id"], relay["source"]))
-        value["relay"] = {key: relay[key] for key in ("transport", "source", "root", "untrusted")}
+        value["relay"] = pick(relay, ("transport", "source", "root", "untrusted"))
     return value
 
 
