@@ -1061,6 +1061,52 @@ fn an_empty_target_does_not_match_an_unnamed_control() {
     assert!(view.target("").unwrap().is_none());
 }
 
+#[test]
+fn a_numbered_row_whose_text_is_only_a_name_gets_a_new_reference() {
+    let row = |number: usize| view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![view::Part {
+            role: "StaticText".into(),
+            name: format!("Room {number}"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let view_for = |number: usize| {
+        let list = view::Part {
+            role: "List".into(),
+            kids: vec![row(number)],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![list],
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let reference = |view: &view::View| {
+        view.lines
+            .iter()
+            .find(|line| line.part.role == "Row")
+            .unwrap()
+            .reference
+            .clone()
+    };
+    let first = reference(&view_for(1));
+    let second = reference(&view_for(2));
+    assert!(first.starts_with('@'));
+    assert_ne!(first, second);
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]
