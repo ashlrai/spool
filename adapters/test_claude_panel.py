@@ -688,7 +688,7 @@ FileHandle.standardOutput.write(result)
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
-var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 var attrReads = 0, areaCalls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
@@ -700,6 +700,7 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     attrReads += 1
     if key == "AXRole" { reads[node,default:0] += 1 }
+    if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     if key == "AXValue" { valueReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
@@ -774,8 +775,10 @@ let note = node("AXStaticText",["AXValue":"Note"])
 var spare = [AXUIElement]()
 for _ in 0..<24 { spare.append(node("AXStaticText",["AXValue":"Spare"])) }
 reads = [:]
+subroleReads = [:]
 precondition(rows([week],[note]+spare) == [week])
 precondition(reads[note] == 2 && spare.allSatisfy { reads[$0] == 2 })
+precondition(subroleReads.values.contains(2) && subroleReads.values.allSatisfy { $0 <= 2 })
 // Another permitted Claude tab after Usage must not clear its snapshot.
 let blank = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!])
 let other = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Settings"])])

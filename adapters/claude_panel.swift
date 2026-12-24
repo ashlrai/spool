@@ -22,11 +22,18 @@ func text(_ node: AXUIElement, _ key: String) -> String {
 }
 // Roles and parent links already read for this snapshot. Keep one copy per reading.
 var knownRoles = [AXUIElement: String]()
+var knownSubroles = [AXUIElement: String]()
 var knownParents = [AXUIElement: AXUIElement]()
 func role(_ node: AXUIElement) -> String {
     if let known = knownRoles[node] { return known }
     let value = text(node, "AXRole")
     knownRoles[node] = value
+    return value
+}
+func subrole(_ node: AXUIElement) -> String {
+    if let known = knownSubroles[node] { return known }
+    let value = text(node, "AXSubrole")
+    knownSubroles[node] = value
     return value
 }
 func address(_ node: AXUIElement) -> String? { (attr(node, "AXURL") as? URL)?.absoluteString }
@@ -90,7 +97,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
     for _ in 0..<1800 {
         guard let n = todo.popLast() else { return out }
         let r = role(n)
-        let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
+        let kind = r == "AXGroup" ? subrole(n) : r
         if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea","AXWebArea"].contains(kind) {
             continue
         }
@@ -111,6 +118,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
 func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     // A previous reading must not answer this one.
     knownRoles.removeAll()
+    knownSubroles.removeAll()
     knownParents.removeAll()
     let candidates = try areas().filter { url == nil || address($0) == url }
     // A refresh must be unambiguous even when another dialog (for example a
@@ -123,9 +131,10 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
         if url != nil { try check(found.count == 1) }
         dialogs.append(contentsOf: found.map { (area,$0) })
     }
-    // Drop roles and parent links from the dialog search. The next walk is the snapshot
+    // Drop roles, subroles and parent links from the dialog search. The next walk is the snapshot
     // reused for the heading, meters and offers.
     knownRoles.removeAll()
+    knownSubroles.removeAll()
     knownParents.removeAll()
     var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
     for (area,dialog) in dialogs {
@@ -201,7 +210,7 @@ struct View {
         try check(!(around+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
         let grouped=try Dictionary(grouping:nodes){try knownParents[$0].unwrap()}
         let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
-        let sections=nodes.filter{role($0)=="AXGroup" && text($0,"AXSubrole")=="AXApplicationGroup"}
+        let sections=nodes.filter{role($0)=="AXGroup" && subrole($0)=="AXApplicationGroup"}
         try check(bars.count <= 32)
         rows=try bars.compactMap{try meter($0,panel,grouped)}
         try check(rows.filter{$0[0]=="This week"}.count==1)
