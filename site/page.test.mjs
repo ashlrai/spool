@@ -299,6 +299,24 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
   }))
 
+  test('Local model examples name their serving runtime and retain their attributed marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
+    const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
+    await expect(models.locator('p')).toContainText('DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','ollama','nemotron-3.5-lightning']]) {
+      const row = models.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
+      const image = row.locator('img')
+      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await row.scrollIntoViewIfNeeded()
+      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth), name + ' cannot fit at phone width')
+      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      assert.ok(plain.includes('- ' + name + ': ') && plain.includes('`' + model + '`. Not separately tested in Spool.'))
+    }
+  }))
+
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {
@@ -347,6 +365,48 @@ describe('site pages', { concurrency: 6 }, () => {
       await close()
       await expect(night).not.toHaveAttribute('open')
     }
+  }))
+
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Enterprise inquiry opens only a local draft at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const section = page.locator('#contact')
+    const form = section.locator('form'), team = form.getByLabel('Team or organization (optional)'), inquiry = form.getByLabel('What would you like to discuss? (required)'), open = form.getByRole('button', { name: 'Open email draft' })
+    await section.scrollIntoViewIfNeeded()
+    await expect(form).toBeVisible()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
+    await open.click()
+    assert.equal(await inquiry.evaluate(el => el.validity.valueMissing), true)
+    await inquiry.fill('   ')
+    await open.click()
+    assert.equal(await inquiry.evaluate(el => el.validity.customError), true)
+    assert.deepEqual(await page.evaluate(() => window.contactDrafts), [])
+    const requests = []
+    page.on('request', request => requests.push([request.method(), request.url(), request.postData()]))
+    await team.fill('Synthetic & Example +?')
+    await inquiry.fill('Line 1 & ? # %\nLine 2 café')
+    await open.focus()
+    await expect(open).toBeFocused()
+    await open.press('Space')
+    const drafts = await page.evaluate(() => window.contactDrafts)
+    assert.equal(drafts.length, 1)
+    const draft = new URL(drafts[0])
+    assert.equal(draft.protocol, 'mailto:')
+    assert.equal(draft.pathname, 'support@ashlr.ai')
+    assert.equal(draft.searchParams.get('subject'), 'Spool enterprise inquiry')
+    assert.equal(draft.searchParams.get('body'), 'Team: Synthetic & Example +?\r\n\r\nLine 1 & ? # %\r\nLine 2 café')
+    assert.deepEqual([...draft.searchParams.keys()], ['subject', 'body'])
+    assert.ok(drafts[0].includes('%26') && drafts[0].includes('%0D%0A') && drafts[0].includes('%23'))
+    assert.ok(requests.every(([method, url, body]) => method === 'GET' && !url.includes('Synthetic') && !body), 'the contact form makes no HTTP submission')
+    await expect(section.getByRole('status')).toContainText('Review the draft')
+    for (const field of [team, inquiry, open]) assert.ok((await field.boundingBox()).height >= 44)
+    assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  }, `window.contactDrafts = []; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.protocol === 'mailto:') window.contactDrafts.push(this.href); else return click.call(this); }`))
+
+  test('Enterprise contact has a direct link without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
+    const section = page.locator('#contact')
+    await expect(section.locator('form')).toBeHidden()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toBeVisible()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
+    await expect(page.getByRole('link', { name: 'Enterprise contact' })).toHaveAttribute('href', '/#contact')
   }))
 
   test('On a phone there is room for a finger', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {

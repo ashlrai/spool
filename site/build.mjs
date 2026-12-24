@@ -179,8 +179,8 @@ const facts = {
     ? 'macOS asks once whether you want to open it.'
     : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
   written: numbers
-    ? `Spool’s own agents wrote <a href="/numbers">${numbers.written_by_loop.toLocaleString('en-US')} of its ${numbers.changes.toLocaleString('en-US')} changes</a> so far.`
-    : 'Agents write most of Spool.',
+    ? `Spool builds itself, with people steering. <a href="/numbers">${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of ${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
+    : `Spool builds itself, with people steering. This build has no count. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`,
   proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
 }
 
@@ -220,7 +220,7 @@ const works = [
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
   ['Apps for many agents', 'Come as you are. Spool goes on from the workspaces you have there.',
     JSON.parse(read('adapters/workbenches.json')).map(({ name, mark, folder }) => ({ name, mark, how: `Connect an agent with one of its workspaces as the project. They are in \`${folder}\`.`, page: 'docs/providers.md#go-on-from-another-app' }))],
-  ['Models', 'With a key, with a plan, or at home without either.', others.models],
+  ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Ask how it goes, give a job a hint, start or stop work.', others.chat],
   ['Where it runs', 'On what you have, and it lands on GitHub.', others.places],
 ]
