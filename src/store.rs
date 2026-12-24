@@ -16,6 +16,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Somebody wants a run that is held tried again.
+pub(crate) const RETRY: &str = "retry";
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1270,17 +1273,33 @@ impl Record {
         )
     }
 
+    /// Whether a run that is held, because its calls broke off, can go on.
     pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
-        self.events
-            .iter()
-            .rev()
-            .find(|e| e["event"] != "pool_changed")
-            .is_some_and(|e| {
-                e["event"] == "held"
+        self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
+    }
+
+    /// Whether an agent has answered since, or a person wants it tried again.
+    pub(crate) fn worker_answers(&self, ledger: &Ledger) -> bool {
+        let last = self.events.iter().rfind(|e| e["event"] != "pool_changed");
+        last.is_some_and(|e| {
+            e["event"] == RETRY
+                || e["event"] == "held"
                     && e["detail"]["answers"]
                         .as_u64()
                         .is_some_and(|n| ledger.calls.answers > n)
-            })
+        })
+    }
+
+    /// When such a run is tried again if no agent answers before. Without that, one that
+    /// nobody else could answer for would wait for good. Each wait is longer.
+    pub(crate) fn again_at(&self) -> Option<u64> {
+        let mut held = self
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls");
+        let last = held.next().filter(|_| self.status == "held")?;
+        Some(last["at"].as_u64()? + crate::rests::pause(held.count()))
     }
 
     /// What became of it, given whether a Spool works on it.
@@ -1340,6 +1359,9 @@ impl Record {
             "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))});
         if let Some(stage) = self.uncertain_stage() {
             out["stage"] = json!(stage);
+        }
+        if let Some(at) = self.again_at().filter(|at| *at > now()) {
+            out["until"] = json!(at);
         }
         if self.status == "failed" {
             // Only its log says what went wrong.

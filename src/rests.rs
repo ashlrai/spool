@@ -18,6 +18,11 @@ pub(crate) const UNREAD_MS: u64 = 5000;
 const FIRST: u64 = 10 * 60;
 const LONGEST: u64 = 2 * 60 * 60;
 
+/// How many seconds a job waits after its calls broke off, when it did so often before.
+pub(crate) fn pause(before: usize) -> u64 {
+    FIRST.saturating_mul(1 << before.min(10)).min(LONGEST)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rest {
     /// How many calls broke off since the last answer, and when the first of them did.

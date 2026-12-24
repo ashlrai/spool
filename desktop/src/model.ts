@@ -206,6 +206,7 @@ export function jobSays(s:Snapshot,j:Job){
       :'No agent may or can take it now. Resources says what each one waits for.'
     case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
       :j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
+      :j.reason==='lost_calls'?'The calls to its agents broke off. It goes on when an agent answers again'+(on&&!paused&&(j.until??0)>s.as_of?', or in '+until(j.until!,s.as_of)+'.':'.')
       :'The check itself broke. Repair it, then try again.'
     case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
       on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
