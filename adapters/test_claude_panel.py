@@ -671,6 +671,13 @@ table.items.append(sameEnd)
 precondition(capture() == nil)
 table.items.removeLast()
 precondition(capture() == expected)
+if openAI {
+    let inactiveSameEnd = row(["Dec 2, 2029","Inactive","$0.00 / $2.00","Feb 1, 2030"])
+    table.items.append(inactiveSameEnd)
+    precondition(capture() == nil)
+    table.items.removeLast()
+    precondition(capture() == expected)
+}
 let result = try panelData(try capture().unwrap())
 precondition((try? panelData([[String(repeating:"a",count:8192)]])) == nil)
 FileHandle.standardOutput.write(result)
