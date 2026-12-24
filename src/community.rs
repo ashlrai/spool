@@ -399,6 +399,11 @@ pub(crate) fn practice(pool: &Pool) -> bool {
     })
 }
 
+fn dangling(path: &Path) -> bool {
+    path.ancestors()
+        .any(|p| p.is_symlink() && p.metadata().is_err())
+}
+
 // A directory we cannot create will never hold a mission. Check it before
 // reading a pool, which grows every time a resource is added.
 fn fresh(dir: &Path) -> Result<()> {
@@ -407,7 +412,7 @@ fn fresh(dir: &Path) -> Result<()> {
     }
     match folder(dir).metadata() {
         Ok(meta) if meta.is_dir() => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !dangling(folder(dir)) => Ok(()),
         _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
 }

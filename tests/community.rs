@@ -1125,3 +1125,31 @@ fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
     );
     assert!(!root.join("PRIVATE missing").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    std::os::unix::fs::symlink("PRIVATE missing", root.join("PRIVATE link")).unwrap();
+    for dir in ["PRIVATE link/work", "PRIVATE link/sub/work"] {
+        assert_eq!(
+            refusal(
+                root,
+                &[
+                    "--pool",
+                    "PRIVATE missing-pool.json",
+                    "community",
+                    "prepare",
+                    &id,
+                    dir,
+                    "--resource",
+                    "search",
+                ]
+            ),
+            "cannot create the parent directory. Choose another path for the challenge."
+        );
+    }
+    assert!(!root.join("PRIVATE missing").exists());
+}
