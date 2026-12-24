@@ -745,6 +745,20 @@ fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
 }
 
 #[test]
+fn control_names_to_check_can_start_with_a_dash_on_the_command_line() {
+    let project = Project::new();
+    for name in ["-5 %", "--total"] {
+        let (_, _, why) = project.spool(&[
+            "hands", "--worker", "maker", "check-path", "Demo", name,
+        ]);
+        assert!(
+            why.contains("say with --in where the agent builds its apps"),
+            "{name}: {why}"
+        );
+    }
+}
+
+#[test]
 fn only_requested_playback_includes_hands_outcomes() {
     let project = Project::new();
     project.run("maker");

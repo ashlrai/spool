@@ -128,7 +128,7 @@ enum Command {
     CheckPath {
         app: String,
         /// Exact control names in the saved path, not references.
-        #[arg(required = true, num_args = 1..)]
+        #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
         names: Vec<String>,
     },
     /// Give one agent the same verbs as tools, over MCP stdio.
