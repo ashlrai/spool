@@ -1797,3 +1797,25 @@ fn an_import_cannot_create_a_member_in_the_observed_grok_bot_namespace() {
     assert!(message.contains("Grok Bot"), "{message}");
     assert_eq!(f.ok(&["status"]), before);
 }
+
+#[test]
+fn one_ack_command_can_settle_a_full_inbox_page() {
+    let f = Fixture::new();
+    f.init();
+    let ids = (0..16)
+        .map(|n| format!("note{n:02}"))
+        .collect::<Vec<_>>();
+    for id in &ids {
+        f.send(id, "operator", "a", None);
+    }
+    let all = ids.join(",");
+    f.ok(&["ack", "--agent", "a", "--id", all.as_str()]);
+    let status = f.ok(&["status"]);
+    let messages = status["messages"].as_array().unwrap();
+    let settled = messages
+        .iter()
+        .filter(|row| row["acknowledged_at"].is_u64())
+        .count();
+    assert_eq!(settled, ids.len(), "{status}");
+    assert_eq!(f.ok(WORK)["eligible"], 0);
+}

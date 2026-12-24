@@ -152,7 +152,7 @@ enum Action {
     Promote(promote::Options),
     /// Answer a bounded set of new operator requests with their assigned workers.
     Work(work::Options),
-    /// Acknowledge a specific handoff as its recipient.
+    /// Acknowledge one handoff or a comma-separated list as the recipient.
     Ack {
         #[arg(long)]
         agent: String,
@@ -380,7 +380,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             promote::run(pool, state, options)
         }
         Action::Work(options) => work::run(pool, state, options),
-        Action::Ack { agent, id } => edit(pool, state, None, |team| team.ack(&agent, &id, now())),
+        Action::Ack { agent, id } => edit(pool, state, None, |team| {
+            let at = now();
+            let mut updated = false;
+            for one in id.split(',') {
+                updated |= team.ack(&agent, one, at)?;
+            }
+            Ok(updated)
+        }),
     }
 }
 
