@@ -148,6 +148,31 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(row["active_local"])
         self.assertNotIn(ACTIVE, self.calls)
 
+    def test_claude_active_count_ignores_network_home(self):
+        home = Path("//evil/share")
+        touched = []
+        real = Path.is_dir
+
+        def is_dir(path):
+            touched.append(path)
+            return path == home / ".claude" or real(path)
+
+        def is_symlink(path):
+            touched.append(path)
+            return False
+
+        with patch.object(Path, "home", return_value=home), \
+                patch.object(Path, "is_symlink", is_symlink), \
+                patch.object(Path, "is_dir", is_dir), \
+                patch.object(cloud, "WINDOWS", True):
+            row = self.inspect("claude", "Commands:\n  agents [options]", {
+                ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+                ACTIVE: "[]",
+            })
+        self.assertIsNone(row["active_local"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertNotIn(home / ".claude", touched)
+
     def test_devin_checks_help_hierarchy_without_listing_any_blueprints(self):
         top = "Sessions:\n  cloud    Cloud VM\nOptions:\n      --cloud\n  -p, --print [prompt]"
         row = self.inspect("devin", top, {
