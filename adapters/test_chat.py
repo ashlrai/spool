@@ -163,6 +163,24 @@ class ChatTests(unittest.TestCase):
         self.assertIn("cursor=PAGE2", wire.sent[1][2])
         self.assertNotIn("has_more", wire.sent[0][2])
 
+    def test_slack_converts_each_timestamp_once(self):
+        now = int(time.time())
+        rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
+                for i in range(3, 0, -1)]
+        calls, real = 0, float
+
+        def counting(value):
+            nonlocal calls
+            calls += 1
+            return real(value)
+
+        wire, on = through((200, dict(ok=True, messages=rows)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on, patch.dict(chat.__dict__, float=counting):
+            self.assertEqual([m["text"] for m in bot.read()], ["m1", "m2", "m3"])
+        self.assertEqual(calls, len(rows) + 1)
+
     def test_failures_are_a_closed_list_and_carry_no_service_text(self):
         bot = chat.Telegram(TELEGRAM)
         for status, body, state in [(401, {}, "bad_secret"), (409, {}, "used_elsewhere"),

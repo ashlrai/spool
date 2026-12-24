@@ -349,16 +349,19 @@ class Slack:
             if not cursor:
                 break
         start, found = self.after, []
-        for m in sorted(rows, key=lambda m: float(m["ts"])):
-            if float(m["ts"]) <= float(self.after):
+        after = float(self.after)
+        stamped = ((float(m["ts"]), m) for m in rows)
+        for ts, m in sorted(stamped, key=lambda pair: pair[0]):
+            if ts <= after:
                 continue
             self.after = m["ts"]
+            after = ts
             if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
                 text = m["text"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
                 found.append(dict(
                     id=m["ts"], sender=self.person, chat=self.room,
-                    at=int(float(m["ts"])), text=text, cursor=self.after))
+                    at=int(ts), text=text, cursor=self.after))
         if found:
             found[-1]["cursor"] = self.after
             yield from found
