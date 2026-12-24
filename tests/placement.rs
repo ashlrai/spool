@@ -576,6 +576,31 @@ fn forecast_explains_unreadable_queue_entries() {
     assert!(next.contains("spool queue status --all"), "{next}");
 }
 
+#[test]
+fn a_peer_with_a_pricier_alias_and_a_spent_route_still_covers_a_deadline() {
+    let mut f = wave();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    f.pool["groups"]["a"]["limit"] = json!(2);
+    f.pool["resources"]["dear"] = f.pool["resources"]["a"].clone();
+    f.pool["resources"]["dear"]["units"] = json!(2);
+    f.pool["resources"]["dear"]["command"][4] = json!("dear");
+    f.pool["actions"]["dear"] = json!({"writer":"dear"});
+    let args = ["--jobs", "2", "--all-in", "--live"];
+    f.add("use", &["c"]);
+    f.work(&args);
+    assert_eq!(f.cli(&["queue", "status", "use"])["status"], "verified");
+    f.submit("flex", json!({"budget":2}));
+    f.submit("narrow", json!({"allow_resources":["dear","c"],"budget":2}));
+    f.work(&args);
+    for (id, writer) in [("flex", "b"), ("narrow", "dear")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":2,"b":1,"c":1}));
+}
+
 fn wave() -> Fleet {
     let mut f = Fleet::new();
     for key in ["c", "d"] {

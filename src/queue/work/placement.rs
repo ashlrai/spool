@@ -206,9 +206,14 @@ impl Lookahead<'_> {
         if heads.len() > same {
             let selected_costs = pace::costs(pool, ledger, at, selected);
             let covered = first.as_ref().is_some_and(|actions| {
-                actions.iter().all(|a| {
+                actions.iter().any(|a| {
+                    let costs = pace::costs(pool, ledger, at, a);
                     a.readers.is_empty()
-                        && pace::costs(pool, ledger, at, a) == selected_costs
+                        && !costs.iter().any(|(_, left, cost)| left < cost)
+                        && costs
+                            .iter()
+                            .map(|cost| &cost.0)
+                            .eq(selected_costs.iter().map(|cost| &cost.0))
                         && health::require(
                             &choice.observations,
                             engine.permissions,
