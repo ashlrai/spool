@@ -1500,6 +1500,27 @@ fn no_more_work_starts_than_plans_and_the_computer_can_take() {
 }
 
 #[test]
+fn a_branch_that_another_factory_uses_is_named_with_its_place() {
+    let f = Factory::new();
+    let other = f.root().join("other place");
+    let app = f.root().join("app");
+    let out = Command::new("git")
+        .current_dir(&app)
+        .args(["worktree", "add", "--quiet", "-b", "spool/improve"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        said.contains("`spool/improve` is in use in ") && said.contains("other place"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_plan_that_is_used_up_early_anyway_gets_no_more_work_than_usual() {
     // What is left of its week, how much an hour takes, and what comes of it.
     for (left, per_hour, expected) in [(5000, 50, "abcd"), (3000, 200, "abc")] {
@@ -5331,25 +5352,4 @@ fn an_agent_cannot_take_a_leader_step() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("an agent cannot answer for a person"), "{err}");
-}
-
-#[test]
-fn a_branch_that_another_factory_uses_is_named_with_its_place() {
-    let f = Factory::new();
-    let other = f.root().join("other place");
-    let app = f.root().join("app");
-    let out = Command::new("git")
-        .current_dir(&app)
-        .args(["worktree", "add", "--quiet", "-b", "spool/improve"])
-        .arg(&other)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success());
-    assert!(
-        said.contains("`spool/improve` is in use in ") && said.contains("other place"),
-        "{said}"
-    );
 }
