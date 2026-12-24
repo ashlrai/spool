@@ -208,7 +208,7 @@ function Work({share,busy,onCores,observed,now}:{share:Share;busy:boolean;onCore
   const shown=Math.min(used,allowed)
   const read=observed>now?'Observation time is ahead of this clock':(now-observed>45?'Last recorded ':'Read ')+elapsed(observed,now)
   return <section className="intro computePolicy" aria-label="Checks and builds on this computer">
-    <div><p title={absolute(observed)}>Local check and build capacity · {read}</p>
+    <div><p title={absolute(observed)}>Local check and build capacity. {read}</p>
       <p className="lead">{used} of {count(allowed,'slot')} reserved</p>
       <div className="computePolicyTrack" aria-hidden="true"><i style={{flexGrow:shown}}/><span style={{flexGrow:Math.max(0,allowed-shown)}}/><b style={{flexGrow:left}}/></div>
       <p>{left} outside this check and build limit. {used>allowed&&'Reservations exceed the current limit. '}{share.work_waits&&'Some checks or builds wait. '}Slots are not dedicated physical cores. Not agent jobs or measured CPU use.</p></div>
