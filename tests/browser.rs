@@ -720,10 +720,7 @@ fn successful_register_reuses_the_python_checked_during_prepare() {
         assert_eq!(seen.lines().count(), starts, "{args:?}");
     };
     run(PREPARE, 1);
-    run(
-        &["browser", "register", READER, "--extension-id", ID],
-        1,
-    );
+    run(&["browser", "register", READER, "--extension-id", ID], 1);
 }
 
 #[test]
