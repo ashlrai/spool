@@ -857,6 +857,25 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.main(), 1)
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
 
+    def test_a_closed_pipe_is_explained_instead_of_crashing(self):
+        class Closed:
+            def write(self, _text):
+                raise BrokenPipeError
+
+            def flush(self):
+                pass
+
+            def close(self):
+                raise BrokenPipeError
+
+        err = io.StringIO()
+        with patch.object(m.sys, "stdout", Closed()), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the reader closed the pipe.\n")
+
     def test_an_unsupported_system_says_where_sampling_works(self):
         out, err = io.StringIO(), io.StringIO()
         with patch.object(m.sys, "platform", "freebsd14"), \

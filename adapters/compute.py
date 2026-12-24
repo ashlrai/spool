@@ -726,11 +726,17 @@ def main():
         else:
             report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
+        status = 0
     except Exception:
-        print('{"version":1,"error":"compute_unavailable"}')
+        payload, status = '{"version":1,"error":"compute_unavailable"}', 1
+    try:
+        print(payload)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        print("Compute sampling could not write its report because the reader closed the pipe.", file=sys.stderr)
+        optional(lambda: sys.stdout.close())
         return 1
-    print(payload)
-    return 0
+    return status
 
 
 if __name__ == "__main__":
