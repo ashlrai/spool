@@ -1075,6 +1075,31 @@ fn target_only_quotes_the_name_on_error() {
 }
 
 #[test]
+fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
+    let button = |disabled: bool| view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        disabled,
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button(true), button(false)],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let line = view.target("Add").unwrap().expect("the enabled Add");
+    assert!(!line.part.disabled);
+    assert!(line.reference.starts_with('@'));
+}
+
+#[test]
 fn matching_stays_within_the_window_of_each_match() {
     let text = |value: &str| view::Part {
         role: "StaticText".into(),

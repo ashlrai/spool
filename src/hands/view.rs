@@ -707,6 +707,8 @@ impl View {
             }
         };
         let found: Vec<_> = self.lines.iter().chain(&self.items).filter(means).collect();
+        let usable: Vec<_> = found.iter().copied().filter(|l| l.part.usable()).collect();
+        let found = if usable.len() == 1 { usable } else { found };
         let line = match found[..] {
             [line] => line,
             [] => return Ok(None),
