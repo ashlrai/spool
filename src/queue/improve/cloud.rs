@@ -7,8 +7,8 @@ use super::{
     ship::Hub,
 };
 use crate::{
-    Permissions, health,
-    spec::Pool,
+    Permissions, health, pace,
+    spec::{Pool, unlimited},
     store::{Ledger, change, now},
     transport,
 };
@@ -16,6 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     iter::once,
     path::Path,
     thread::{JoinHandle, spawn},
@@ -177,6 +178,38 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     Ok(())
 }
 
+/// Whoever is paid for each use begins only within a limit that a person has set.
+fn capped(pool: &Pool, id: &str) -> bool {
+    let group = &pool.groups[&pool.resources[id].group];
+    !matches!(group.billing.as_str(), "api" | "credit") || group.limit < unlimited()
+}
+
+/// How many sessions could begin now on plans that have something left.
+pub fn free(p: &Round) -> Result<usize> {
+    let resting = &p.progress.tracker.offers.resting;
+    let rests = |id: &&String| resting.get(*id).is_some_and(|(until, _)| now() < *until);
+    let ledger = Ledger::load(p.q.state)?;
+    let mut free = BTreeMap::new();
+    for id in p
+        .program
+        .cloud
+        .iter()
+        .filter(|id| !rests(id) && capped(p.pool, id))
+    {
+        let units = u64::from(p.pool.resources[id].units);
+        if p.affords(units)
+            && ledger
+                .clone()
+                .stage_at(p.pool, std::slice::from_ref(id), now())
+                .is_ok()
+        {
+            let slots = pace::writer(p.pool, &ledger, now(), id).free_slots;
+            free.insert(&p.pool.resources[id].group, slots);
+        }
+    }
+    Ok(free.values().sum::<u64>() as usize)
+}
+
 /// Give the next job that nobody has to a worker with a free place.
 fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
     let (pool, state) = (p.pool, p.q.state);
@@ -198,6 +231,12 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
     let mut ids = p.program.cloud.clone();
     ids.retain(|id| !rests(id));
     for id in ids {
+        if !capped(pool, &id) {
+            let why = "It is paid for each use, so its group needs a `limit` in the pool.";
+            let rest = (now() + REST, why.to_owned());
+            p.progress.tracker.offers.resting.insert(id, rest);
+            continue;
+        }
         let units = u64::from(pool.resources[&id].units);
         let stage = |ledger: &mut Ledger| {
             let mut groups = ledger.stage_at(pool, std::slice::from_ref(&id), now())?;

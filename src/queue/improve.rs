@@ -832,7 +832,13 @@ impl Round<'_> {
         let out = self.progress.log.iter().filter(out).count();
         // More than that only if somebody asked for it or it probably lands. Work that
         // only fills a place uses up a plan for nothing.
-        let more = out >= self.program.backlog.unwrap_or(FEW);
+        // A session elsewhere builds and tests there. While this computer is the bottleneck,
+        // one of its own is enough beside that.
+        let few = match cores::crowded() && self.progress.tracker.offers.sessions() {
+            true => 1,
+            false => FEW,
+        };
+        let more = out >= self.program.backlog.unwrap_or(few);
         if more && (self.program.backlog.is_some() || self.idle()? == 0) {
             return Ok(None);
         }
