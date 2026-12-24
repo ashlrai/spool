@@ -125,7 +125,8 @@ A job moves to another writer when its agent has used up its plan, ends without 
 answer or gives one that cannot be used. The call that ended stays paid. In one attempt
 each worker is asked once, and one whose plan is used up before its reset anyway comes
 after the others. When nobody is left, the next attempt begins and may ask all of them
-again. A worker that is busy is waited for. One that rests, is off or cannot be reached
+again. If every call broke off, the job [waits until an agent
+answers](protocol.md#when-there-is-no-answer), or for a while. A worker that is busy is waited for. One that rests, is off or cannot be reached
 is waited for only in the last attempt.
 
 - **It keeps** the findings of the readers, the last change that was tried and the
