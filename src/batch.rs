@@ -257,7 +257,8 @@ fn wait_for_capacity<'a>(
 
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     identifier(&options.id)?;
-    let batch: Batch = read(&options.file)?;
+    let batch: Batch = read(&options.file)
+        .with_context(|| format!("cannot read the batch file {}", options.file.display()))?;
     ensure!(
         batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
         "expected batch v1 with 1 to 128 jobs"

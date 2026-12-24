@@ -1360,6 +1360,25 @@ fn preflight_names_the_job_when_a_mission_input_cannot_be_read() {
 }
 
 #[test]
+fn preflight_names_the_batch_file_when_it_cannot_be_read() {
+    let batch = Batch::new(&[("one", "a")]);
+    fs::write(batch.root().join("queue/jobs.json"), "{not json").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the batch file queue/jobs.json"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn batch_invocations_share_one_collector_refresh_cooldown() {
     let batch = Batch::with_passive_window(&[("denied", "credit")]);
     batch.run(&["--refresh", "--allow", "credit"], 1);
