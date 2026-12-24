@@ -42,24 +42,25 @@ function remainingBps(percent) {
 }
 
 function reading(row, now) {
+  const { percent, resets_at } = row;
   // A limit that nobody has used yet starts with the next message and has no
   // reset until then. Count this reading for its five minutes, or Spool could
   // never send that message.
-  if (row.percent === 0 && row.resets_at === null) {
+  if (percent === 0 && resets_at === null) {
     return { remaining_bps: 10000, reset_at: now + 300 };
   }
   // Date.parse accepts 24:00 as tomorrow. Require an actual clock time.
   check(
-    typeof row.resets_at === "string" &&
+    typeof resets_at === "string" &&
       /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
-        row.resets_at,
+        resets_at,
       ),
   );
-  const day = row.resets_at.slice(0, 10);
+  const day = resets_at.slice(0, 10);
   check(new Date(day).toISOString().slice(0, 10) === day);
-  const reset = Math.floor(Date.parse(row.resets_at) / 1000);
+  const reset = Math.floor(Date.parse(resets_at) / 1000);
   check(reset > now && reset <= 253402300799);
-  return { remaining_bps: remainingBps(row.percent), reset_at: reset };
+  return { remaining_bps: remainingBps(percent), reset_at: reset };
 }
 
 export function observation(report, options, now) {

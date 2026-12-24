@@ -834,6 +834,24 @@ function weeklyReading(fields, now = 1) {
   return observation(report([{ ...week, ...fields }]), {}, now).windows["claude-week"];
 }
 
+test("read the percent and reset of a usage limit only once", () => {
+  const reads = { percent: 0, resets_at: 0 };
+  const row = {
+    ...week,
+    get percent() {
+      reads.percent++;
+      return 60.019;
+    },
+    get resets_at() {
+      reads.resets_at++;
+      return reset;
+    },
+  };
+  const sample = observation(report([row]), {}, 1).windows["claude-week"];
+  assert.equal(sample.remaining_bps, 3998);
+  assert.deepEqual(reads, { percent: 1, resets_at: 1 });
+});
+
 test("every exact hundredth of a percent leaves the expected whole basis points", () => {
   for (let used = 0; used <= 10000; used++) {
     const percent = used / 100;
