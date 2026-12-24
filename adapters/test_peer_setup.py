@@ -204,6 +204,20 @@ class PeerSetupTests(unittest.TestCase):
             self.call("unsafe", sha=sha)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_existing_home_is_not_statted_before_it_is_opened(self):
+        original = peer.lookup
+        lookups = 0
+
+        def count(fd, name):
+            nonlocal lookups
+            if fd is None:
+                lookups += 1
+            return original(fd, name)
+
+        with patch.object(peer, "lookup", count):
+            self.call("missing")
+        self.assertEqual(lookups, 0)
+
     def test_home_may_end_with_a_slash_but_must_be_a_plain_absolute_path(self):
         home = str(self.home)
         for value in ("", "/", "//", "relative/", "/" + home, home + "/../", home + "/missing"):
