@@ -35,11 +35,22 @@ function Assert-Control([string]$name, [Windows.Automation.ControlType]$type) {
     if ($null -eq $control) { throw "Shop does not expose '$name' as $($type.ProgrammaticName)." }
 }
 
-Assert-Control 'Name' ([Windows.Automation.ControlType]::Edit)
 Assert-Control 'Size' ([Windows.Automation.ControlType]::ComboBox)
 Assert-Control 'Items' ([Windows.Automation.ControlType]::List)
 Assert-Control 'Add order' ([Windows.Automation.ControlType]::Button)
 Assert-Control 'Show details' ([Windows.Automation.ControlType]::Button)
+
+$nameEntry = Find-Control 'Name' ([Windows.Automation.ControlType]::Edit)
+if ($null -eq $nameEntry) { throw 'Shop does not expose the Name edit field.' }
+$value = $nameEntry.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+if ($value.Current.Value -cne '') { throw 'Name did not start empty.' }
+$unicodeName = 'Caf' + [char]0x00E9 + ' ' + [char]0x8336
+foreach ($expectedName in $unicodeName, 'Sample', '') {
+    $value.SetValue($expectedName)
+    if (-not [string]::Equals($value.Current.Value, $expectedName, [StringComparison]::Ordinal)) {
+        throw "Name did not read back as '$expectedName'."
+    }
+}
 
 $text = [Windows.Automation.ControlType]::Text
 $load = Find-Control 'Load preview' ([Windows.Automation.ControlType]::Button)
@@ -108,8 +119,6 @@ if (-not $updated) { throw 'Shop and Order details did not both show the missing
 
 $title = 'Confirm order'
 if ($null -ne (Find-ShopWindow $title)) { throw 'An empty order opened the confirmation dialog.' }
-$nameEntry = Find-Control 'Name' ([Windows.Automation.ControlType]::Edit)
-$value = $nameEntry.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
 $value.SetValue('Sample')
 $order = 'Small for Sample'
 
