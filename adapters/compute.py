@@ -638,8 +638,9 @@ def sample(machine):
     # Nor may it count as part of the gap, or the rates would be too low.
     start = time.monotonic()
     time.sleep(SAMPLE_SECONDS)
+    end = time.monotonic()
     after = machine.snapshot()
-    elapsed = time.monotonic() - start
+    elapsed = end - start
     memory = machine.memory()
     total = memory.get("ram_total_bytes") or optional(
         lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))

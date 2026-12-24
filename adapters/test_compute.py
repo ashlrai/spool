@@ -424,6 +424,29 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["cpu_busy_bps"], 3000)
         self.assertEqual(row["pressure"], "normal")
 
+    def test_a_slow_second_reading_is_not_part_of_the_measured_time(self):
+        clock = [0]
+        delays = iter([0, 2])
+
+        def wait(seconds):
+            clock[0] += seconds
+
+        host = Fixture()
+        read = host.snapshot
+
+        def snapshot():
+            wait(next(delays))
+            return read()
+        host.snapshot = snapshot
+        with patch.object(m.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(m.time, "sleep", side_effect=wait):
+            row = m.sample(host)
+        self.assertEqual(row["sample_ms"], 250)
+        self.assertEqual(row["swap_in_bytes_per_sec"], 4096)
+        self.assertEqual(row["swap_out_bytes_per_sec"], 8192)
+        self.assertEqual(row["cpu_busy_bps"], 3000)
+        self.assertEqual(row["pressure"], "normal")
+
     def test_linux_guest_time_is_not_counted_twice_and_affinity_selects_only_matching_cores(self):
         ticks = ("cpu  60 10 20 90 20 10 5 5 55 5\n"
                  "cpu0 50 10 10 50 0 0 0 0 40 5\n"
