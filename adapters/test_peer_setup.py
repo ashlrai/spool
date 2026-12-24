@@ -157,6 +157,15 @@ class PeerSetupTests(unittest.TestCase):
         self.call("current", current=AFTER)
         self.assertEqual(fence.read_bytes(), b"mine")
 
+    def test_fence_only_upgrade_removes_the_earlier_backup(self):
+        self.prior()
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        fence = self.fence(b"old fence", b"old fence")
+        self.call("fence", current=AFTER)
+        self.call("upgraded", AFTER, PAYLOAD, current=AFTER, backup=AFTER)
+        self.assertEqual((fence.read_bytes(), self.worker.read_bytes()), (b"new fence", NEW))
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
+
     def test_nothing_changes_while_an_agent_works_there(self):
         self.prior()
         self.at_work.return_value = True
