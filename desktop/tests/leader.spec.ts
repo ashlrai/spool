@@ -89,6 +89,9 @@ test('a message goes to the model, the effort and the speed that a person chose'
   await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('Opus 5.6max')
   expect(asked(native.root)).toEqual(['claude --model opus --effort max'])
+  // The history can be visible before the previous send has settled.
+  await expect(box(page),'the first checked turn is settled and ready for another message').toBeEditable()
+  await expect(box(page),'the first deliberate send kept focus in the composer').toBeFocused()
   // An effort is chosen with the arrows too, and fast mode comes after the last one.
   await page.keyboard.press('ControlOrMeta+j')
   // The list opens with the next frame, and until then the keys go to the message.
@@ -100,9 +103,14 @@ test('a message goes to the model, the effort and the speed that a person chose'
   for(let i=0;i<4;i++)await page.keyboard.press('ArrowRight')
   await expect(row(page,'GPT-6.3-Astra, medium, fast')).toContainText('Fast mode answers sooner')
   await page.keyboard.press('Enter')
+  await expect(who(page),'the second model and effort were chosen').toHaveAccessibleName('Who answers: GPT-6.3-Astra, medium, fast')
+  await expect(box(page),'the picker returned to an editable composer').toBeEditable()
+  await expect(box(page),'the picker returned keyboard focus to the composer').toBeFocused()
   await page.keyboard.type('And now?')
+  await expect(box(page),'the second deliberate message was inserted').toHaveValue('And now?')
   await page.keyboard.press('Enter')
   await answered(page,2)
+  await expect(panel(page).locator('.question')).toHaveText(['Is anything stuck?','And now?'])
   await expect(panel(page).locator('.speaker').last()).toContainText('GPT-6.3-Astramedium, fast')
   expect(asked(native.root)[1]).toBe('codex --model gpt-6.3-astra --effort medium --fast')
   // Both are on top now, and the choice is still there after a restart.
@@ -454,7 +462,8 @@ test('the leader describes system dictation and keeps inserted text and composin
   await answered(page,1)
   expect(await panel(page).locator('.question').textContent()).toBe(text)
   await expect(message,'a deliberate successful send clears the draft').toHaveValue('')
-  await expect(message,'focus comes back after the deliberate send has settled').toBeFocused()
+  await expect(message,'the composer is writable after the reply settles').toBeEditable()
+  await expect(message,'focus stays after the deliberate send has settled').toBeFocused()
 
   // The existing failure path returns to the text field without sending a second turn.
   const unsent='Keep this until the engine can accept it.'
@@ -463,7 +472,8 @@ test('the leader describes system dictation and keeps inserted text and composin
   await send.click()
   await expect(page.getByRole('alert')).toContainText('Synthetic refused send')
   await expect(message,'a refused send restores the same draft').toHaveValue(unsent)
-  await expect(message,'focus comes back to a refused draft after the engine settles').toBeFocused()
+  await expect(message,'the refused draft is writable again').toBeEditable()
+  await expect(message,'focus stays on a refused draft after the engine settles').toBeFocused()
   await expect(panel(page).locator('.question')).toHaveCount(1)
 
   // Different factory/session keys don't inherit the previous draft. Returning
@@ -484,38 +494,51 @@ test('the leader describes system dictation and keeps inserted text and composin
 test('an answer that arrives later does not take focus from the person reading another place',async({page,native})=>{
   withModels(native.root)
   await native.trust(true)
-  let release=()=>{}
+  let release=()=>{},calls=0
   let stopped=new Promise<void>(done=>{release=done})
-  await native.load(page,async(op,said)=>{if(op.op==='lead')await stopped;return said})
+  await native.load(page,async(op,said)=>{if(op.op==='lead'){calls++;await stopped}return said})
   const message=box(page),send=panel(page).getByRole('button',{name:'Send message'})
   const work=page.getByRole('button',{name:'Work',exact:true})
   try{
     await message.fill('What can wait?')
     await send.click()
-    await expect(message).toBeDisabled()
+    await expect(message,'the pending draft is read-only, not disabled').toHaveJSProperty('readOnly',true)
+    await expect(message).toBeEnabled()
+    await expect(message,'focus stays on the draft during the wait').toBeFocused()
+    await expect(send,'the Send control is disabled during the wait').toBeDisabled()
+    await page.keyboard.insertText('This must not be inserted')
+    await page.keyboard.press('Enter')
+    await expect(message,'neither text nor Enter can change or resend the pending draft').toHaveValue('')
+    await expect(send).toBeDisabled()
     await work.focus()
-    await expect(work).toBeFocused()
+    await expect(work,'the person moved focus away before the reply').toBeFocused()
     release()
     await answered(page,1)
-    await expect(message).toBeEnabled()
+    await expect(message,'first delayed reply has settled').toBeEditable()
     await expect(work,'the delayed answer does not steal keyboard focus').toBeFocused()
+    expect(calls,'one actual leader call').toBe(1)
 
     stopped=new Promise<void>(done=>{release=done})
     await message.fill('What is next?')
     await send.click()
-    await expect(message).toBeDisabled()
+    await expect(message,'second deliberate send is waiting').toHaveJSProperty('readOnly',true)
+    await expect(send).toBeDisabled()
     await page.getByRole('button',{name:'Close leader'}).click()
     const open=page.getByRole('button',{name:'Show leader',exact:true})
-    await expect(open).toBeFocused()
-    await expect(message).toHaveCount(0)
+    await expect(open,'closing moves focus to the reopen control').toBeFocused()
+    await expect(message,'the closed panel has no input').toHaveCount(0)
     // Reopening is the person's choice while the old panel's reply is pending.
     await open.click()
-    await expect(message).toBeDisabled()
+    await expect(message,'reopened pending draft cannot be edited').toHaveJSProperty('readOnly',true)
+    await expect(send).toBeDisabled()
     await work.focus()
+    await expect(work,'the person moved to another control after reopening').toBeFocused()
     release()
     await answered(page,2)
-    await expect(message).toBeEnabled()
+    await expect(message,'second delayed reply has settled').toBeEditable()
     await expect(message).toHaveValue('')
     await expect(work,'a reply to the closed panel cannot move focus after reopening').toBeFocused()
+    await expect(panel(page).locator('.question')).toHaveText(['What can wait?','What is next?'])
+    expect(calls,'two deliberate sends, no duplicate call').toBe(2)
   }finally{release()}
 })

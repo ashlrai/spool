@@ -140,8 +140,7 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)
   const ref=useRef<HTMLDivElement>(null)
-  const box=useRef<HTMLTextAreaElement>(null),sendButton=useRef<HTMLButtonElement>(null)
-  const focusBack=useRef({serial:0,wanted:0}),[returned,setReturned]=useState(0)
+  const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
@@ -157,35 +156,17 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
   }
   const follow=()=>{if(follows.current)ref.current!.scrollTop=place()}
   useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
-  // A disabled input cannot keep focus. Restore it after React has enabled it
-  // again, unless the person's attention has gone somewhere else in the meantime.
-  useEffect(()=>{
-    const cancel=()=>{focusBack.current.wanted=0}
-    const moved=(event:FocusEvent)=>{
-      if(event.target!==box.current&&event.target!==sendButton.current&&event.target!==document.body&&event.target!==document.documentElement)cancel()
-    }
-    document.addEventListener('pointerdown',cancel,true)
-    document.addEventListener('focusin',moved,true)
-    window.addEventListener('blur',cancel)
-    return()=>{document.removeEventListener('pointerdown',cancel,true);document.removeEventListener('focusin',moved,true);window.removeEventListener('blur',cancel);cancel()}
-  },[])
-  useLayoutEffect(()=>{
-    if(!app.panel||app.sheet||!ready){focusBack.current.wanted=0;return}
-    if(!returned||focusBack.current.wanted!==returned||app.sending)return
-    focusBack.current.wanted=0
-    const next=box.current,active=document.activeElement
-    if(next&&!next.disabled&&document.hasFocus()&&(active===next||active===sendButton.current||active===document.body||active===document.documentElement))next.focus()
-  },[returned,app.sending,app.panel,app.sheet,ready])
   async function send(){
     if(app.sending||!input.trim())return
-    const message=input.trim(),receipt=++focusBack.current.serial
-    focusBack.current.wanted=receipt
+    const message=input.trim()
+    // Keep focus from this deliberate gesture. A read-only draft can hold focus
+    // while the leader answers, without taking it back when the reply arrives.
+    box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way})
     if(!ok)setInput(message)
     else setContext(true)
-    setReturned(receipt)
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
@@ -215,14 +196,14 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
-          disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
+          readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">
           <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>
             {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={20}/>:<><Mark size={16}/><b>Auto</b></>}<ChevronDown size={13}/>
           </button>
-          <button className="send" ref={sendButton} aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
+          <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
         <p className="caption" id="leader-dictation">Use your keyboard’s dictation, then review and send.</p>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
