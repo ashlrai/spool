@@ -5,7 +5,7 @@ const front = 'M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 14
 const back = 'M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 336 141'
 const track = front + 'A39 39 0 0 1 303.64 123.77L274.36 80.23A39 39 0 0 0 242 63Z'
 const active = [['zai', 'Z.ai', 4, 0, 242, 63], ['devin', 'Devin', 9, 0.2, 221.15, 134.96], ['grok', 'Grok', 5, 0.4, 296.89, 90.27], ['gemini', 'Gemini', 5, 0.6, 373.46, 91.15]]
-const resources = [['openai', 'OpenAI', 0], ['claude', 'Claude · ring 1', 8], ['claude', 'Claude · ring 2', 8], ['qwen', 'Qwen', 98.85]]
+const resources = [['openai', 'OpenAI', 0], ['claude', 'Claude, ring 1', 8], ['claude', 'Claude, ring 2', 8], ['qwen', 'Qwen', 98.85]]
 const marks = [...new Set([...active, ...resources].map(([mark]) => mark))]
 
 export function factoryIllustration(archive) {
@@ -34,6 +34,6 @@ export function factoryIllustration(archive) {
   <div class="factory-rings" role="group" aria-label="Resources in the archived snapshot">
     ${resources.map(([mark, name, left]) => `<details name="factory-resource"><summary aria-label="${name}: ${left}% left in this snapshot" data-tip="${name}: ${left}% left"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" class="factory-ring-track"/>${left > 0 ? `<circle cx="18" cy="18" r="16" class="factory-ring-value" pathLength="100" stroke-dasharray="${left} 100" transform="rotate(-90 18 18)"/>` : ''}${use(mark, 8, 8, 20)}</svg></summary><span class="factory-detail">${name}: ${left}% left in this snapshot.</span></details>`).join('')}
   </div>
-  <figcaption>The factory that builds Spool · December 23, 2026. Archived view, not live usage. <button type="button" class="factory-pause" hidden>Pause motion</button></figcaption>
+  <figcaption>The factory that builds Spool, December 23, 2026. Archived view, not live usage. <button type="button" class="factory-pause" hidden>Pause motion</button></figcaption>
 </figure>`
 }

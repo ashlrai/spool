@@ -360,7 +360,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await ring.nth(1).focus()
     await expect(ring.nth(1)).toBeFocused()
     await ring.nth(1).press('Enter')
-    await expect(figure.locator('details[open]')).toContainText('Claude · ring 1: 8% left')
+    await expect(figure.locator('details[open]')).toContainText('Claude, ring 1: 8% left')
     await ring.nth(3).click()
     await expect(figure.locator('details').nth(3)).toHaveAttribute('open', '')
     await expect(figure.locator('details').nth(3)).toContainText('Qwen: 98.85% left')
