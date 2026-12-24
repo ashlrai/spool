@@ -276,6 +276,15 @@ class Readiness(unittest.TestCase):
         ]:
             self.assertEqual(access.classify("codex", code, text), expected)
 
+    def test_run_keeps_leading_blank_lines_invalid(self):
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"\nNot logged in\n"))
+        fake.wait.return_value = 1
+        with patch.object(access.subprocess, "Popen", return_value=fake):
+            self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
+                             (1, "\nNot logged in"))
+        with self.assertRaises(access.Unavailable):
+            access.classify("codex", 1, "\nNot logged in")
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
