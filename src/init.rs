@@ -629,7 +629,13 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             _ => None,
         })
         .context("the pool has no worker.py of this computer")?;
-    console_worker(&mut pool, [&python, &script], &state.join(CONSOLE), model, false)?;
+    console_worker(
+        &mut pool,
+        [&python, &script],
+        &state.join(CONSOLE),
+        model,
+        false,
+    )?;
     pool.validate()?;
     let mut original: Value = crate::spec::read(path)?;
     let configured = pool.file()?;
