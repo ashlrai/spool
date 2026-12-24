@@ -43,13 +43,13 @@ function useSeats(keys:string[]){
 }
 /** A bead for each job at work. More than there are seats would be too small to tell apart, so then all
  * with the same mark are one, with their number. It stays so until there are clearly fewer again. */
-function useBeads(all:AtWork,mates:Account[]){
+function useBeads(all:AtWork){
   const many=useRef(false), jobs=new Map<string,AtWork>()
-  many.current=all.length+mates.length>(many.current?SEATS-4:SEATS)
+  many.current=all.length>(many.current?SEATS-4:SEATS)
   for(const work of all){const key=many.current?work.row.mark:work.key;jobs.set(key,[...jobs.get(key)??[],work])}
-  const beads=[...mates.map(account=>({key:'account:'+account.id,account})),...[...jobs].map(([key,jobs])=>({key,jobs}))]
+  const beads=[...jobs].map(([key,jobs])=>({key,jobs}))
   const shown=beads.slice(0,beads.length>SEATS?SEATS-1:SEATS)
-  return {beads:shown,more:all.length+mates.length-shown.reduce((n,bead)=>n+('jobs' in bead?bead.jobs.length:1),0)}
+  return {beads:shown,more:all.length-shown.reduce((n,bead)=>n+bead.jobs.length,0)}
 }
 
 function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number){
@@ -65,11 +65,11 @@ function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number
 
 /** Who works now, as beads on the thread, and beside it who could. The thread moves only
  * along itself, and only while agents work and somebody can see it. */
-export function Loop({app,agents,all,mates}:{app:App;agents:Row[];all:AtWork;mates:Account[]}){
+export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
-  const {beads,more}=useBeads(all,mates), by=useSeats([...beads.map(({key})=>key),...more?['more']:[]])
+  const {beads,more}=useBeads(all), by=useSeats([...beads.map(({key})=>key),...more?['more']:[]])
   const size=19*scale, seats=[...by].join()
-  const moving=mates.length>0||all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
+  const moving=all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)')
@@ -109,7 +109,7 @@ export function Loop({app,agents,all,mates}:{app:App;agents:Row[];all:AtWork;mat
   const rest=agents.flatMap(row=>{
     if(all.some(b=>b.row===row))return []
     const account=accounts.find(a=>a.name===row.account)||accounts.find(a=>a.workers.includes(row.worker!))||accounts.find(a=>a.id===row.account)
-    if(account&&(mates.includes(account)||shown.has(account)))return []
+    if(account&&shown.has(account))return []
     if(account)shown.add(account)
     return [{row,account}]
   }),rows=Math.ceil(rest.length*39/width)||1
@@ -120,11 +120,6 @@ export function Loop({app,agents,all,mates}:{app:App;agents:Row[];all:AtWork;mat
         <path className="loopBack" mask={`url(#${mask})`} d={BEHIND}/><path className="loopFront" d={FRONT}/></svg>
       {beads.map(bead=>{
         const {key}=bead
-        if('account' in bead){
-          const a=bead.account, mate=a.teammate!, what=mate.seen||'Working'
-          return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={a.name+'\n'+what} aria-label={a.name+', '+what}
-            onClick={()=>mate.url?app.copy(mate.url):app.navigate('agents',a.name)}><Brand id={a.mark??mate.kind} size={mark}/></button>
-        }
         const [{row,job},...others]=bead.jobs
         if(others.length){
           const n=others.length+1,what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+n+' jobs'
@@ -136,7 +131,7 @@ export function Loop({app,agents,all,mates}:{app:App;agents:Row[];all:AtWork;mat
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><WorkerMark id={row.worker!} of="model" size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}
-      {!agents.length&&!mates.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
+      {!agents.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
     </div>
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(({row,account})=>{
       const left=row.left, limits=account?drawn(account):[], [first,second]=limits

@@ -111,34 +111,34 @@ test('the rings name the accounts, what is left and when it resets',async({page}
   await expect(blocked.locator('.left')).toHaveCount(0)
 })
 
-test('persistent agents work on the loop even without a local agent or job',async({page})=>{
+test('reported persistent work stays in evidence, not the live work loop',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   const {snapshot}=await boot(page,s=>{
     s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false
     s.accounts=[
       {id:'duet',name:'Claude Duet',kind:'Persistent agent',mark:'claude-duet',state:'ready',groups:[],workers:[],limits:[],
-        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',open:[]}},
+        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',seen_at:s.as_of-8*3600,open:[{number:17,title:'Reported fix',url:'https://github.com/example/repo/pull/17'}]}},
       {id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],
         teammate:{kind:'chatgpt-dot',state:'idle',open:[]}},
     ]
   })
-  await expect(page.getByRole('heading',{name:'Recent reported activity',level:1})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Reported activity',level:1})).toBeVisible()
   const evidence=page.getByRole('region',{name:'Persistent agent evidence'})
   await expect(evidence).toContainText('Claude Duet')
-  await expect(evidence).toContainText('Last observation unavailable')
-  await expect(evidence).toContainText('Current status not confirmed')
+  await expect(evidence).toContainText('Recent reported work')
+  await expect(evidence).toContainText('Live session, model and entitlement are unconfirmed.')
   await expect(evidence).not.toContainText('OpenAI Dot')
-  await expect(beads(page)).toHaveCount(1)
-  await expect(page.locator('.bead.free')).toHaveCount(0)
-  const duet=beads(page).and(page.getByRole('button',{name:'Claude Duet, Pushed a fix to #17',exact:true}))
-  await expect(duet.locator('img')).toHaveAttribute('data-brand','claude-duet')
-  await expect.poll(()=>moves(page)).toBe(true)
-  await home(page).hover()
-  await duet.hover()
-  await expect(page.getByRole('tooltip')).toContainText('Pushed a fix to #17')
-  snapshot.accounts![0].teammate!.state='idle'
-  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(beads(page)).toHaveCount(0)
+  await expect(page.locator('.bead.free')).toHaveCount(1)
+  await expect.poll(()=>moves(page)).toBe(false)
+  // A real queue-backed call, not a configured persistent account, still gets a bead.
+  snapshot.workers={'chatgpt-dot':agent('chatgpt-dot')}
+  snapshot.queue.jobs=[job('actual-dot-call','chatgpt-dot')]
+  snapshot.queue.consumer_active=true
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(beads(page)).toHaveCount(1)
+  await expect(beads(page)).toHaveAttribute('title',/actual-dot-call/)
+  await expect(evidence).toContainText('Claude Duet')
 })
 
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
