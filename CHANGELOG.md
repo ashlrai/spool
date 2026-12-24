@@ -3,6 +3,26 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.21 (2026-12-24)
+
+Spool makes current work easier to find on the desktop and phone, and separates what was actually read from what is no longer current.
+
+### New
+
+- **Home on the phone.** Open on observed work, with existing Inbox decisions easy to reach. Work and configured hosts remain separate from confirmed execution evidence.
+- **More Home work.** Expand the desktop list to all observed entries, with a compact reminder for a lone passive Claude Duet reading.
+- **Public progress.** The website can refresh verified public counts while retaining its dated receipt if a newer reading cannot be trusted. The diagnostic page keeps its static data. The canonical site is spoolsf.com; existing feed IDs stay the same.
+- The homepage footer has a small new detail.
+
+### Repaired
+
+- Insights keeps the distinct verified job count separate from daily writer activity. A day without a recorded pass is not proof of a failed check.
+- Connections marks prior sign-in evidence as historical when the current reading is missing, expired, failed or ambiguous.
+- A held job shows its matching Inbox question when confirmed and says when that evidence is unavailable. Existing approval controls remain unchanged.
+- Compute separates reserved check and build slots, configured workers and sampled CPU activity. Disk available may include reclaimable space; immediate free space is separate. Old and unmatched samples do not present current pressure or forecasts.
+- The resource pool tooltip follows the intended row when the pointer moves over its contents.
+- The passive Mac access diagnostic accepts the existing factory pin without requesting a permission, but still refuses a mismatch. The Claude usage reader distinguishes known failure categories without revealing its output.
+
 ## v0.1.20 (2026-12-24)
 
 Spool shows what it last observed, what it could not read, and which agent actually answered. The public website makes its landing pace easier to follow.
