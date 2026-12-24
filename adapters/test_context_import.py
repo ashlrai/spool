@@ -460,6 +460,15 @@ class Import(unittest.TestCase):
         self.note.write_text("Webhook verification uses the whsec_ prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_telegram_bot_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Bot 123456789:ABCDEFGHIJ0123456789abcdefghijABCDE", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Telegram bot tokens use a numeric bot ID and a colon.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_url_password_without_username_is_refused(self):
         args = self.args("markdown", self.note)
         for scheme in ("redis", "rediss", "amqp"):
