@@ -163,7 +163,8 @@ def read_label(path):
 
 
 def linux_processor(raw):
-    for line in (raw or "").splitlines():
+    lines = raw.splitlines() if isinstance(raw, str) else raw or ()
+    for line in lines:
         key, _, value = line.partition(":")
         if key.strip().lower() in ("model name", "cpu model", "hardware"):
             found = label(value)
@@ -181,7 +182,8 @@ def linux_identity(root=Path("/")):
         model = label(vendor + " " + model) or model
     processor = None
     try:
-        processor = linux_processor((root / "proc/cpuinfo").read_text(encoding="utf-8", errors="replace"))
+        with (root / "proc/cpuinfo").open(encoding="utf-8", errors="replace") as lines:
+            processor = linux_processor(lines)
     except OSError:
         pass
     return dict(model=named(model, processor), processor=processor)

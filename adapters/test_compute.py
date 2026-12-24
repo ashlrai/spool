@@ -888,6 +888,49 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["memory_pressure"], "elevated")
         self.assertEqual(row["pressure"], "elevated")
 
+    def test_linux_cpuinfo_stops_at_the_first_processor_name(self):
+        first = "processor\t: 0\nmodel name\t: Example CPU\n"
+        raw = first + "processor\t: 1\nvendor_id\t: ExampleVendor\n" * 160
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "proc").mkdir()
+            (base / "proc/cpuinfo").write_text(raw)
+            read = []
+            real = m.Path.open
+
+            class File:
+                def __init__(self, path, *args, **kwargs):
+                    self.file = real(path, *args, **kwargs)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    self.file.close()
+
+                def read(self, size=-1):
+                    text = self.file.read(size)
+                    read.extend(text.splitlines())
+                    return text
+
+                def __iter__(self):
+                    return self
+
+                def __next__(self):
+                    line = self.file.readline()
+                    if not line:
+                        raise StopIteration
+                    read.append(line)
+                    return line
+
+            def counted(path, *args, **kwargs):
+                return File(path, *args, **kwargs)
+
+            with patch.object(m.Path, "open", counted):
+                said = m.linux_identity(base)
+        self.assertEqual(said["processor"], "Example CPU")
+        self.assertEqual(len(read), 2)
+
     def test_each_system_names_the_model_a_person_knows_and_never_a_serial_or_a_user(self):
         serial, user = "SERIAL-PRIVATE-99", "login-of-alex"
         mac = (
