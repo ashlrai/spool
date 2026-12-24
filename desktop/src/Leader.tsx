@@ -129,8 +129,13 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:()=>void;dock:()=>void}){
+type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
+/** A draft belongs to this factory, not to whether its sidebar is open. */
+export function Leader(props:LeaderProps){
   const [input,setInput]=useLasting('leader.text','')
+  return props.app.panel||props.state.layout.orb?<LeaderPanel {...props} input={input} setInput={setInput}/>:null
+}
+function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:string;setInput:(text:string)=>void}){
   const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)

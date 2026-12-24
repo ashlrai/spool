@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type Locator, type Page } from '@playwright/test'
 import { expect } from './app'
-import { answer, createFleet, test } from './native'
+import { answer, createFleet, neighbour, test } from './native'
 import type { Snapshot, Turn } from '../src/types'
 
 const panel=(page:Page)=>page.getByRole('complementary',{name:'Leader'})
@@ -429,6 +429,7 @@ test('the next preference and recorded answers are separate facts',async({page,n
 
 test('the leader describes system dictation and keeps inserted text and composing Enter in the draft',async({page,native})=>{
   withModels(native.root)
+  neighbour(native,'second-factory')
   await native.trust(true)
   await native.load(page)
   const message=box(page),send=panel(page).getByRole('button',{name:'Send message'})
@@ -439,18 +440,43 @@ test('the leader describes system dictation and keeps inserted text and composin
   // Text insertion is synthetic: no microphone or speech recognition is used.
   const text='Review the build. 変更を確認。\nKeep the existing checks.'
   await page.keyboard.insertText(text)
-  await expect(message).toHaveValue(text)
+  await expect(message,'the synthetic text insertion reaches the controlled input').toHaveValue(text)
   await message.dispatchEvent('keydown',{key:'Enter',bubbles:true,isComposing:true})
-  await expect(message).toHaveValue(text)
+  await expect(message,'composing Enter leaves every character in the draft').toHaveValue(text)
   await expect(message).toBeFocused()
   await expect(panel(page).locator('.question')).toHaveCount(0)
   await page.getByRole('button',{name:'Close leader'}).click()
+  await expect(message).toHaveCount(0) // ordinary closing still removes the actual panel
   await page.keyboard.press('ControlOrMeta+l')
   await expect(message).toBeFocused()
-  await expect(message).toHaveValue(text)
+  await expect(message,'same-factory close and reopen keeps the draft').toHaveValue(text)
   await send.click()
   await answered(page,1)
   expect(await panel(page).locator('.question').textContent()).toBe(text)
-  await expect(message).toHaveValue('')
+  await expect(message,'a deliberate successful send clears the draft').toHaveValue('')
+  await expect(message).toBeFocused()
+
+  // The existing failure path returns to the text field without sending a second turn.
+  const unsent='Keep this until the engine can accept it.'
+  await answer(page,'lead','Synthetic refused send',true)
+  await message.fill(unsent)
+  await send.click()
+  await expect(page.getByRole('alert')).toContainText('Synthetic refused send')
+  await expect(message,'a refused send restores the same draft').toHaveValue(unsent)
+  await expect(message).toBeFocused()
+  await expect(panel(page).locator('.question')).toHaveCount(1)
+
+  // Different factory/session keys don't inherit the previous draft. Returning
+  // to the original one also starts a new draft, as before this change.
+  const rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
+  const switchTo=async(name:string)=>{
+    await rail.click()
+    await page.getByRole('dialog',{name:'Switch factory'}).getByRole('button',{name:new RegExp('^'+name)}).click()
+    await expect(rail).toContainText(name)
+  }
+  await switchTo('second-factory')
+  await switchTo('Atlas')
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message,'a previous factory/session draft is not resurrected').toHaveValue('')
   await expect(message).toBeFocused()
 })
