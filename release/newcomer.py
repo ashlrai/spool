@@ -254,9 +254,12 @@ def decide(failing, issues, link):
     number, last = next(ours, (None, None))
     if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    if last == state(failing):
-        return []
-    return [("POST", f"issues/{number}/comments", {"body": describe(failing, link)})]
+    calls = []
+    if last != state(failing):
+        calls.append(("POST", f"issues/{number}/comments", {"body": describe(failing, link)}))
+    for extra, _ in ours:
+        calls.append(("PATCH", f"issues/{extra}", {"state": "closed", "state_reason": "duplicate"}))
+    return calls
 
 
 def github(route, *options, **more):

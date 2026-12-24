@@ -64,6 +64,13 @@ class IssueTests(unittest.TestCase):
         self.assertEqual((method, route), ("POST", "issues/3/comments"))
         self.assertIn(DEBIAN, comment["body"])
 
+    def test_extra_issues_are_closed_while_the_first_one_reports_a_failure(self):
+        bad = results(Fedora={"demo": "no Python"})
+        ((_, _, issue),) = self.decide(bad)
+        said = [issue["body"]]
+        calls = self.decide(bad, (3, said), (4, said))
+        self.assertEqual(calls, [("PATCH", "issues/4", {"state": "closed", "state_reason": "duplicate"})])
+
     def test_an_issue_about_something_else_is_left_alone(self):
         other = (2, ["A release failed.", "    <!-- newcomer {} -->"])
         self.assertEqual(self.decide(results(), other), [])
