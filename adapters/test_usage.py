@@ -894,6 +894,12 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
         self.check({"quota": {"bucket": bucket}}, *GOOGLE, short=10000)
 
+    def test_reset_seconds_reuses_compiled_timestamp_pattern(self):
+        with _DIRECT, patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            readings = [usage.reset_seconds(STAMP) for _ in range(64)]
+        self.assertEqual(readings, [RESET] * 64)
+        self.assertEqual(fullmatch.call_count, 0)
+
     def test_agy_exact_named_group_and_window(self):
         data = agy()
         self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
