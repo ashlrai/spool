@@ -70,6 +70,20 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(counted.call_count, 0)
 
+    def test_mixed_body_looks_up_each_distinct_non_ascii_character_once(self):
+        for text, held in [("a" * 4000 + "é" * 40, False), ("a" * 4000 + "\u200b" * 3, True)]:
+            data = json.dumps(dict(self.row, text=text)).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            with patch.object(bus.subprocess, "run", return_value=output):
+                with patch.object(bus.unicodedata, "category",
+                                  wraps=bus.unicodedata.category) as counted:
+                    if held:
+                        with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                            bus.packet(self.args, "preview")
+                    else:
+                        self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+            self.assertEqual(counted.call_count, 1)
+
     def test_unreadable_engine_output_is_held_before_any_claim(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
