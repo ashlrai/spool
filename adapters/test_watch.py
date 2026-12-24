@@ -769,6 +769,22 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_source_parent_chain_stops_at_the_source_root(self):
+        real_lstat = Path.lstat
+        outside = []
+
+        def count(path):
+            if path == self.root:
+                outside.append(path)
+            return real_lstat(path)
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            io.StringIO()
+        ):
+            with patch.object(Path, "lstat", count):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(outside, [])
+
     def test_replaced_source_root_is_followed_and_retargeted_one_refused(self):
         outside = self.root / "outside"
         outside.mkdir()
