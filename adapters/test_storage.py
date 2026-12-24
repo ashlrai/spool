@@ -995,6 +995,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
         self.assertEqual(report["refused"], {"~/.ollama": "keeps its models in a way that Spool does not know"})
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_settings_file_behind_a_link_is_not_read(self):
+        self.file(self.root / "elsewhere/maker/Chat-4bit/model.safetensors")
+        data = {"downloadsFolder": str(self.root / "elsewhere")}
+        outside = self.file(self.root / "settings.json", json.dumps(data).encode())
+        settings = self.home / ".lmstudio/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.symlink_to(outside)
+        self.assertNotIn("Chat-4bit", self.models())
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")

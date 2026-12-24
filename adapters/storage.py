@@ -89,13 +89,24 @@ def empty(path):
     return False
 
 
+def real(path, own=False):
+    """A real file open for reading. No link leads there."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or (own and not ours(info)):
+        raise FileNotFoundError(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    file = os.fdopen(os.open(path, flags), "rb")
+    if key(os.fstat(file.fileno())) != key(info):
+        file.close()
+        raise FileNotFoundError(path)
+    return file
+
+
 def start(path, size):
     """How a file begins, if it is a real file of this user."""
     try:
-        info = os.lstat(path)
-        if stat.S_ISREG(info.st_mode) and ours(info):
-            with open(path, "rb") as file:
-                return file.read(size)
+        with real(path, True) as file:
+            return file.read(size)
     except OSError:
         pass
     return b""
@@ -254,7 +265,7 @@ def weigh(path):
 def told(path):
     """A file of settings. Empty when there is none."""
     try:
-        with open(path, encoding="utf-8") as file:
+        with real(path) as file:
             return json.load(file)
     except FileNotFoundError:
         return {}
