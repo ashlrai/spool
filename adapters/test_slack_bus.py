@@ -235,7 +235,7 @@ class SlackTests(unittest.TestCase):
         base = {"id": ROUTE["target"], "is_member": True, "is_archived": False,
                 "is_ext_shared": False, "is_pending_ext_shared": False}
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kwargs: packet)
-        for key in ("connected_team_ids", "connected_limited_team_ids"):
+        for key in ("connected_team_ids", "connected_limited_team_ids", "shared_team_ids"):
             with self.subTest(empty=key), \
                     patch.object(bus, "identity", return_value=USER), \
                     patch.object(bus, "api", return_value={"channel": dict(base, **{key: []})}):
