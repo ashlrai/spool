@@ -3,8 +3,8 @@
 Spool takes code from workers, runs checks, reads issues and pages, keeps keys,
 serves a page to a phone, can merge, installs a release, and talks to other
 computers. Each of those can be hostile. The tests in `tests/attacks.rs`,
-`adapters/test_attacks.py` and `release/test_attacks.py` try that, offline, with
-made-up keys.
+`adapters/test_attacks.py`, `release/test_attacks.py` and
+`release/test_workflows.py` try that, offline, with made-up keys.
 
 What is safe now:
 
@@ -27,6 +27,9 @@ What is safe now:
   files. An unverified run has no patch to export.
 - A release archive is unpacked only when its names, types and manifest match.
   A digest that does not match is refused.
+- Anybody can open a pull request here. The runs that it starts get no key, and
+  only one job may write: it says in a comment which check failed. GitHub lets
+  even that job only read when the request comes from a fork.
 - Two writers of the same vault or check memory take a lock. A lock that is a
   link is refused.
 - A fleet command talks only to `local` or an enabled alias. A forged probe
