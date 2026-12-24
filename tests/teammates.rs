@@ -104,6 +104,13 @@ fn issue(number: u64, said: &str, by: &str, age: i64) -> Value {
 }
 
 #[test]
+fn a_pool_without_any_says_how_to_name_one() {
+    let said = Place::new(json!({})).run(&["teammates"]).unwrap();
+    let more = "spool docs persistent-agents";
+    assert_eq!(said, json!({"teammates":{},"more":more}));
+}
+
+#[test]
 fn each_is_what_it_left_on_github() {
     let at = |kind: &str| json!({"kind":kind,"project":"acme/app"});
     let mut bots = at("grok-bot");

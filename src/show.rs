@@ -139,7 +139,11 @@ fn page(result: &Value, width: usize) -> String {
     out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
-        ends.push(format!("{} more with --json", page.left_out));
+        let columns = match page.left_out {
+            1 => "column",
+            _ => "columns",
+        };
+        ends.push(format!("{} more {columns} with --json", page.left_out));
     }
     // A person sees the end of a long report first.
     if let Some(more) = result["more"].as_str() {
@@ -304,6 +308,21 @@ fn rank(key: &str) -> usize {
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }
 
+/// A command as one would type it, so that nobody has to guess where a word of it ends.
+fn typed(key: &str, value: &Value) -> Option<String> {
+    let list = value.as_array().filter(|_| key == "verify")?;
+    let word = |word: &Value| {
+        let word = word.as_str().filter(|word| !word.contains('\n'))?;
+        let plain = |c: char| c.is_alphanumeric() || "_-./:=@%+,".contains(c);
+        Some(match word.chars().all(plain) && !word.is_empty() {
+            true => word.to_owned(),
+            false => format!("'{}'", word.replace('\'', r"'\''")),
+        })
+    };
+    let words: Vec<_> = list.iter().map(word).collect::<Option<_>>()?;
+    Some(words.join(" "))
+}
+
 /// A value that fits on one line.
 fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
     Some(match value {
@@ -368,7 +387,7 @@ impl Page {
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
             let (name, unit) = label(key);
-            match short(value, unit) {
+            match typed(key, value).or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
                 None => parts.push((name, value)),
             }
@@ -564,9 +583,27 @@ Jobs
         assert_eq!(page(&result, 60), shown.trim_start());
         let narrow = page(&result, 16);
         assert!(narrow.starts_with("Agents\n       State\n  one  ready\n"));
-        assert!(narrow.ends_with("1 more with --json"), "{narrow}");
+        assert!(narrow.ends_with("1 more column with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+    }
+
+    #[test]
+    fn a_check_reads_as_one_would_type_it() {
+        let shown = |verify: Value| page(&json!({"verify": verify}), 80);
+        let check = json!([
+            "python3",
+            "-c",
+            "assert mean([]) == 0",
+            "it's",
+            "",
+            "a/b.py"
+        ]);
+        assert_eq!(
+            shown(check),
+            r"Verify  python3 -c 'assert mean([]) == 0' 'it'\''s' '' a/b.py"
+        );
+        assert_eq!(shown(json!(["a", "b\nc"])), "Verify\n  a\n  b\n  c");
     }
 
     #[test]

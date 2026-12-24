@@ -269,9 +269,15 @@ impl Drop for RunLock {
     }
 }
 
-/// The folder of a run that has started.
+/// The folder of a run that has started, by its own name or by that of its job in the queue.
 pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
-    let dir = run_dir(state, id)?;
+    let mut dir = run_dir(state, id)?;
+    if !dir.is_dir()
+        && let Ok(job) = run_dir(state, &format!("q-{id}"))
+        && job.is_dir()
+    {
+        dir = job;
+    }
     ensure!(dir.is_dir(), "there is no run called {id}");
     Ok(dir)
 }
@@ -1428,6 +1434,22 @@ mod tests {
     use super::*;
     use crate::quota::Window;
     use std::cell::Cell;
+
+    #[test]
+    fn a_run_is_found_by_the_name_of_its_job() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        for run in ["q-mean", "q-both", "both"] {
+            fs::create_dir_all(run_dir(state, run).unwrap()).unwrap();
+        }
+        let found = |id| past_run(state, id).map(|dir| dir.file_name().unwrap().to_owned());
+        assert_eq!(found("mean").unwrap(), "q-mean");
+        assert_eq!(found("q-mean").unwrap(), "q-mean");
+        // Its own name comes first.
+        assert_eq!(found("both").unwrap(), "both");
+        let why = found("mode").unwrap_err().to_string();
+        assert_eq!(why, "there is no run called mode");
+    }
 
     #[test]
     fn a_lock_given_back_a_moment_later_is_not_busy() {
