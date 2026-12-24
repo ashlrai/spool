@@ -39,6 +39,7 @@ def envelope(*rows):
 
 class GlmTests(unittest.TestCase):
     def setUp(self):
+        glm_usage._TLS_CONTEXT = None
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
         self.stdin.isatty.return_value = False
@@ -343,6 +344,14 @@ class GlmTests(unittest.TestCase):
             raw.replace(b'"percentage":', b'"percentage":0,"percentage":'),
         ):
             self.invoke(malformed)
+
+    def test_fetch_reuses_the_tls_context_across_calls(self):
+        expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+        for _ in range(2):
+            self.invoke(envelope(SHORT), "--fetch", expected=expected)
+        self.tls.assert_called_once_with(ssl.PROTOCOL_TLS_CLIENT)
+        self.tls.return_value.load_default_certs.assert_called_once_with()
+        self.assertEqual(self.https.call_count, 2)
 
     def test_only_fixed_direct_https_get_with_raw_plan_key(self):
         self.invoke(

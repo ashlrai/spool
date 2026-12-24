@@ -40,6 +40,7 @@ WINDOW_NAME = re.compile(r"[A-Za-z0-9_-]{1,96}")
 NO_READING = "The quota service did not return a reading. Try again later."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
+_TLS_CONTEXT = None
 
 
 class QuotaError(ValueError):
@@ -85,6 +86,13 @@ def refuse(status):
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
 
+def _tls_context():
+    global _TLS_CONTEXT
+    if _TLS_CONTEXT is None:
+        _TLS_CONTEXT = trust()
+    return _TLS_CONTEXT
+
+
 def fetch(connections=None):
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
@@ -93,7 +101,7 @@ def fetch(connections=None):
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
-    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
+    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=_tls_context())
     if connections is not None:
         connections.append(connection)
     try:
