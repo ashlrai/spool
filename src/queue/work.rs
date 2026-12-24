@@ -874,6 +874,8 @@ impl Wait {
 // Dropping the consumer (including on an early error) must also wake the
 // discovery thread. A failed producer closes admissions while active jobs drain.
 struct Signals<'a> {
+    /// Those that look for work while this shift goes on.
+    campaigns: Vec<String>,
     cancelled: AtomicBool,
     released: AtomicBool,
     /// An edit puts another one here.
@@ -983,7 +985,10 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         );
     }
     let beside = Beside::new(queue, pool, opts);
+    // Each has its budget for the workers and limits it began with.
+    let campaigns = profiles.iter().filter(|_| opts.for_seconds != 0);
     let signals = &Signals {
+        campaigns: campaigns.map(|p| p.id.clone()).collect(),
         cancelled: AtomicBool::new(false),
         released: AtomicBool::new(false),
         pool: Mutex::new(pool),
@@ -1087,8 +1092,8 @@ const MAX_PRODUCERS: usize = 4;
 const NOBODY: &str = "no_agent_allowed";
 const OTHER_POOL: &str = "Some plans, finds or team messages are skipped, because they were approved \
                           for the pool\nas it was. Approve them again, or undo the edit.";
-const POOL_CHANGED: &str = "pool changed, and a campaign has its budget for one pool. Start it with \
-                            a new ID. The jobs stay and go on";
+const POOL_CHANGED: &str = "Undo that and start it again, or give it a new ID and budget. Its jobs \
+                            stay";
 
 #[derive(PartialEq, Eq)]
 struct PoolStamp {
@@ -1239,6 +1244,8 @@ fn consume(
     let (mut stopping, mut pause) = (false, false);
     // Set once a new shift may have the queue.
     let mut finishing: Option<Finishing> = None;
+    // When a job whose calls broke off last went on without an answer of any agent.
+    let mut tried = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
     let mut digest = hash(pool)?;
@@ -1421,9 +1428,15 @@ fn consume(
                 next_scan = Instant::now() + Duration::from_millis(500);
                 match source.edited() {
                     Ok(None) => {}
-                    // A campaign has its budget for one pool.
-                    Ok(Some(_)) if watching => bail!(POOL_CHANGED),
                     Ok(Some(next)) => {
+                        for id in &signals.campaigns {
+                            if let Some(why) = discover::terms::refuses(queue, id, &next)? {
+                                bail!(
+                                    "the pool changed, and campaign {id} cannot go on: {why}. \
+                                     {POOL_CHANGED}"
+                                );
+                            }
+                        }
                         // What runs still needs the one before, and edits are few.
                         pool = Box::leak(Box::new(next));
                         digest = hash(pool)?;
@@ -1498,8 +1511,7 @@ fn consume(
                 checked.retain(|id, _| ids.contains(id.as_str()));
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
-                    let lost_calls =
-                        e.status == Status::Held && e.reason.as_deref() == Some("lost_calls");
+                    let lost_calls = e.lost_calls();
                     if !e.resumable() && !lost_calls {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
@@ -1519,7 +1531,9 @@ fn consume(
                         continue;
                     }
                     let moved = e.identity.pool_sha256 != digest;
-                    let other = if moved && e.pinned() {
+                    let known = skipped.get(&e.id).is_some_and(|why| why == "pool_changed");
+                    let approved = || !known && discover::terms::goes_on(queue, &e, pool);
+                    let other = if moved && e.pinned() && !approved() {
                         Some("pool_changed")
                     } else if let Some(binding) = &e.binding
                         && *binding != job_binding(&e, &opts.permissions, opts.learn)?
@@ -1555,12 +1569,19 @@ fn consume(
                         }
                     }
                     if lost_calls {
-                        if other.is_some()
-                            || !queue
-                                .record(&e)
-                                .is_some_and(|rec| rec.worker_recovered(&calls))
-                        {
+                        let Some(rec) = queue.record(&e).filter(|_| other.is_none()) else {
                             continue;
+                        };
+                        if !rec.worker_answers(&calls) {
+                            // If all agents are out of reach, one job is enough to see
+                            // when that is over. Its answer brings the others back.
+                            let pause = Duration::from_secs(crate::rests::pause(0));
+                            if !rec.worker_recovered(&calls)
+                                || tried.is_some_and(|at: Instant| at.elapsed() < pause)
+                            {
+                                continue;
+                            }
+                            tried = Some(Instant::now());
                         }
                     } else if e.binding.is_some()
                         && (other.is_some() || e.status == Status::Running)

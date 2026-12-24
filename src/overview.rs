@@ -4,7 +4,7 @@ use crate::{
     Permissions, health, holdings, inbox, integrations, meter,
     models::{name, pick},
     pace, queue, report, show, sign_ins,
-    spec::{Map, Pool},
+    spec::{Map, Pool, left_of_limit},
     still,
     store::{Ledger, now},
     teammates, upkeep,
@@ -24,6 +24,9 @@ pub struct Options {
     /// Of the jobs that are over, include only those that changed at this Unix time or later.
     #[arg(long, requires = "jobs", value_name = "SECONDS", default_value_t = 0)]
     pub since: u64,
+    /// Also those that are over and that somebody may have to look at.
+    #[arg(skip)]
+    asking: bool,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -145,9 +148,20 @@ impl Options {
             id: None,
             jobs: true,
             since: 0,
+            asking: false,
             table: false,
             refresh: false,
             permissions: Permissions::default(),
+        }
+    }
+
+    /// The same with only the jobs that can wait for a person. How long the history is
+    /// makes no difference then.
+    pub(crate) fn waiting() -> Self {
+        Self {
+            since: u64::MAX,
+            asking: true,
+            ..Self::offline()
         }
     }
 }
@@ -332,7 +346,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     snapshot["inbox"] = inbox::list(pool, state, &snapshot);
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
-        jobs.as_array_mut().expect("jobs").truncate(listed);
+        if !opts.asking {
+            jobs.as_array_mut().expect("jobs").truncate(listed);
+        }
     } else {
         drop(jobs.take());
         show::trim(&mut snapshot);
@@ -437,7 +453,8 @@ pub fn table(data: &Value) -> String {
         let target = data["mix"]["calls"][key]
             .as_u64()
             .map_or_else(|| "-".into(), |n| n.to_string());
-        let calls = cap["funded"].as_u64().unwrap();
+        let calls = cap["funded"].as_u64().and_then(left_of_limit);
+        let calls = calls.map_or_else(|| "no limit".into(), |n| n.to_string());
         let free = cap["free_slots"].as_u64().unwrap();
         out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }

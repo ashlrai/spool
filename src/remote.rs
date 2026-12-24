@@ -12,7 +12,7 @@ mod push;
 use crate::{
     Permissions, activity, compute, factories, fleet, inbox, overview,
     queue::{self, improve},
-    show::pick,
+    show::{self, pick},
     spec::{self, Pool, identifier},
     store::{held, lock, now, save},
     transport,
@@ -291,6 +291,20 @@ fn tailscale(args: &[&str]) -> Option<(&'static str, Value)> {
     })
 }
 
+/// What to do first where Tailscale gives no answer. The app looks for its first two words.
+fn first() -> &'static str {
+    let there = |program: &&str| {
+        let mut command = tailscale_command(program, &["version"]);
+        let quiet = command.stdin(Stdio::null()).stdout(Stdio::null());
+        quiet.stderr(Stdio::null()).status().is_ok()
+    };
+    if TAILSCALE.iter().any(there) {
+        "Start Tailscale and sign in first"
+    } else {
+        "Start Tailscale first. It is not on this computer yet, and https://tailscale.com/download has it"
+    }
+}
+
 fn private_name() -> Option<String> {
     let (_, found) = tailscale(&["status", "--json"])?;
     let name = found["Self"]["DNSName"].as_str()?;
@@ -375,8 +389,8 @@ fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
 }
 
 fn connect(off: bool, port: u16) -> Result<Value> {
-    let host = private_name().context("Start Tailscale and sign in first")?;
-    let before = front(&host).context("Start Tailscale and sign in first")?;
+    let host = private_name().with_context(first)?;
+    let before = front(&host).with_context(first)?;
     let mine = before.leads_to(port);
     let mut approve = None;
     if off {
@@ -456,7 +470,7 @@ fn pair(state: &Path, url: Option<&str>, port: u16) -> Result<Value> {
         Some(url) => outside(url)?,
         None => private_name()
             .or(saved)
-            .context("No private address found. Start Tailscale, or pass your own with --url")?,
+            .with_context(|| format!("{}. Or pass your own private address with --url", first()))?,
     };
     let (code, expires_at) = invite(state, Some(&host))?;
     // The code follows '#', which browsers never send to a server or a proxy.
@@ -478,6 +492,13 @@ fn pair(state: &Path, url: Option<&str>, port: u16) -> Result<Value> {
             format!("spool remote connect --port {port}")
         }),
     }))
+}
+
+/// A person has seen the picture. Its rows are for programs.
+pub fn text(report: &Value) -> String {
+    let mut report = report.clone();
+    report.as_object_mut().map(|all| all.remove("qr"));
+    show::text(&report)
 }
 
 /// Two QR rows per line of text, dark on light whatever the terminal's theme.
@@ -524,8 +545,9 @@ fn devices(state: &Path) -> Result<Value> {
     let pairing = book
         .pairing
         .filter(|p| p.expires_at > now() && p.attempts > 0);
+    let more = rows.is_empty().then_some("spool remote pair");
     Ok(json!({
-        "version":1, "serving":serving(state), "devices":rows,
+        "version":1, "serving":serving(state), "devices":rows, "more":more,
         "address":book.host.map(|h| format!("https://{h}")),
         "pairing_expires_at":pairing.map(|p| p.expires_at),
     }))
@@ -1421,4 +1443,17 @@ fn asset(path: &str) -> Option<Reply> {
         kind,
         body: body.into(),
     })
+}
+
+#[cfg(test)]
+mod view {
+    #[test]
+    fn a_person_reads_the_code_and_not_the_rows_of_the_picture() {
+        let report = serde_json::json!({"code":"ABCD-1234","qr":["1010101","0101010"]});
+        let said = super::text(&report);
+        assert!(
+            said.contains("ABCD-1234") && !said.contains("1010101"),
+            "{said}"
+        );
+    }
 }

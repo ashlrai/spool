@@ -2,8 +2,9 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, rehearsal, report::countdown,
-    service, show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
+    access, contribute::receive, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
+    rehearsal, report::countdown, service, show::usd, sign_ins, store::Ledger, team, topology,
+    trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -51,6 +52,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::agents,
         See::team,
         See::deliveries,
+        See::strangers,
         See::software,
     ]
     .iter()
@@ -1115,9 +1117,13 @@ impl<'a> See<'a> {
                         "Look at what keeps your changes waiting.",
                         format!(
                             "{mean} of the way of a change is {what}. {}",
-                            match part["nobody"] == true {
-                                true => "No area of the loop owns it.",
-                                false => "Three changes of the loop did not make that shorter.",
+                            match (part["because"].as_str(), part["nobody"] == true) {
+                                (Some(why), _) => format!(
+                                    "No code can shorten that, because {why}. {}.",
+                                    said(part, "help")
+                                ),
+                                (_, true) => "No area of the loop owns it.".into(),
+                                _ => "Three changes of the loop did not make that shorter.".into(),
                             }
                         ),
                     )
@@ -1136,6 +1142,30 @@ impl<'a> See<'a> {
             }
         }
         out
+    }
+
+    /// Changes from outside that no program and no agent may decide about. Whoever lets one
+    /// land does that on GitHub, where the change itself is in front of them.
+    fn strangers(&self) -> Vec<Entry> {
+        let asks = receive::asking(self.state);
+        let entry = |row: &Value| {
+            let (repo, head) = (said(row, "repo"), said(row, "head"));
+            let key = digest(format!("{repo}#{}@{head}", row["number"]).as_bytes());
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
+            let run = ["receive", repo, "--list"];
+            Some(Entry {
+                since: row["at"].as_u64(),
+                from: Some(said(row, "by").into()).filter(|by: &String| !by.is_empty()),
+                answers: vec![Answer::open("Open it", url, &run), Answer::go("Leave it")],
+                ..Entry::new(
+                    "stranger",
+                    &key[..12],
+                    format!("Look at “{}”, a change from outside.", said(row, "title")),
+                    said(row, "why").replace('\n', " "),
+                )
+            })
+        };
+        asks.iter().filter_map(entry).collect()
     }
 
     fn software(&self) -> Vec<Entry> {

@@ -505,6 +505,9 @@ fn uncertain_charges_survive_pool_changes_until_explicit_settlement() {
     assert_eq!(q["jobs"][0]["stage"], "transport");
     assert_eq!(q["jobs"][0]["pending"], true);
     let run: Value = serde_json::from_str(&f.raw(&["status", "q-missing"], 1)).unwrap();
+    // A job goes by its own name too.
+    let same: Value = serde_json::from_str(&f.raw(&["status", "missing"], 1)).unwrap();
+    assert_eq!((&same["pending"], &same), (&json!(true), &run));
     assert_eq!(run["status"], "uncertain");
     assert_eq!(run["units"], 1);
     f.pool["groups"]["desktop"]["limit"] = json!(32);

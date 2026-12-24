@@ -100,8 +100,8 @@ Nothing in it moves unless an agent works. It is six seconds behind, and `--minu
 lets it reach back four hours. `q` leaves it and lists the same as words, Ctrl-C only
 leaves. `--still` prints one picture, also into a file.
 
-It takes the colors your terminal has, and none with `NO_COLOR`. An agent, a pipe and a
-terminal that can only print get the list at once, and so do you with `--all`:
+It takes the colors your terminal has, and none with `NO_COLOR`. An agent and a terminal
+that can only print get the list at once, and so do you with `--all`:
 
 ```sh
 spool activity --minutes 60 --all
@@ -119,17 +119,17 @@ The list has every call that is still open and every one that ended in that time
 | `declined`, `stopped` | The worker turned the task down, or ended without a change |
 | `lost` | Spool lost contact, so the end is not known |
 
-A program gets JSON, with an entry for each call: worker, role, start, end, `outcome`
-and, where Spool knows it, `why` there was no answer. `older` counts the calls that were
-left out, and `marks` says whether the check `passed` or `failed`. There are never goals,
-code or replies in it, so a dashboard or another agent may read it. `tokens` and
-`micro_usd`, millionths of a dollar at the makers' prices, are there where they are
-known, and `billing` says who pays. `hands` names the
-last Mac app that a run used, and `hands_stopped` is true while you allow none. The steps
-of a job's calls are in its log:
+A program or a pipe gets JSON: each run with its `calls`, and for each of these the
+worker, role, start, end, `outcome` and, where Spool knows it, `why` there was no answer.
+`older` counts the calls that were left out, and `marks` says whether the check `passed`
+or `failed`. There are never goals, code or replies in it, so a dashboard or another agent
+may read it. `tokens` and `micro_usd`, millionths of a dollar at the makers' prices, are
+there where they are known, and `billing` says who pays. `hands` names the last Mac app
+that a run used, and `hands_stopped` is true while you allow none. The steps of a job's
+calls are in its log:
 
 ```sh
-spool trace q-JOB | jq -c 'select(.event == "dispatch") | .calls[]'
+spool trace JOB | jq -c 'select(.event == "dispatch") | .calls[]'
 ```
 
 `at` and `end` of a step are milliseconds from the start of its call. `steps` is null

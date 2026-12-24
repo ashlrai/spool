@@ -24,7 +24,7 @@ use std::{
 
 mod away;
 mod draft;
-pub(crate) use away::{Said, elsewhere, serve};
+pub(crate) use away::{Said, There, elsewhere, serve, there};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -193,7 +193,7 @@ fn seconds() -> u64 {
 pub(crate) type Files = Map<(String, String)>;
 
 /// `*` stays inside one folder. `**` does not.
-fn matches(pattern: &[u8], path: &[u8]) -> bool {
+pub(crate) fn matches(pattern: &[u8], path: &[u8]) -> bool {
     match pattern {
         [] => path.is_empty(),
         [b'*', b'*', b'/', rest @ ..] => {

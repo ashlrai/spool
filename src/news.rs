@@ -277,6 +277,9 @@ struct Page {
     ok: bool,
     #[serde(default)]
     url: String,
+    /// Why it could not be read.
+    #[serde(default)]
+    why: Option<String>,
     entries: Vec<Row>,
 }
 #[derive(Deserialize)]
@@ -503,10 +506,20 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
     let mut news = News::load(state)?;
+    let failed = fetched.sources.iter().filter(|(_, page)| !page.ok);
+    let failed: Vec<_> = failed
+        .filter_map(|(id, page)| {
+            let (name, why) = (known(id)?.name, page.why.as_deref().unwrap_or("no answer"));
+            Some(json!({"name":name,"why":why,"url":safe_url(page.url.clone())}))
+        })
+        .collect();
     news.merge(fetched);
     save(&state.join("news.json"), &news)?;
     let mut view = news.view(pool);
     view["status"] = json!("checked");
+    if !failed.is_empty() {
+        view["failed"] = json!(failed);
+    }
     if !chosen {
         // The changelogs were read, whatever happens to these pages.
         view["offers"] =
@@ -768,7 +781,10 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let run = format!("news-{}", &digest(format!("{stamp}").as_bytes())[..24]);
     let record = engine.execute(&run, Some(choice))?;
     if record.status != "verified" {
-        return Ok(json!({"version":1,"status":record.status,"run":run,"units":record.units}));
+        return Ok(
+            json!({"version":1,"status":record.status,"run":run,"units":record.units,
+            "more":format!("spool trace {run}")}),
+        );
     }
     let dir = run_dir(state, &run)?;
     record.check_candidate(&dir)?;
@@ -1072,6 +1088,7 @@ mod tests {
                 "ollama".into(),
                 Page {
                     ok: true,
+                    why: None,
                     url: String::new(),
                     entries,
                 },
@@ -1126,6 +1143,7 @@ mod tests {
                 "ollama".into(),
                 Page {
                     ok: false,
+                    why: None,
                     url: String::new(),
                     entries: vec![],
                 },

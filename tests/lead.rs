@@ -411,12 +411,14 @@ fn a_leader_looks_up_what_it_does_not_know_before_it_answers() {
     let first = f.read("primary.input1");
     let goal = first["goal"].as_str().unwrap();
     assert!(goal.contains("a list of 1 to 8 questions") && goal.contains("up to 3 times"));
+    // A huge number stands for no limit, and a model would take it for one.
+    assert!(!first["files"].to_string().contains("42949"), "{first}");
     assert_eq!(first["feedback"], "");
     let second = f.read("primary.input2");
     assert_eq!(second["goal"], first["goal"]);
     assert_eq!(second["files"], first["files"]);
     let told = second["feedback"].as_str().unwrap();
-    assert!(told.contains("You can 2 more times."), "{told}");
+    assert!(told.contains("or ask again, up to 2 times."), "{told}");
     let facts: Value = serde_json::from_str(&told[told.find('[').unwrap()..]).unwrap();
     let answers = facts[0]["answers"].as_array().unwrap();
     assert_eq!(answers[0]["asked"], "jobs --failed --since 1h");
@@ -456,6 +458,14 @@ fn a_leader_that_only_asks_ends_after_three_rounds_and_within_its_budget() {
         (&result["status"], &result["units"]),
         (&json!("failed"), &json!(4))
     );
+    assert!(
+        result["why"]
+            .as_str()
+            .unwrap()
+            .contains("look something up")
+    );
+    let turns = f.cli(&["lead", "--history"], "", 0)["turns"].clone();
+    assert_eq!(turns[0]["why"], result["why"]);
     let last = f.read("primary.input4")["feedback"].to_string();
     assert!(last.contains("Answer now. You cannot ask again."), "{last}");
     let args = [
@@ -592,8 +602,9 @@ fn a_leader_cancels_only_what_can_come_back() {
         f.cli(&["queue", "add", "job.json", "--id", id], "", 0);
     }
     fs::create_dir_all(f.dir.path().join(".spool/runs/q-begun")).unwrap();
+    // The map calls the first one `job:fresh`, and a model can say it that way.
     let steps =
-        ["fresh", "begun"].map(|id| json!({"do":"cancel","to":id,"why":"Nobody needs it."}));
+        ["job:fresh", "begun"].map(|id| json!({"do":"cancel","to":id,"why":"Nobody needs it."}));
     f.write("steps", &json!(steps).to_string());
     let result = f.cli(&acting("turn"), TURN, 0);
     let steps = &result["steps"];
@@ -601,6 +612,7 @@ fn a_leader_cancels_only_what_can_come_back() {
         (&steps[0]["state"], &steps[0]["undo"]),
         (&json!("done"), &json!(true))
     );
+    assert_eq!(steps[0]["says"], "Cancelled fresh");
     assert_eq!(steps[1]["state"], "offered");
     let entries = f.cli(&["inbox"], "", 0)["entries"].clone();
     let asks = entries.as_array().unwrap().iter();
@@ -1838,6 +1850,19 @@ fn worker_messages_cannot_spend_and_uncertain_answers_stay_pending() {
             .len(),
         1
     );
+}
+
+#[test]
+fn a_failed_response_says_where_the_reason_is() {
+    let f = roomy();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("primary", "ask 9");
+    f.send("poor", "operator", "primary", None, "Please review.");
+    let args = ["team", "respond", "--id", "poor", "--all-in", "--live"];
+    let said = f.cli(&args, "", 1);
+    assert_eq!(said["status"], "failed", "{said}");
+    let more = format!("spool trace {}", said["id"].as_str().unwrap());
+    assert_eq!(said["more"], more);
 }
 
 #[test]

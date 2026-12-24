@@ -1,6 +1,7 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, RefreshCw } from 'lucide-react'
 import { useLasting } from './lasting'
+import { ComputeTargets } from './ComputeTargets'
 import { absolute, count, duration, elapsed, pretty } from './model'
 import { hostName } from './names'
 import { bytes, Storage } from './Storage'
@@ -278,6 +279,7 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
         {selected.m.idle_models?.map(words=><p key={words} className="caption">{words}</p>)}
       </section>
     </>}
+    <ComputeTargets snapshot={snapshot} current={!app.loading&&!app.readError}/>
     <Storage key={[app.session?.token,snapshot.pool_sha256,app.session?.access.allIn,app.session?.access.trusted].join('/')}
       app={app} poolHash={snapshot.pool_sha256}/>
   </div>

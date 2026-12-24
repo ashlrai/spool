@@ -1,6 +1,6 @@
 //! Text presentation of the same snapshot consumed by agents. Never derive
 //! observed percentages from locally reserved dispatch units.
-use crate::show;
+use crate::{show, spec};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -58,7 +58,10 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
                     .as_u64()
                     .map_or_else(|| "-".into(), |v| v.to_string())
             };
-            let funded = number("funded");
+            let funded = match row["funded"].as_u64().map(spec::left_of_limit) {
+                Some(None) => "no limit".into(),
+                _ => number("funded"),
+            };
             let hour = number("next_hour");
             let left = row["spend_by"]
                 .as_u64()
@@ -301,6 +304,8 @@ pub fn table(report: &Value) -> String {
         write!(takes, "\n{name:width$}  {says}").unwrap();
     }
     let accounts = report["accounts"].as_array().into_iter().flatten();
+    // An account that nobody connected gives nothing in any case.
+    let accounts = accounts.filter(|a| a["workers"].as_array().is_none_or(|w| !w.is_empty()));
     let chosen = accounts.filter(|a| a["may_use"]["how"].as_str().is_some_and(|how| how != "all"));
     let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["may_use"]["says"].as_str()?)));
     let chosen: Vec<_> = chosen.collect();

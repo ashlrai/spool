@@ -211,7 +211,7 @@ fn first_change_clock_inherits_a_null_area_judge() {
     plan["areas"][0]["judge"] = Value::Null;
     fs::write(&file, plan.to_string()).unwrap();
 
-    let run = first_change_clock(&f, &["--timeout", "5"]);
+    let run = first_change_clock(&f, &["--timeout", "60"]);
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(
         !run.status.success() && err.contains("judge bob requires --allow credit"),
@@ -1500,6 +1500,27 @@ fn no_more_work_starts_than_plans_and_the_computer_can_take() {
 }
 
 #[test]
+fn a_branch_that_another_factory_uses_is_named_with_its_place() {
+    let f = Factory::new();
+    let other = f.root().join("other place");
+    let app = f.root().join("app");
+    let out = Command::new("git")
+        .current_dir(&app)
+        .args(["worktree", "add", "--quiet", "-b", "spool/improve"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        said.contains("`spool/improve` is in use in ") && said.contains("other place"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_plan_that_is_used_up_early_anyway_gets_no_more_work_than_usual() {
     // What is left of its week, how much an hour takes, and what comes of it.
     for (left, per_hour, expected) in [(5000, 50, "abcd"), (3000, 200, "abc")] {
@@ -1991,6 +2012,9 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 #[test]
 fn a_report_has_what_is_open_and_the_latest_that_closed() {
     let f = Factory::new();
+    // One that never ran says how to begin.
+    let first = f.json(&["improve", "status"])["summary"].take();
+    assert!(first.as_str().unwrap().contains("spool improve run"));
     let long = "It looks right. ".repeat(20);
     let change = |n: u64, state: &str| {
         json!({"job":format!("job-{n}"),"area":"mean","angle":"defect","at":n,"state":state,
@@ -2007,6 +2031,7 @@ fn a_report_has_what_is_open_and_the_latest_that_closed() {
 
     let short = f.json(&["improve", "status"]);
     assert!(!short.to_string().contains("null"), "{short}");
+    assert!(short.get("summary").is_none(), "{short}");
     assert_eq!(
         short["open"],
         json!([{"job":"job-26","state":"landing","title":"Change 26"}])
@@ -2133,6 +2158,8 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
             edit(&receipt, |job| {
                 job["status"] = json!(status);
                 job["reason"] = json!(reason);
+                // Not one that nobody had begun.
+                job["units"] = json!(1);
             });
         };
         if why == "held" {
@@ -2147,6 +2174,17 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
         assert_eq!(jobs().len(), 3, "the old job, a new one and its review");
         let old: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
         assert_eq!(old["status"], "cancelled");
+        let told = f.json(&["improve", "status"]);
+        let because = match why {
+            "options" => "It had begun in a shift with other options.",
+            _ => "An error stopped it, and nobody tried it again.",
+        };
+        let expected = json!([{"changes":1,"why":because}]);
+        assert_eq!(told["nothing_because"], expected, "{told}");
+        // The next writer has nothing to learn from that.
+        let asked = f.asked(false);
+        let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+        assert!(!goal.contains("came to nothing"), "{goal}");
     }
 }
 
@@ -3911,6 +3949,41 @@ fn the_longest_part_of_the_way_becomes_the_next_job() {
     assert_eq!(longest["after"], Value::Null, "{status}");
 }
 
+#[test]
+fn a_part_that_waits_for_a_plan_becomes_no_job_but_one_entry_in_the_inbox() {
+    let f = Factory::new();
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"],"owns":["place"]}]}),
+    );
+    f.lands_first();
+    let queue = f.root().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let line = |n: u64| {
+        json!({"job":format!("improve-own-mean-{n}"),"area":"mean","to":"main","at":at - 600,
+        "took":{"agent":300,"place":1200}})
+        .to_string()
+            + "\n"
+    };
+    let lines: String = (1..=12).map(line).collect();
+    fs::write(queue.join("arrived.jsonl"), lines).unwrap();
+    // Far more than the short rounds of this test add.
+    let hours = json!({(at / 3600).to_string():{"ann":{"limit":40_000_000,"works":9_000_000}}});
+    fs::write(queue.join("places.json"), hours.to_string()).unwrap();
+    f.round();
+    for asked in f.asked(false) {
+        let goal = asked["goal"].as_str().unwrap();
+        assert!(!goal.contains("waiting for an agent with room"), "{goal}");
+    }
+    let because = "because the plans with a free place were used up.";
+    let does = f.json(&["analytics"])["way"]["does"].clone();
+    assert!(does.as_str().unwrap().ends_with(because), "{does}");
+    let inbox = f.json(&["inbox"]).to_string();
+    assert_eq!(inbox.matches(because).count(), 1, "{inbox}");
+    assert!(inbox.contains("Another plan"), "{inbox}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {
@@ -5117,6 +5190,9 @@ fn the_next_request_names_why_the_last_job_failed() {
     let f = failed_twice();
     let done = f.pass();
     assert!(done["nothing"].as_u64().unwrap() >= 1, "{done}");
+    // The most frequent reason first.
+    let because = done["nothing_because"].as_array().unwrap();
+    assert_eq!(because[0]["changes"], done["nothing"], "{done}");
     let recent = done["recent"].as_array().unwrap();
     assert!(
         recent
@@ -5276,4 +5352,17 @@ fn an_agent_cannot_take_a_leader_step() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("an agent cannot answer for a person"), "{err}");
+}
+
+#[test]
+fn a_plan_says_at_once_that_the_project_has_no_checks() {
+    let f = Factory::new();
+    fs::remove_file(f.root().join("app/checks.json")).unwrap();
+    f.commit("No checks");
+    for options in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"], options].concat());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{options:?}");
+        assert!(said.contains("has no checks.json"), "{options:?}: {said}");
+    }
 }

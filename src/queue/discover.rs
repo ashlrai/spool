@@ -3,6 +3,7 @@
 use super::*;
 use crate::{Permissions, engine::Engine};
 pub(super) mod repair;
+pub(super) mod terms;
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -93,7 +94,10 @@ struct Campaign {
     profile: Discovery,
     templates: Vec<Template>,
     targets: Vec<Target>,
+    /// Of the pool it began with.
     pool_sha256: String,
+    /// Of the pool as it is.
+    now_sha256: String,
     pin: String,
 }
 
@@ -231,7 +235,7 @@ impl Target {
 }
 
 impl Campaign {
-    fn load(source: &Source, pool: &Pool) -> Result<Self> {
+    fn load(source: &Source, pool: &Pool, first: Option<&Pool>) -> Result<Self> {
         let path = match source {
             Source::Profile(path) => path,
             Source::Repair { mission, expected } => {
@@ -305,7 +309,7 @@ impl Campaign {
             path.display(),
             profile.budget
         );
-        let pool_sha256 = hash(pool)?;
+        let pool_sha256 = terms::digest(first, pool)?;
         // Pin authority, not live source bytes. Keep the original v1 tuple
         // and profile serialization byte-for-byte for existing campaigns.
         let pin = if profile.mission.is_some() {
@@ -330,6 +334,7 @@ impl Campaign {
             templates,
             targets,
             pool_sha256,
+            now_sha256: hash(pool)?,
             pin,
         })
     }
@@ -393,9 +398,18 @@ impl Grant {
             .dir
             .join("discovery")
             .join(format!("{}.json", grant.id));
+        // It may have come along to a later version of the pool since.
+        let mut identity = entry.identity.clone();
+        if let Some(first) = terms::first(queue, &grant.id)? {
+            identity.pool_sha256 = hash(&first)?;
+        }
+        let ids = [&entry.identity, &identity].map(hash);
+        let own = ids
+            .into_iter()
+            .flatten()
+            .any(|id| entry.id == format!("find-{id}"));
         ensure!(
-            entry.id == format!("find-{}", hash(&entry.identity)?)
-                && path.symlink_metadata()?.is_file()
+            own && path.symlink_metadata()?.is_file()
                 && read::<String>(&path)? == grant.pin
                 && grant.units == budget,
             "discovery pin changed"
@@ -421,7 +435,7 @@ impl Capacity {
             "cannot account for unreadable queue entries"
         );
         for e in entries {
-            if e.identity.pool_sha256 == t.pool_sha256
+            if [&t.pool_sha256, &t.now_sha256].contains(&&e.identity.pool_sha256)
                 && matches!(e.status, Status::Queued | Status::Running)
             {
                 cap.backlog += 1;
@@ -492,6 +506,8 @@ struct Scanner<'a> {
     opts: Options,
     cancelled: &'a AtomicBool,
     pin: String,
+    /// The pool that the campaign began with.
+    first: Option<Pool>,
     end: Option<Instant>,
     generation: u64,
     clean: std::collections::BTreeMap<usize, String>,
@@ -543,7 +559,7 @@ impl Scanner<'_> {
 
     fn reload(&self) -> Result<Campaign> {
         let pool: Pool = read(self.pool_path)?;
-        let t = Campaign::load(&self.opts.profile, &pool)?;
+        let t = Campaign::load(&self.opts.profile, &pool, self.first.as_ref())?;
         ensure!(
             self.pin == t.pin,
             "discovery profile, mission, pool or verifier changed"
@@ -603,7 +619,10 @@ impl Scanner<'_> {
         let job = format!("find-{}", hash(&s.identity)?);
         if self.q.path(&job).try_exists()? {
             let e = self.q.get(&job)?;
-            ensure!(e.identity == s.identity, "discovery receipt changed");
+            // Its name holds the pool it was found with, and it can be in a later one now.
+            let mut found = e.identity.clone();
+            found.pool_sha256.clone_from(&s.identity.pool_sha256);
+            ensure!(found == s.identity, "discovery receipt changed");
             let mut row = json!({"state":"duplicate","job":job,"status":e.status});
             if self.opts.plan {
                 // Duplicate inputs are shared across campaigns. A follow-up

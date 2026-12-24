@@ -51,6 +51,7 @@ class PublishTests(unittest.TestCase):
         self.missed = False
         self.release_checks = None
         self.unread = ""
+        self.pulls, self.landed = [], [NEW]
         self.since = "src/main.rs"
         # The website and Homebrew know the last release, unless a test says something else.
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
@@ -102,7 +103,7 @@ class PublishTests(unittest.TestCase):
     def changelog(self, tag):
         return changelog.find((self.root / publish.CHANGELOG).read_text(encoding="utf-8"), tag)
 
-    def run_all(self, checks="success", every=0, given=None):
+    def run_all(self, checks="success", every=0, given=None, at_once=False):
         def run(*argv, timeout=60):
             self.did.append(" ".join(argv))
             if argv[1] == "rev-parse" and argv[-1].endswith("^{commit}"):
@@ -138,6 +139,11 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = "c" * 40
+            if argv[1] == "log" and "--format=%cI" in argv:
+                return "2026-12-01T00:00:00+00:00"
+            if argv[1:3] == ("log", "--format=%H"):
+                self.assertNotIn("None", argv[3])
+                return "\n".join(self.landed)
             if argv[1] == "log":
                 return self.unread
             if argv[1] == "diff":
@@ -159,6 +165,11 @@ class PublishTests(unittest.TestCase):
         def api(route):
             if route.startswith("/releases"):
                 return self.rows
+            if route.startswith("/pulls"):
+                if isinstance(self.pulls, Exception):
+                    raise self.pulls
+                page = int(route.rsplit("=", 1)[1])
+                return self.pulls[(page - 1) * 100:page * 100]
             if "status=completed" in route:
                 stopped = dict(conclusion="cancelled", html_url="u")
                 return dict(workflow_runs=[stopped, dict(conclusion=checks, html_url="u")])
@@ -178,7 +189,7 @@ class PublishTests(unittest.TestCase):
         with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None,
                             checksums=self.sums), \
                 patch.object(publish.subprocess, "run", side_effect=edit) as edited:
-            publish.publish(given, every)
+            publish.publish(given, every, at_once)
         return edited.call_args[0][0] if edited.called else None
 
     def test_a_new_version_is_built_and_checked_before_it_is_tagged_and_published(self):
@@ -232,6 +243,70 @@ class PublishTests(unittest.TestCase):
         self.did, self.rows, self.tags = [], [], {}
         # Whoever starts it by hand decides that alone.
         self.assertEqual(self.run_all()[3], f"v{self.now}")
+
+    def pull(self, number, hours, sha=NEW, home="stranger/spool", **more):
+        when = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return dict(dict(number=number, title="Mine <!-- @all -->", merged_at=when, updated_at=when, merge_commit_sha=sha,
+                         user=dict(login="stranger"), head=dict(repo=home and dict(full_name=home))), **more)
+
+    def test_a_change_from_outside_is_on_main_for_six_hours_before_it_goes_out(self):
+        last, tag = f"v{self.now}", f"v{publish.successor(self.now)}"
+        public = [self.draft(last, False)]
+        for pulls, goes in (
+            ([self.pull(7, 5.9)], False),
+            ([self.pull(7, 6.1)], True),
+            # The newest of them counts, whatever GitHub lists first.
+            ([self.pull(7, 9), self.pull(8, 1)], False),
+            # The fork can be gone by then.
+            ([self.pull(7, 1, home=None)], False),
+            # What our own people sent, what was only closed and what an earlier version has wait for nothing.
+            ([self.pull(7, 1, home=publish.REPO)], True),
+            ([self.pull(7, 1, merged_at=None)], True),
+            ([self.pull(7, 1, sha=OLD)], True),
+            # It is found behind many others.
+            ([*(self.pull(n, 1, home=publish.REPO) for n in range(150)), self.pull(200, 2)], False),
+        ):
+            with self.subTest(pulls=pulls[-1], goes=goes):
+                self.rows, self.tags, self.head, self.did, self.out = list(public), {last: OLD}, NEW, [], []
+                self.runs, self.pulls = [], pulls
+                publish.bump(self.root, self.now)
+                done = self.run_all(every=0)
+                self.assertEqual(done and done[3], tag if goes else None)
+                begun = [d for d in self.did if f"-m Spool {tag}\n" in d or "workflow run" in d]
+                self.assertEqual(bool(begun), goes, self.did)
+                if not goes:
+                    # A person who has read it need not wait.
+                    self.assertEqual(self.run_all(at_once=True)[3], tag)
+
+    def test_without_an_answer_about_strangers_nothing_goes_out(self):
+        last = f"v{self.now}"
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.pulls = publish.ReleaseError("GitHub does not answer")
+        with self.assertRaisesRegex(publish.ReleaseError, "does not answer"):
+            self.run_all()
+        self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
+
+    def test_what_lands_from_outside_while_an_agent_writes_waits_too(self):
+        last, late = f"v{self.now}", "d" * 40
+        self.rows, self.tags, self.pulls = [self.draft(last, False)], {last: OLD}, [self.pull(7, 0, sha=late)]
+        self.merges = [NEW, late]
+
+        def write(*_):
+            self.landed.append(late)
+            return "New."
+        with patch.object(publish, "entry", write):
+            self.assertIsNone(self.run_all())
+        self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
+
+    def test_the_page_names_who_sent_something_and_not_their_words(self):
+        last = f"v{self.now}"
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.pulls = [self.pull(9, 7), self.pull(8, 8, user=None)]
+        self.run_all()
+        link = f"https://github.com/{publish.REPO}/pull"
+        self.assertIn(f"## Sent from outside\n\n- [#9]({link}/9) by [stranger](https://github.com/stranger)\n- [#8]({link}/8)\n", self.page)
+        self.assertNotIn("@all", self.page)
+        self.assertNotIn("Mine", self.page)
 
     def test_a_release_lists_its_worker_and_its_fence_once(self):
         """Later versions replace them on other computers, and no change in between has to say so."""

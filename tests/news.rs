@@ -835,7 +835,8 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
     let shim = f.root().join("python3");
     let page = json!({"version":1,"observed_at":1,"sources":{"ollama":{"ok":true,
         "url":"https://github.com/ollama/ollama/releases","entries":[{"id":"a1","title":"v1","at":null,
-        "url":"https://github.com/ollama/ollama/releases/tag/v1","text":"New."}]}}});
+        "url":"https://github.com/ollama/ollama/releases/tag/v1","text":"New."}]},
+        "mlx":{"ok":false,"url":"https://github.com/ml-explore/mlx/releases","why":"no connection","entries":[]}}});
     let script = format!(
         "#!/bin/sh\nfor last; do :; done\necho \"$last\" > {}\necho '{page}'\n",
         f.root().join("followed").display()
@@ -865,6 +866,9 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
         (&view["status"], &view["unread"]),
         (&json!("checked"), &json!(1))
     );
+    let failed = json!([{"name":"MLX","why":"no connection",
+        "url":"https://github.com/ml-explore/mlx/releases"}]);
+    assert_eq!(view["failed"], failed);
     assert_eq!(
         fs::read_to_string(f.root().join("followed")).unwrap(),
         "ollama\n"

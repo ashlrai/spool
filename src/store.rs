@@ -16,6 +16,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Somebody wants a run that is held tried again.
+pub(crate) const RETRY: &str = "retry";
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -269,9 +272,15 @@ impl Drop for RunLock {
     }
 }
 
-/// The folder of a run that has started.
+/// The folder of a run that has started, by its own name or by that of its job in the queue.
 pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
-    let dir = run_dir(state, id)?;
+    let mut dir = run_dir(state, id)?;
+    if !dir.is_dir()
+        && let Ok(job) = run_dir(state, &format!("q-{id}"))
+        && job.is_dir()
+    {
+        dir = job;
+    }
     ensure!(dir.is_dir(), "there is no run called {id}");
     Ok(dir)
 }
@@ -1270,17 +1279,33 @@ impl Record {
         )
     }
 
+    /// Whether a run that is held, because its calls broke off, can go on.
     pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
-        self.events
-            .iter()
-            .rev()
-            .find(|e| e["event"] != "pool_changed")
-            .is_some_and(|e| {
-                e["event"] == "held"
+        self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
+    }
+
+    /// Whether an agent has answered since, or a person wants it tried again.
+    pub(crate) fn worker_answers(&self, ledger: &Ledger) -> bool {
+        let last = self.events.iter().rfind(|e| e["event"] != "pool_changed");
+        last.is_some_and(|e| {
+            e["event"] == RETRY
+                || e["event"] == "held"
                     && e["detail"]["answers"]
                         .as_u64()
                         .is_some_and(|n| ledger.calls.answers > n)
-            })
+        })
+    }
+
+    /// When such a run is tried again if no agent answers before. Without that, one that
+    /// nobody else could answer for would wait for good. Each wait is longer.
+    pub(crate) fn again_at(&self) -> Option<u64> {
+        let mut held = self
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls");
+        let last = held.next().filter(|_| self.status == "held")?;
+        Some(last["at"].as_u64()? + crate::rests::pause(held.count()))
     }
 
     /// What became of it, given whether a Spool works on it.
@@ -1340,6 +1365,9 @@ impl Record {
             "candidate":self.candidate_sha256.as_ref().map(|_|dir.join("candidate"))});
         if let Some(stage) = self.uncertain_stage() {
             out["stage"] = json!(stage);
+        }
+        if let Some(at) = self.again_at().filter(|at| *at > now()) {
+            out["until"] = json!(at);
         }
         if self.status == "failed" {
             // Only its log says what went wrong.
@@ -1428,6 +1456,22 @@ mod tests {
     use super::*;
     use crate::quota::Window;
     use std::cell::Cell;
+
+    #[test]
+    fn a_run_is_found_by_the_name_of_its_job() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        for run in ["q-mean", "q-both", "both"] {
+            fs::create_dir_all(run_dir(state, run).unwrap()).unwrap();
+        }
+        let found = |id| past_run(state, id).map(|dir| dir.file_name().unwrap().to_owned());
+        assert_eq!(found("mean").unwrap(), "q-mean");
+        assert_eq!(found("q-mean").unwrap(), "q-mean");
+        // Its own name comes first.
+        assert_eq!(found("both").unwrap(), "both");
+        let why = found("mode").unwrap_err().to_string();
+        assert_eq!(why, "there is no run called mode");
+    }
 
     #[test]
     fn a_lock_given_back_a_moment_later_is_not_busy() {

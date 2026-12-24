@@ -71,6 +71,9 @@ spool bus --expect-pool POOL_SHA256 slack --id qa-1 reconcile \
 
 This only reads. It has to be the account that sent it.
 
+A Slack command that stops says why under **State** and what you can do about it. With
+`--json` it prints the state alone.
+
 ### Read the answers
 
 ```sh

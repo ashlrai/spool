@@ -128,6 +128,46 @@ impl Action {
     }
 }
 
+/// What a person does about a state in which nothing more happened. A program gets only
+/// the state.
+pub(crate) fn next(state: &str) -> &'static str {
+    match state {
+        "missing_oauth" => {
+            "Put the token of your Slack app into SPOOL_SLACK_TOKEN and run it again."
+        }
+        "invalid_auth" | "token_revoked" => {
+            "Slack does not take the token in SPOOL_SLACK_TOKEN. Copy it from your Slack app again."
+        }
+        "missing_scope" => "Your Slack app needs more scopes. `spool docs bus` has the list.",
+        "not_in_channel" | "channel_not_found" => {
+            "Add your Slack app to the channel. If it is there, the IDs you bound are of another one."
+        }
+        "channel_not_approved" => {
+            "Your Slack app has to be in the channel, and the channel has to belong to your workspace alone."
+        }
+        "different_workspace" => "The token is for another workspace than the one you bound.",
+        "different_sender" => "Another account of Slack began this message. Use its token.",
+        "sender_unbound" => "Another program began this message, so only that can confirm it.",
+        "clock_mismatch" => {
+            "Set the clock of this computer. It differs from Slack's by over five seconds."
+        }
+        "message_too_long" => "Slack takes at most 4,000 characters. Write a shorter message.",
+        "pool_changed" => "The pool changed since. `spool pool` prints its new Pool sha256.",
+        "preview_changed" => "This is not what you saw. Look at it again with `spool bus preview`.",
+        "changed_body" | "different_sender_or_time" => {
+            "The message in Slack at that time is not this one. Check the timestamp in its link."
+        }
+        "rate_limited" | "ratelimited" => "Slack takes no more requests right now. Wait a minute.",
+        "service_unavailable" => "Slack did not answer.",
+        "page_changed" => "Another reader took these answers in meanwhile. Run it again.",
+        "mailbox_full" => "The mailbox of your team has no room for these answers.",
+        "reconcile_required" => {
+            "One of the answers can be your own post without a receipt. Confirm that one first."
+        }
+        _ => "Nobody could confirm it.",
+    }
+}
+
 fn hold(name: &str) -> Value {
     json!({"state": name, "check_local_receipt": true})
 }

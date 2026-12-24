@@ -6,7 +6,7 @@ pub(super) use changes::decision_id;
 use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
-    models::name,
+    models::{name, pick},
     queue::{self, Entry, improve},
     sign_ins,
     spec::{Map, Pool},
@@ -369,6 +369,11 @@ impl<'a> World<'a> {
         for (tool, list) in listed {
             let own = self.tool(&tool);
             for (alias, offer) in list.models {
+                // Devin lists the models of everybody. Those that cost of the plan and
+                // that no agent names would hide the others.
+                if offer.price.is_some() && !pick::gives(self.pool, &tool, &alias, &offer) {
+                    continue;
+                }
                 let id = offer.usual.model.as_deref().unwrap_or(&alias);
                 let words = name::noted(&json!({"model":id})).unwrap_or_default();
                 let model = self.model(id, &words);

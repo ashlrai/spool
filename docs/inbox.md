@@ -91,6 +91,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
+| A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |

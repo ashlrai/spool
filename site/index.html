@@ -350,7 +350,7 @@
         <div>
           <h3 id="send">Or let your agent set it up</h3>
           <p>Send it this sentence. It asks first which of your accounts Spool may use.</p>
-          <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt</code></pre></div>
+          <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spoolsf.com/llms.txt</code></pre></div>
           <h3>Or use a terminal</h3>
           <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
           <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spool.ashlr.ai/install.sh | sh</code></pre></div>
@@ -406,16 +406,18 @@
     </nav>
     <p class="small">Made in the open by <a href="https://github.com/ashlrai">Ashlr</a>, and by Spool. MIT licensed. Names and logos belong to their owners. Spool works with their products and is not made or endorsed by them.</p>
     <details class="footer-egg">
-      <summary aria-label="Discover a hidden note from Spool"><span class="huge" aria-hidden="true">spool</span></summary>
+      <summary aria-label="Discover a hidden note from Spool"><span class="huge" aria-hidden="true">spool</span><span class="small">Pull the thread</span></summary>
       <div class="footer-terminal">
-        <p class="footer-terminal-title">SF <span aria-hidden="true">//</span> SOFTWARE FACTORY</p>
-        <pre aria-hidden="true">      .----.   .----.
-    .'      \ /      '.
-   /         X         \
-   \        / \        /
-    '------'   '------'</pre>
-        <p>One good change, then the next.</p>
-        <p class="footer-terminal-note">SF is a software factory, with a wink at San Francisco.</p>
+        <details><summary>SF // SOFTWARE FACTORY</summary><p>Software factory, with a wink at San Francisco.</p></details>
+        <div class="views" role="group" aria-label="Illustrative factory stations">
+          <input type="radio" name="sf" id="sf-a" checked><label for="sf-a">Assign</label>
+          <input type="radio" name="sf" id="sf-v"><label for="sf-v">Verify</label>
+          <input type="radio" name="sf" id="sf-s"><label for="sf-s">Ship</label>
+        </div>
+        <pre aria-hidden="true"> [A]---[V]---[S]
+  |           |
+  '-----------'<b>●</b></pre>
+        <p>V(T) = sum of fixed weights, one per verified outcome by T. Measure per hour and dollar; reassign.</p>
       </div>
     </details>
   </footer>

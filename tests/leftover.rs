@@ -375,6 +375,27 @@ fn a_person_says_how_much_of_each_plan_is_used() {
     let table = plan.text(&["usage", "--table"], "UTC0", true);
     assert!(!table.contains("Spool may use"), "{table}");
     assert_eq!(takes(), "opus");
+
+    // An account that nobody connected is not listed, unless somebody names it.
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["grok"]["disabled"] = json!(true);
+    fs::write(path, pool.to_string()).unwrap();
+    let told = plan.cli(&["pool", "--use", "80%"]);
+    assert_eq!(told["accounts"]["grok"]["percent"], 80);
+    let says = told["summary"].as_str().unwrap();
+    assert_eq!(
+        says.lines().skip(1).collect::<Vec<_>>(),
+        ["claude  Up to 80%"]
+    );
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    assert_eq!(table.matches("Spool may use").count(), 1, "{table}");
+    let told = plan.cli(&["pool", "--use", "grok=50%"]);
+    let says = told["summary"].as_str().unwrap();
+    assert!(
+        says.ends_with("\nclaude  Up to 80%\ngrok    Up to 50%"),
+        "{says}"
+    );
 }
 
 #[test]

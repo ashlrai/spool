@@ -31,7 +31,7 @@ const GROUPS: [(&str, &str); 9] = [
     ),
     (
         "Improve",
-        "improve check prove news upkeep changelog experiment cycle community contribute",
+        "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -461,6 +461,7 @@ spool analytics --days 30
 spool remote serve --start --leader codex,claude --all-in --live
 spool remote pair
 spool remote chat add telegram
+spool remote chat add slack --person U01ABC2DEF
 spool remote connect
 spool remote chat link telegram
 spool remote chat list
@@ -593,6 +594,8 @@ spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
+spool receive OWNER/REPO
+spool receive OWNER/REPO --list
 spool numbers
 spool numbers --publish
 spool numbers --check "build and test"

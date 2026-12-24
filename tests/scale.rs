@@ -75,9 +75,30 @@ impl Factory {
         cmd.current_dir(self.root())
             .env("TMPDIR", self.root())
             .env_remove("SPOOL_IO_COUNTS_FILE")
-            .args(["--pool", "fleet.json", "queue"])
-            .args(args);
+            .args(["--pool", "fleet.json"]);
+        // The app asks for this one every few seconds.
+        match args[0] {
+            "snapshot" => cmd.arg("status").args(&args[1..]),
+            "inbox" => cmd.args(args),
+            _ => cmd.arg("queue").args(args),
+        };
         cmd
+    }
+
+    /// `spool status` as it stands, and again after a look at every job.
+    fn both(&self, args: &[&str]) -> (Value, Value) {
+        let args = [&["snapshot"], args].concat();
+        // What only says when somebody looked is no part of the answer.
+        let ask = || {
+            let mut said = self.run(&args)["queue"].take();
+            for job in said["jobs"].as_array_mut().into_iter().flatten() {
+                job.as_object_mut().unwrap().remove("notes");
+            }
+            said
+        };
+        let quick = ask();
+        let _ = fs::remove_file(self.counts());
+        (quick, ask())
     }
 
     fn run(&self, args: &[&str]) -> Value {
@@ -123,6 +144,37 @@ impl Factory {
             fs::write(path, receipt.to_string()).unwrap();
         }
         self.run(&["work", "--jobs", "1"]);
+    }
+
+    /// So many jobs that wait for an agent whose account is used up.
+    fn wait(&self, total: usize) {
+        let edit = |name: &str, change: &dyn Fn(&mut Value)| {
+            let path = self.root().join(name);
+            let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            change(&mut value);
+            fs::write(path, value.to_string()).unwrap();
+        };
+        edit("fleet.json", &|pool| {
+            let mut other = pool["resources"]["a"].clone();
+            other["group"] = json!("other");
+            pool["resources"]["b"] = other;
+            pool["groups"]["other"] = json!({"billing":"local","slots":1,"limit":1});
+            pool["actions"]["b"] = json!({"writer":"b"});
+        });
+        edit("mission.json", &|mission| {
+            mission["allow_resources"] = json!(["b"]);
+        });
+        self.add("last");
+        self.run(&["work", "--live", "--jobs", "1"]);
+        for n in 0..total {
+            self.add(&format!("waits-{n:03}"));
+        }
+        self.run(&["work", "--live", "--jobs", "1"]);
+        edit("mission.json", &|mission| {
+            mission["allow_resources"] = json!(["a"]);
+        });
+        // What was saved just now is read again until it is two seconds old.
+        std::thread::sleep(std::time::Duration::from_millis(2100));
     }
 
     fn seed_results(&self, total: usize) -> usize {
@@ -248,6 +300,29 @@ fn dispatch_with_results_and_pool_at_scale() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_job_that_ends_costs_no_look_at_all_that_wait() {
+    let [few, many] = [5, 50].map(|total| {
+        let factory = Factory::new();
+        factory.wait(total);
+        let [short, long] = [2, 6].map(|jobs| {
+            for n in 0..jobs {
+                factory.add(&format!("runs-{jobs}-{n}"));
+            }
+            let (report, counts) = factory.measured_work();
+            assert_eq!(report["finished"], jobs, "{report}");
+            assert_eq!(report["counts"]["blocked"], total, "{report}");
+            println!("{jobs} jobs beside {total} that wait: {counts}");
+            counts["files_read"].as_u64().unwrap()
+        });
+        // What four more jobs cost.
+        long - short
+    });
+    // A busy computer makes some rounds more.
+    assert!(many.abs_diff(few) <= 8, "{few} and {many} files");
+}
+
 #[test]
 fn replacing_the_pool_between_claims_stops_no_work() {
     let factory = Factory::new();
@@ -310,6 +385,139 @@ fn dispatch_with_finished_history() {
                 "{status_counts}"
             );
         }
+    }
+}
+
+#[test]
+fn a_look_at_a_factory_does_not_grow_with_its_history() {
+    let at = |ago: u64| {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        (now.unwrap().as_secs() - ago).to_string()
+    };
+    let mut before = None;
+    for total in [100, 1_000] {
+        let factory = Factory::new();
+        factory.seed(total);
+        // One that failed a while ago is still shown for a week, and no other.
+        let path = factory.receipt("past-0001");
+        let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old["status"] = json!("failed");
+        old["updated_at"] = json!(at(3600).parse::<u64>().unwrap());
+        fs::write(path, old.to_string()).unwrap();
+        fs::remove_file(factory.counts()).unwrap();
+        factory.add("fresh");
+        factory.run(&["snapshot"]);
+        let counts = ["snapshot", "inbox"].map(|look| {
+            let (said, counts) = factory.measured(&[look]);
+            println!("{total} historical jobs ({look}): {counts}");
+            assert!(said.to_string().contains("past-0001"), "{said}");
+            assert!(counts["files_read"].as_u64().unwrap() < 40, "{counts}");
+            assert!(counts["dir_entries_read"].as_u64().unwrap() < 5, "{counts}");
+            ["files_read", "dir_entries_read"].map(|key| counts[key].clone())
+        });
+        assert_eq!(*before.get_or_insert_with(|| counts.clone()), counts);
+        // Work goes on, and the index with it.
+        assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+        factory.add("next");
+        // All of them ended within a second or two.
+        let since = (at(0).parse::<u64>().unwrap() + 1).to_string();
+        for args in [&[][..], &["--jobs", "--since", &since], &["--jobs"]] {
+            let (quick, whole) = factory.both(args);
+            assert_eq!(quick["all_counts"]["cancelled"], total - 1);
+            assert_eq!(quick, whole, "{args:?}");
+        }
+        let (_, counts) = factory.measured(&["snapshot", "--jobs", "--since", &since]);
+        assert!(counts["dir_entries_read"].as_u64().unwrap() < 5, "{counts}");
+    }
+}
+
+#[test]
+fn the_short_look_at_a_factory_says_what_a_look_at_every_job_says() {
+    let factory = Factory::new();
+    factory.seed(60);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let ended = [
+        "verified",
+        "failed",
+        "cancelled",
+        "already_passing",
+        "unanswered",
+        "abandoned",
+    ];
+    for n in 0..60 {
+        let path = factory.receipt(&format!("past-{n:04}"));
+        let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        job["status"] = json!(ended[n % ended.len()]);
+        job["units"] = json!(n % 4);
+        // From now to two weeks ago, some of them in another pool.
+        job["updated_at"] = json!(now - (n * n * 350) as u64);
+        if n % 7 == 3 {
+            job["pool_sha256"] = json!("0".repeat(64));
+        }
+        if n % 11 == 5 {
+            job["revises"] = json!("past-0000");
+        }
+        fs::write(path, job.to_string()).unwrap();
+    }
+    let _ = fs::remove_file(factory.counts());
+    let same = |what: &str| {
+        // Everybody who asks what waits for a person hears the same.
+        let entries = |mut said: Value| said["entries"].take();
+        let inbox = entries(factory.run(&["inbox"]));
+        assert!(
+            inbox.as_array().is_some_and(|all| !all.is_empty()),
+            "{what}"
+        );
+        assert_eq!(
+            inbox,
+            entries(factory.run(&["snapshot", "--jobs"])["inbox"].take())
+        );
+        // The first look can find no index, and the second has the one it left.
+        factory.run(&["snapshot"]);
+        assert!(factory.counts().is_file(), "{what}");
+        for since in [now + 1, now - 100, now - 90_000, 0] {
+            let since = since.to_string();
+            for args in [&["--jobs", "--since", &since][..], &[]] {
+                factory.run(&["snapshot"]);
+                let (quick, whole) = factory.both(args);
+                assert_eq!(quick, whole, "{what}, {args:?}");
+                // Some belong to another pool.
+                assert_ne!(quick["counts"], quick["all_counts"]);
+            }
+        }
+    };
+    same("only finished jobs");
+    for id in ["one", "two", "three"] {
+        factory.add(id);
+    }
+    same("some that wait");
+    factory.run(&["cancel", "two"]);
+    same("one more cancelled");
+    assert_eq!(factory.measured_work().0["finished"], 2);
+    same("two more verified");
+    factory.run(&["retry", "two"]);
+    same("one that waits again");
+
+    // The call of one that ended can still be open. Then every job is looked at.
+    let capacity = factory.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&capacity).unwrap()).unwrap();
+    ledger["pending"]["q-past-0002"] = json!({
+        "groups":["local"],"step":1,"role":"writer","total_units":1,"until":now + 3600
+    });
+    fs::write(&capacity, ledger.to_string()).unwrap();
+    for args in [&["--jobs", "--since", &now.to_string()][..], &[]] {
+        let (quick, whole) = factory.both(args);
+        assert_eq!(quick, whole, "{args:?}");
+        // No index comes of that, because the receipt does not say it all.
+        assert!(!factory.counts().exists());
+        ledger["pending"] = json!({});
+        fs::write(&capacity, ledger.to_string()).unwrap();
+        factory.run(&["snapshot"]);
+        ledger["pending"]["q-past-0002"] = json!({
+            "groups":["local"],"step":1,"role":"writer","total_units":1,"until":now + 3600
+        });
+        fs::write(&capacity, ledger.to_string()).unwrap();
     }
 }
 

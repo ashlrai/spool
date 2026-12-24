@@ -585,6 +585,26 @@ class DevinCommandTests(unittest.TestCase):
         )
         self.assertEqual(sum("--print" in args for args in self.args), 1)
 
+    def test_every_free_model_may_be_named_and_is_looked_up_before_every_prompt(self):
+        free = ["--devin-home-workspace", "--devin-included", "--devin-free", "--decline-events", "--model"]
+        glm = "glm-5.3"
+        for argv in (
+            ["--devin-home-workspace", "--devin-free", "--model", glm],
+            [*free, glm, "--devin-preview", glm],
+            [*free, "glm-latest"],
+            [*free, "swe-2-1-priority-high"],
+        ):
+            with self.assertRaises(worker.Refusal):
+                self.options(*argv)
+        self.catalog = payload(family("glm", model(glm), model("glm-5.4", "Low cost")), family("swe", model(HIGH)))
+        for uid in (glm, HIGH):
+            self.dispatch(self.options(*free, uid))
+            self.assertEqual(self.args[-1][-2:], ["--model", uid])
+        for uid in ("glm-5.4", "glm-9"):
+            with self.assertRaises(worker.DispatchDeclined):
+                self.dispatch(self.options(*free, uid))
+        self.assertEqual(sum("--print" in args for args in self.args), 2)
+
     def over(self, code, data):
         """The call ended, and it does not claim that it never began."""
         self.assertIn((code, json.loads(data)["status"]), ((66, "proposal_rejected"), (68, "worker_stopped")))

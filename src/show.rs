@@ -95,6 +95,7 @@ pub fn wrapped(text: &str, width: usize) -> String {
         let column = match line[start..].rfind("  ") {
             // These two are commands to copy.
             _ if line[start..].starts_with("Next  ") => usize::MAX,
+            _ if line[start..].starts_with("Verify  ") => usize::MAX,
             None if start == 2 => usize::MAX,
             Some(gap) => seen(&line[..start + gap + 2]),
             None => start,
@@ -130,10 +131,20 @@ fn page(result: &Value, width: usize) -> String {
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    if result["check_local_receipt"] == true {
+        let next = crate::team::bus::slack_next(result["state"].as_str().unwrap_or_default());
+        // Only that knows whether a post began before it stopped.
+        let next = format!("{next} `spool bus status` says how the message stands.");
+        out.push_str(&format!("\n\n{}", wrapped(&next, width).trim_end()));
+    }
     out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
-        ends.push(format!("{} more with --json", page.left_out));
+        let columns = match page.left_out {
+            1 => "column",
+            _ => "columns",
+        };
+        ends.push(format!("{} more {columns} with --json", page.left_out));
     }
     // A person sees the end of a long report first.
     if let Some(more) = result["more"].as_str() {
@@ -256,6 +267,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "says" => true,
         // The app picks a picture with it, and `steered` says where a person typed last.
         "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
+        // A sentence says what to do instead.
+        "check_local_receipt" => true,
         // The last line says it.
         "older" | "more" => map.get("more").is_some_and(Value::is_string),
         // The next command asks for these, so a person has to see them.
@@ -294,6 +307,21 @@ fn rank(key: &str) -> usize {
         folder tool steered since agents";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
+}
+
+/// A command as one would type it, so that nobody has to guess where a word of it ends.
+fn typed(key: &str, value: &Value) -> Option<String> {
+    let list = value.as_array().filter(|_| key == "verify")?;
+    let word = |word: &Value| {
+        let word = word.as_str().filter(|word| !word.contains('\n'))?;
+        let plain = |c: char| c.is_alphanumeric() || "_-./:=@%+,".contains(c);
+        Some(match word.chars().all(plain) && !word.is_empty() {
+            true => word.to_owned(),
+            false => format!("'{}'", word.replace('\'', r"'\''")),
+        })
+    };
+    let words: Vec<_> = list.iter().map(word).collect::<Option<_>>()?;
+    Some(words.join(" "))
 }
 
 /// A value that fits on one line.
@@ -360,7 +388,7 @@ impl Page {
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
             let (name, unit) = label(key);
-            match short(value, unit) {
+            match typed(key, value).or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
                 None => parts.push((name, value)),
             }
@@ -556,9 +584,30 @@ Jobs
         assert_eq!(page(&result, 60), shown.trim_start());
         let narrow = page(&result, 16);
         assert!(narrow.starts_with("Agents\n       State\n  one  ready\n"));
-        assert!(narrow.ends_with("1 more with --json"), "{narrow}");
+        assert!(narrow.ends_with("1 more column with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+    }
+
+    #[test]
+    fn a_check_reads_as_one_would_type_it() {
+        let shown = |verify: Value| page(&json!({"verify": verify}), 80);
+        let check = json!([
+            "python3",
+            "-c",
+            "assert mean([]) == 0",
+            "it's",
+            "",
+            "a/b.py"
+        ]);
+        assert_eq!(
+            shown(check),
+            r"Verify  python3 -c 'assert mean([]) == 0' 'it'\''s' '' a/b.py"
+        );
+        assert_eq!(shown(json!(["a", "b\nc"])), "Verify\n  a\n  b\n  c");
+        // Half of a command is another command.
+        let narrow = page(&json!({"verify":["python3", "-c", "assert 1 == 1"]}), 24);
+        assert_eq!(narrow, "Verify  python3 -c 'assert 1 == 1'");
     }
 
     #[test]
@@ -567,6 +616,17 @@ Jobs
         assert_eq!(more(7), "Nothing yet.\n\n7 older with spool all");
         assert_eq!(more(0), "Nothing yet.\n\nMore: spool all");
         assert_eq!(page(&json!({"more": true}), 80), "More  yes");
+    }
+
+    #[test]
+    fn what_slack_did_not_do_ends_with_what_to_do_about_it() {
+        let held = json!({"state":"missing_oauth","check_local_receipt":true});
+        assert_eq!(
+            page(&held, 80),
+            "State  missing_oauth\n\n\
+             Put the token of your Slack app into SPOOL_SLACK_TOKEN and run it again. `spool\n\
+             bus status` says how the message stands."
+        );
     }
 
     #[test]

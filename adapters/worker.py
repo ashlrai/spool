@@ -1030,7 +1030,9 @@ def devin_options(args, env):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
-        args.model, modern = module.permit(args.model, args.devin_preview)
+        # With --devin-free the model of this call is the one to look up, whichever it is.
+        free = args.devin_free and not re.match(r"swe(?:$|[._-])", args.model)
+        args.model, modern = module.permit(args.model, args.model if free else args.devin_preview)
     except (TimeoutError, subprocess.TimeoutExpired):
         raise
     except Exception:
@@ -2428,6 +2430,7 @@ def options():
     parser.add_argument(
         "--devin-preview", metavar="UID", help="opt in to one exact non-SWE Free variant"
     )
+    parser.add_argument("--devin-free", action="store_true", help="allow every variant that Devin lists as Free now")
     parser.add_argument(
         "--decline-events", action="store_true", help="confirm an included Devin writer stopped before launch"
     )
@@ -2551,13 +2554,15 @@ def options():
         "using apps needs --project",
     )
     require(not args.shell or args.project and args.provider in ("claude", "codex"), "--shell needs --project with Claude Code or Codex")
-    if args.devin_preview is not None:
+    require(not args.devin_free or args.devin_included and args.devin_preview is None, "--devin-free needs --devin-included alone")
+    other = args.devin_free and not re.match(r"swe(?:$|[._-])", args.model or "swe")
+    if args.devin_preview is not None or other:
         require(
-            args.devin_included and args.provider == "devin" and args.model == args.devin_preview
+            args.devin_included and args.provider == "devin" and args.model == (args.devin_preview or args.model)
             and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,126}", args.model) and ".." not in args.model
             and not re.match(r"swe(?:$|[._-])", args.model)
             and not re.search(r"(?:^|[._-])(?:default|auto|latest)$", args.model),
-            "pin one non-SWE Devin preview UID",
+            "name one exact non-SWE model of Devin",
         )
     else:
         require(

@@ -655,6 +655,87 @@ fn a_preview_is_exact_and_declined_once_it_costs_something() {
     assert_eq!(calls, "glm-5.3\n");
 }
 
+/// The models of the kit's accounts: what each costs and whether it may be asked for.
+#[cfg(unix)]
+fn listed(kit: &Path) -> Vec<String> {
+    let models = invoke(kit, &["models"], 0);
+    let rows = models["offered"].as_array().unwrap().iter();
+    let rows = rows.filter(|row| row["account"] == "devin-included");
+    let text = |row: &Value| {
+        let (model, price) = (&row["model"], &row["price"]);
+        format!("{model} {} {price} {}", row["efforts"], row["allowed"]).replace('"', "")
+    };
+    rows.map(text).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn every_model_that_devin_lists_is_shown_with_its_price() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    assert_eq!(listed(&kit).len(), 1, "nobody asked Devin yet");
+    invoke(&kit, &["providers", "--refresh"], 0);
+    let mut rows = listed(&kit);
+    rows.sort();
+    let wanted = [
+        "GLM 5.3 [] free false",
+        "GLM 5.4 [] free false",
+        "SWE 2.1 Max Lightning [] high false",
+        "SWE 2.1 Max Priority [] medium false",
+        "SWE 2.1 [high,max] free true",
+        "SWE 2.2 [high] free true",
+        // What the pool says, until the worker has said which one that is.
+        "SWE [high] null null",
+    ];
+    assert_eq!(rows, wanted);
+    // On the map, those that nobody here may use would only hide the others.
+    let map = invoke(&kit, &["map", "models"], 0).to_string();
+    assert!(map.contains("SWE 2.2") && !map.contains("Lightning") && !map.contains("GLM"));
+    // What costs something from now on is no longer offered to a worker for free ones.
+    fs::write(home.join("changed"), "").unwrap();
+    invoke(&kit, &["providers", "--refresh"], 0);
+    let rows = listed(&kit);
+    assert!(
+        rows.contains(&"SWE 2.2 [high] low false".into()),
+        "{rows:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn with_devin_free_jobs_also_go_to_free_models_of_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    let pool = starter(home, "devin-max", &["--devin-free"]);
+    let command = pool["resources"]["devin"]["command"].as_array().unwrap();
+    assert!(command.contains(&json!("--devin-free")));
+    install_devin_double(home);
+    invoke(&kit, &["providers", "--refresh"], 0);
+    let rows = listed(&kit);
+    for model in ["GLM 5.3", "GLM 5.4", "SWE 2.2"] {
+        let own = |row: &&String| row.starts_with(model) && row.ends_with("free true");
+        assert_eq!(rows.iter().filter(own).count(), 1, "{model}: {rows:?}");
+    }
+    let mut calls = String::new();
+    for n in 0..12 {
+        let id = format!("job-{n}");
+        invoke(&kit, &["queue", "add", "mission.json", "--id", &id], 0);
+        let work = ["queue", "work", "--live", "--all-in", "--learn"];
+        invoke(&kit, &work, 0);
+        calls = fs::read_to_string(home.join("calls")).unwrap();
+        if calls.contains("glm-") {
+            break;
+        }
+    }
+    assert!(calls.contains("glm-5."), "{calls}");
+    // It asks before every call, so a price that changed after the list counts at once.
+    assert!(calls.starts_with("swe-2-2-high\n"), "{calls}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_removed_subdirectory_does_not_block_script_renewal() {

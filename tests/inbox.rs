@@ -183,6 +183,12 @@ impl Factory {
             receipt["status"] = json!(status);
             receipt["reason"] = json!(reason);
         });
+        // Spool notes which jobs are open, and counts anew after one that was over.
+        let queue = self.root().join(".spool/queue");
+        if queue.join("active").is_dir() {
+            fs::write(queue.join("active").join(id), "").unwrap();
+        }
+        let _ = fs::remove_file(queue.join("counts.json"));
     }
 
     fn calls(&self) -> Vec<Value> {

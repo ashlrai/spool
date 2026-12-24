@@ -113,9 +113,16 @@ fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
     }
 }
 
-/// Who makes the accounts of a pool, and whether each is a plan.
+/// Who makes the accounts of a pool, and whether each is a plan. `spool init` also writes
+/// down accounts that nobody has connected, with workers that are off.
 pub(crate) fn makers(pool: &Pool) -> BTreeSet<(&'static str, bool)> {
-    let groups = pool.groups.iter().filter(|(_, g)| g.billing != "local");
+    let connected = |id: &String| {
+        let own = pool.resources.values().filter(|r| r.group == *id);
+        let mut off = own.map(|r| r.disabled).peekable();
+        off.peek().is_none() || !off.all(|off| off)
+    };
+    let groups = pool.groups.iter();
+    let groups = groups.filter(|(id, g)| g.billing != "local" && connected(id));
     let row = |id: &String| {
         // Its name says nothing, so what its workers run does.
         let mut own = pool.resources.values().filter(|r| r.group == *id);

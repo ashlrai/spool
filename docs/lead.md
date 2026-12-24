@@ -97,7 +97,7 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 | `stop` | End the shift once the jobs that run are done |
 | `off`, `on` | Give an agent no new jobs, or give it some again |
 | `retry` | Put a held job back in line, or a cancelled one that had not begun |
-| `cancel` | Cancel a job that does not run |
+| `cancel` | Cancel a job. One that has begun waits for your word |
 | `note` | Send a text to a job, which all its later calls get |
 | `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
 | `refresh` | Read all limits and check all agents again |

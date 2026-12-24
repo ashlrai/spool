@@ -2148,14 +2148,19 @@ def sections(url, text):
             yield title, at, text[start:end], None
 
 
-def read(source):
-    url = SOURCES[source]
-    parser = sections if ".md" in url else releases if "/repos/" in url else feed
-    # The page for a person to read.
+def shown_at(url):
+    """The page for a person to read."""
     page = url.replace("api.github.com/repos/", "github.com/")
     page = re.sub(r"raw\.githubusercontent\.com/([^/]+/[^/]+)/", r"github.com/\1/blob/", page)
     if "/blob/" not in page:
         page = re.sub(r"(?:(?:/index|/rss)?\.(?:atom|xml)|\.md)(?=\?|$)", "", page)
+    return page
+
+
+def read(source):
+    url = SOURCES[source]
+    parser = sections if ".md" in url else releases if "/repos/" in url else feed
+    page = shown_at(url)
     rows, found = {}, False
     for title, at, body, link in parser(url, fetch(url)):
         found = True
@@ -2243,15 +2248,17 @@ def main(names):
         return 2
     jobs = {name: start(name) for name in names}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
+    failed = {}
     for name, job in jobs.items():
         error = job.exception() if job in done else ValueError(f"no reply within {TIMEOUT} s")
         if error:
             # Only our own words are shown. Any other error can hold private detail.
-            reason = error if type(error) is ValueError else type(error).__name__
+            reason = str(error) if type(error) is ValueError else type(error).__name__
             print(f"Could not read {name}: {reason}. Open {SOURCES[name]} to check it. If the page moved, "
                   "update SOURCES in adapters/news.py. Otherwise try again later.", file=sys.stderr)
-    found = {name: job.result() if job in done and not job.exception() else {"ok": False, "entries": []}
-             for name, job in jobs.items()}
+            why = "no connection" if isinstance(error, OSError) else reason
+            failed[name] = {"ok": False, "url": shown_at(SOURCES[name]), "why": why, "entries": []}
+    found = {name: failed[name] if name in failed else job.result() for name, job in jobs.items()}
     print(json.dumps({"version": 1, "observed_at": int(time.time()), "sources": found}, separators=(",", ":")))
     return 0
 

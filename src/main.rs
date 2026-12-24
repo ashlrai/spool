@@ -244,6 +244,8 @@ enum Command {
     },
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
+    /// Let safe changes from strangers land in your project.
+    Receive(contribute::receive::Options),
     /// Count what a project on GitHub has proven, and who wrote it.
     Numbers(numbers::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
@@ -631,7 +633,8 @@ fn app(cli: Cli) -> Result<Value> {
             let dir = past_run(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
             let mut summary = rec.summary(&dir)?;
-            let call = Ledger::load(state)?.pending.remove(id);
+            // A job of the queue goes by its own name too.
+            let call = Ledger::load(state)?.pending.remove(&rec.id);
             let alive = activity::alive(&dir);
             summary["status"] = json!(rec.state(alive));
             summary["pending"] = json!(call.is_some());
@@ -673,6 +676,7 @@ fn app(cli: Cli) -> Result<Value> {
         | Command::Experiment { .. }
         | Command::Cycle { .. }
         | Command::Contribute(_)
+        | Command::Receive(_)
         | Command::Resume { .. } => true,
         _ => false,
     };
@@ -709,6 +713,7 @@ fn app(cli: Cli) -> Result<Value> {
             | Command::Experiment { .. }
             | Command::Cycle { .. }
             | Command::Contribute(_)
+        | Command::Receive(_)
             | Command::Resume { .. }
             // A sleeping computer would drop off the phone's network.
             | Command::Remote {
@@ -790,6 +795,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Improve { action } = cmd {
         let report = queue::improve::run(&pool, state, action)?;
         return go_on(report, &path, state, false, lease);
+    }
+    if let Command::Receive(options) = cmd {
+        return contribute::receive::run(&options, &pool, state);
     }
     if let Command::Contribute(options) = cmd {
         if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
@@ -941,9 +949,19 @@ fn app(cli: Cli) -> Result<Value> {
                 .filter_map(|id| Some((id.clone(), l.told(&pool, id, at)?)))
                 .collect();
             if chose {
-                let rows = uses
+                // One that nobody connected gives nothing, unless somebody just named it.
+                let connected = |id: &String| {
+                    let mut workers = pool.resources.values();
+                    workers.any(|r| r.group == *id && !r.disabled)
+                };
+                let shown = uses
                     .iter()
-                    .map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
+                    .filter(|(id, told)| connected(id) || told["own"] == true);
+                let shown: Vec<_> = shown.collect();
+                let width = shown.iter().map(|(id, _)| id.len()).max().unwrap_or(0);
+                let rows = shown.iter().map(|(id, told)| {
+                    format!("{id:width$}  {}", told["says"].as_str().unwrap_or(""))
+                });
                 let rows = rows.collect::<Vec<_>>().join("\n");
                 return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
                     "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));
@@ -1217,6 +1235,8 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
         Some(Command::Numbers(_)) if person => Some(numbers::text),
+        Some(Command::Offers(_)) if person => Some(offers::text),
+        Some(Command::Remote { .. }) if person => Some(remote::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {
