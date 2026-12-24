@@ -566,6 +566,37 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("credit=WINDOW", output.getvalue())
 
+    def test_command_parses_each_valid_mapping_once(self):
+        splits = 0
+
+        class Mapping(str):
+            def split(self, sep=None, maxsplit=-1):
+                nonlocal splits
+                splits += 1
+                return super().split(sep, maxsplit)
+
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(20)]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York",
+        ]
+        for mapping in mappings:
+            argv += ["--map", mapping]
+        output = io.StringIO()
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(splits, 20)
+
     def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
         scans = 0
 

@@ -263,10 +263,11 @@ def destinations(source, mappings):
     return found
 
 
-def normalize(source, rows, zone, now, mappings, grant=None, account=None):
+def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, mapped=None):
     windows = {}
     require(rows)
-    mapped = destinations(source, mappings)
+    if mapped is None:
+        mapped = destinations(source, mappings)
     by_label = {}
     if source == "claude":
         resets = {}
@@ -358,7 +359,7 @@ def main():
         )
     try:
         # A mapping that can never be accepted must not cost a capture on every run.
-        destinations(args.source, args.map)
+        mapped = destinations(args.source, args.map)
     except Exception:
         raise InvalidCommand(
             "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
@@ -377,7 +378,7 @@ def main():
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         rows = capture(args.browser, args.source, args.account)
     observation = json.dumps(
-        normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
+        normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
     )
     try:
         print(observation, flush=True)
