@@ -96,7 +96,7 @@ impl Panel {
                     .is_some_and(|(a, b)| a <= b))
     }
     fn duet_valid(&self, at: u64) -> bool {
-        matches!(self.duet.len(), 0 | 2)
+        self.duet.len() == 2
             && self.duet.iter().all(|(k, r)| {
                 r.remaining_bps <= 10_000
                     && match k.as_str() {
@@ -333,7 +333,6 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
             None
         };
     let duet = coupled
-        && !p.duet.is_empty()
         && p.duet_valid(at)
         && meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok();
     Ok(Evidence {
