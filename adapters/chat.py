@@ -150,6 +150,14 @@ def post_pieces(text, size, post):
         rest = rest[len(part):].lstrip()
 
 
+def messages_or_cursor(found, cursor, moved):
+    if found:
+        found[-1]["cursor"] = cursor
+    elif moved:
+        return [dict(event="cursor", cursor=cursor)]
+    return found
+
+
 class Telegram:
     host, pause = "api.telegram.org", 0
 
@@ -213,12 +221,8 @@ class Telegram:
         if high == offset:
             return
         self.pending = high
-        if not found:
-            yield dict(event="cursor", cursor=str(high))
-            return
         # Trailing updates that were not messages still have to be stored.
-        found[-1]["cursor"] = str(high)
-        yield from found
+        yield from messages_or_cursor(found, str(high), True)
 
     def send(self, chat, text, _reply):
         chat = int(chat)
@@ -289,11 +293,7 @@ class Discord:
                     id=m["id"], sender=self.person, chat=room,
                     at=((int(m["id"]) >> 22) + self.epoch) // 1000,
                     text=m["content"], cursor=str(self.after)))
-        if found:
-            found[-1]["cursor"] = str(self.after)
-            yield from found
-        elif self.after != start:
-            yield dict(event="cursor", cursor=str(self.after))
+        yield from messages_or_cursor(found, str(self.after), self.after != start)
 
     def send(self, chat, text, _reply):
         room = self.channel(chat)
@@ -373,11 +373,7 @@ class Slack:
                 found.append(dict(
                     id=m["ts"], sender=self.person, chat=self.room,
                     at=int(ts), text=text, cursor=self.after))
-        if found:
-            found[-1]["cursor"] = self.after
-            yield from found
-        elif self.after != start:
-            yield dict(event="cursor", cursor=self.after)
+        yield from messages_or_cursor(found, self.after, self.after != start)
 
     def send(self, chat, text, _reply):
         if chat != self.room:
