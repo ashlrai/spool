@@ -135,6 +135,27 @@ Windows from all but Antigravity, the answer comes in one piece.
 In a terminal, `spool trace lead-1` shows both for each call, also while it works. With
 `--json` they are its `thought` and `text`.
 
+## Dictate a message
+
+In the app, press Command+L on a Mac or Control+L on other computers to focus the
+leader's message field. On the phone, tap the field. Use your system's dictation if
+it is available, just as you would in another text field:
+
+- [Mac Dictation](https://support.apple.com/guide/mac-help/mh40584/mac): use the
+  microphone key or your configured Dictation shortcut.
+- [Windows voice typing](https://support.microsoft.com/en-us/accessibility/windows/use-voice-typing-to-talk-instead-of-type-on-your-pc): press Windows+H.
+- [iPhone Dictation](https://support.apple.com/guide/iphone/iph2c0651d2/ios): use
+  the microphone on the keyboard.
+- [Android Gboard voice typing](https://support.google.com/gboard/answer/2781851?hl=en): use
+  its microphone if Gboard is your keyboard and voice typing is available.
+
+Stop dictation, check the words in the draft and use Send when you are ready. The
+same text-entry approach applies to job notes. Spool receives text, not a recording;
+your operating system or keyboard determines how speech is processed. It can also
+[put names right](chat.md#names-you-dictate) when it receives a leader question or
+job note. Test a spelling with `spool words fix` before depending on it. On desktop,
+Enter normally sends the message; Shift+Enter starts another line.
+
 ## Keep a conversation
 
 Each question needs a new `--id`. The app, a phone and a chat pass on what was said
