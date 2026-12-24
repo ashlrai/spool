@@ -228,6 +228,12 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
 
+    def test_empty_heading_ends_the_selected_section(self):
+        chosen = "# Summary\n" + ANS
+        self.note.write_text(chosen + "\n#\nPRIVATE_OTHER\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \

@@ -237,11 +237,11 @@ def section(lines, title):
         if fence is not None:
             continue
         if stripped.startswith("#"):
-            match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line)
+            match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
-                headings.append((i, len(match[1]), label))
+                label = re.sub(r"[ \t]#+$", "", (match[2] or "").strip()).rstrip()
+                headings.append((i, len(match[1]), label or None))
         elif i and stripped.startswith(("=", "-")):
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
