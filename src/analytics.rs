@@ -328,7 +328,7 @@ impl Receipt {
                     let one = calls.len() == start + 1;
                     for call in &mut calls[start..] {
                         ensure!(call.outcome.is_some());
-                        if one && matches!(call.outcome, Some(Outcome::Reply | Outcome::Unknown)) {
+                        if one && call.outcome != Some(Outcome::Quota) {
                             call.elapsed = call.elapsed.or(d.elapsed_ms);
                             if call.outcome == Some(Outcome::Reply) && call.writer {
                                 writer = Some((start, d.step));
