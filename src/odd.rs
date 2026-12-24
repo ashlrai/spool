@@ -160,10 +160,9 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     let now = given.clone();
     std::thread::spawn(move || {
         let mut known = HashMap::new();
-        let mut input = 0usize;
         let mut give = |text: Vec<u8>| {
+            let input = known.len() + 1;
             unseen(&mut known, text, |text| {
-                input += 1;
                 *now.lock().unwrap() = (input, text.len());
                 read(text)
             })
