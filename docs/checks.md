@@ -211,6 +211,10 @@ after five failures in a row and when the time was up, it is proven here again.
 - **When it helps.** Nobody used the keyboard or the mouse there for five minutes, it is not on
   its battery, less than half of its processors is busy, and memory and disk have room.
   As soon as somebody comes back, it stops. Only a Mac says when it was last used.
+- **How much at once.** Several checks and changes can be there at the same time. They come
+  one after the other, and each asks first how busy it is by then. They also take turns for
+  cores there, with every other Spool on that computer, and [leave as many
+  free](queue.md#keep-room-for-yourself) as you say there. One that finds no room stays here.
 - **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
   that takes much longer than it did before. While nobody knows yet how long a check takes
   there, it keeps its place in the line here.
