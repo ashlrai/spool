@@ -450,3 +450,18 @@ test('an account inbox entry shows its own brand mark instead of its provider ma
   await expect(main(page).locator('.ibFacts [data-brand]')).toHaveAttribute('data-brand','claude-duet')
   await expect(main(page).locator('.ibFacts')).toContainText('Claude Duet')
 })
+
+for(const hadReading of [false,true])test('Duet inbox identifies '+(hadReading?'a retained old reading':'no recorded reading'),async({page})=>{
+  const entry:Entry={id:'page-duet-0',kind:'page',account:'claude-duet',provider:'claude',ask:'Read what Claude Duet has left.',
+    why:'Spool needs Accessibility to read Claude’s usage page.',failed:'Open the Claude Usage dialog in Chrome and check Accessibility access',waiting:0,
+    answers:[{id:'read',label:'Read it now',away:false},{id:'go',label:'Do without it',away:true}]}
+  const at=calm.snapshot.as_of-25*hour
+  const windows={...calm.snapshot.windows,'duet-week':{...calm.snapshot.windows['claude-week'],observed_at:hadReading?at:null}}
+  await demo(page,{...calm,snapshot:{...calm.snapshot,windows,inbox:{...calm.snapshot.inbox,entries:[entry]}}})
+  await expect(home(page)).toBeVisible()
+  await expect(main(page).getByRole('alert')).toHaveText('That did not work: Could not confirm a Claude Duet usage reading. Check access and the Claude Usage page in Chrome.')
+  const evidence=main(page).getByText(hadReading?/Last recorded Duet weekly reading: .+ ago\. This is not a new reading\./:'No recorded Duet weekly reading is available in this ledger.')
+  await expect(evidence).toBeVisible()
+  if(hadReading)await expect(evidence).toHaveAttribute('title',/\S/)
+  await expect(main(page).getByText('Duet’s credit is read.')).toHaveCount(0)
+})

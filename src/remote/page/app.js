@@ -378,9 +378,12 @@ function question(one, same, own) {
     h('button.quiet', { key: 'each', onclick() { apart.add(e.kind); draw() } }, same.length > 3 ? 'Show all ' + same.length : 'One by one')] : [picture, name, e.job && h('b', jobName(e.job)), e.waiting > (e.job ? 1 : 0) && count(e.waiting, 'job') + (e.waiting === 1 ? ' waits' : ' wait'),
     e.since && now() - e.since > 59 && 'for ' + duration(now() - e.since).split(' ')[0], e.due && h('b.warn', e.due > now() ? 'due in ' + duration(e.due - now()).split(' ')[0] : 'due now')]
   const write = e.text && way('text', h('button', { key: e.id + 'text', class: words && 'primary', onclick: tap => reply(tap, e) }, e.text.label), e.text.then)
+  const duet = e.kind === 'page' && e.account === 'claude-duet', duetAt = duet && data.allowances?.['duet-week']?.observed_at
+  const failed = duet && e.failed === 'Open the Claude Usage dialog in Chrome and check Accessibility access' ? 'Could not confirm a Claude Duet usage reading. Check access and the Claude Usage page in Chrome.' : e.failed
   return h('section.ask', { key: e.id, 'aria-label': 'Needs you' }, h('h1', { class: rest != null && 'theirs' }, ask), rest && h('p.rest', rest), h('p.soft', e.why),
     h('p.facts', facts.map(x => x && (typeof x === 'string' ? h('span', x) : x))),
-    e.failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + e.failed),
+    failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + failed),
+    duet && h('p.soft', { key: 'duet-read' }, Number.isSafeInteger(duetAt) && duetAt > 0 && duetAt <= data.as_of ? 'Last recorded Duet weekly reading: ' + ago(duetAt) + '. This is not a new reading.' : 'No recorded Duet weekly reading is available in this ledger.'),
     e.doing ? going(e.doing) : [
       h('div.ways', words && write, can.map((a, n) => [way(a.id, press(a, !n && !words && 'primary'), a.then, !n && e.best),
         a === first && same.length > 1 && !many && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
