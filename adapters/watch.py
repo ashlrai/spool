@@ -15,6 +15,7 @@ import time
 
 MAX = 2 * 1024 * 1024
 FIELDS = ("input_sha256", "pool_sha256", "definition_sha256")
+EX_TEMPFAIL = getattr(os, "EX_TEMPFAIL", 75)
 
 
 def require(ok):
@@ -262,7 +263,7 @@ class Mission:
                 limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
                 if not isinstance(error, BlockingIOError) and error.errno not in limits:
                     raise
-                return None, os.EX_TEMPFAIL
+                return None, EX_TEMPFAIL
             finally:
                 seen.clear()
                 pins.check()
@@ -307,7 +308,7 @@ class Mission:
             definition,
         )
         if code:
-            if code not in (124, os.EX_TEMPFAIL):
+            if code not in (124, EX_TEMPFAIL):
                 # Spool refused the reply it gave. Hash again instead of resending it.
                 self.pending = None
             return "add_failed", code
