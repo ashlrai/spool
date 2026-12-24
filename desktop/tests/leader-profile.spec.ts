@@ -119,3 +119,59 @@ test('the leader collapses to a bounded movable orb, opens without resizing the 
   await orb.press('ArrowLeft')
   expect((await orb.boundingBox())!.x).toBe(moved.x-16)
 })
+
+test('the avatar chat keeps its title controls reachable when focused content overflows',async({page})=>{
+  await page.setViewportSize({width:1440,height:930})
+  await page.addInitScript(()=>{
+    if(localStorage.getItem('spool.layout'))return
+    localStorage.setItem('spool.layout',JSON.stringify({tall:360,prompts:Array.from({length:6},(_,i)=>'Prompt '+i+' '+('with a long description '.repeat(6)))}))
+  })
+  await demo(page,{...calm,history:{turns:[],unreadable:0}})
+  const panel=page.getByRole('complementary',{name:'Leader',exact:true}),composer=page.getByRole('textbox',{name:'Message the leader'})
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const orb=button('Open leader')
+  const drag=async(x:number,y:number)=>{
+    const b=(await orb.boundingBox())!
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2)
+    await page.mouse.down();await page.mouse.move(x,y,{steps:12});await page.mouse.up()
+    await expect(panel).toBeHidden()
+  }
+  const reachable=async()=>{
+    await expect.poll(()=>panel.evaluate(el=>{
+      const panel=el.getBoundingClientRect()
+      const title=el.querySelector('.leaderTitle')!
+      return panel.x>=0&&panel.y>=0&&panel.right<=innerWidth+1&&panel.bottom<=innerHeight+1&&
+        ['Dock leader in sidebar','Close leader'].every(name=>{
+          const button=title.querySelector('[aria-label="'+name+'"]')
+          if(!button)return false
+          const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+          return r.width>0&&r.height>0&&r.x>=panel.x&&r.right<=panel.right&&r.y>=panel.y&&r.bottom<=panel.bottom&&!!hit&&button.contains(hit)
+        })
+    })).toBe(true)
+  }
+  await button('Collapse leader to avatar').click()
+  await drag(1416,24)
+  await orb.press('Enter')
+  await expect(composer).toBeFocused()
+  await expect.poll(()=>panel.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true)
+  await panel.evaluate(el=>{el.scrollTop=el.scrollHeight})
+  await reachable()
+  await composer.fill('A draft stays here')
+  await button('Close leader').click()
+  await expect(orb).toBeFocused()
+  await orb.press('Enter')
+  await expect(composer).toHaveValue('A draft stays here')
+  await page.setViewportSize({width:585,height:430})
+  await reachable()
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark')
+  await reachable()
+  await page.keyboard.press('Escape')
+  await expect(orb).toBeFocused()
+  await drag(292,24)
+  await orb.press('Enter')
+  await reachable()
+  await expect(composer).toHaveValue('A draft stays here')
+  await button('Dock leader in sidebar').click()
+  await expect(orb).toHaveCount(0)
+  await expect(panel).toBeVisible()
+})
