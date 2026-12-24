@@ -508,6 +508,22 @@ fn reserve_prunes_expired_receipts_and_keeps_recent_ones() {
 }
 
 #[test]
+fn deadline_lookups_without_a_live_offer_do_not_hash_the_pool() {
+    let (p, mut l, view) = fixture();
+    let active = decide(&p, &mut l, &view, 100, true).unwrap();
+    let mut offerless = active.clone();
+    offerless.weekly_expires_at = None;
+    offerless.boost_until = None;
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..3 {
+        assert_eq!(offerless.deadline(&p, WEEK, 100), None);
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert_eq!(active.deadline(&p, WEEK, 100), Some(1200));
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
+}
+
+#[test]
 fn a_future_reading_says_how_far_ahead_it_is_and_how_to_recover() {
     let (p, mut l, mut view) = fixture();
     view.observed_at = 105;

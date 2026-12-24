@@ -179,18 +179,21 @@ impl Evidence {
             || !self.matched
             || !self.fresh(at)
             || self.reset_at <= at
-            || !account(pool)
-            || hash(pool).ok().as_deref() != Some(&self.pool_sha256)
         {
             return None;
         }
         let scope = id == WEEK || self.holiday_weekly;
-        self.weekly_expires_at
+        let end = self
+            .weekly_expires_at
             .filter(|_| scope && self.unspent())
             .into_iter()
             .chain(self.boost_until)
             .filter(|&end| end > at)
-            .min()
+            .min()?;
+        if !account(pool) || !same_pool(pool, &self.pool_sha256) {
+            return None;
+        }
+        Some(end)
     }
     fn state(&self, at: u64) -> &str {
         if let Some(c) = &self.claim
@@ -225,6 +228,17 @@ fn account(pool: &Pool) -> bool {
     pool.groups
         .get("claude")
         .is_some_and(|g| g.billing == "subscription" && g.windows.iter().any(|id| id == WEEK))
+}
+
+#[cfg(test)]
+thread_local! {
+    static POOL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn same_pool(pool: &Pool, sha256: &str) -> bool {
+    #[cfg(test)]
+    POOL_HASHES.with(|count| count.set(count.get() + 1));
+    hash(pool).ok().as_deref() == Some(sha256)
 }
 fn matched(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> bool {
     if !account(pool) || l.unavailable.contains(WEEK) {
