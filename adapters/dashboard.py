@@ -361,9 +361,10 @@ def main():
             "digits, '_' or '-' (credit=WINDOW for anthropic and openai)"
         )
     try:
-        capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
-            "capture_dashboard"
-        ]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
+                "capture_dashboard"
+            ]
         require(callable(capture))
     except Exception:
         raise ReaderUnavailable()

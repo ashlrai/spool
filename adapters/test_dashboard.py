@@ -111,6 +111,31 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["observed_at"], NOW - 1)
         self.assertEqual(result["windows"]["main"], {"remaining_bps": 0, "reset_at": NOW})
 
+    def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def load(path):
+            print(f"import noise: {rows[0][0]}")
+            print(f"import secret: {rows[0][0]}", file=D["sys"].stderr)
+            return {"capture_dashboard": lambda *args: rows}
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        errors = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", side_effect=load), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+        self.assertNotIn("import noise", output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
     def test_page_reader_output_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
