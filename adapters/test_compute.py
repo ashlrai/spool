@@ -457,6 +457,22 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
 
+    def test_linux_cpu_stops_scanning_stat_after_the_aggregate_counters(self):
+        visited = []
+
+        class Lines:
+            def __iter__(self):
+                for line in ("cpu 1 2 3 4", "cpu0 1 0 0 1",
+                             "cpu1 1 0 0 1"):
+                    visited.append(line)
+                    yield line
+
+            def splitlines(self):
+                return list(iter(self))
+
+        self.assertEqual(m.linux_cpu(Lines()), (6, 4))
+        self.assertEqual(visited, ["cpu 1 2 3 4"])
+
     def test_linux_uses_only_aggregate_interfaces_and_page_equivalent_io(self):
         files = {
             "stat": "cpu 10 0 0 20\ncpu0 8 0 0 9\ncpu1 2 0 0 11\n",

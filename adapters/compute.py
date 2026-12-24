@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ctypes as c
+import io
 import json
 import math
 import os
@@ -289,7 +290,8 @@ def linux_cpu(raw, selected=None):
     # capacity. I/O wait is idle CPU time, not additional user/system time.
     wanted = {"cpu"} if selected is None else {f"cpu{n}" for n in selected}
     work = idle = 0
-    for line in raw.splitlines():
+    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
+    for line in lines:
         parts = line.split()
         if not parts or parts[0] not in wanted:
             continue
