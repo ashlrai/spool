@@ -63,7 +63,7 @@ def codex_events(lines, *kinds):
                 event = json.loads(part)
             except ValueError:
                 continue
-            if isinstance(event, dict):
+            if isinstance(event, dict) and (not kinds or event.get("type") in kinds):
                 yield event
 
 
@@ -79,8 +79,7 @@ def codex_start(args, job):
     except FileExistsError:
         with path.open("rb") as old:
             for event in codex_events(old, "thread.started"):
-                if event.get("type") == "thread.started":
-                    return started("codex", event["thread_id"])
+                return started("codex", event["thread_id"])
         raise
     with log:
         try:
@@ -115,8 +114,7 @@ def codex_start(args, job):
                         last = line.decode("utf-8", "replace").strip()
                         break
                 for event in codex_events(lines, "thread.started"):
-                    if event.get("type") == "thread.started":
-                        return started("codex", event["thread_id"])
+                    return started("codex", event["thread_id"])
                 if not chunk:
                     break
             if over or time.monotonic() >= end:
@@ -135,7 +133,7 @@ def codex_look(args, job):
     with codex_log(job).open("rb") as log:
         log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
         said = {event.get("type") for event in codex_events(log.read().splitlines(), "turn.completed", "turn.failed")}
-    return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
+    return dict(state="ended" if said else "working")
 
 
 def identity(text):
