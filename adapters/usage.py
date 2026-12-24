@@ -442,18 +442,22 @@ def read_codex(child, *, want_models=True):
     return limits, models
 
 
-def agy_models(binary, cwd, env):
-    """The models in the group that Spool reads the limits of. Others of Antigravity
-    draw from a group of their own. The effort is a part of each name."""
-    child = subprocess.Popen(
-        [binary, "models"],
+def spawn(command, cwd, env, *, pipe=False):
+    return subprocess.Popen(
+        command,
         cwd=cwd,
         env=env,
         start_new_session=not WINDOWS,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
+
+
+def agy_models(binary, cwd, env):
+    """The models in the group that Spool reads the limits of. Others of Antigravity
+    draw from a group of their own. The effort is a part of each name."""
+    child = spawn([binary, "models"], cwd, env)
 
     def expire():
         # A read has no timeout of its own, so after ten seconds end the CLI instead.
@@ -548,15 +552,7 @@ def fetch(provider, timeout, *, want_models=True):
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         try:
-            child = subprocess.Popen(
-                command,
-                env=env,
-                cwd=cwd,
-                start_new_session=not WINDOWS,
-                stdin=subprocess.PIPE if read else subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
+            child = spawn(command, cwd, env, pipe=bool(read))
         except OSError:
             not_started(provider)
         # One deadline for the entire exchange, including slow output.
