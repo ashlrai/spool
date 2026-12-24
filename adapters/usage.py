@@ -612,6 +612,9 @@ def main():
     parser.add_argument("--fetch", action="store_true", help="contact Codex, agy or Muse Code for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-30, default 30)")
     args = parser.parse_args()
+    if args.fetch and args.provider not in ("codex", "agy", "muse"):
+        raise Reason("--fetch works only with codex, agy or muse. Feed this provider's "
+                     "snapshot on standard input without --fetch.")
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
     require(not args.inventory or args.provider in ("codex", "agy"))
     require(not args.inventory or args.limit_id in (None, ["codex"]))

@@ -367,14 +367,18 @@ print(json.dumps(%r))
             ("--timeout", "31"),
         ):
             self.reject(PRIVATE, *CODEX, "--fetch", *extra)
-        self.reject(PRIVATE, *CLAUDE, "--fetch")
-        self.reject(PRIVATE, *GOOGLE, "--fetch")
         self.reject(PRIVATE, *CODEX)
         self.reject({}, "codex", "--inventory", "--limit-id", PRIVATE, "--fetch")
         self.reject({}, *CODEX_INVENTORY, "--require-complete", "--fetch")
         self.reject({}, "codex", "--map", "secondary=week", "--require-complete", "--fetch")
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
+
+    def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
+        why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
+               "on standard input without --fetch.")
+        for args in (CLAUDE, GOOGLE):
+            self.assertEqual(self.reject(PRIVATE, *args, "--fetch", why=why), 1)
 
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
         env = dict(HOME="home", PATH=".")
