@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://spool.ashlr.ai/sitemap.xml
+Sitemap: https://spoolsf.com/sitemap.xml
