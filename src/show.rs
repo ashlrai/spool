@@ -130,6 +130,12 @@ fn page(result: &Value, width: usize) -> String {
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    if result["check_local_receipt"] == true {
+        let next = crate::team::bus::slack_next(result["state"].as_str().unwrap_or_default());
+        // Only that knows whether a post began before it stopped.
+        let next = format!("{next} `spool bus status` says how the message stands.");
+        out.push_str(&format!("\n\n{}", wrapped(&next, width).trim_end()));
+    }
     out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
@@ -256,6 +262,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "says" => true,
         // The app picks a picture with it, and `steered` says where a person typed last.
         "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
+        // A sentence says what to do instead.
+        "check_local_receipt" => true,
         // The last line says it.
         "older" | "more" => map.get("more").is_some_and(Value::is_string),
         // The next command asks for these, so a person has to see them.
@@ -567,6 +575,17 @@ Jobs
         assert_eq!(more(7), "Nothing yet.\n\n7 older with spool all");
         assert_eq!(more(0), "Nothing yet.\n\nMore: spool all");
         assert_eq!(page(&json!({"more": true}), 80), "More  yes");
+    }
+
+    #[test]
+    fn what_slack_did_not_do_ends_with_what_to_do_about_it() {
+        let held = json!({"state":"missing_oauth","check_local_receipt":true});
+        assert_eq!(
+            page(&held, 80),
+            "State  missing_oauth\n\n\
+             Put the token of your Slack app into SPOOL_SLACK_TOKEN and run it again. `spool\n\
+             bus status` says how the message stands."
+        );
     }
 
     #[test]

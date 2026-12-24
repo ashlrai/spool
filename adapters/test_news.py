@@ -1945,7 +1945,8 @@ class NewsTests(unittest.TestCase):
         with patch.object(news, "fetch", fetch), patch("builtins.print") as shown:
             self.assertEqual(news.main(["codex", "mlx"]), 0)
         said = shown.call_args[0][0]
-        self.assertIn('"codex":{"ok":false', said)
+        self.assertIn('"codex":{"ok":false,"url":"https://learn.chatgpt.com/docs/changelog"', said)
+        self.assertIn('"why":"no connection"', said)
         self.assertIn("v1 & more", said)
         self.assertNotIn("private", said)
 
@@ -1956,7 +1957,8 @@ class NewsTests(unittest.TestCase):
             raise OSError("private detail")
         with patch.object(news, "fetch", fetch), patch("builtins.print") as shown:
             self.assertEqual(news.main(["glm", "codex"]), 0)
-        moved, failed, _ = [call[0][0] for call in shown.call_args_list]
+        moved, failed, said = [call[0][0] for call in shown.call_args_list]
+        self.assertIn('"why":"the page has no entries"', said)
         self.assertIn("Could not read glm: the page has no entries. Open " + news.SOURCES["glm"], moved)
         self.assertIn("update SOURCES in adapters/news.py. Otherwise try again later.", moved)
         self.assertIn("Could not read codex: OSError. Open " + news.SOURCES["codex"], failed)
