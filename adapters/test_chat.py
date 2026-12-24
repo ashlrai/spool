@@ -1024,6 +1024,28 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(trouble.wait, 30)
         self.assertEqual(mail.left, 1)
 
+    def test_trailing_skipped_chat_messages_are_stored(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        rows = [dict(id=str(snow + 1), content="first", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 2), content="my own reply", author=dict(id="999"))]
+        wire, on = through((200, rows))
+        bot = chat.Discord(DISCORD)
+        bot.room = "55"
+        with on:
+            got = list(bot.read())
+        self.assertEqual([(row.get("text"), row["cursor"]) for row in got],
+                         [("first", str(snow + 2))])
+
+        rows = [dict(ts=f"{now}.000100", user="U99999999", text="bot"),
+                dict(ts=f"{now}.000200", user=SLACK["person"], subtype="channel_join", text="x")]
+        wire, on = through((200, dict(ok=True, messages=rows)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on:
+            self.assertEqual(list(bot.read()),
+                             [dict(event="cursor", cursor=f"{now}.000200")])
+
 
 if __name__ == "__main__":
     unittest.main()

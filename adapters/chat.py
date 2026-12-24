@@ -275,12 +275,19 @@ class Discord:
     def read(self):
         room = self.channel(self.room)
         rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=50")
+        start, found = self.after, []
         for m in sorted(rows, key=lambda m: int(m["id"])):
             self.after = max(self.after, int(m["id"]))
             if m["author"]["id"] == self.person and m.get("content"):
-                yield dict(id=m["id"], sender=self.person, chat=room,
-                           at=((int(m["id"]) >> 22) + self.epoch) // 1000,
-                           text=m["content"], cursor=str(self.after))
+                found.append(dict(
+                    id=m["id"], sender=self.person, chat=room,
+                    at=((int(m["id"]) >> 22) + self.epoch) // 1000,
+                    text=m["content"], cursor=str(self.after)))
+        if found:
+            found[-1]["cursor"] = str(self.after)
+            yield from found
+        elif self.after != start:
+            yield dict(event="cursor", cursor=str(self.after))
 
     def send(self, chat, text, _reply):
         room = self.channel(chat)
@@ -341,6 +348,7 @@ class Slack:
             cursor = str(meta.get("next_cursor") or "") if data.get("has_more") is True else ""
             if not cursor:
                 break
+        start, found = self.after, []
         for m in sorted(rows, key=lambda m: float(m["ts"])):
             if float(m["ts"]) <= float(self.after):
                 continue
@@ -348,8 +356,14 @@ class Slack:
             if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
                 text = m["text"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-                yield dict(id=m["ts"], sender=self.person, chat=self.room,
-                           at=int(float(m["ts"])), text=text, cursor=self.after)
+                found.append(dict(
+                    id=m["ts"], sender=self.person, chat=self.room,
+                    at=int(float(m["ts"])), text=text, cursor=self.after))
+        if found:
+            found[-1]["cursor"] = self.after
+            yield from found
+        elif self.after != start:
+            yield dict(event="cursor", cursor=self.after)
 
     def send(self, chat, text, _reply):
         def post(part):
