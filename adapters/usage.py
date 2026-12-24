@@ -273,13 +273,16 @@ def agy_reading(bucket, disabled, now):
     return result
 
 
+_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
+
+
 def agy_inventory(data, now):
     groups = agy_groups(data)
     require(1 <= len(groups) <= 32)
     rows = []
     for group in groups:
         name = group["name"]
-        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}", name))
+        require(_GROUP.fullmatch(name))
         require(name == name.strip())
         disabled = group.get("disabled", False)
         require(type(disabled) is bool)

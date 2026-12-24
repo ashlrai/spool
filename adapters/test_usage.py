@@ -1002,6 +1002,16 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
 
+    def test_agy_inventory_reuses_compiled_group_pattern(self):
+        data = agy()
+        data["command"]["data"]["groups"] = [
+            {"name": f"Group {i}", "buckets": []} for i in range(32)
+        ]
+        with _DIRECT, patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            report = usage.agy_inventory(data, RESET - 60)
+        self.assertEqual(len(report["groups"]), 32)
+        self.assertEqual(fullmatch.call_count, 0)
+
     def inventory(self, data, *args):
         before = int(time.time())
         result = self.invoke(data, *INVENTORY, *args)
