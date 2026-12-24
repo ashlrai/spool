@@ -133,7 +133,11 @@ fn page(result: &Value, width: usize) -> String {
     out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
-        ends.push(format!("{} more with --json", page.left_out));
+        let columns = match page.left_out {
+            1 => "column",
+            _ => "columns",
+        };
+        ends.push(format!("{} more {columns} with --json", page.left_out));
     }
     // A person sees the end of a long report first.
     if let Some(more) = result["more"].as_str() {
@@ -556,7 +560,7 @@ Jobs
         assert_eq!(page(&result, 60), shown.trim_start());
         let narrow = page(&result, 16);
         assert!(narrow.starts_with("Agents\n       State\n  one  ready\n"));
-        assert!(narrow.ends_with("1 more with --json"), "{narrow}");
+        assert!(narrow.ends_with("1 more column with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
     }

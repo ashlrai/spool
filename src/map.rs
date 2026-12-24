@@ -760,12 +760,19 @@ pub fn text(answer: &Value) -> String {
             page["jobs"] = answer["numbers"].clone();
         }
     }
-    let mut out = format!("{}\n", answer["says"].as_str().unwrap_or_default());
+    let says = answer["says"].as_str().unwrap_or_default();
+    let shown = laid_out(&page);
+    let mut out = format!("{says}\n");
     if let Some(path) = answer["path"].as_array() {
         let words = path.iter().filter_map(Value::as_str);
         out += &format!("\n{}\n", words.collect::<Vec<_>>().join(" "));
     }
-    out += &format!("\n{}", laid_out(&page));
+    // A list of one kind has its name above it already.
+    if shown.lines().next() == Some(says) {
+        out = shown;
+    } else {
+        out += &format!("\n{shown}");
+    }
     if let Some(more) = answer["more"].as_u64() {
         out += &format!("\n\n{more} more with --limit");
     }
@@ -794,6 +801,9 @@ mod tests {
             assert!(list.contains(part), "{part} is missing in\n{list}");
         }
         assert!(!list.contains("receipt"), "{list}");
+        let list = text(&json!({"says":"Jobs","things":[one, two],"more":3}));
+        assert!(list.starts_with("Jobs\n") && list.ends_with("3 more with --limit"));
+        assert_eq!(list.matches("Jobs").count(), 1, "{list}");
         let whole =
             text(&json!({"says":"One","things":[one],"path":["job:one","done by","agent:good"]}));
         assert!(whole.contains("job:one done by agent:good"), "{whole}");
