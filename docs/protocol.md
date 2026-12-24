@@ -212,15 +212,19 @@ needs the matching object on standard output, with nothing else in it:
 | 67 | `{"version":1,"status":"dispatch_declined"}` | Only for the bundled Devin worker: it stopped before it asked |
 | 70 | `{"version":1,"status":"uncertain","stage":"transport"}` | The agent may still run, and ends within `timeout_ms`. The call [stays reserved](#settle-an-uncertain-call) until then |
 
-Without `--all-in`, 75 pauses the job. After 65, 66 and 68 its next attempt begins, or
-the job fails if that was the last one. Without `attempts` there is only one. The units
-of the call stay spent.
+Without `--all-in`, 75 pauses the job. After 65 and 66 its next attempt begins, or the job
+fails if that was the last one. Without `attempts` there is only one. After 68 the job is
+`held` as soon as nobody is left to ask, and its attempt does not count. It goes on when any
+agent answers again, or after ten minutes, and each further wait is twice as long, up to two
+hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
+`spool queue retry ID`. Continue a single run with `spool resume MISSION --id RUN` from
+then on. The units of each call stay spent.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, or `no_answer`, when a model ended its turn without a word.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
-  rests until that moment.
+  rests until that moment, and without it for five minutes.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot

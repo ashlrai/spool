@@ -265,6 +265,11 @@ impl Entry {
         self.resumable() || self.status == Status::Held
     }
 
+    /// Its calls broke off, and it waits until an agent answers again.
+    fn lost_calls(&self) -> bool {
+        self.status == Status::Held && self.reason.as_deref() == Some("lost_calls")
+    }
+
     /// Its receipt alone says how it ended.
     fn closed(&self) -> bool {
         self.status.finished() && self.status != Status::Abandoned
@@ -822,6 +827,12 @@ impl Queue<'_> {
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
+        if e.lost_calls()
+            && let Some(at) = self.record(e).and_then(|rec| rec.again_at())
+            && at > now()
+        {
+            view["until"] = json!(at);
+        }
         if !e.in_hand(ledger) {
             return Ok(view);
         }
@@ -1316,6 +1327,12 @@ impl Queue<'_> {
         // Whoever wanted to drop it earlier has changed their mind.
         let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
+        if e.lost_calls() {
+            let dir = run_dir(self.state, &e.run)?;
+            let _lock = lock(&dir.join("lock"))?;
+            let mut rec = self.record(&e).context("run changed")?;
+            rec.event(&dir, RETRY, json!({}))?;
+        }
         e.set(Status::Queued, None);
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
