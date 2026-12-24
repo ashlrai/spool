@@ -719,6 +719,29 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(raised.exception.fields["component"], "source_root")
         self.assertFalse(self.calls.exists())
 
+    def test_retargeted_root_symlink_cannot_hide_a_replacement(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, root="link")))
+        link = self.root / "link"
+        moved = self.root / "moved"
+        link.symlink_to(self.source.parent)
+        ticks = iter(range(2))
+
+        def edit(_):
+            if next(ticks) == 0:
+                self.source.parent.rename(moved)
+                link.unlink()
+                link.symlink_to(moved)
+                self.source.parent.mkdir()
+                self.source.write_text("replaced")
+
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertFalse(self.calls.exists())
+
     def test_sampling_many_sources_avoids_per_file_resolve(self):
         pkg = self.source.parent / "pkg"
         pkg.mkdir()

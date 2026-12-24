@@ -146,14 +146,14 @@ class Pins:
         for path, (root, inode) in self.roots.items():
             try:
                 # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
-                if (found := directory(path)) != inode:
+                if (found := directory(root)) != inode:
                     require(path.resolve(strict=True) == root and found is not None)
                     self.roots[path] = root, found
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", "source_root") from None
         for path, (target, before, digest, kind) in self.files.items():
             try:
-                if not unchanged(path, before):
+                if not unchanged(target, before):
                     require(path.resolve(strict=True) == target)
                     if stamp(target) != before:
                         now, current = fingerprint(target)
