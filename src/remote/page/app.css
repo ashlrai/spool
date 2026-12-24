@@ -240,4 +240,9 @@ th,td{max-width:17em;padding:9px 14px;vertical-align:top}
 @keyframes drop{from{transform:translateY(-60%);opacity:0}}
 .toasts .bad{background:var(--bad-bg);color:var(--bad)}
 .toasts .heard{position:absolute;clip-path:inset(50%)}
+/* The leader can be reading or composing while new decisions arrive. Keep their
+   announcement in the page flow instead of covering the conversation or its card. */
+body:has(> #app > main[aria-label=Leader]){display:flex;flex-direction:column}
+body:has(> #app > main[aria-label=Leader])>.toasts{position:relative;inset:auto;order:-1;width:calc(100% - 2*var(--side));z-index:auto}
+body:has(> #app > main[aria-label=Leader])>.toasts:has(> p:not(.heard)){padding-top:calc(var(--top) + 10px)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}

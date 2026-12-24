@@ -1623,8 +1623,24 @@ test('the leader shows pending inbox decisions apart from the conversation and o
     await expect(card).toHaveCount(0)
     await draft.fill('A question for the leader, not an inbox answer.')
     await draft.focus()
+    // The notification is new here, not just the initial state. Test its actual
+    // full words while large text and the composer are on-screen.
+    await page.setViewportSize({width:320,height:667})
+    await page.evaluate(()=>{
+      document.documentElement.style.fontSize='200%'
+      document.querySelectorAll('textarea').forEach(box=>{box.style.height='';box.dispatchEvent(new Event('input'))})
+    })
+    const said=await listen(page)
     list.entries=[entry,local]
     await soon(page,expect=>expect(card).toBeVisible())
+    const announcement=page.locator('body>.toasts')
+    await expect(announcement).toHaveAttribute('role','log')
+    await expect(announcement).toHaveText('Needs you: export-csv, Sign in to Codex on this computer.')
+    await expect(announcement.locator('p')).toBeVisible()
+    expect(await said()).toEqual(['Needs you: export-csv, Sign in to Codex on this computer.'])
+    const [notice,decision]=await Promise.all([announcement.boundingBox(),card.boundingBox()])
+    expect(notice!.y+notice!.height).toBeLessThanOrEqual(decision!.y)
+    expect(await flaws(page),'new decision announcement at 320 with large text').toEqual([])
     await expect(card).toContainText('Claude')
     await expect(card).toContainText('Inbox · 2 items waiting')
     await expect(card).toContainText('Should the export keep the old column names?')
