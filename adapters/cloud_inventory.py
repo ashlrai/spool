@@ -69,8 +69,13 @@ def require(ok):
 
 
 def executable(name):
-    suffixes = (".exe", ".cmd") if WINDOWS else ("",)
-    for parent in search_entries(SEARCH):
+    return executable_in(name, SEARCH, WINDOWS)
+
+
+@lru_cache(maxsize=16)
+def executable_in(name, entries, windows):
+    suffixes = (".exe", ".cmd") if windows else ("",)
+    for parent in search_entries(entries):
         for suffix in suffixes:
             try:
                 candidate = parent / (name + suffix)
