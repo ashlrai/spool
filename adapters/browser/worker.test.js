@@ -440,6 +440,19 @@ test("activation during the last ownership check invalidates even two matching r
   assert.equal(w.session["paused.claude"], true);
 });
 
+test("activation while the owned tab closes invalidates matching readings", async () => {
+  const w = worker();
+  const close = w.chrome.tabs.remove;
+  w.chrome.tabs.remove = async id => {
+    w.chrome.tabs.onActivated.fire({ tabId: id });
+    await close(id);
+  };
+  await w.click();
+  assert.equal(w.reads.length, 2);
+  assert.deepEqual(w.closed, [1]);
+  assert.equal(w.sent[0].payload.rows, null);
+});
+
 test("no tab opens if storage cannot record a poll in progress", async () => {
   const w = worker();
   w.chrome.storage.session.set = async () => { throw Error("private"); };

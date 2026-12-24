@@ -61,7 +61,9 @@ function waitForTab(id, ms) {
 }
 
 chrome.tabs.onActivated.addListener(({ tabId }) => release(tabId));
-chrome.tabs.onRemoved.addListener(id => release(id));
+chrome.tabs.onRemoved.addListener(id => {
+  if (!owned.get(id)?.closing) release(id);
+});
 chrome.tabs.onMoved.addListener(id => release(id));
 chrome.tabs.onDetached.addListener(id => release(id));
 chrome.tabs.onReplaced.addListener((_, oldId) => release(oldId));
@@ -173,7 +175,9 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     try {
       // Recheck at the last possible point. A changed tab also voids the sample.
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
+      state.closing = true;
       await chrome.tabs.remove(tab.id);
+      if (owned.get(tab.id) !== state) throw new Error();
     } finally {
       owned.delete(tab.id);
     }
