@@ -187,7 +187,10 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     };
     let took = match end.recv_timeout(PATIENCE) {
         Ok(Some(took)) => took,
-        Ok(None) => panic!("an example is no longer valid: {}", last()),
+        Ok(None) => panic!(
+            "an example is no longer valid: {}; broaden the reader or correct the example",
+            last()
+        ),
         Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
             "the reader panicked before answering {}; fix the reader and run again",
             last()

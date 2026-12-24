@@ -283,6 +283,10 @@ fn a_refused_example_is_named_as_refused() {
         error.contains("an example is no longer valid: [2]"),
         "{error}"
     );
+    assert!(
+        error.contains("broaden the reader or correct the example"),
+        "{error}"
+    );
 }
 
 #[test]
