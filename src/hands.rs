@@ -1218,9 +1218,17 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
         (Command::CheckPath { app, names }, None) => {
             return Hands::new(&options, pool, state)?.check_path(app, names);
         }
-        (Command::Stop { .. }, None) => stop_on(&shared)?,
-        (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
-        (Command::Resume | Command::Status { .. }, None) => (),
+        (Command::Stop { .. }, None) => {
+            stop_on(&shared)?;
+            return Ok(json!(readiness(&shared)?));
+        }
+        (Command::Resume, None) => {
+            if stopped(&shared)? {
+                fs::remove_file(&stop)?;
+            }
+            return Ok(json!(readiness(&shared)?));
+        }
+        (Command::Status { .. }, None) => (),
     }
     let mut workers = json!({});
     for (id, r) in read::<Pool>(pool)?.resources {

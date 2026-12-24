@@ -173,6 +173,19 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
 }
 
 #[test]
+fn stopping_and_resuming_read_the_pool_zero_times() {
+    let project = Project::new();
+    fs::write(project.path().join("pool.json"), "{").unwrap();
+    let stop = &["hands", "stop"][..];
+    let resume = &["hands", "resume"][..];
+    for (args, stopped) in [(stop, true), (resume, false)] {
+        let answer = project.json(args);
+        assert_eq!(answer["stopped"], json!(stopped));
+        assert!(answer.get("workers").is_none(), "{answer}");
+    }
+}
+
+#[test]
 fn a_peer_reports_its_own_readiness_and_only_its_enabled_workers() {
     let project = Project::new();
     let root = project.path();
