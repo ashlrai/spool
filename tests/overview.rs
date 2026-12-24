@@ -441,6 +441,7 @@ fn an_inflight_snapshot_shows_the_reserved_slot_and_final_verified_receipt() {
     assert_eq!(after["workers"]["cpu"]["funding"]["free_slots"], 1);
     assert_eq!(after["next"], "idle");
     let run = f.cli(&["status", "q-watch"]);
+    assert_eq!(f.cli(&["status", "watch"]), run);
     assert_eq!(run["status"], "verified");
     assert_eq!(run["pending"], false);
     assert!(run.get("queue").is_none());

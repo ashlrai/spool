@@ -631,7 +631,8 @@ fn app(cli: Cli) -> Result<Value> {
             let dir = past_run(state, id)?;
             let rec: Record = read(&dir.join("record.json"))?;
             let mut summary = rec.summary(&dir)?;
-            let call = Ledger::load(state)?.pending.remove(id);
+            // A job of the queue goes by its own name too.
+            let call = Ledger::load(state)?.pending.remove(&rec.id);
             let alive = activity::alive(&dir);
             summary["status"] = json!(rec.state(alive));
             summary["pending"] = json!(call.is_some());
