@@ -205,6 +205,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
         self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
 
+    def test_the_list_of_a_check_build_counts_as_its_last_use(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        built = self.cache(self.root / "clones/app") / "built/unit"
+        time.sleep(0.02)
+        recent = time.time()
+        os.utime(built / "0.json", (recent, recent))
+        self.assertEqual(self.freed("--free", 1, hours=0), {"checks"})
+        self.assertEqual({p.name for p in built.iterdir()}, {"0", "0.lock", "0.json", "1.lock"})
+
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"

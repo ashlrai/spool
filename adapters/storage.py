@@ -400,7 +400,7 @@ class Storage:
         row.bytes = top.st_size if WINDOWS else top.st_blocks * 512
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
-        if row.build and row.quiet and not moved:
+        if row.build and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
@@ -619,7 +619,7 @@ class Storage:
                 held.append(hold(name + lock, name))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
-            if row.build and row.quiet and laid(name) > was[1]:
+            if row.build and laid(name) > was[1]:
                 return 0
             patiently(os.rename, name, aside)
             try:
