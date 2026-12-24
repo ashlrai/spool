@@ -148,7 +148,8 @@ function readDashboard(source, account, labels, offers) {
   function matchesAccount(checkPages) {
     if (typeof account !== "string" || !valid(clean(account)) || clean(account).length > 128) return false;
     const wanted = clean(account);
-    const controls = document.querySelectorAll('button,[role="button"]');
+    const controls = document.querySelectorAll(checkPages ?
+      'button,[role="button"],a[href]' : 'button,[role="button"]');
     if (controls.length > 64) return false;
     let count = 0;
     for (const b of controls) {
@@ -157,7 +158,8 @@ function readDashboard(source, account, labels, offers) {
       if (checkPages) {
         const label = text(b);
         if (turnsPage(b, label)) return false;
-        if (!container && !b.querySelector(unsafe) && label === wanted) count++;
+        if (!container && b.matches('button,[role="button"]') &&
+            !b.querySelector(unsafe) && label === wanted) count++;
       } else if (!container && !b.querySelector(unsafe) && text(b) === wanted) {
         count++;
       }

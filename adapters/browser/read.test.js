@@ -387,6 +387,17 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
   assert.equal(run("openai", [button(), rowTable]), null);
 });
 
+test("reject grant tables paginated by a plain link", () => {
+  for (const extra of [
+    element("a", { href: "#next" }, [], "Next page"),
+    element("a", { href: "#previous", "aria-label": "Go to previous page" }, [], ">"),
+  ]) {
+    assert.equal(run("openai", [button(), table(), extra]), null);
+  }
+  const hidden = element("a", { href: "#next", hidden: "" }, [], "Next page");
+  assert.deepEqual(run("openai", [button(), table(), hidden]), [credit]);
+});
+
 test("Claude usage counts meters once instead of rescanning the dialog per meter", () => {
   const card = ([key, amount, reset]) => element("div", {}, [
     element("div", {}, [element("div", { role: "meter", "aria-valuetext": amount })]),
