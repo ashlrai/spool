@@ -192,11 +192,18 @@ def classify(tool, code, text):
         signed_in = code == 0
         require(re.fullmatch(warnings + (r"Logged in using [^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
-        said = re.findall(r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$", text)
+        said, error = [], False
+        for found in re.finditer(
+                r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$"
+                r"|(?i:\b(?:error|failed)\b)", text):
+            if found.group(1):
+                said.append(found.group(1))
+            else:
+                error = True
         require(code == 0 and len(said) == 1)
         signed_in = said != ["not authenticated"]
         # An error can be why it found no sign-in.
-        require(signed_in or not re.search(r"\b(?:error|failed)\b", text, re.I))
+        require(signed_in or not error)
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")

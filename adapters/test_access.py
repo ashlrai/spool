@@ -225,6 +225,20 @@ class Readiness(unittest.TestCase):
         self.assertFalse(access.advertised(text, "codex", "log.n"))
         self.assertFalse(access.advertised(text, "codex", ".*"))
 
+    def test_grok_status_scans_a_model_list_in_one_pass(self):
+        lines = ["You are not authenticated.",
+                 *[f"Model {i}: PRIVATE" for i in range(40)]]
+        scans = []
+        real = access.re.finditer
+
+        def finditer(pattern, string, flags=0):
+            scans.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "finditer", side_effect=finditer):
+            self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
+        self.assertEqual(len(scans), 1)
+
     def test_devin_status_scans_extra_lines_together(self):
         lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
                  *[f"  Detail {i}: ok" for i in range(40)]]
