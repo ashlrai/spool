@@ -19,7 +19,7 @@
     {
       "id": "unit",
       "run": ["python3", "-B", "tests/rust.py", "run", "spool"],
-      "needs": ["tests/rust.py"],
+      "needs": ["tests/rust.py", ".github/open-to-strangers.txt"],
       "from": "engine",
       "cores": 3
     },
