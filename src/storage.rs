@@ -278,11 +278,24 @@ fn tidy(pool: &Pool, state: &Path, host: &str, disk: Option<&Disk>) -> Result<Lo
 pub fn maintain(pool: &Pool, state: &Path, hosts: &[String]) -> Value {
     json!(fleet::parallel(hosts, |host| {
         let disk = Disk::read(pool, state, host);
-        match tidy(pool, state, host, disk.as_ref()) {
-            Ok(look) => json!({"freed_bytes":look.freed(),"busy":look.busy}),
-            Err(_) => json!({"scan_failed":true}),
-        }
+        maintenance_receipt(tidy(pool, state, host, disk.as_ref()))
     }))
+}
+
+// A completed maintenance command is not proof of a complete storage scan.
+// Keep the bytes actually freed, and report completeness separately from the
+// busy lock and from roots refused. Only report the count here, not paths.
+fn maintenance_receipt(result: Result<Look>) -> Value {
+    match result {
+        Ok(look) => json!({
+            "freed_bytes":look.freed(),
+            "busy":look.busy,
+            "complete":look.complete,
+            "observed_at":look.observed_at,
+            "refused_count":look.refused.len(),
+        }),
+        Err(_) => json!({"scan_failed":true}),
+    }
 }
 
 /// Leave the address of a repository with its cache, so that the cache can go
@@ -520,6 +533,47 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maintenance_keeps_incomplete_busy_and_refused_receipts_distinct() {
+        let receipt = |complete: bool, busy: bool, refused: Value| {
+            let look: Look = serde_json::from_value(json!({
+                "version":1,"observed_at":123,"complete":complete,
+                "busy":busy,"refused":refused,"kinds":{}
+            }))
+            .unwrap();
+            look.validate().unwrap();
+            maintenance_receipt(Ok(look))
+        };
+        assert_eq!(
+            receipt(true, false, json!({})),
+            json!({
+                "freed_bytes":0,"busy":false,"complete":true,"observed_at":123,"refused_count":0
+            })
+        );
+        assert_eq!(
+            receipt(false, false, json!({})),
+            json!({
+                "freed_bytes":0,"busy":false,"complete":false,"observed_at":123,"refused_count":0
+            })
+        );
+        assert_eq!(
+            receipt(false, true, json!({})),
+            json!({
+                "freed_bytes":0,"busy":true,"complete":false,"observed_at":123,"refused_count":0
+            })
+        );
+        assert_eq!(
+            receipt(true, false, json!({"synthetic": "not searched"})),
+            json!({
+                "freed_bytes":0,"busy":false,"complete":true,"observed_at":123,"refused_count":1
+            })
+        );
+        assert_eq!(
+            maintenance_receipt(Err(anyhow::anyhow!("fixture read failed"))),
+            json!({"scan_failed":true})
+        );
+    }
 
     #[test]
     fn disk_receipt_distinguishes_fresh_failed_and_cached_readings() {

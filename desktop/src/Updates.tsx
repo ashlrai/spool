@@ -21,9 +21,13 @@ type Policy = {
   news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
+type StorageReceipt = {
+  freed_bytes?:number; busy?:boolean; scan_failed?:boolean
+  complete?:boolean; observed_at?:number; refused_count?:number
+}
 type Last = {
   at:number; retry:boolean
-  storage?:Record<string,{freed_bytes?:number;busy?:boolean;scan_failed?:boolean}>|null
+  storage?:Record<string,StorageReceipt>|null
   updates:Record<string,{status:string; actions?:{tool:string; status:string}[]}>
 }
 type Check = {as_of:number; pool_sha256:string; machines:Record<string,Inventory>}
@@ -142,21 +146,31 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
   </div>
 }
 
+function storageResult(host:string,row:StorageReceipt){
+  const {freed_bytes:freed,busy,scan_failed,complete,observed_at,refused_count}=row
+  const result=(status:string,text:string)=>({host,status,text,observed_at})
+  if(scan_failed)return result('unavailable','Cleaning unavailable')
+  if(busy)return result('held','Another cleaning was at work')
+  const saved=typeof freed==='number'&&freed>=0?(freed?bytes(freed)+' freed':'Nothing freed'):'Freed bytes unknown'
+  const refused=typeof refused_count==='number'&&refused_count>0?'; '+count(refused_count,'root')+' not searched':''
+  if(complete===false)return result('held','Incomplete scan; '+saved+refused)
+  if(refused)return result('held',saved+refused)
+  if(complete!==true||refused_count!==0||typeof freed!=='number'||freed<0)
+    return result('unknown','Scan coverage unknown; '+saved)
+  return result(freed?'updated':'current',saved)
+}
+
 function Receipt({last}:{last:Last}){
   const actions=Object.entries(last.updates).flatMap(([host,row])=>row.status==='unavailable'
     ?[{host,tool:'',status:row.status}]:(row.actions??[]).map(a=>({host,tool:a.tool,status:a.status})))
-  // A receipt of an older version has none of these fields.
-  const storage=Object.entries(last.storage??{}).flatMap(([host,{freed_bytes:freed,busy,scan_failed}])=>
-    scan_failed?[{host,status:'unavailable',text:'Cleaning unavailable'}]:freed==null?[]:
-    busy?[{host,status:'held',text:'Another cleaning was at work'}]:
-    freed?[{host,status:'updated',text:bytes(freed)+' freed'}]:[{host,status:'current',text:'Nothing to clean'}])
+  const storage=Object.entries(last.storage??{}).map(([host,row])=>storageResult(host,row))
   const total=actions.length+storage.length
   if(!total)return null
   const issues=[...actions,...storage].filter(row=>!['observed','updated','current'].includes(row.status)).length
   return <details className="upReceipts">
     <summary><History size={14}/>Last run, {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
-    {storage.map(({host,status,text})=><div className="upLine" key={host+'/storage'}>
-      <span className="inlineName"><Host name={host==='local'?null:host}/>Storage</span>
+    {storage.map(({host,status,text,observed_at})=><div className="upLine" key={host+'/storage'}>
+      <span className="inlineName" title={typeof observed_at==='number'?absolute(observed_at):undefined}><Host name={host==='local'?null:host}/>Storage</span>
       <State state={status} text={text}/>
     </div>)}
     {actions.map(({host,tool,status})=><div className="upLine" key={host+'/'+tool}>
