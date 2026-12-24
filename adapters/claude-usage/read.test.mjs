@@ -443,6 +443,19 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
   }
 });
 
+test("a slow model inventory never holds back the reading", async () => {
+  const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6" }];
+  const query = (spec) => {
+    const stream = mock([builtin], events(), {}, rows)(spec);
+    stream.supportedModels = () =>
+      new Promise((done) => setTimeout(() => done(rows), 20));
+    return stream;
+  };
+  const sample = await collect(query, { names: true }, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.ok(!("models" in sample));
+});
+
 test("a full model id stays in the list beside an alias that resolves to it", async () => {
   const rows = [
     { value: "opus", resolvedModel: "claude-opus-5-6" },

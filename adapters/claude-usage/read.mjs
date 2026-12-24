@@ -233,7 +233,7 @@ export async function collect(query, options, config) {
       usage = true;
     }
     if (!usage) throw told(NO_PLAN);
-    const names = options.names && (await aliases(stream));
+    const names = options.names ? aliases(stream) : undefined;
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",
@@ -292,7 +292,8 @@ export async function collect(query, options, config) {
       );
       if (!report) throw told(NO_PLAN);
       const sample = observation(report, options, observed);
-      return names ? { ...sample, models: { claude: names } } : sample;
+      const models = names && (await Promise.race([names, undefined]));
+      return models ? { ...sample, models: { claude: models } } : sample;
     }
     throw new Error("Missing result");
   };
