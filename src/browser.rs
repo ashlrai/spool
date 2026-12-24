@@ -423,7 +423,12 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             "prepare with the installed Spool and Python executables"
         );
         let script = launcher(&binding, &dir, &origin)?;
-        fs::create_dir_all(path.parent().unwrap())?;
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        ensure!(
+            parent.canonicalize()?.as_os_str() == parent.as_os_str(),
+            "browser registration directory must not redirect"
+        );
         // An interrupted link can leave this exact launcher without a manifest.
         let kept = inspect_file(&host, Some(0o700), 32 * 1024)
             .is_ok_and(|bytes| bytes == script.as_bytes());
