@@ -186,6 +186,7 @@ def checksums(tag):
     for line in text.splitlines():
         digest, _, name = line.partition("  ")
         require(re.fullmatch(r"[0-9a-f]{64}", digest) and name, f"{tag} has an unreadable SHA256SUMS.")
+        require(name not in found, f"{tag} lists {name} twice in SHA256SUMS.")
         found[name] = digest
     return found
 

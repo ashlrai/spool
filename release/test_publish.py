@@ -752,6 +752,13 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_checksum_listed_twice_is_rejected(self):
+        first, second = "a" * 64, "b" * 64
+        text = f"{first}  spool\n{second}  spool\n"
+        with patch.object(publish, "run", return_value=text):
+            with self.assertRaisesRegex(publish.ReleaseError, "lists spool twice"):
+                publish.checksums("v1.2.3")
+
     def test_a_malformed_tag_cannot_reach_gh_or_the_homebrew_formula(self):
         for bad in ("--help", 'v1.0.0"#{system("id")}"', "v1.0.0\n  system 'id'"):
             with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
