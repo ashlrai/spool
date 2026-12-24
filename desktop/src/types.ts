@@ -182,7 +182,7 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'again'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;steps?:Deed[];quoted?:boolean;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;why?:string|null;steps?:Deed[];quoted?:boolean;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 /** Something the leader wants to do or did, and why. */
 export type Deed = {id:string;n:number;says:string;why:string;text?:string;asks?:string;failed?:string;state:'offered'|'began'|'done'|'failed'|'undone';undo?:boolean}
 export type History = {turns:Turn[];unreadable:number}

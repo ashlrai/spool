@@ -4,7 +4,7 @@ use crate::{
     Permissions, health, holdings, inbox, integrations, meter,
     models::{name, pick},
     pace, queue, report, show, sign_ins,
-    spec::{Map, Pool},
+    spec::{Map, Pool, left_of_limit},
     still,
     store::{Ledger, now},
     teammates, upkeep,
@@ -436,7 +436,8 @@ pub fn table(data: &Value) -> String {
         let target = data["mix"]["calls"][key]
             .as_u64()
             .map_or_else(|| "-".into(), |n| n.to_string());
-        let calls = cap["funded"].as_u64().unwrap();
+        let calls = cap["funded"].as_u64().and_then(left_of_limit);
+        let calls = calls.map_or_else(|| "no limit".into(), |n| n.to_string());
         let free = cap["free_slots"].as_u64().unwrap();
         out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }
