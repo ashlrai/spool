@@ -100,7 +100,7 @@
       "id": "bundle",
       "each": "tests/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "checks.json", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
     },
     {
       "id": "browser",
