@@ -66,8 +66,11 @@ another one on the computer works, the first page says so.
 The page looks for news every few seconds. When no answer comes for 15 seconds, it says
 how old everything is. It goes on by itself once there is a connection again.
 
-- It begins with your inbox while something waits, and again when you were away for five
-  minutes.
+- It opens on **Home**, with the work seen in the latest reading and a reminder when something
+  waits in **Inbox**. Open the inbox to answer it. A stale reading shows what was last seen, not
+  what is working now. Coming back to the page keeps the view you chose.
+- The host groups describe worker configuration, not where a call ran. Jobs lists up to 60
+  jobs belonging to this pool; Home queue totals can include other eligible work.
 - It can [tell you when something waits](inbox.md#be-told-while-you-look-elsewhere) while it
   is closed. That is off until you turn it on in **Inbox**.
 - What you type stays on the phone until it has arrived, even if you close the page.

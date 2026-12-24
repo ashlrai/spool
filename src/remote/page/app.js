@@ -63,7 +63,7 @@ function refocus(old) {
 
 const paths = {
   inbox: 'M22 12h-6l-2 3h-4l-2-3H2M5.5 5L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-7a2 2 0 0 0-1.8-1H7.3a2 2 0 0 0-1.8 1z',
-  now: 'M22 12h-4l-3 9L9 3l-3 9H2',
+  now: 'M3 11l9-8 9 8v10h-6v-7H9v7H3z',
   jobs: 'M3 6l1.5 1.5L7 5M3 13l1.5 1.5L7 12M11 6h10M11 13h10M11 20h10M4 20h1',
   usage: 'M12 14l4-4M3.3 19a10 10 0 1 1 17.4 0',
   leader: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
@@ -191,7 +191,7 @@ function pairing(code = '', message = '') {
 }
 
 // ---- Shell ----
-const tabs = { inbox: 'Inbox', now: 'Now', jobs: 'Jobs', usage: 'Usage', leader: 'Leader' }
+const tabs = { now: 'Home', inbox: 'Inbox', jobs: 'Jobs', usage: 'Usage', leader: 'Leader' }
 const head = h('header'), view = h('main', { tabindex: -1 }), dock = h('div.dock'), bar = h('nav', { 'aria-label': 'Views' })
 // What an open job or the leader reads with every look, and what draws the job.
 let read, paint
@@ -213,7 +213,7 @@ function show(next) {
 }
 
 // Every look plans the next one, so a shift started here is followed at once.
-let timer, latest, seen = 0
+let timer, latest
 async function poll() {
   try { if (device && !document.hidden && await look()) await read?.() } finally {
     clearTimeout(timer)
@@ -234,11 +234,9 @@ async function look() {
     skew = next.as_of - Date.now() / 1000
     if (before) news(before)
     if (localStorage.getItem('spool.told')) navigator.setAppBadge?.(data.inbox.entries.length).catch(() => {})
-    // Whoever opens the page, or comes back to it, begins with what waits, unless they tapped a tab already.
-    const back = Date.now() - seen > 3e5
-    seen = Date.now()
+    // Home is the opening view. The inbox badge and Home reminder keep decisions visible.
+    // A reader who chose another view stays there, including after a long absence.
     if (tab === 'leader' && !data.can.leader) show('now')
-    else if (back && tab === 'now' && data.inbox.entries.length) show('inbox')
     else draw()
     return true
   } catch (err) {
@@ -269,7 +267,15 @@ function news(before) {
 
 setInterval(() => {
   if (!device) return
+  const old = app.classList.contains('offline')
   drawHead()
+  // A delayed request crosses the freshness boundary before it replies. Home must
+  // stop presenting its last snapshot as current even in that interval.
+  if (data && old !== app.classList.contains('offline')) {
+    if (tab === 'now') put(view, drawNow())
+    if (tab === 'jobs') put(view, drawJobs())
+    if (tab === 'leader') paint?.()
+  }
   for (const el of document.querySelectorAll('[data-since]')) el.textContent = since(el.dataset.since)
 }, 1000)
 
@@ -294,7 +300,7 @@ function drawHead() {
 function draw() {
   drawHead()
   put(bar, Object.entries(tabs).filter(([id]) => id !== 'leader' || data?.can.leader).map(([id, label]) =>
-    h('button', { 'aria-current': id === tab && 'page', onclick() { seen = Date.now(); if (tab !== id) show(id) } }, icon(id, 22), h('span', label),
+    h('button', { 'aria-current': id === tab && 'page', onclick() { if (tab !== id) show(id) } }, icon(id, 22), h('span', label),
       id === 'inbox' && data?.inbox.entries.length > 0 && h('b', data.inbox.entries.length))))
   if (!data) put(view, h('p.empty', problem ? problem + '. Trying again.' : 'Reading your fleet…'))
   else if (tab !== 'leader') put(view, { inbox: drawInbox, now: drawNow, jobs: drawJobs, usage: drawUsage }[tab]())
@@ -479,25 +485,122 @@ async function tellMe(e) {
   if (dialog.isConnected) paint()
 }
 
-// ---- Now ----
+// ---- Home ----
+// These are observed call rows only. Several calls can share a worker ID.
+function homeWork(live) {
+  const workers = new Map(), by = new Map()
+  for (const { call } of live) {
+    const id = call.worker
+    if (!id) continue
+    workers.set(id, (workers.get(id) ?? 0) + 1)
+  }
+  for (const [id, calls] of workers) {
+    const maker = brand(id), key = maker ?? id
+    if (!by.has(key)) by.set(key, { id, maker, name: maker === 'zai' ? 'Z.ai' : maker ? names[maker] ?? pretty(maker) : workerName(id), workers: 0, calls: 0 })
+    const row = by.get(key)
+    row.workers++; row.calls += calls
+  }
+  return { agents: workers.size, calls: live.length, brands: [...by.values()] }
+}
+// The two o’s of the official wordmark, with its exact crossing and colors.
+// The marks are complete vector assets, not crops or a second usage data source.
+const HOME_FRONT = 'M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 141'
+const HOME_BACK = 'M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 336 141'
+const HOME_BEADS = [[242,63], [221.15,134.96], [296.89,90.27], [373.46,91.15]]
+function homeLoop({ agents, brands }, stale) {
+  return h('div.home-loop', { key: 'home-loop', class: !stale && agents ? 'moving' : '' },
+    s('svg.home-thread', { viewBox: '190 50 198 104', role: 'img', 'aria-label': stale ? 'Factory loop, last observed work' : 'Factory loop, ' + count(agents, 'agent') + ' observed working' },
+      s('defs', s('mask', { id: 'home-crossing', maskUnits: 'userSpaceOnUse', x: 190, y: 50, width: 198, height: 104 },
+        s('path', { fill: '#fff', d: 'M190 50h198v104H190Z' }), s('path', { d: HOME_FRONT, fill: 'none', stroke: '#000', 'stroke-width': 35 }))),
+      s('path.home-rear', { d: HOME_BACK, mask: 'url(#home-crossing)', fill: 'none', 'stroke-width': 26 }),
+      s('path.home-front', { d: HOME_FRONT, fill: 'none', 'stroke-width': 26 }),
+      s('path.home-motion', { d: HOME_BACK, mask: 'url(#home-crossing)', fill: 'none', 'stroke-width': 26 }),
+      s('path.home-motion.front', { d: HOME_FRONT, fill: 'none', 'stroke-width': 26 }),
+      brands.slice(0, HOME_BEADS.length).map(({ id, maker, name, workers }, n) => {
+        const [x, y] = HOME_BEADS[n]
+        return s('g.home-bead', { key: id, transform: `translate(${x} ${y})` },
+          s('title', name + ': ' + count(workers, 'agent') + (stale ? ' last observed' : ' observed working')),
+          s('rect', { x: -13, y: -8, width: 26, height: 16, rx: 8 }),
+          maker ? s('image.mark.' + maker, { href: '/brands/' + maker + '.svg', x: -10, y: -5, width: 10, height: 10 })
+            : s('svg', { x: -10, y: -5, width: 10, height: 10, viewBox: '0 0 24 24' }, s('path.icon', { d: paths.chip })),
+          s('text', { x: 6, y: 3, 'text-anchor': 'middle', 'font-size': workers > 9 ? 7 : 8, 'font-weight': 650 }, workers > 99 ? '99+' : String(workers)))
+      })),
+    brands.length > 0 && h('ul.home-marks', { 'aria-label': stale ? 'Agents last observed working' : 'Agents observed working' },
+      brands.map(({ id, name, workers, calls }) => h('li', { key: id }, mark(id, 20), h('span', name), h('b', workers === calls ? String(workers) : count(workers, 'agent') + ', ' + count(calls, 'call'))))))
+}
+// A configured host groups its workers; the reading does not prove where a call ran.
+function projectRoster(snapshot, { stale = true } = {}) {
+  const dictionary = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  if (!dictionary(snapshot?.workers) || !dictionary(snapshot?.computers) || !Array.isArray(snapshot?.runs))
+    return { status: 'unavailable', groups: [], observedAgents: null, observedCalls: null }
+  const hosts = new Map(Object.keys(snapshot.computers).sort().map(id => [id, { id, workers: [] }]))
+  const unassigned = { id: null, workers: [] }, active = new Map()
+  for (const run of snapshot.runs) {
+    if (!Array.isArray(run?.calls)) return { status: 'unavailable', groups: [], observedAgents: null, observedCalls: null }
+    for (const call of run.calls) {
+      if (call?.outcome !== 'working') continue
+      if (typeof call.worker !== 'string' || !call.worker) return { status: 'unavailable', groups: [], observedAgents: null, observedCalls: null }
+      active.set(call.worker, (active.get(call.worker) ?? 0) + 1)
+    }
+  }
+  const configured = new Map(Object.entries(snapshot.workers))
+  for (const id of [...new Set([...configured.keys(), ...active.keys()])].sort()) {
+    const worker = configured.get(id)
+    const peer = dictionary(worker) ? worker.peer ?? 'local' : null
+    const n = active.get(id) ?? 0
+    const group = hosts.get(peer) ?? unassigned
+    group.workers.push({ id, configured: configured.has(id), activeCalls: n,
+      state: n ? stale ? 'last-seen-working' : 'observed-working' : stale ? 'unknown' : 'not-observed' })
+  }
+  const groups = [...hosts.values(), ...(unassigned.workers.length ? [unassigned] : [])].map(group => ({
+    ...group, configured: group.workers.filter(w => w.configured).length,
+    observedAgents: group.workers.filter(w => w.activeCalls > 0).length,
+    observedCalls: group.workers.reduce((n, w) => n + w.activeCalls, 0)
+  }))
+  return { status: stale ? 'stale' : 'fresh', groups, observedAgents: active.size,
+    observedCalls: [...active.values()].reduce((n, calls) => n + calls, 0) }
+}
+
+function homeHosts(stale) {
+  const roster = projectRoster(data, { stale })
+  const words = ({ observedAgents, observedCalls }) => observedCalls
+    ? (stale ? 'Last seen: ' : 'Observed: ') + count(observedAgents, 'agent') + ' on ' + count(observedCalls, 'call') + (stale ? '. Current work unknown.' : '.')
+    : stale ? 'Current work unknown.' : 'No working call observed.'
+  return h('section', { key: 'home-hosts', 'aria-label': 'Configured host groups' }, h('h2', 'Configured hosts'),
+    h('p.soft.home-host-note', 'Workers grouped by configured host, not where a call ran.'),
+    roster.status === 'unavailable' ? h('p.soft', 'Host grouping unavailable in this reading.') :
+    !roster.groups.length ? h('p.soft', 'No configured hosts in this reading.') :
+      h('ul.panel.home-hosts', roster.groups.map(group => h('li', { key: group.id ?? 'unassigned' },
+        h('b', group.id === null ? 'Unmapped host' : group.id === 'local' ? 'Local configuration' : group.id),
+        h('small.soft', count(group.configured, 'configured worker')), h('p', words(group))))))
+}
+function homeInbox(stale) {
+  const n = data.inbox.entries.length
+  const words = (stale ? 'Last reading: ' : '') + count(n, 'item') + ' waiting for you'
+  return n > 0 && h('button.home-inbox', { key: 'home-inbox', 'aria-label': words + '. Open inbox', onclick() { show('inbox'); view.focus() } },
+    icon('inbox', 22), h('span', h('b', words), h('small', 'Open inbox')))
+}
 function drawNow() {
   const q = data.queue, live = open(), sum = name => groups[name].reduce((n, state) => n + (q.counts[state] ?? 0), 0)
-  const waiting = sum('Waiting'), done = q.counts.verified
-  const title = live.length ? count(live.length, 'agent') + ' working' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'Nothing running'
+  const waiting = sum('Waiting'), done = q.counts.verified, stale = late() > LATE, work = homeWork(live)
+  const title = stale ? 'Last observed work' : work.agents ? count(work.agents, 'agent') + ' working' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'No work observed'
   const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') ||
     (live.length || data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
   // Once Spool cannot help itself, it is in the inbox.
   const disks = !data.inbox.entries.some(e => e.kind === 'disk') && Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
     data.still?.length > 0 && h('p.notice', { key: 'still' }, data.still.map(row => row.says).join(' ')),
-    h('section.hero', h('h1', title), h('p', facts), controls()),
+    h('section.hero', h('h1', title), h('p', facts),
+      stale ? h('p.warn', 'Current work is unknown. Last seen: ' + count(work.agents, 'agent') + ' on ' + count(work.calls, 'call') + '.') :
+        work.agents !== work.calls && h('p', count(work.calls, 'call') + ' observed working.'),
+      homeInbox(stale), homeLoop(work, stale), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
-    live.length > 0 && h('section.cards', { key: 'live', 'aria-label': 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
+    live.length > 0 && h('section.cards', { key: 'live', 'aria-label': stale ? 'Last observed calls' : 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
       h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.run.startsWith('lead-') ? 'a leader reply' : jobName(run.job ?? run.run))),
         h('time', { 'data-since': call.start }, since(call.start))),
       run.job && h('button', { key: run.job, 'aria-label': 'Steer ' + jobName(run.job), onclick: e => job(e, run.job) }, icon('note', 16), 'Steer')))),
-    shipping(), lanes(), q.awake && awake(q.awake), story(),
+    homeHosts(stale), shipping(), lanes(), q.awake && awake(q.awake), story(),
   ]
 }
 function awake({ here, hosts }) {
@@ -576,15 +679,17 @@ const groups = { Working: ['running'], Waiting: ['held', 'queued', 'blocked', 'p
 const group = status => Object.keys(groups).find(name => groups[name].includes(status)) ?? 'Finished'
 const tone = status => ({ verified: 'good', failed: 'bad', abandoned: 'bad', running: 'live', queued: 'live' })[status] ?? (group(status) === 'Finished' ? '' : 'warn')
 function drawJobs() {
-  if (!data.jobs.length) return h('p.empty', 'No jobs yet. Add one from your computer.')
-  return Object.keys(groups).map(title => {
+  const stale = late() > LATE, listed = data.jobs.length
+  const scope = h('p.soft', { key: 'job-scope' }, (stale ? 'Last reading: showing ' : 'Showing ') + count(listed, 'listed job') + ' for this pool. The list holds at most 60 jobs. Queue totals on Home can include eligible work beyond this list.')
+  if (!listed) return [scope, h('p.empty', 'No jobs are listed for this pool.')]
+  return [scope, ...Object.keys(groups).map(title => {
     const jobs = data.jobs.filter(j => group(j.status) === title)
     return jobs.length > 0 && h('section', { key: title }, h('h2', title + ' ', h('span', jobs.length)), h('ol.panel.jobs', jobs.map(j => {
       const who = j.calling?.workers[0] ?? j.writer
       return line(j.id, j.id, who ? mark(who, 24) : h('i.nobody'),
         [h('b', jobName(j.id)), h('small.' + tone(j.status), pretty(j.status) + (j.notes ? ', ' + count(j.notes, 'note') : ''))], pretty(ago(j.updated_at)))
     })))
-  })
+  })]
 }
 // When a sheet closes, what it came from has the focus and its place again.
 function sheet({ currentTarget: from }, title, ...kids) {
@@ -778,6 +883,18 @@ function block(b) {
 let talk, sending = '', lost, earlier
 function leaderView() {
   const log = h('div.chat'), ask = composer('', 'Send', 'Message the leader', 'Message the leader…')
+  const inbox = h('div.leader-inbox')
+  // These are the inbox's words from the last state reading, not a leader reply.
+  // Only the inbox has the question's actual answers and checks.
+  function waiting() {
+    const entries = data?.inbox.entries ?? [], entry = entries[0]
+    const preview = (text, max) => text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text
+    const [picture, name] = entry ? about({ from: entry.from }) : []
+    put(inbox, entry && h('section', { 'aria-label': 'Inbox decisions' },
+      h('div.leader-inbox-preview', h('p.owner', picture, h('b', name ?? 'Spool'), h('span', (late() > LATE ? 'Last reading. ' : '· ') + 'Inbox · ' + count(entries.length, 'item') + ' waiting')),
+        h('p', preview(parts(entry)[0], 72)), entry.why && h('p.soft', preview(entry.why, 60))),
+      h('button', { onclick() { show('inbox'); view.focus() } }, 'Open inbox')))
+  }
   let newest, hint = 'Reading the conversation…'
   function redraw() {
     const asking = talk?.asking, asked = asking?.message ?? sending
@@ -816,9 +933,10 @@ function leaderView() {
     try { await api('leader', { message: sending }) } catch (err) { lost = trouble(err) }
     refresh()
   }
-  view.append(log); dock.append(ask.node)
+  view.append(log); dock.append(inbox, ask.node)
   ask.write(ask.box.value)
   redraw()
+  paint = waiting
   read = refresh
   refresh()
 }
