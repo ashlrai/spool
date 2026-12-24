@@ -285,17 +285,18 @@ def setup(worker_sha256, expected, payload_hex):
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                name = entry.name
-                stale_stage = name.startswith(".worker-stage-") and DIGEST.fullmatch(name[14:] * 2)
-                old_backup = (name != backup_name
-                              and name.startswith(".worker-") and name.endswith(".bak")
-                              and DIGEST.fullmatch(name[8:-4]))
-                if stale_stage or old_backup:
-                    with suppress(OSError):
-                        if entry.is_file(follow_symlinks=False):
-                            os.unlink(name, dir_fd=folder)
+        def prune():
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    name = entry.name
+                    stale_stage = name.startswith(".worker-stage-") and DIGEST.fullmatch(name[14:] * 2)
+                    old_backup = (name != backup_name
+                                  and name.startswith(".worker-") and name.endswith(".bak")
+                                  and DIGEST.fullmatch(name[8:-4]))
+                    if stale_stage or old_backup:
+                        with suppress(OSError):
+                            if entry.is_file(follow_symlinks=False):
+                                os.unlink(name, dir_fd=folder)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
@@ -303,6 +304,7 @@ def setup(worker_sha256, expected, payload_hex):
             # First, so that a new worker never meets an old one.
             publish(folder, BESIDE, fence_data, fence, guard)
         if old == worker_sha256:
+            prune()
             return "upgraded", old, old
         if previous:
             if saved is None or saved[0][2] & 0o077:
@@ -319,6 +321,7 @@ def setup(worker_sha256, expected, payload_hex):
                     os.close(fd)
                 os.fsync(folder)
         publish(folder, WORKER, payload, previous, guard)
+        prune()
         return "upgraded" if old else "installed", worker_sha256, old
 
 

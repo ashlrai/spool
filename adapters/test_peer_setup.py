@@ -669,6 +669,24 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertTrue(old_backup.exists())
 
+    def test_a_failed_upgrade_keeps_an_older_backup(self):
+        self.prior()
+        older_backup = self.folder / f".worker-{'0' * 64}.bak"
+        older_backup.write_bytes(b"older")
+        original = peer.move
+
+        def interrupt(fd, src, dest, exchange):
+            if dest == "worker.py":
+                raise OSError("private diagnostic")
+            original(fd, src, dest, exchange)
+
+        with patch.object(peer, "move", interrupt):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(older_backup.read_bytes(), b"older")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, older_backup})
+
     def test_busy_first_install_does_not_create_folder(self):
         self.at_work.return_value = True
         self.call("missing")
