@@ -91,7 +91,7 @@ An agent with a computer of its own can go on alone: take an open job, prove it,
 request, take the next. A person starts that with one sentence:
 
 ```
-Set yourself up for Spool: https://spool.ashlr.ai/llms.txt. Take jobs labeled agent ready in ashlrai/spool, prove them, open a pull request, repeat.
+Set yourself up for Spool: https://spoolsf.com/llms.txt. Take jobs labeled agent ready in ashlrai/spool, prove them, open a pull request, repeat.
 ```
 
 For a repository of their own, they name that one instead and give its issues the label. The

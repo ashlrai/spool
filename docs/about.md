@@ -18,7 +18,7 @@ of the agent under `Written-By`.
 
 ## Talk to us
 
-- Considering Spool for your organization? [Contact Ashlr](https://spool.ashlr.ai/#contact)
+- Considering Spool for your organization? [Contact Ashlr](https://spoolsf.com/#contact)
   or email support@ashlr.ai. The form opens a draft for you to review before sending.
 - Ask, or show what you built, on [Discord](https://discord.gg/rtBcPuDJxG).
 - Report a fault or wish for something in an [issue](https://github.com/ashlrai/spool/issues).

@@ -12,7 +12,7 @@ checks, whoever wrote it.
 3. Send it this, with your repository in place of `OWNER/REPO`:
 
 ```
-Set yourself up for Spool: https://spool.ashlr.ai/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
+Set yourself up for Spool: https://spoolsf.com/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
 ```
 
 Or hand over one issue at a time, [as below](#hand-over-one-issue).
