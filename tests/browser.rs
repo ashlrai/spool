@@ -1020,7 +1020,10 @@ fn access_rejects_malformed_pool_pins_as_command_mistakes() {
             assert_eq!(out.status.code(), Some(2), "{pin} request={request}");
             assert!(out.stdout.is_empty());
             let wrong: Value = serde_json::from_slice(&out.stderr).unwrap();
-            assert_eq!(wrong["help"], "spool browser access --help", "{pin} request={request}");
+            assert_eq!(
+                wrong["help"], "spool browser access --help",
+                "{pin} request={request}"
+            );
         }
     }
 }
