@@ -183,29 +183,8 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
             job
         );
     }
-    let open = open_dir(q)?;
-    if !is_real_dir(&open)? {
-        // Index every earlier plan too, and publish the index only once it is whole.
-        // A symlink here points at another directory; replace the link, not its target.
-        let next = open.with_extension("next");
-        if let Ok(meta) = next.symlink_metadata() {
-            if meta.is_dir() {
-                fs::remove_dir_all(&next)?;
-            } else {
-                fs::remove_file(&next)?;
-            }
-        }
-        fs::create_dir_all(&next)?;
-        for earlier in ids(q)? {
-            if ticket(q, &earlier).is_ok_and(|t| !t.active() && !t.closed()) {
-                continue;
-            }
-            fs::write(next.join(earlier), b"")?;
-        }
-        if open.symlink_metadata().is_ok() {
-            fs::remove_file(&open)?;
-        }
-        fs::rename(next, &open)?;
+    if !is_real_dir(&open_dir(q)?)? {
+        rebuild_open(q)?;
     }
     let marker = open_path(q, id)?;
     if let Ok(meta) = marker.symlink_metadata() {
@@ -265,6 +244,32 @@ fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
         }
     }
     Ok(all_closed)
+}
+
+fn rebuild_open(q: &Queue) -> Result<()> {
+    // Index every earlier plan too, and publish the index only once it is whole.
+    // A symlink here points at another directory; replace the link, not its target.
+    let open = open_dir(q)?;
+    let next = open.with_extension("next");
+    if let Ok(meta) = next.symlink_metadata() {
+        if meta.is_dir() {
+            fs::remove_dir_all(&next)?;
+        } else {
+            fs::remove_file(&next)?;
+        }
+    }
+    fs::create_dir_all(&next)?;
+    for earlier in ids(q)? {
+        if ticket(q, &earlier).is_ok_and(|t| !t.active() && !t.closed()) {
+            continue;
+        }
+        fs::write(next.join(earlier), b"")?;
+    }
+    if open.symlink_metadata().is_ok() {
+        fs::remove_file(&open)?;
+    }
+    fs::rename(next, &open)?;
+    Ok(())
 }
 
 fn ids(q: &Queue) -> Result<BTreeSet<String>> {
@@ -328,7 +333,10 @@ fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
     let dir = open_dir(q)?;
     // A symlink would list another directory and hide plans that are still open.
     if !is_real_dir(&dir)? {
-        return ids(q);
+        let _edit = q.edit()?;
+        if !is_real_dir(&dir)? {
+            rebuild_open(q)?;
+        }
     }
     let mut names = BTreeSet::new();
     for item in fs::read_dir(dir)? {

@@ -948,6 +948,32 @@ fn rebuilding_the_open_index_skips_completed_plans() {
 }
 
 #[test]
+fn work_indexes_a_legacy_queue_so_completed_receipts_are_not_scanned_again() {
+    let plans: Vec<String> = (0..11).map(|i| format!("p{i}")).collect();
+    let refs: Vec<&str> = plans.iter().map(String::as_str).collect();
+    let d = Shift::new(&refs);
+    d.require_grant("p10/boundary.json");
+    for id in &refs {
+        d.enqueue(id, false);
+    }
+    for id in &refs[..10] {
+        d.edit(&format!(".spool/queue/registered/{id}.json"), |t| {
+            t["progress"]["status"] = json!("verified");
+        });
+    }
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    let report = d.run(&["work"]);
+    assert_eq!(report["counts"], json!({"blocked":1}));
+    let open: Vec<String> = fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open, vec!["p10"]);
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
 fn rebuilding_the_open_index_clears_a_leftover_staging_directory() {
     let d = Shift::new(&["old", "new"]);
     d.enqueue("old", false);
