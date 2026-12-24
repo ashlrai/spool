@@ -1,8 +1,9 @@
 # Resource ontology (proposal)
 
-Design note, not a supported connector list. The baseline is Spool main
-`38d4add43b36616176534215a9608ba94ec81456`. This note does not change refresh,
+Design note, not a supported connector list. This note does not change refresh,
 routing, access, or release behavior.
+
+The baseline is Spool main `38d4add43b36616176534215a9608ba94ec81456`.
 
 ## One inventory, several dimensions
 
