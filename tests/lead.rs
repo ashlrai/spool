@@ -1841,6 +1841,19 @@ fn worker_messages_cannot_spend_and_uncertain_answers_stay_pending() {
 }
 
 #[test]
+fn a_failed_response_says_where_the_reason_is() {
+    let f = roomy();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("primary", "ask 9");
+    f.send("poor", "operator", "primary", None, "Please review.");
+    let args = ["team", "respond", "--id", "poor", "--all-in", "--live"];
+    let said = f.cli(&args, "", 1);
+    assert_eq!(said["status"], "failed", "{said}");
+    let more = format!("spool trace {}", said["id"].as_str().unwrap());
+    assert_eq!(said["more"], more);
+}
+
+#[test]
 fn a_claimed_response_says_how_to_continue_without_a_new_call() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);

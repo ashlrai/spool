@@ -470,7 +470,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     if options.go_on {
         talk::go_on(pool, state)?;
     }
-    Ok(json!({"teammates":view(pool, state, now())}))
+    let mut out = json!({"teammates":view(pool, state, now())});
+    if pool.teammates.is_empty() {
+        out["more"] = json!("spool docs persistent-agents");
+    }
+    Ok(out)
 }
 
 /// Look now and then, until the answer of this is dropped.

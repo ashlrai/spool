@@ -292,9 +292,11 @@ pub(super) fn dispatch(
     }
     let output = output?;
     if output["status"] != "verified" {
+        // Only its log says what went wrong.
+        let more = (output["status"] == "failed").then(|| format!("spool trace {run}"));
         return Ok(
             json!({"version":1,"id":run,"status":output["status"],"writer":output["writer"],
-            "units":output["units"],"handoffs":output["handoffs"]}),
+            "units":output["units"],"handoffs":output["handoffs"],"more":more}),
         );
     }
     match deliver(pool, state, &opts.id, msg, run, reply, &output) {
