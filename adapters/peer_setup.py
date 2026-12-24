@@ -308,6 +308,12 @@ def setup(worker_sha256, expected, payload_hex):
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
+                fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                try:
+                    unchanged(stamp(os.fstat(fd)) == backup[0])
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
                 os.fsync(folder)
         publish(folder, WORKER, payload, previous, guard)
         return "upgraded" if old else "installed", worker_sha256, old

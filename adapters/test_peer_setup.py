@@ -567,6 +567,23 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_reused_backup_file_is_synced_before_replacing_worker(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o600)
+        original = os.fsync
+        backup = self.backup.stat()
+        synced = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), backup):
+                synced.append(self.worker.read_bytes())
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(synced, [OLD])
+
     def test_reused_backup_is_made_private(self):
         self.prior()
         self.worker.chmod(0o600)
