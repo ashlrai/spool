@@ -268,7 +268,7 @@ def website(release):
 
 
 def merged(since):
-    """What came to main since then: first what somebody sent, then what Spool made by itself."""
+    """What came to main since then, with commits named Spool listed individually."""
     try:
         rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
                               "--json", "mergeCommit,title,body,isCrossRepository"))
@@ -382,7 +382,8 @@ def entry(tag, before):
     noted = run("git", "log", "-1", "--format=%(trailers:key=Changes-Until,valueonly)", "-S", f"## {before} (", "--", CHANGELOG)
     sent, own = merged(noted or before)
     text = written(before, sent + own) or changelog.titles(sent + own, before, tag)
-    return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
+    # The Git author name used for grouping does not establish who made a change or how it was verified.
+    return text.strip()
 
 
 def unlisted():
