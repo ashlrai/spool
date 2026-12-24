@@ -69,15 +69,12 @@ impl Snapshot for Access {
                         | ("signed_out", "status", None, _)
                         | ("unknown", "unsupported" | "unavailable", None, None)
                         | ("missing", "missing", None, None)
-                ) && s
-                    .version
-                    .as_ref()
-                    .is_none_or(|version| {
-                        version.len() <= 20
-                            && version.split('.').all(|part| {
-                                !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
-                            })
-                    })),
+                ) && s.version.as_ref().is_none_or(|version| {
+                    version.len() <= 20
+                        && version.split('.').all(|part| {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                        })
+                })),
             "invalid sign-in report"
         );
         Ok(())
