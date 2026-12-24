@@ -103,3 +103,5 @@
 :root[data-density=compact] .shelves{gap:16px 32px}
 :root[data-density=compact] .shelf .spoolGauge{width:60px}
 :root[data-density=compact] .thread{gap:16px;padding-top:12px}
+
+.reportedFacts{display:grid;gap:10px;border:0;padding:0;margin:0;min-width:0}.reportedFacts label{display:grid;gap:4px}.reportedFacts input,.reportedFacts select{max-width:100%;min-width:0}

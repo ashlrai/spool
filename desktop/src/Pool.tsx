@@ -8,6 +8,7 @@ import type { LayoutState } from './layout'
 import { count, duration, formatNum, jobName, jobsOf, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
+import { useReportedFacts } from './ReportedFacts'
 import { amount } from './Share'
 import { beside, useTip } from './Tip'
 import type { Account, Limit, Snapshot } from './types'
@@ -106,7 +107,8 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const own=a.kind==='Subscription'?outsideOf(app,a.id):null,context=part||own
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
   const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
-  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} outside={own?.tip}/>,quiet)
+  const facts=useReportedFacts(app,a)
+  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} outside={own?.tip} facts={facts}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
@@ -155,7 +157,7 @@ function Signs({a,now}:{a:Account;now:number}){
 }
 
 /** All there is to know about an account. There is nothing in it to click. */
-export function AccountTip({s,a,now,used,outside}:{s:Snapshot;a:Account;now:number;used:boolean;outside?:ReactNode}){
+export function AccountTip({s,a,now,used,outside,facts=[]}:{s:Snapshot;a:Account;now:number;used:boolean;outside?:ReactNode;facts?:string[]}){
   const first=s.workers[a.workers[0]],login=first&&loginOf(first.provider,first.peer)
   // What holds for all limits is said once.
   const same=<K extends 'read_at'|'help'>(key:K)=>a.limits.every(l=>l[key]===a.limits[0][key])?a.limits[0]?.[key]:undefined
@@ -175,6 +177,7 @@ export function AccountTip({s,a,now,used,outside}:{s:Snapshot;a:Account;now:numb
     {a.paused_until&&<p className="warn">A call was refused. Spool uses it again {clock(a.paused_until,now)}, in {duration(a.paused_until-now)}.</p>}
     {a.may_use?.says&&<p>{tidy(a.may_use.says)}</p>}
     {outside}
+    {facts.length>0&&<section>{facts.map(f=><p key={f}>{f}</p>)}</section>}
     {a.teammate&&<Signs a={a} now={now}/>}
     {a.limits.map(l=>{
       const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over'
