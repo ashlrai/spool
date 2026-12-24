@@ -183,11 +183,12 @@ opening([others[1]],[])
 opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
-for (flags,site) in [(["--reload"],"Claude"),(["--grok","--reload"],"Grok"),
-                     (["--grant","openai","--reload"],"organization grant")] {
+for (flags,site,page) in [(["--reload"],"Claude",direct),(["--grok","--reload"],"Grok","https://grok.com/dashboard/usage"),
+                          (["--grant","openai","--reload"],"organization grant","https://platform.openai.com/settings/organization/billing/credit-grants")] {
     let message = panelFailure(flags)
-    precondition(message.hasPrefix("No unique \(site) Usage panel. Run `spool browser access`, then "))
-    precondition(message.hasSuffix("not minimized.\n"))
+    precondition(message.hasPrefix("Spool could not verify the \(site) reading on \(page)."))
+    precondition(message.contains("finish loading") && message.contains("close other dialogs and extra copies"))
+    precondition(message.contains("then try again") && !message.contains("spool browser access"))
 }
 do {
     _ = try PanelAction(["--bad"])
