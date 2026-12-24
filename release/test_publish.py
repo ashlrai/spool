@@ -627,6 +627,11 @@ class PublishTests(unittest.TestCase):
             with patch.object(publish, "written", return_value="Clear release notes."):
                 self.assertEqual(publish.entry("v0.1.1", "v0.1.0"), "Clear release notes.")
 
+    def test_malformed_factory_output_does_not_stop_the_release_notes(self):
+        answer = json.dumps({"factories": None})
+        with patch.object(publish, "run", return_value=answer):
+            self.assertIsNone(publish.written("v0.1.0", []))
+
     def test_a_release_waits_a_few_minutes_for_an_agent_and_no_longer(self):
         asked, states = [], []
 
