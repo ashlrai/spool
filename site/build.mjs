@@ -16,7 +16,9 @@ import { factoryIllustration } from './factory-illustration.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
-const SITE = 'https://spool.ashlr.ai'
+const SITE = 'https://spoolsf.com'
+// A published Atom ID stays the same when the feed moves to a new address.
+const FEED_ID = 'https://spool.ashlr.ai/changelog'
 const REPO = 'https://github.com/ashlrai/spool'
 
 const read = name => readFileSync(join(ROOT, name), 'utf8')
@@ -188,7 +190,7 @@ const facts = {
 const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }
 const about = 'Spool runs Claude Code, Codex, Grok, Devin, Gemini and local models as one team that checks its own work. A free, open-source software factory.'
 const data = [
-  { '@type': 'WebSite', '@id': `${SITE}/#site`, name: 'Spool', alternateName: ['Ashlr Spool', 'spool.ashlr.ai'], url: `${SITE}/`, publisher: { '@id': made['@id'] } },
+  { '@type': 'WebSite', '@id': `${SITE}/#site`, name: 'Spool', alternateName: ['Ashlr Spool', 'spoolsf.com'], url: `${SITE}/`, publisher: { '@id': made['@id'] } },
   made,
   {
     '@type': 'SoftwareApplication', '@id': `${SITE}/#spool`, name: 'Spool', description: about, url: `${SITE}/`, image: `${SITE}/og.png`,
@@ -330,7 +332,7 @@ const news = toHtml(CHANGELOG), entries = []
 news.body = news.body.replace(/<h3 id.*?><a.*?>(.*?)<\/a>/g, '<h3>$1')
   .replace(/<h2 id.*?><a.*?>(v[\d.]+) \((.*?)\)<\/a><\/h2>([^]*?)(?=<h2|$)/g, (_, version, date, text) => {
     const time = `${date}T00:00:00Z`, address = `${SITE}/changelog#${version}`
-    entries.push(`<entry><id>${address}</id><title>Spool ${version}</title><updated>${time}</updated><link href="${address}"/><content type="html">${safe(text.replace(/href="\//g, `href="${SITE}/`))}</content></entry>`)
+    entries.push(`<entry><id>${FEED_ID}#${version}</id><title>Spool ${version}</title><updated>${time}</updated><link href="${address}"/><content type="html">${safe(text.replace(/href="\//g, `href="${SITE}/`))}</content></entry>`)
     return `<h2 id="${version}"><a href="#${version}">${version}</a> <time datetime="${date}">${long(date)}</time></h2>${text}`
   })
 news.parts = [...news.body.matchAll(/<h2 id="(.*?)"/g)].map(([, version]) => [version, version])
@@ -340,7 +342,7 @@ page(CHANGELOG, '/changelog', {
 })
 write('changelog.atom', `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-<id>${SITE}/changelog</id><title>What is new in Spool</title>${entries[0].match(/<updated>.*?<\/updated>/)[0]}
+<id>${FEED_ID}</id><title>What is new in Spool</title>${entries[0].match(/<updated>.*?<\/updated>/)[0]}
 <link href="${SITE}/changelog"/><link rel="self" href="${SITE}/changelog.atom"/><author><name>Ashlr</name></author>
 ${entries.join('\n')}
 </feed>

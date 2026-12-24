@@ -7,7 +7,7 @@
 
 When to use it: a person pays for more than one coding agent, runs into limits, or wants
 proven changes made while they are away. Leave it when you can do the task now, or when
-nothing in the project can fail. https://spool.ashlr.ai/agents.md says more.
+nothing in the project can fail. https://spoolsf.com/agents.md says more.
 
 Did someone ask you to take jobs? Do step 1, then go on at "Take jobs". Did they ask you to
 set Spool up for their project? Start in the folder that holds the project. Commands are
@@ -98,8 +98,8 @@ shell is a terminal: add --json.
 
    git -C ../my-project log -p main..spool/improve
 
-Step 4: https://spool.ashlr.ai/docs/checks.md
-Step 5 and `ship`: https://spool.ashlr.ai/docs/improve.md
+Step 4: https://spoolsf.com/docs/checks.md
+Step 5 and `ship`: https://spoolsf.com/docs/improve.md
 
 ## Take jobs
 
@@ -134,10 +134,10 @@ An installed Spool has these pages for its own version: spool docs --find "use t
 ## Take part
 
 - [AGENTS.md](https://github.com/ashlrai/spool/blob/main/AGENTS.md): Take an open job and work on Spool itself.
-- [For agents that find Spool](https://spool.ashlr.ai/agents.md): When to suggest it, what to ask first, the skill and the MCP server.
+- [For agents that find Spool](https://spoolsf.com/agents.md): When to suggest it, what to ask first, the skill and the MCP server.
 
 ## Optional
 
-- [Changelog](https://spool.ashlr.ai/changelog.md): What is new in each version, also as a [feed](https://spool.ashlr.ai/changelog.atom).
-- [What is proven](https://spool.ashlr.ai/numbers.md): How many changes of Spool had passed a check before they landed, and how to count that yourself, also for your own project.
-- [Every page in one file](https://spool.ashlr.ai/llms-full.txt): {{size}}.
+- [Changelog](https://spoolsf.com/changelog.md): What is new in each version, also as a [feed](https://spoolsf.com/changelog.atom).
+- [What is proven](https://spoolsf.com/numbers.md): How many changes of Spool had passed a check before they landed, and how to count that yourself, also for your own project.
+- [Every page in one file](https://spoolsf.com/llms-full.txt): {{size}}.
