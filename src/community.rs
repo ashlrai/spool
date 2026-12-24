@@ -506,10 +506,11 @@ fn prepare(
 }
 
 fn demo(selected: Option<String>) -> Result<Packet> {
+    let cases = catalog()?;
     let c = match selected {
         Some(id) => challenge(&id)?,
         None => {
-            *catalog()?
+            *cases
                 .iter()
                 .min_by_key(|(_, values)| values.is_some())
                 .context("empty community catalog")?

@@ -1031,6 +1031,18 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
 }
 
 #[test]
+fn demo_checks_the_catalog_before_an_explicit_challenge() {
+    let source = include_str!("../src/community.rs");
+    let demo = source
+        .split_once("fn demo(selected: Option<String>) -> Result<Packet> {")
+        .unwrap()
+        .1;
+    let catalog = demo.find("catalog()?").unwrap();
+    let selected = demo.find("match selected").unwrap();
+    assert!(catalog < selected);
+}
+
+#[test]
 fn changed_file_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
