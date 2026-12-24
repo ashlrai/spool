@@ -317,16 +317,16 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         }
     });
     // The looks took long. A sample that fails now must not lose them.
-    let computers = compute::report(pool, state, hosts.clone(), true)
-        .or_else(|_| compute::report(pool, state, hosts, false))?;
+    let (computers, refresh_failed) = match compute::report(pool, state, hosts.clone(), true) {
+        Ok(report) => (report, false),
+        Err(_) => (compute::report(pool, state, hosts, false)?, true),
+    };
     let (mut machines, mut pages) = (Map::new(), Vec::new());
     for (host, look) in looks {
         let look = look.ok();
         let row = &computers["machines"][&host];
-        let sample = &row["sample"];
         let mut out = json!({
-            "disk":{"total_bytes":sample["disk_total_bytes"],"free_bytes":sample["disk_free_bytes"],
-                "available_bytes":sample["disk_available_bytes"],"pressure":sample["disk_pressure"]},
+            "disk": disk_receipt(row, refresh_failed),
             "forecast":row["disk_forecast"],
             "leftovers":pool.storage.get(&host).is_some_and(|c| c.leftovers),
             "look":look,
@@ -346,6 +346,23 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,
         "summary":pages.join("\n\n")}),
     )
+}
+
+/// A machine reading and the separate storage look have different ages.
+fn disk_receipt(row: &Value, refresh_failed: bool) -> Value {
+    let sample = &row["sample"];
+    let fresh = !refresh_failed
+        && row["fresh"] == true
+        && row["scan_failed"] == false
+        && sample["disk_total_bytes"].is_u64()
+        && sample["disk_free_bytes"].is_u64()
+        && sample["observed_at"].is_u64();
+    json!({
+        "total_bytes":sample["disk_total_bytes"],"free_bytes":sample["disk_free_bytes"],
+        "available_bytes":sample["disk_available_bytes"],"pressure":sample["disk_pressure"],
+        "observed_at":sample["observed_at"],"fresh":fresh,
+        "scan_failed":row["scan_failed"],"refresh_failed":refresh_failed
+    })
 }
 
 fn name(host: &str) -> &str {
@@ -370,16 +387,41 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     };
     let disk = &row["disk"];
     let bytes = |key: &str| disk[key].as_u64();
+    let fresh = disk["fresh"] == true;
     match (bytes("total_bytes"), bytes("free_bytes")) {
         (Some(total), Some(now_free)) => {
             let available = bytes("available_bytes").unwrap_or(now_free);
-            write!(text, "\n  {} of {} available", size(available), size(total))?;
-            if available > now_free {
+            if fresh {
+                write!(text, "\n  {} of {} available", size(available), size(total))?;
+                if available > now_free {
+                    write!(
+                        text,
+                        ". {} at once, the system clears the rest when it is needed",
+                        size(now_free)
+                    )?;
+                }
+            } else {
                 write!(
                     text,
-                    ". {} at once, the system clears the rest when it is needed",
-                    size(now_free)
+                    "\n  Last disk reading (not current): {} of {} available then",
+                    size(available),
+                    size(total)
                 )?;
+                if available > now_free {
+                    write!(text, ". {} was free at once", size(now_free))?;
+                }
+                if let Some(at) = bytes("observed_at") {
+                    match now().checked_sub(at) {
+                        Some(0) => text += ". Observed just now",
+                        Some(age) => write!(text, ". Observed {} ago", countdown(age))?,
+                        None => text += ". Observation time is ahead of this clock",
+                    }
+                }
+                if disk["refresh_failed"] == true {
+                    text += ". The latest report failed";
+                } else if disk["scan_failed"] == true {
+                    text += ". The latest machine sample failed";
+                }
             }
         }
         _ => text += "\n  Its disk could not be read",
@@ -387,14 +429,18 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     let ahead = &row["forecast"];
     if let (Some(hourly), Some(at)) = (ahead["bytes_per_hour"].as_i64(), ahead["full_at"].as_u64())
     {
-        let (hourly, left) = (
-            size(hourly.unsigned_abs()),
-            countdown(at.saturating_sub(now())),
-        );
-        write!(
-            text,
-            "\n  It fills by {hourly} an hour, and is full in {left} if that goes on"
-        )?;
+        if fresh {
+            let (hourly, left) = (
+                size(hourly.unsigned_abs()),
+                countdown(at.saturating_sub(now())),
+            );
+            write!(
+                text,
+                "\n  It fills by {hourly} an hour, and is full in {left} if that goes on"
+            )?;
+        } else {
+            text += "\n  Last disk forecast is not current; a new reading is needed";
+        }
     }
     let Some(look) = look else {
         text += "\n  What takes the space could not be read. Check the connection and Python there";
@@ -474,6 +520,68 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_receipt_distinguishes_fresh_failed_and_cached_readings() {
+        let at = now();
+        let stale = at.saturating_sub(120);
+        let sample = json!({
+            "disk_total_bytes":128 * GIB,"disk_free_bytes":9 * GIB,
+            "disk_available_bytes":29 * GIB,"disk_pressure":"normal","observed_at":at
+        });
+        let report = |fresh: bool, failed: bool| {
+            let mut sample = sample.clone();
+            if !fresh {
+                sample["observed_at"] = json!(stale);
+            }
+            json!({"sample":sample,"fresh":fresh,"scan_failed":failed})
+        };
+        let view = |disk: Value| {
+            json!({
+                "disk":disk,"forecast":{"bytes_per_hour":GIB,"full_at":now() + 3600}
+            })
+        };
+        let current = disk_receipt(&report(true, false), false);
+        assert_eq!(current["observed_at"], at);
+        assert_eq!(current["fresh"], true);
+        let text = page(LOCAL, &view(current), None, false).unwrap();
+        let available = format!("{} of {} available", size(29 * GIB), size(128 * GIB));
+        assert!(text.contains(available.as_str()));
+        assert!(text.contains("It fills by"));
+        assert!(!text.contains("Last disk reading"));
+
+        for (row, fallback, reason) in [
+            (report(false, false), false, ""),
+            (report(false, true), false, "latest machine sample failed"),
+            (report(true, false), true, "latest report failed"),
+        ] {
+            let disk = disk_receipt(&row, fallback);
+            let observed = if fallback { at } else { stale };
+            assert_eq!(disk["observed_at"], observed);
+            assert_eq!(disk["fresh"], false);
+            let text = page(LOCAL, &view(disk), None, false).unwrap();
+            assert!(text.contains("Last disk reading (not current)"));
+            assert!(text.contains("Observed "));
+            if reason.is_empty() {
+                assert!(!text.contains("failed"));
+            } else {
+                assert!(text.contains(reason));
+            }
+            assert!(text.contains("Last disk forecast is not current"));
+            assert!(!text.contains("It fills by"));
+        }
+
+        let disk = disk_receipt(
+            &json!({"sample":null,"fresh":false,"scan_failed":true}),
+            false,
+        );
+        assert_eq!(disk["fresh"], false);
+        assert!(
+            page(LOCAL, &view(disk), None, false)
+                .unwrap()
+                .contains("Its disk could not be read")
+        );
+    }
 
     #[test]
     fn a_sweep_frees_what_is_missing_and_nothing_while_there_is_plenty() {
