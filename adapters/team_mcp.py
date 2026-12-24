@@ -145,13 +145,14 @@ def source_map(files):
     require(isinstance(files, dict) and 1 <= len(files) <= 128)
     seen = set()
     for path, text in files.items():
-        require(visible(text) and visible(path) and path.lower() not in seen
+        lowered = path.lower()
+        require(visible(text) and visible(path) and lowered not in seen
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         for part in path.split("/"):
             require(part and not part.endswith((" ", ".")) and part.lower() != ".git"
                     and not re.fullmatch(r"AUX|CON|GIT~1|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
                                          part.split(".", 1)[0].rstrip(" "), re.I | re.ASCII))
-        seen.add(path.lower())
+        seen.add(lowered)
 
 
 def arguments(name, fields, actor, proposal=None):

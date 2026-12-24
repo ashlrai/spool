@@ -145,6 +145,21 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
+    def test_each_edit_path_is_lowercased_once(self):
+        class Counted(str):
+            def __new__(cls, value):
+                self = str.__new__(cls, value)
+                self.scans = 0
+                return self
+
+            def lower(self):
+                self.scans += 1
+                return super().lower()
+
+        path = Counted("src/MixedCase.txt")
+        m.source_map({path: "edited"})
+        self.assertEqual(path.scans, 1)
+
     def test_proposal_projection_rejects_malformed_or_unrelated_native_evidence(self):
         base = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE)
         source = dict(base, role="writer", goal="Fix the bug.", files={"src/a":"initial", "b":""},
