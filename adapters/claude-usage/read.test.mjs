@@ -619,6 +619,41 @@ test("reject case, slash and whitespace variants that could shadow usage", async
   }
 });
 
+test("reject non-string command names and aliases before submitting /usage", async () => {
+  const sparse = [];
+  sparse[1] = "other";
+  for (const commands of [
+    [builtin, {}],
+    [builtin, { name: null }],
+    [builtin, { name: { value: "usage" } }],
+    [builtin, { name: "other", aliases: [{ name: "usage" }] }],
+    [builtin, { name: "other", aliases: [null] }],
+    [builtin, { name: "other", aliases: sparse }],
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+  let reads = 0;
+  const shifting = {
+    name: "other",
+    get aliases() {
+      reads++;
+      return reads < 3 ? ["usage"] : [];
+    },
+  };
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin, shifting], events(), state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+  assert.deepEqual(state, { closed: true });
+});
+
 test("stop scanning supported commands as soon as usage is custom or shadowed", async () => {
   const rest = Array.from({ length: 200 }, (_, i) => ({ name: `cmd-${i}`, aliases: ["other"] }));
   for (const [head, limit] of [

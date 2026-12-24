@@ -187,8 +187,10 @@ function showsOnly({ type, subtype }) {
   return type && !["assistant", "user", "result", "rate_limit_event"].includes(type);
 }
 
-const namesUsage = (value) =>
-  typeof value === "string" && value.trim().replace(/^\/+/, "").toLowerCase() === "usage";
+const namesUsage = (value) => {
+  check(typeof value === "string");
+  return value.trim().replace(/^\/+/, "").toLowerCase() === "usage";
+};
 
 export async function collect(query, options, config) {
   let approve;
@@ -226,9 +228,12 @@ export async function collect(query, options, config) {
       const name = item.name;
       const exact = name === "usage";
       if (!exact && !namesUsage(name)) {
-        if (item.aliases == null) continue;
-        check(Array.isArray(item.aliases));
-        if (!item.aliases.some(namesUsage)) continue;
+        const list = item.aliases;
+        if (list != null) {
+          check(Array.isArray(list));
+          for (const alias of list) check(!namesUsage(alias));
+        }
+        continue;
       }
       check(!usage && exact && item.builtin === true);
       usage = true;
