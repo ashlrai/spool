@@ -95,6 +95,7 @@ pub fn wrapped(text: &str, width: usize) -> String {
         let column = match line[start..].rfind("  ") {
             // These two are commands to copy.
             _ if line[start..].starts_with("Next  ") => usize::MAX,
+            _ if line[start..].starts_with("Verify  ") => usize::MAX,
             None if start == 2 => usize::MAX,
             Some(gap) => seen(&line[..start + gap + 2]),
             None => start,
@@ -604,6 +605,9 @@ Jobs
             r"Verify  python3 -c 'assert mean([]) == 0' 'it'\''s' '' a/b.py"
         );
         assert_eq!(shown(json!(["a", "b\nc"])), "Verify\n  a\n  b\n  c");
+        // Half of a command is another command.
+        let narrow = page(&json!({"verify":["python3", "-c", "assert 1 == 1"]}), 24);
+        assert_eq!(narrow, "Verify  python3 -c 'assert 1 == 1'");
     }
 
     #[test]
