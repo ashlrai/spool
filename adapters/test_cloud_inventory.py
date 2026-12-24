@@ -190,6 +190,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(set(report["providers"]),set(VERSION))
         self.assertTrue(all(row==cloud.empty("missing") for row in report["providers"].values()))
 
+    def test_unstarted_probe_does_not_lose_the_report(self):
+        def backgrounded(function, tool, deadline):
+            if tool == "codex":
+                raise RuntimeError("PRIVATE_threads")
+            task = Mock()
+            task.result.return_value = cloud.empty("missing")
+            return task
+
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "background", backgrounded):
+            report = cloud.report()
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        self.assertEqual(set(report["providers"]), set(VERSION))
+        self.assertEqual(report["providers"]["codex"], cloud.empty("failed"))
+        self.assertEqual(report["providers"]["claude"], cloud.empty("missing"))
+
     def test_computer_use_detection_never_starts_clients(self):
         for name in ("freefall","noca"):
             path = self.root / name

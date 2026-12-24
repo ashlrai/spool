@@ -352,9 +352,17 @@ def probe(tool, deadline):
 
 def report():
     deadline = time.monotonic() + DEADLINE
-    work = {tool: background(probe, tool, deadline - CLEANUP) for tool in IDENTITIES}
+    work = {}
+    for tool in IDENTITIES:
+        try:
+            work[tool] = background(probe, tool, deadline - CLEANUP)
+        except Exception:
+            work[tool] = None
     providers = {}
     for tool, task in work.items():
+        if task is None:
+            providers[tool] = empty("failed")
+            continue
         try:
             providers[tool] = task.result(timeout=max(0, deadline - time.monotonic()))
         except Exception:
