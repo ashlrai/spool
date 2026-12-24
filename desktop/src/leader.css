@@ -77,3 +77,9 @@ dialog.picker{position:fixed;inset:auto;margin:0;width:min(384px,calc(100vw - 16
 @media(max-width:1139px){.shell .leader{position:fixed;right:0;top:0;bottom:0;width:min(362px,96vw);box-shadow:-12px 0 30px #15192912;z-index:6}
  .shell .panelBackdrop{display:block;position:fixed;inset:0;background:#16223d38;border-radius:0;z-index:5}}
 @media(max-height:690px){.composeArea .suggestions{display:none}}
+
+/* The avatar popup can be shorter than its conversation, suggestions or composer.
+ * Focusing the composer may scroll the panel itself. Keep its controls visible
+ * without preventing scrolling to the focused content. The docked pane is unchanged. */
+.shell.leaderUndocked .leader{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scroll-padding-top:var(--bar)}
+.shell.leaderUndocked .leader>div:has(>.leaderTitle){position:sticky;top:0;z-index:2;flex:none;background:var(--bg)}
