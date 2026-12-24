@@ -383,6 +383,8 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             }
             Err(_) => true,
         }
+    } else if matches!(opts.action, Action::Replies { .. }) {
+        !delivered(pool, &state, scope, &opts.id)
     } else {
         false
     };
