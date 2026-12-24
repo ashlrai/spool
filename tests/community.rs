@@ -1050,6 +1050,16 @@ fn slower_worker_demo_returns_the_direct_example() {
     assert_eq!(record["evidence"]["after"], json!([0, 1]));
 }
 
+#[test]
+fn paused_account_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "pause-4"]);
+    assert_eq!(record["values"], json!([5, 2, 2, 6]));
+    assert_eq!(record["evidence"]["before"], json!([304, 300]));
+    assert_eq!(record["evidence"]["after"], json!([302, 300]));
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_does_not_read_the_pool_for_an_empty_resource() {

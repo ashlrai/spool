@@ -487,6 +487,17 @@ impl Challenge {
             let values = [a, 2, c, d];
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
+        if self.rule == Pause
+            && let Ok(n) = u8::try_from(self.n)
+        {
+            let (a, c, s) = if n.is_multiple_of(2) {
+                (5, n / 2, 6)
+            } else {
+                (3, n, 4)
+            };
+            let values = [a, 2, c, s];
+            return (self.rule.covers(values) && check(values)).then_some(values);
+        }
         if self.rule == Turn {
             for c in 1..=8_u8 {
                 for d in 1..=8_u8 {
@@ -935,6 +946,12 @@ mod tests {
     fn changed_file_examples_are_constructed_without_scanning_the_input_space() {
         let (first, last) = Checks.sizes();
         direct_examples(Checks, [first, last]);
+    }
+
+    #[test]
+    fn paused_account_examples_are_constructed_without_scanning_the_input_space() {
+        let (first, last) = Pause.sizes();
+        direct_examples(Pause, first..=last);
     }
 
     #[test]
