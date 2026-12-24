@@ -1251,10 +1251,7 @@ sys.exit(1)
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
-    assert!(
-        stdout.contains(r"literal\\n"),
-        "{stdout:?}"
-    );
+    assert!(stdout.contains(r"literal\\n"), "{stdout:?}");
 }
 
 #[test]
