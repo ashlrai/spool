@@ -1753,3 +1753,22 @@ fn a_command_before_team_setup_names_the_init_command() {
     assert!(message.contains("initialize the team first"), "{message}");
     assert!(message.contains("spool team init"), "{message}");
 }
+
+#[test]
+fn an_import_cannot_create_a_member_in_the_observed_grok_bot_namespace() {
+    let f = Fixture::new();
+    f.init();
+    f.write(
+        "import.json",
+        &json!({"version":1,"agents":[{"id":"gb-0123456789abcdef0123456789abcdef","role":"agent","provider":"custom","channel":"external"}]}).to_string(),
+    );
+    let before = f.ok(&["status"]);
+    let out = f
+        .child(&["import", "import.json"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("Grok Bot"), "{message}");
+    assert_eq!(f.ok(&["status"]), before);
+}

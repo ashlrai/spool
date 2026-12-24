@@ -188,6 +188,18 @@ fn plain_instructions(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn no_grok_bot_imports(path: &Path) -> Result<()> {
+    let data: Value = serde_json::from_slice(&fs::read(path)?)?;
+    ensure!(
+        data["agents"].as_array().into_iter().flatten().all(|agent| {
+            agent["id"]
+                .as_str()
+                .is_none_or(|id| !id.starts_with("gb-"))
+        }),
+        "team exports cannot create Grok Bot members"
+    );
+    Ok(())
+}
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first with `spool team init`")
 }
@@ -264,6 +276,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         }
         Action::Sync { grok_bot: false } => anyhow::bail!("choose a reader"),
         Action::Import { path, expect } => {
+            no_grok_bot_imports(&path)?;
             sources::apply(pool, state, sources::read_export(&path)?, expect)
         }
         Action::Project { root, expect } => {
@@ -456,7 +469,7 @@ pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> R
         .collect();
     for a in team.agents.values() {
         let id = format!("agent:{}", a.id);
-        let bot = a.id.starts_with("gb-");
+        let bot = roster::opaque(&a.id);
         let visible = team.roster.as_ref().filter(|r| r.contains(&a.id));
         let status = if !bot {
             "configured"
