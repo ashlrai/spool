@@ -2,8 +2,10 @@ import contextlib
 import datetime
 import io
 import json
+import os
 from pathlib import Path
 import runpy
+import tempfile
 import tracemalloc
 import unittest
 from unittest import mock
@@ -192,6 +194,44 @@ class Dashboard(unittest.TestCase):
                 contextlib.redirect_stdout(output), \
                 contextlib.redirect_stderr(errors):
             D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
+    def test_page_reader_file_descriptor_noise_never_reaches_output_or_log(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def capture(browser, source, account):
+            os.write(1, rows[0][0].encode() + b"\n")
+            os.write(2, rows[0][0].encode() + b"\n")
+            return rows
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        errors = io.StringIO()
+        with tempfile.TemporaryFile() as noise, tempfile.TemporaryFile() as secrets:
+            saved = []
+            try:
+                for fd, target in ((1, noise), (2, secrets)):
+                    saved.append((fd, os.dup(fd)))
+                    os.dup2(target.fileno(), fd)
+                with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                        mock.patch.object(D["time"], "time", lambda: NOW), \
+                        mock.patch.object(D["sys"], "argv", argv), \
+                        contextlib.redirect_stdout(output), \
+                        contextlib.redirect_stderr(errors):
+                    D["main"]()
+            finally:
+                for fd, copy in saved:
+                    os.dup2(copy, fd)
+                    os.close(copy)
+            noise.seek(0)
+            secrets.seek(0)
+            self.assertEqual(noise.read(), b"")
+            self.assertEqual(secrets.read(), b"")
         result = json.loads(output.getvalue())
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)

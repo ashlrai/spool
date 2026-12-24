@@ -13,6 +13,7 @@ from fractions import Fraction
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -152,6 +153,22 @@ def meter_row(row):
 def fingerprint(data):
     raw = json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()
     return hashlib.sha256(raw).hexdigest()
+
+
+@contextlib.contextmanager
+def discard_output():
+    with open(os.devnull, "wb") as null:
+        copies = {}
+        try:
+            for fd in (1, 2):
+                copies[fd] = os.dup(fd)
+                os.dup2(null.fileno(), fd)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                yield
+        finally:
+            for fd, copy in copies.items():
+                os.dup2(copy, fd)
+                os.close(copy)
 
 
 class InvalidCommand(ValueError):
@@ -366,7 +383,7 @@ def main():
             "digits, '_' or '-' (credit=WINDOW for anthropic and openai)"
         )
     try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with discard_output():
             capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
                 "capture_dashboard"
             ]
@@ -375,7 +392,7 @@ def main():
         raise ReaderUnavailable()
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    with discard_output():
         rows = capture(args.browser, args.source, args.account)
     observation = json.dumps(
         normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
