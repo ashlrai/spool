@@ -439,9 +439,11 @@ class SourceBuild:
                               "digest_mismatch")
                 os.replace(staged, destination)
             except OSError as error:
-                staged.unlink(missing_ok=True)
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
                 raise SourceError("source_build_failed") from error
             except BaseException:
-                staged.unlink(missing_ok=True)
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
                 raise
             return checksum

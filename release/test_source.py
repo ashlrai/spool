@@ -534,6 +534,34 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob("output.*.tmp")), [])
 
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_unwritable_destination_directory_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        unlink = Path.unlink
+
+        def refuse_staged(file, *args, **kwargs):
+            if file.parent == self.root and file.name.startswith(self.output.name + "."):
+                raise PermissionError(13, "Permission denied")
+            return unlink(file, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch("shutil.copyfile", side_effect=PermissionError(13, "Permission denied")), \
+                patch.object(Path, "unlink", refuse_staged), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_a_full_disk_during_checkout_is_reported_as_a_failed_build(self):
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
         opening = Path.open
