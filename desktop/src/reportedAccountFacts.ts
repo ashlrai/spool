@@ -10,9 +10,15 @@ export function valid(value:unknown):value is Facts{
     ['unknown','hard','soft'].includes(f.enforcement)&&typeof f.asOf==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(f.asOf)&&
     Number.isFinite(Date.parse(f.asOf))&&new Date(f.asOf).toISOString()===f.asOf
 }
-export function identity(token:string,pool:string,a:{id:string;kind:string;maker?:string;groups:string[];uses?:string}){
+type AccountIdentity={id:string;kind:string;maker?:string;groups:string[];uses?:string}
+export function identity(token:string,pool:string,a:AccountIdentity){
   if(!token||!pool||!a.id||a.uses||!['Subscription','Organization','API credit'].includes(a.kind))return ''
   return JSON.stringify([token,pool,a.id,a.kind,a.maker??'',a.groups.slice().sort()])
+}
+/** Bare IDs may be shared by a subscription and a separate organization. */
+export function uniqueIdentity(token:string,pool:string,a:AccountIdentity,accounts:readonly AccountIdentity[]){
+  const id=identity(token,pool,a)
+  return id&&accounts.filter(other=>identity(token,pool,other)===id).length===1?id:''
 }
 export async function key(scope:string){
   if(!scope||!globalThis.crypto?.subtle)return ''

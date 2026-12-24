@@ -1,29 +1,29 @@
 import {useEffect,useId,useState} from 'react'
-import {blank,identity,key,read,summary,write,type Facts} from './reportedAccountFacts'
+import {blank,uniqueIdentity,key,read,summary,write,type Facts} from './reportedAccountFacts'
 import type {Account} from './types'
 import type {App} from './useSpool'
 const changed='spool-reported-facts-changed'
 function scope(app:App,a:Account|undefined){
   const s=app.snapshot,ws=app.session
-  return ws?.access.trusted&&a&&s?.accounts?.filter(o=>o.id===a.id).length===1?
-    identity(ws.token,s.pool_sha256,a):''
+  return ws?.access.trusted&&a&&s?.accounts?
+    uniqueIdentity(ws.token,s.pool_sha256,a,s.accounts):''
 }
 function useFacts(app:App,a:Account|undefined){
   const id=scope(app,a),usable=!!id&&!app.loading&&!app.readError
-  const [saved,setSaved]=useState<{scope:string;k:string;facts:Facts|null}>({scope:'',k:'',facts:null})
+  const [saved,setSaved]=useState<{scope:string;k:string;facts:Facts|null;unavailable:boolean}>({scope:'',k:'',facts:null,unavailable:false})
   useEffect(()=>{
     let live=true
     const update=()=>void key(id).then(k=>{
-      if(live){let facts:Facts|null=null;if(k)try{facts=read(localStorage,k)}catch{};setSaved({scope:id,k,facts})}
-    }).catch(()=>{if(live)setSaved({scope:id,k:'',facts:null})})
+      if(live){let facts:Facts|null=null;if(k)try{facts=read(localStorage,k)}catch{};setSaved({scope:id,k,facts,unavailable:!!id&&!k})}
+    }).catch(()=>{if(live)setSaved({scope:id,k:'',facts:null,unavailable:!!id})})
     update();window.addEventListener(changed,update)
     return()=>{live=false;window.removeEventListener(changed,update)}
   },[id])
-  const matching=saved.scope===id?saved:{k:'',facts:null}
+  const matching=saved.scope===id?saved:{k:'',facts:null,unavailable:false}
   const save=(f:Facts|null)=>{
     if(!usable||!matching.k)return false
     try{if(!write(localStorage,matching.k,f))return false}catch{return false}
-    setSaved({scope:id,k:matching.k,facts:f});window.dispatchEvent(new Event(changed));return true
+    setSaved({scope:id,k:matching.k,facts:f,unavailable:false});window.dispatchEvent(new Event(changed));return true
   }
   return {...matching,usable,save}
 }
@@ -33,13 +33,17 @@ export function useReportedFacts(app:App,a:Account){
 }
 export function ReportedFacts({app}:{app:App}){
   const label=useId(),heading=useId()
-  const choices=(app.snapshot?.accounts??[]).filter(a=>scope(app,a))
+  const choices=(app.snapshot?.accounts??[]).map(a=>({a,id:scope(app,a)})).filter(c=>c.id)
   const [selected,setSelected]=useState('')
-  const a=choices.find(a=>a.id===selected)
-  const {k,facts,usable,save}=useFacts(app,a)
+  const at=choices.findIndex(c=>c.id===selected),a=choices[at]?.a
+  useEffect(()=>{if(selected&&at<0&&!app.loading&&!app.readError)setSelected('')},[selected,at,app.loading,app.readError])
+  // Keep the complete identity only in state; option values are disposable positions.
+  const option=(i:number)=>'account:'+i
+  const {k,facts,usable,save,unavailable}=useFacts(app,a)
   return <section aria-labelledby={heading}><h3 id={heading}>Reported account details</h3>
     <p>Optional notes on this computer. They do not change what Spool can use.</p>
-    <label><span id={label}>Account</span><select aria-labelledby={label} value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Choose an account</option>{choices.map(a=><option key={a.id} value={a.id}>{a.name} ({a.kind})</option>)}</select></label>
+    <label><span id={label}>Account</span><select aria-labelledby={label} value={at<0?'':option(at)} onChange={e=>setSelected(choices.find((_,i)=>option(i)===e.target.value)?.id??'')}><option value="">Choose an account</option>{choices.map(({a},i)=><option key={i} value={option(i)}>{a.name} ({a.kind})</option>)}</select></label>
+    {a&&unavailable&&<p role="status">This computer could not prepare a secure identity for the reported details. Nothing was changed.</p>}
     {a&&k&&<Editor key={k} facts={facts} save={save} usable={usable}/>}
   </section>
 }

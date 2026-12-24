@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {blank,valid,identity,key,read,write,summary} from '../src/reportedAccountFacts.ts'
+import {blank,valid,identity,uniqueIdentity,key,read,write,summary} from '../src/reportedAccountFacts.ts'
 const account={id:'sample',kind:'Subscription',groups:['a','b'],maker:'Example'}
 const scope=identity('workspace-a','sample-pool',account)
 const sample={...blank,fee:'0',cap:'25.20',period:'monthly',enforcement:'soft',state:'disabled',asOf:'2026-01-01T00:00:00.000Z'}
@@ -32,4 +32,22 @@ test('storage failures fail closed and unrelated keys are refused',()=>{
  s.setItem('unrelated','yes');assert.equal(write(s,'unrelated',null),false);assert.equal(s.getItem('unrelated'),'yes')
  assert.equal(read(bad,'spool.reported-facts.v3:'+'0'.repeat(64)),null)
  assert.equal(write(bad,'spool.reported-facts.v3:'+'0'.repeat(64),sample),false)
+})
+
+test('same id but distinct account kind has an independent existing-format identity; exact duplicates are refused',async()=>{
+  const org={...account,kind:'Organization',groups:[]},rows=[account,org]
+  const plan=uniqueIdentity('workspace-a','sample-pool',account,rows)
+  const organization=uniqueIdentity('workspace-a','sample-pool',org,rows)
+  assert.equal(plan,scope)
+  assert.equal(organization,identity('workspace-a','sample-pool',org))
+  const s=makeStore(),p=await key(plan),o=await key(organization)
+  assert.notEqual(p,o)
+  assert.equal(write(s,p,sample),true)
+  assert.equal(write(s,o,{...sample,fee:'34'}),true)
+  assert.deepEqual(read(s,p),sample);assert.equal(read(s,o).fee,'34')
+  assert.equal(uniqueIdentity('workspace-a','sample-pool',account,[...rows,{...account,groups:['b','a']}]),'')
+  assert.equal(uniqueIdentity('workspace-a','sample-pool',org,[...rows,account]),organization)
+  assert.equal(uniqueIdentity('workspace-a','sample-pool',account,[...rows].reverse()),plan)
+  assert.notEqual(uniqueIdentity('workspace-b','sample-pool',account,rows),plan)
+  assert.notEqual(uniqueIdentity('workspace-a','other-pool',account,rows),plan)
 })
