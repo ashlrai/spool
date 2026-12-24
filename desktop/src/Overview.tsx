@@ -67,8 +67,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=agents.length-here.length
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' in the cloud']
-  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' with recent reported evidence'].filter(Boolean)
-  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} mates={mates}/>,out=<Summary app={app} left={left}/>
+  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' with reported evidence'].filter(Boolean)
+  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
@@ -79,7 +79,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const questions=asks(app), entry=questions[0]
   const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null
   const ordinaryHero=<div className="intro hero">
-      <div><h1>{active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:mates.length?'Recent reported activity':headline(total,0)}</h1>
+      <div><h1>{active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:mates.length?'Reported activity':headline(total,0)}</h1>
         {total?<>{passive?out:<Calm app={app}>{out}</Calm>}<p>{where.some(Boolean)&&where.filter(Boolean).join(' and ')+'. '}<span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
