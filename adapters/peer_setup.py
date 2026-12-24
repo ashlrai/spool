@@ -240,7 +240,7 @@ def setup(worker_sha256, expected, payload_hex):
                 break
             except BlockingIOError:
                 if not retries:
-                    raise
+                    return "busy", None, None
                 time.sleep(0.1)
 
         backup = None

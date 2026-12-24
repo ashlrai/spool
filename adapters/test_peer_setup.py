@@ -314,7 +314,9 @@ class PeerSetupTests(unittest.TestCase):
         fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.call("changed", "absent", PAYLOAD)
+            with patch.object(time, "sleep"):
+                self.call("busy")
+                self.call("busy", "absent", PAYLOAD)
         finally:
             os.close(fd)
         self.assertFalse(self.worker.exists())
