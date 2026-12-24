@@ -132,6 +132,12 @@ class Numbers(unittest.TestCase):
     def test_it_counts_what_the_history_and_github_show(self):
         found = self.project.main("--topic", "built-with-app")
         history = found.pop("history")
+        activity = found.pop("pace")
+        self.assertEqual(activity, {"bucket_seconds": 900, "rows": [
+            [numbers.seconds(at), changes, verified] for at, changes, verified in (
+                ("2026-01-01T09:00:00Z", 1, 0), ("2026-01-01T10:00:00Z", 1, 0),
+                ("2026-01-02T12:00:00Z", 2, 2), ("2026-01-03T12:00:00Z", 1, 0),
+                ("2026-01-03T13:00:00Z", 1, 1), ("2026-01-04T12:00:00Z", 1, 1))]})
         self.assertEqual(found, {
             "version": 1, "repository": REPO, "branch": "main", "commit": self.project.merges[-1], "read_at": "2026-01-05T12:00:00Z",
             "started_at": "2026-01-01T09:00:00Z", "days": 4,
@@ -163,6 +169,10 @@ class Numbers(unittest.TestCase):
             [squashed, "3", "2026-01-03T13:00:00Z", "head3", "Verified", "", ""],
             [lent, "4", "2026-01-04T12:00:00Z", "head4", "Verified", "kim", "codex"]])
         self.assertNotIn("@", "".join(map(show, ("numbers.json", "verified.tsv", "numbers.svg"))))
+        for name in ("numbers.svg", "numbers-dark.svg"):
+            svg = ElementTree.fromstring(show(name))
+            self.assertIn("last 24 hours of landings", svg.get("aria-label"))
+            self.assertIn("Landing pace, last 24 hours", [part.text for part in svg.iter()])
         for one in self.project.requests:
             one["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
         self.project.asked.clear()
@@ -242,6 +252,24 @@ class Parts(unittest.TestCase):
             found = numbers.curve(start, start + days * numbers.DAY, [start], None)
             self.assertEqual((found["step"], len(found["rows"])), (step, count))
             self.assertEqual((found["rows"][0], found["rows"][-1][1:]), ([first, 0, None], [1, None]))
+
+    def test_pace_has_exact_quarter_hours_and_no_invented_changes(self):
+        at = numbers.seconds("2026-01-01T09:00:00Z")
+        landed = [at, at + 899, at + 900, at + 1800, at + 1800, at + 7200]
+        checked = [at + 899, at + 1800, at + 7200]
+        found = numbers.pace(landed, checked)
+        self.assertEqual(found, {"bucket_seconds": 900, "rows": [
+            [at, 2, 1], [at + 900, 1, 0], [at + 1800, 2, 1], [at + 7200, 1, 1]]})
+        self.assertEqual(sum(row[1] for row in found["rows"]), len(landed))
+        self.assertEqual(sum(row[2] for row in found["rows"]), len(checked))
+        self.assertEqual(numbers.pace([], []), {"bucket_seconds": 900, "rows": []})
+        report = {"read_at": numbers.stamp(at + 7200), "pace": found}
+        bins = numbers.recent_pace(report)
+        self.assertEqual(len(bins), 48)
+        self.assertEqual(bins[-1], [1, 1])  # The current, partial bucket includes its boundary.
+        self.assertEqual(bins[-4], [2, 1])
+        self.assertEqual(bins[-5], [3, 1])
+        self.assertEqual(bins[-3:-1], [[0, 0], [0, 0]])
 
     def test_the_picture_says_the_number_in_both_themes(self):
         def shown(**more):

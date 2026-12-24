@@ -300,7 +300,7 @@ const markOf = id => table.filter(one => one.id === id && one.mark).map(({ mark 
 const told = toHtml(NUMBERS)
 page(NUMBERS, '/numbers', {
   words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
-  main: `<link rel="stylesheet" href="${papers}">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n</main>`,
+  main: `<link rel="stylesheet" href="${papers}">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n<script type="module" src="${named('pace.mjs')}"></script>\n</main>`,
 })
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')

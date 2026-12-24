@@ -192,6 +192,30 @@ def curve(start, now, *counted):
                                    for end in ends]}
 
 
+PACE_SECONDS = 15 * 60
+
+
+def pace(landed, verified):
+    """Sparse UTC quarter-hours, counted from the same landing times as history."""
+    every = Counter(at // PACE_SECONDS * PACE_SECONDS for at in landed)
+    sound = Counter(at // PACE_SECONDS * PACE_SECONDS for at in verified)
+    return {"bucket_seconds": PACE_SECONDS,
+            "rows": [[at, every[at], sound[at]] for at in sorted(every)]}
+
+
+def recent_pace(numbers):
+    """The README shows the same last 48 half-hours as the website's default."""
+    end = seconds(numbers["read_at"]) // 1800 * 1800
+    start = end - 47 * 1800
+    bins = [[0, 0] for _ in range(48)]
+    for at, all_changes, verified in numbers["pace"]["rows"]:
+        i = (at - start) // 1800
+        if 0 <= i < len(bins):
+            bins[i][0] += all_changes
+            bins[i][1] += verified
+    return bins
+
+
 def count(repo, options, agents, now):
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise Stop("this clone has only the newest commits. Run git fetch --unshallow first")
@@ -235,6 +259,7 @@ def count(repo, options, agents, now):
         "agents": [agents.told(*row) for row in makers.most_common()],
         "people": people, "people_without_account": others, "lent": lenders(rows, line, agents),
         "history": curve(landed[0], now, landed, sound, given),
+        "pace": pace(landed, sound),
     }
     if options.topic:
         (found,) = github(f"search/repositories?q=topic:{options.topic}&per_page=1")
@@ -267,14 +292,32 @@ def picture(numbers, dark=False):
         return f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}"{more}>{words}</text>'
 
     says = f"{most:,} {what} {since}"
+    activity = []
+    if "pace" in numbers:
+        bins = recent_pace(numbers)
+        ceiling = max(1, *(all_changes for all_changes, _ in bins))
+        activity = [f'<path d="M0 240H818" stroke="{line}"/>',
+                    text(0, 201, 17, ink, "Landing pace, last 24 hours", ' font-weight="600"'),
+                    text(818, 201, 14, soft, "Half-hour intervals, UTC", ' text-anchor="end"')]
+        for i, (all_changes, verified) in enumerate(bins):
+            x = i * 17.2
+            full, checked = 30 * all_changes / ceiling, 30 * verified / ceiling
+            if all_changes:
+                activity.append(f'<rect x="{x:.1f}" y="{240-full:.1f}" width="12" height="{full:.1f}" rx="2" fill="{soft}" fill-opacity=".5"/>')
+            if verified:
+                activity.append(f'<rect x="{x:.1f}" y="{240-checked:.1f}" width="12" height="{checked:.1f}" rx="2" fill="{dye}"/>')
+        activity += [text(0, 260, 14, soft, f"{sum(v for _, v in bins):,} verified of {sum(a for a, _ in bins):,} changes"),
+                     text(818, 260, 14, soft, "Newest count →", ' text-anchor="end"')]
+        says += "; last 24 hours of landings"
+    height = 276 if activity else 196
     return "".join([
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 830 196" width="830" height="196" role="img" fill="none" ',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 830 {height}" width="830" height="{height}" role="img" fill="none" ',
         f'stroke-linejoin="round" stroke-linecap="round" font-family="system-ui, -apple-system, Segoe UI, sans-serif" aria-label="{says}">',
         text(0, 88, 76, ink, f"{most:,}", ' font-weight="650" letter-spacing="-2"'),
         text(2, 124, 24, ink, what, ' font-weight="600"'), text(2, 154, 17, soft, since),
         f'<path d="M{left} {bottom}H{right}" stroke="{line}"/><path d="{path}V{bottom}H{left}Z" fill="{dye}" fill-opacity=".1"/>',
         f'<path d="{path}" stroke="{dye}" stroke-width="6"/><circle cx="{right}" cy="{top}" r="9" fill="{dye}"/>',
-        text(left, 184, 15, soft, day(rows[0][0])), text(right, 184, 15, soft, day(rows[-1][0]), ' text-anchor="end"'), "</svg>\n"])
+        text(left, 184, 15, soft, day(rows[0][0])), text(right, 184, 15, soft, day(rows[-1][0]), ' text-anchor="end"'), *activity, "</svg>\n"])
 
 
 def publish(files, now):

@@ -3,7 +3,7 @@ name: Numbers
 # website and the README read it. Nothing lands on main for it.
 on:
   schedule:
-    - cron: '23 */2 * * *'
+    - cron: '23,53 * * * *'
   workflow_dispatch:
   # What counts, and how, has changed.
   push:
