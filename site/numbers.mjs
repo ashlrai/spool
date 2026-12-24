@@ -40,7 +40,7 @@ The repository schedules a count every 30 minutes; GitHub may run it later. This
 
 ## Count it yourself
 
-You need no word of ours for this, only Git. This prints ${n.verified}, ${n.changes} and ${n.written_by_loop}: the changes that are verified, all of them, and those that [Spool's own loop](../docs/improve.md) wrote and landed.
+You need no word of ours for this, only Git. This prints ${n.verified}, ${n.changes} and ${n.written_by_loop}: verified changes, all changes, and changes bearing the \`Spool-Job:\` marker from [Spool's own loop](../docs/improve.md). The marker is not a count of all agent-written changes.
 
 \`\`\`sh
 git clone https://github.com/${repo} && cd ${repo.split('/')[1]}
@@ -156,7 +156,8 @@ export function draw(n, html, markOf) {
 export function line(n) {
   const rows = n.history.rows, start = Date.parse(rows[0][0]), end = Date.parse(n.read_at)
   const path = rows.map(([at, , proven]) => `${((Date.parse(at) - start) / Math.max(end - start, 1) * 60 + 3).toFixed(1)} ${(19 - proven / Math.max(n.verified, 1) * 14).toFixed(1)}`).join('L')
-  return `<a href="/numbers"><svg aria-hidden="true" width="70" height="24" viewBox="0 0 70 24"><path d="M${path}"/><circle cx="63" cy="5" r="5"/></svg>${whole(n.verified)} changes proven by a check so far</a>`
+  const label = `${whole(n.verified)} verified changes`
+  return `<a href="/numbers" title="Count of ${day(n.read_at)} at ${hour(n.read_at)}" aria-label="${label}, count of ${day(n.read_at)} at ${hour(n.read_at)}"><svg aria-hidden="true" width="70" height="24" viewBox="0 0 70 24"><path d="M${path}"/><circle cx="63" cy="5" r="5"/></svg>${label}</a>`
 }
 
 /** What there is without numbers, for example in a copy of the repository without that branch. */
