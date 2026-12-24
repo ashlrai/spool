@@ -51,7 +51,7 @@ impl Timing {
             && first.is_none_or(|e| e.detail.all_in.unwrap_or(false) == engine.permissions.all_in)
     }
 
-    fn duration(&self, entry: &Entry, engine: &Engine<'_>) -> Option<u64> {
+    fn times(&self, entry: &Entry, engine: &Engine<'_>, checked: bool) -> Option<(u64, u64)> {
         let first = self.events.first()?;
         let last = self.events.last()?;
         let verified = entry.status == Status::Verified;
@@ -64,8 +64,8 @@ impl Timing {
             || !self.comparable(engine)
             || self.status != if verified { "verified" } else { "failed" }
             || first.event != "plan"
-            || last.event != "check"
-            || last.detail.passed != Some(verified)
+            || (checked && last.event != "check")
+            || (checked && last.detail.passed != Some(verified))
             // A run cannot start before its job was submitted.
             || entry.submitted_ns / 1_000_000_000 > first.at as _
             || last.at > entry.updated_at
@@ -78,9 +78,19 @@ impl Timing {
         {
             return None;
         }
+        Some((first.at, last.at))
+    }
+
+    fn ended_before_check(&self, entry: &Entry, engine: &Engine<'_>) -> bool {
+        !self.events.iter().any(|e| e.event == "check")
+            && self.times(entry, engine, false).is_some()
+    }
+
+    fn duration(&self, entry: &Entry, engine: &Engine<'_>) -> Option<u64> {
+        let (first, last) = self.times(entry, engine, true)?;
         // Timestamps have one-second precision. Round up, including for
         // completions that land in the same second as the initial plan.
-        (last.at - first.at).checked_add(1)
+        (last - first).checked_add(1)
     }
 }
 
@@ -175,6 +185,8 @@ pub(crate) fn forecast(
                 e.status == Status::Verified || record.events.iter().any(|l| l.event == "check");
             if checked && record.comparable(engine) {
                 damaged.push(e.id.as_str());
+            } else if e.status == Status::Failed && record.ended_before_check(e, engine) {
+                group.inputs.entry(record.input_sha256).or_default();
             }
             continue;
         };

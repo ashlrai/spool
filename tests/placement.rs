@@ -507,6 +507,34 @@ fn forecast_reports_a_failed_check_with_contradictory_times() {
 }
 
 #[test]
+fn forecast_counts_a_failed_input_that_ended_before_its_check() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    f.add("one", &["a"]);
+    assert_eq!(f.drain()["counts"], json!({"verified":1}));
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 2);
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let check = data["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|event| event["event"] == "check")
+        .unwrap();
+    data["events"].as_array_mut().unwrap().truncate(check);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 2);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 1);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+}
+
+#[test]
 fn forecast_reports_a_failed_job_whose_saved_check_passed() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
