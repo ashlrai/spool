@@ -366,4 +366,11 @@ def report():
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("cloud inventory takes no arguments; run it again without any")
-    print(json.dumps(report(), separators=(",", ":")))
+    try:
+        print(json.dumps(report(), separators=(",", ":")))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit("cloud inventory could not write its report; run it again with an open stdout")

@@ -416,6 +416,19 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_closed_stdout_pipe_reports_the_interrupted_write(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            r = subprocess.run([sys.executable, "-I", "-S", cloud.__file__], cwd=self.root,
+                               env=cloud.environment(self.root), stdout=write_end,
+                               stderr=subprocess.PIPE, timeout=30, check=False)
+        finally:
+            os.close(write_end)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"open stdout", r.stderr)
+        self.assertNotIn(b"PRIVATE", r.stderr)
+
     def test_argument_refusal_says_how_to_run_again(self):
         r = subprocess.run([sys.executable, "-I", "-S", cloud.__file__, "PRIVATE_prompt"], cwd=self.root,
                            env=cloud.environment(self.root), capture_output=True, timeout=30, check=False)
