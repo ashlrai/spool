@@ -726,7 +726,8 @@ impl Versions {
         let file = Self::file().ok();
         let stat = file.as_ref().map(|file| file.symlink_metadata());
         let unknown = stat.as_ref().is_some_and(|stat| {
-            stat.as_ref().is_err_and(|err| err.kind() != ErrorKind::NotFound)
+            stat.as_ref()
+                .is_err_and(|err| err.kind() != ErrorKind::NotFound)
         });
         let meta = stat.and_then(|stat| stat.ok());
         let plain = meta.as_ref().is_some_and(|meta| meta.file_type().is_file());
@@ -736,8 +737,7 @@ impl Versions {
             .and_then(|file| read::<Self>(file).ok());
         // No file is a first start. One that cannot be checked or read
         // lost the version that worked here.
-        let unreadable = file
-            .filter(|_| unknown || meta.is_some() && (!plain || said.is_none()));
+        let unreadable = file.filter(|_| unknown || meta.is_some() && (!plain || said.is_none()));
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);
