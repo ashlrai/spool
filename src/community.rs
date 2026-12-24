@@ -455,7 +455,8 @@ fn prepare(
     pool.validate()?;
     let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        keys.iter().all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        keys.iter()
+            .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
         "select distinct, enabled resources from --pool"
     );
     ensure!(

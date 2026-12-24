@@ -382,7 +382,10 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             }
             Err(_) => true,
         }
-    } else if let Action::Reconcile { review, timestamp, .. } = &opts.action {
+    } else if let Action::Reconcile {
+        review, timestamp, ..
+    } = &opts.action
+    {
         if let Ok(pending) = delivery::pending(pool, &state, &opts.id) {
             if pending["sender_sha256"].as_str().is_none() {
                 return Ok(hold("sender_unbound"));
