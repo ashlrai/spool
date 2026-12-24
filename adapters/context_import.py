@@ -346,7 +346,7 @@ def convert(args):
                   memories=[dict(id=key, source=source, author=args.author, bytes=len(encoded),
                                  sha256=digest(encoded))])
     if args.expect is not None:
-        require(args.expect == checksum, "changed")
+        require(args.expect == checksum, "changed_since_preview_review_again")
         write_packet(Path(args.out), packet)
         result["status"] = "written"
     return result

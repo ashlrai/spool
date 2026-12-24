@@ -486,6 +486,16 @@ class Import(unittest.TestCase):
         self.run_adapter([*args, "--expect", new, "--out", str(self.output)], ok=False)
         self.assertEqual(self.output.read_text(), "existing")
 
+    def test_changed_preview_reason_says_to_review_again(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        self.note.write_text("Changed\n" + ANS)
+        with self.assertRaisesRegex(converter.Refused, "^changed_since_preview_review_again$"):
+            self.convert(*save)
+        self.assertEqual(self.run_adapter(save, ok=False)["reason"], "changed_since_preview_review_again")
+        self.assertFalse(self.output.exists())
+
     def test_rejects_nonregular_sources_and_unknown_or_ambiguous_sections(self):
         self.note.write_text("# Repeated\nfirst\n# Repeated\nsecond")
         for flags in (["--heading", "Repeated"], ["--heading", "Missing"], ["--lines", "4-1"],
