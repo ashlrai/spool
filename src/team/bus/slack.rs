@@ -95,7 +95,10 @@ impl Action {
                     args.push("--replay");
                 }
                 if let Some(after) = after {
-                    ensure!(timestamp(after), "invalid Slack cursor");
+                    ensure!(
+                        timestamp(after),
+                        "invalid Slack cursor; copy the exact after value from a prior replies receipt, such as 1800000000.000100"
+                    );
                     args.extend(["--after", after]);
                 }
                 return Ok(args);

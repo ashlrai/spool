@@ -216,6 +216,21 @@ fn command_and_review_must_be_exact_even_before_a_token_is_present() {
 }
 
 #[test]
+fn an_invalid_reply_cursor_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f.slack("replies --after 123").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("copy the exact after value from a prior replies receipt"),
+        "{error}"
+    );
+    assert!(error.contains("1800000000.000100"), "{error}");
+    f.unclaimed();
+}
+
+#[test]
 fn a_message_link_timestamp_explains_the_form_reconcile_needs() {
     let f = Fixture::setup();
     let output = f
