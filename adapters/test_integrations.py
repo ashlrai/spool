@@ -475,8 +475,12 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(value, scan.source("failed"))
         out, err = io.StringIO(), io.StringIO()
         with redirect_stderr(err), redirect_stdout(out):
-            self.assertEqual(scan.main([PRIVATE]), 1)
+            self.assertEqual(scan.main([PRIVATE]), 2)
         self.assertNotIn(PRIVATE, err.getvalue())
+        self.assertEqual(
+            err.getvalue(),
+            "Unknown arguments. Run integrations.py with no arguments or with --refresh.\n",
+        )
         self.assertEqual(out.getvalue(), "")
 
     def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):

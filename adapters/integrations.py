@@ -494,8 +494,11 @@ def inventory(refresh):
 
 def main(args):
     if args not in ([], ["--refresh"]):
-        print("usage: integrations.py [--refresh]", file=sys.stderr)
-        return 1
+        print(
+            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
         return 0
