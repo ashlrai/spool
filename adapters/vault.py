@@ -81,6 +81,16 @@ def table(pairs):
     return tuple(entries)
 
 
+@functools.cache
+def passes(entries):
+    """The two searches over a chunk, however many forms. A reply used to go over each
+    chunk once per form, and compare its ending with the start of every form."""
+    whole = re.compile(b"|".join(re.escape(form) for form, _ in entries))
+    part = re.compile(b"(?:" + b"|".join(re.escape(form[:n]) for form, _ in entries for n in range(len(form) - 1, 0, -1)) + b")\\Z")
+    # A form that two keys share keeps the name of the first, as before.
+    return whole, part, dict(reversed(entries))
+
+
 class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
@@ -90,17 +100,19 @@ class Scrub:
             more = table(tuple((k["name"], k["secret"]) for k in extra))
             entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
         self.keys = entries
+        self.whole, self.part, self.names = passes(entries)
+        # No ending longer than the longest form minus one can start a form.
+        self.cut = len(entries[0][0]) - 1 if entries else 0
         self.rest = b""
 
     def feed(self, data, last=False):
         data = self.rest + data
-        for secret, name in self.keys:
-            data = data.replace(secret, name)
         wait = 0
-        if not last:
-            for secret, _ in self.keys:
-                ends = range(min(len(secret) - 1, len(data)), wait, -1)
-                wait = next((n for n in ends if data.endswith(secret[:n])), wait)
+        if self.keys:
+            data = self.whole.sub(lambda hit: self.names[hit[0]], data)
+            if not last:
+                found = self.part.search(data, max(0, len(data) - self.cut))
+                wait = len(data) - found.start() if found else 0
         self.rest = data[len(data) - wait:]
         return data[:len(data) - wait]
 
@@ -357,6 +369,11 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = False
     # Agents ask many things at once. The usual five in line turns some away.
     request_queue_size = 512
+
+    def server_bind(self):
+        # TCPServer looks this computer's name up here too.
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

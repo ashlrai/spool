@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import vault
 
@@ -197,6 +197,21 @@ class VaultTests(unittest.TestCase):
             {"name": "LONG", "secret": "sk-real-0123456789"},
         ])
         self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
+
+    def test_each_chunk_is_searched_once_for_all_the_forms(self):
+        # A reply used to go over each chunk once per form, and compare its ending with
+        # the start of every form, so the work grew with the keys and their length.
+        scrub = vault.Scrub([{"name": f"K{i}", "secret": f"secret-number-{i}"} for i in range(20)])
+        whole, part = MagicMock(wraps=scrub.whole.sub), MagicMock(wraps=scrub.part.search)
+        scrub.whole, scrub.part = MagicMock(sub=whole), MagicMock(search=part)
+        chunk = b"data: secret so far\n\n"
+        for _ in range(10):
+            self.assertEqual(scrub.feed(chunk), chunk)
+        self.assertEqual((whole.call_count, part.call_count), (10, 10))
+        # A key cut by the end of a chunk is scrubbed when the rest arrives.
+        self.assertEqual(scrub.feed(b"secret-number-7", True), b"[K7]")
+        self.assertEqual(scrub.feed(b"end secret-num"), b"end ")
+        self.assertEqual(scrub.feed(b"ber-17 goes on", True), b"[K17] goes on")
 
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
