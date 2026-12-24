@@ -536,9 +536,11 @@ mod tests {
             }
             json!({"sample":sample,"fresh":fresh,"scan_failed":failed})
         };
-        let view = |disk: Value| json!({
-            "disk":disk,"forecast":{"bytes_per_hour":GIB,"full_at":now() + 3600}
-        });
+        let view = |disk: Value| {
+            json!({
+                "disk":disk,"forecast":{"bytes_per_hour":GIB,"full_at":now() + 3600}
+            })
+        };
         let current = disk_receipt(&report(true, false), false);
         assert_eq!(current["observed_at"], at);
         assert_eq!(current["fresh"], true);
