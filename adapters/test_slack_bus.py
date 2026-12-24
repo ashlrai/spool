@@ -136,6 +136,33 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
 
+    def test_repeated_reply_senders_are_keyed_once_per_page(self):
+        root = "1700000000.000001"
+        first, second, third = (f"1700000000.00000{n}" for n in "234")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=first, thread_ts=root, text="first", user=USER),
+                dict(ts=second, thread_ts=root, text="second", user=USER),
+                dict(ts=third, thread_ts=root, text="third", user="U9999999999")]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as keys:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 3)
+        self.assertEqual(keys.call_count, 2)
+        first_key, second_key, third_key = (row["sender_sha256"] for row in pages[0]["rows"])
+        self.assertEqual(first_key, second_key)
+        self.assertNotEqual(first_key, third_key)
+
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
