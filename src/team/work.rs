@@ -383,10 +383,7 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             _ if team.messages.contains_key(&reply) => request.hold("reply_conflict"),
             Ok(Prior::Held(reason)) => request.hold(reason),
             // A damaged receipt stays pending. It must not use up the allowance.
-            Ok(Prior::Receipt) if report.restored < limit => {
-                request.attempt(pool, state, &opts, true)
-            }
-            Ok(Prior::Receipt) => request.hold("recovery_limit"),
+            Ok(Prior::Receipt) => request.attempt(pool, state, &opts, true),
             Ok(Prior::Fresh) => {
                 if let Some(reason) = request.unavailable(pool, &ledger, &opts) {
                     request.hold(reason)

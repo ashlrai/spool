@@ -499,6 +499,27 @@ fn a_damaged_receipt_does_not_starve_a_later_intact_delivery() {
 }
 
 #[test]
+fn completed_turn_restores_never_count_against_the_new_request_allowance() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    let state = f.state();
+    let before = fs::read(&state).unwrap();
+    let pass = f.ok(WORK);
+    assert_eq!(pass["verified"], 2, "{pass}");
+    fs::write(state, before).unwrap();
+    let probes = f.events("probes");
+    let restored = f.ok(&["work", "--agent", "a,b", "--live", "--limit", "1"]);
+    assert_eq!(restored["attempted"], 0, "{restored}");
+    assert_eq!(restored["restored"], 2, "{restored}");
+    assert_eq!(restored["held"], 0, "{restored}");
+    assert_eq!(restored["units"], 0, "{restored}");
+    assert_eq!(f.events("calls"), ["a", "b"]);
+    assert_eq!(f.events("probes"), probes);
+}
+
+#[test]
 fn a_reply_whose_call_broke_off_has_a_second_one_once_its_agent_has_ended() {
     let f = Fixture::new();
     f.init();
