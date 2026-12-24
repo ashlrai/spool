@@ -317,6 +317,73 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('The factory illustration uses its dated public source, not a changing reading', async () => {
+    const { factoryIllustration } = await import('./factory-illustration.mjs')
+    const archive = readFileSync(at('../docs/images/loop.svg'), 'utf8')
+    const dark = readFileSync(at('../docs/images/loop-dark.svg'), 'utf8')
+    const markup = factoryIllustration(archive)
+    assert.equal(factoryIllustration(dark), markup)
+    for (const changed of [
+      archive.replace('December 23, 2026', 'December 24, 2026'),
+      archive.replace('>4</text>', '>7</text>'),
+      archive.replace('stroke-dasharray="8, 100"', 'stroke-dasharray="9, 100"'),
+      archive.replace('symbol id="mark-zai"', 'symbol id="mark-x"'),
+    ]) assert.throws(() => factoryIllustration(changed))
+    assert.equal([...markup.matchAll(/<symbol id="factory-mark-/g)].length, 7)
+    assert.ok(!markup.includes('data:font') && !markup.includes('https://') && !markup.includes('<animate'))
+  })
+
+  test('The dated factory moves full vector marks only while visible, and can be paused', () => withPage(phone, async page => {
+    const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
+    const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
+    await expect(figure).toContainText('Archived view, not live usage')
+    await expect(beads).toHaveCount(4)
+    assert.deepEqual(await beads.locator('text').allTextContents(), ['4', '9', '5', '5'])
+    assert.deepEqual(await beads.locator('use').evaluateAll(items => items.map(el => el.getAttribute('href'))),
+      ['#factory-mark-zai', '#factory-mark-devin', '#factory-mark-grok', '#factory-mark-gemini'])
+    assert.ok(await beads.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    const initial = await marks()
+    await wait(150)
+    assert.equal(await marks(), initial, 'no offscreen animation')
+    await figure.scrollIntoViewIfNeeded()
+    await expect.poll(marks).not.toBe(initial)
+    await figure.getByRole('button', {name: 'Pause motion'}).click()
+    const stopped = await marks()
+    await wait(150)
+    assert.equal(await marks(), stopped)
+    await figure.getByRole('button', {name: 'Resume motion'}).click()
+    await expect.poll(marks).not.toBe(stopped)
+    await page.locator('footer').scrollIntoViewIfNeeded()
+    await wait(150)
+    const away = await marks()
+    await wait(150)
+    assert.equal(await marks(), away, 'offscreen animation stops')
+  }))
+
+  for (const options of [{...phone, reducedMotion: 'reduce'}, {...phone, javaScriptEnabled: false}, {viewport: {width: 320, height: 780}, colorScheme: 'dark', reducedMotion: 'reduce'}]) test(`The factory keeps its static marks and accessible resource rings with ${JSON.stringify(options)}`, () => withPage(options, async page => {
+    const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
+    await figure.scrollIntoViewIfNeeded()
+    const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
+    const before = await marks()
+    await wait(150)
+    assert.equal(await marks(), before)
+    await expect(figure.locator('.factory-pause')).toBeHidden()
+    const ring = figure.locator('summary')
+    await expect(ring).toHaveCount(4)
+    for (const control of await ring.all()) {
+      const {width, height, x} = await control.boundingBox()
+      assert.ok(width >= 44 && height >= 44 && x >= 0 && x + width <= options.viewport.width)
+    }
+    assert.ok(await ring.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    await ring.nth(1).focus()
+    await expect(ring.nth(1)).toBeFocused()
+    await ring.nth(1).press('Enter')
+    await expect(figure.locator('details[open]')).toContainText('Claude, ring 1: 8% left')
+    await ring.nth(3).click()
+    await expect(figure.locator('details').nth(3)).toHaveAttribute('open', '')
+    await expect(figure.locator('details').nth(3)).toContainText('Qwen: 98.85% left')
+  }))
+
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {
@@ -508,6 +575,32 @@ describe('site pages', { concurrency: 6 }, () => {
       }
     }
   }, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`))
+
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Compute resources name the actual runtime and fit at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const places = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Where it runs', exact: true }) })
+    await expect(places.locator('p')).toHaveText('Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    for (const [name, mark, target, tip] of [
+      ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', 'Serve a local model through Ollama on compatible NVIDIA hardware. Ollama manages acceleration; GPU hardware is not separately tested here.'],
+      ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', 'See processor use, memory and disk pressure on your computers and approved SSH peers. Spool can prefer computers with room for work.'],
+      ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', "Authorized cloud sessions can build and test on a provider's computer. Use GitHub to hand back changes."],
+    ]) {
+      const row = places.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toHaveAttribute('href', target)
+      await expect(row.locator('.work-tip')).toHaveText(tip)
+      const image = row.locator('img')
+      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await row.scrollIntoViewIfNeeded()
+      await expect.poll(() => image.evaluate(el => el.naturalWidth)).toBeGreaterThan(0)
+      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height >= 44), name + ' must fit a tap target')
+      await row.focus()
+      await expect(row).toBeFocused()
+      assert.ok(plain.includes('- ' + name + ': ' + tip))
+    }
+    for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
+  }))
 
   test('Every page fits into the window', async () => {
     const pages = readdirSync(out, { recursive: true }).filter(name => name.endsWith('.html'))

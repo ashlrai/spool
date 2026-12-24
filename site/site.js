@@ -73,3 +73,51 @@ if (contact) {
   })
   contact.hidden = false
 }
+
+/* A dated illustration only: move the existing vector beads, never change a
+   number. Nothing runs when it's off screen, hidden or motion is unwanted. */
+const factory = one('.factory-illustration')
+if (factory && 'IntersectionObserver' in window) {
+  const loop = one('.factory-track', factory), beads = all('.factory-bead', factory)
+  const pause = one('.factory-pause', factory), motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const length = loop.getTotalLength()
+  let visible = false, away = false, stopped = false, frame = 0, last, phase = 0
+  const allowed = () => visible && !away && !stopped && !motion.matches && !document.hidden
+  function tick(now) {
+    frame = 0
+    if (!allowed()) return
+    if (last !== undefined) phase = (phase + Math.min(now - last, 64) / 12000) % 1
+    last = now
+    for (const bead of beads) {
+      const {x, y} = loop.getPointAtLength(length * ((Number(bead.dataset.phase) + phase) % 1))
+      bead.setAttribute('transform', `translate(${x} ${y})`)
+    }
+    frame = requestAnimationFrame(tick)
+  }
+  function reconcile() {
+    pause.hidden = motion.matches
+    if (allowed()) {
+      if (!frame) frame = requestAnimationFrame(tick)
+    } else {
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+      last = undefined
+    }
+  }
+  const intersection = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting
+    reconcile()
+  }, {threshold: 0})
+  intersection.observe(one('.factory-loop', factory))
+  pause.addEventListener('click', () => {
+    stopped = !stopped
+    pause.textContent = stopped ? 'Resume motion' : 'Pause motion'
+    reconcile()
+  })
+  if (motion.addEventListener) motion.addEventListener('change', reconcile)
+  else motion.addListener(reconcile)
+  document.addEventListener('visibilitychange', reconcile)
+  window.addEventListener('pagehide', () => { away = true; reconcile() })
+  window.addEventListener('pageshow', () => { away = false; reconcile() })
+  reconcile()
+}
