@@ -50,6 +50,7 @@ _PREAMBLE = r"""
     if (!focused()) return '';
     const concealed = new Map(), blank = new Map(), invisible = new Map();
     const hidden = el => {
+        if (invisible.get(el)) return true;
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
@@ -57,6 +58,7 @@ _PREAMBLE = r"""
             path.push(p);
             const style = getComputedStyle(p);
             if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
+            if (p === el && invisible.get(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
             blank.set(p, [style.color, style.webkitTextFillColor].some(
                 c => c && c.startsWith('rgba(') && c.endsWith(', 0)')));
