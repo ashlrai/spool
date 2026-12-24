@@ -918,15 +918,13 @@ mod tests {
         assert_eq!([merged[&one], merged[&other]], [Some(first), Some([1; 4])]);
     }
 
-    #[test]
-    fn changed_file_examples_are_constructed_without_scanning_the_input_space() {
-        let (first, last) = Checks.sizes();
-        for n in [first, last] {
-            let c = Challenge { rule: Checks, n };
+    fn direct_examples(rule: Rule, sizes: impl IntoIterator<Item = u64>) {
+        for n in sizes {
+            let c = Challenge { rule, n };
             let mut checks = 0_usize;
             let found = c.search(|v| {
                 checks += 1;
-                Checks.expected(v).is_some_and(|(size, _)| size == n)
+                rule.expected(v).is_some_and(|(size, _)| size == n)
             });
             assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
             assert_eq!(found, Some(c.example().unwrap()));
@@ -934,17 +932,14 @@ mod tests {
     }
 
     #[test]
+    fn changed_file_examples_are_constructed_without_scanning_the_input_space() {
+        let (first, last) = Checks.sizes();
+        direct_examples(Checks, [first, last]);
+    }
+
+    #[test]
     fn slower_worker_examples_are_constructed_without_scanning_the_input_space() {
         let (first, last) = Turn.sizes();
-        for n in first..=last {
-            let c = Challenge { rule: Turn, n };
-            let mut checks = 0_usize;
-            let found = c.search(|v| {
-                checks += 1;
-                Turn.expected(v).is_some_and(|(size, _)| size == n)
-            });
-            assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
-            assert_eq!(found, Some(c.example().unwrap()));
-        }
+        direct_examples(Turn, first..=last);
     }
 }
