@@ -42,7 +42,7 @@ export function MacAccess({app}:{app:App}){
       <span className="push"/>
       <button className="btn" disabled={disabled} onClick={()=>check()}>{busy?'Checking…':'Check permissions'}</button>
     </div>
-    {error?<p role="alert">Could not check. This needs Swift, which comes with <code>xcode-select --install</code>.</p>:
+    {error?<p role="alert">Could not check permissions. Spool has not confirmed access. Try checking again for this factory.</p>:
       busy?<p role="status">Checking. Answer macOS if it asks.</p>:access?
       <div role="status">
         <p><strong>{access.accessibility?'Accessibility allowed':'Accessibility needed'}</strong>, {chrome[access.chrome]}</p>

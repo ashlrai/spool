@@ -29,7 +29,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
   }
-  const fixture={pin:bindingSha256,missing:false,failed:false,next:now-1,accessibility:false,chrome:'prompt'}
+  const fixture={pin:bindingSha256,missing:false,failed:false,next:now-1,accessibility:false,chrome:'prompt',accessError:''}
   const calls:Operation[]=[],errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('meterFixture',({token,request:r}:{token:string;request:Operation})=>{
@@ -40,7 +40,10 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
     if(r.op==='snapshot'&&!r.refresh)return snapshot
     if(r.op==='history')return {turns:[],unreadable:0}
     calls.push(r)
-    if(r.op==='usageAccess')return {version:1,pool_sha256:poolSha256,accessibility:fixture.accessibility,chrome:fixture.chrome}
+    if(r.op==='usageAccess'){
+      if(fixture.accessError)throw Error(fixture.accessError)
+      return {version:1,pool_sha256:poolSha256,accessibility:fixture.accessibility,chrome:fixture.chrome}
+    }
     if(r.op==='grokMonitor'){
       workspace.grokBinding=r.bindingSha256
       return workspace
@@ -121,6 +124,31 @@ test('Mac permission setup stays separate from data reads, monitoring and openin
   await expect(access).toContainText('Accessibility allowed, Chrome automation allowed')
   await page.clock.fastForward(180_000)
   expect(calls).toEqual([inspect,check,{...check,request:'accessibility'},check,{...check,request:'automation'},check])
+  expect(errors).toEqual([])
+})
+
+test('failed Mac permission checks do not guess a cause or show raw diagnostics',async({page})=>{
+  const {fixture,calls,errors,button}=await factory(page)
+  await button('Grok').click()
+  const access=page.getByRole('region',{name:'Permissions on this Mac'})
+  const check={op:'usageAccess',poolSha256}
+  fixture.accessibility=true
+  fixture.chrome='allowed'
+  await button('Check permissions').click()
+  await expect(access).toContainText('Accessibility allowed, Chrome automation allowed')
+  fixture.accessError='Private synthetic diagnostic'
+  await button('Check permissions').click()
+  await expect(access.getByRole('alert')).toHaveText('Could not check permissions. Spool has not confirmed access. Try checking again for this factory.')
+  await expect(access).not.toContainText('xcode-select')
+  await expect(access).not.toContainText('Private synthetic diagnostic')
+  await expect(access).not.toContainText('Accessibility allowed')
+  await expect(button('Request Accessibility')).toHaveCount(0)
+  await expect(button('Request Chrome automation')).toHaveCount(0)
+  fixture.accessError=''
+  await button('Check permissions').click()
+  await expect(access).toContainText('Accessibility allowed, Chrome automation allowed')
+  await expect(access.getByRole('alert')).toHaveCount(0)
+  expect(calls).toEqual([inspect,check,check,check])
   expect(errors).toEqual([])
 })
 
