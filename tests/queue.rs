@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -1247,14 +1247,22 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
     assert_eq!(q.calls(), "hold a\nlate b\n");
 
     // Somebody who stops it is not told to wait.
-    thread::scope(|scope| {
-        let running = scope.spawn(|| q.command(&shift).output().unwrap());
-        q.wait(".spool/queue/worker.json");
-        fs::write(&path, "{").unwrap();
-        thread::sleep(Duration::from_secs(1));
-        q.json(&["stop"]);
-        assert_eq!(running.join().unwrap().status.code(), Some(2));
-    });
+    let mut shift = q.command(&shift);
+    let mut running = shift
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    q.wait(".spool/queue/worker.json");
+    fs::write(&path, "{").unwrap();
+    // A busy computer can take long until the shift looks at its ledger.
+    let mut said = BufReader::new(running.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(line.contains("Everything waits here"), "{line}");
+    q.json(&["stop"]);
+    said.read_to_string(&mut line).unwrap();
+    assert_eq!(running.wait().unwrap().code(), Some(2), "{line}");
 }
 
 #[test]

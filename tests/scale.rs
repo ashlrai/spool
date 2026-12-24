@@ -125,6 +125,37 @@ impl Factory {
         self.run(&["work", "--jobs", "1"]);
     }
 
+    /// So many jobs that wait for an agent whose account is used up.
+    fn wait(&self, total: usize) {
+        let edit = |name: &str, change: &dyn Fn(&mut Value)| {
+            let path = self.root().join(name);
+            let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            change(&mut value);
+            fs::write(path, value.to_string()).unwrap();
+        };
+        edit("fleet.json", &|pool| {
+            let mut other = pool["resources"]["a"].clone();
+            other["group"] = json!("other");
+            pool["resources"]["b"] = other;
+            pool["groups"]["other"] = json!({"billing":"local","slots":1,"limit":1});
+            pool["actions"]["b"] = json!({"writer":"b"});
+        });
+        edit("mission.json", &|mission| {
+            mission["allow_resources"] = json!(["b"]);
+        });
+        self.add("last");
+        self.run(&["work", "--live", "--jobs", "1"]);
+        for n in 0..total {
+            self.add(&format!("waits-{n:03}"));
+        }
+        self.run(&["work", "--live", "--jobs", "1"]);
+        edit("mission.json", &|mission| {
+            mission["allow_resources"] = json!(["a"]);
+        });
+        // What was saved just now is read again until it is two seconds old.
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+    }
+
     fn seed_results(&self, total: usize) -> usize {
         let at = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -246,6 +277,29 @@ fn dispatch_with_results_and_pool_at_scale() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_ends_costs_no_look_at_all_that_wait() {
+    let [few, many] = [5, 50].map(|total| {
+        let factory = Factory::new();
+        factory.wait(total);
+        let [short, long] = [2, 6].map(|jobs| {
+            for n in 0..jobs {
+                factory.add(&format!("runs-{jobs}-{n}"));
+            }
+            let (report, counts) = factory.measured_work();
+            assert_eq!(report["finished"], jobs, "{report}");
+            assert_eq!(report["counts"]["blocked"], total, "{report}");
+            println!("{jobs} jobs beside {total} that wait: {counts}");
+            counts["files_read"].as_u64().unwrap()
+        });
+        // What four more jobs cost.
+        long - short
+    });
+    // A busy computer makes some rounds more.
+    assert!(many.abs_diff(few) <= 8, "{few} and {many} files");
 }
 
 #[test]
