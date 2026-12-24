@@ -83,7 +83,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
     {!shut&&<div className="poolList" onKeyDown={keys} onScroll={count} ref={list}>{visible.map(g=>{
       const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at),agents=rows.every(a=>a.kind==='Persistent agent'),away=closed(name),fact=away?gist(rows,app.now,pool.used):undefined
-      const agentNumbers=agents&&(known.length>0||rows.some(a=>mateAllowance(a,accounts,pool.used)?.number?.endsWith('%')))
+      const agentNumbers=agents&&(known.length>0||rows.some(a=>mateAllowance(a,accounts,pool.used,app.now)?.number?.endsWith('%')))
       return <section key={name} aria-label={name}>
         {!mini&&<h3><button aria-expanded={!away} onClick={()=>set({closed:away?pool.closed.filter(n=>n!==name):[...pool.closed,name]})}>{name}<ChevronRight size={12}/></button>
           {away?<span className={fact?.warn?'warn':undefined}>{fact?.warn?fact.says:rows.length}</span>:agents?agentNumbers&&<><span/><span>{pool.used?'used':'left'}</span></>:(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
@@ -99,7 +99,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 }
 
 function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
-  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a),allowance=mateAllowance(a,s.accounts,used)
+  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a),allowance=mateAllowance(a,s.accounts,used,now)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy,allowance),wait=lacks(a)
   // Everything is the usual case, so the row names a share or leftovers only.
   const part=a.may_use&&a.may_use.how!=='all'?amount(a.may_use):undefined
@@ -167,7 +167,7 @@ export function AccountTip({s,a,now,used,outside}:{s:Snapshot;a:Account;now:numb
     const state=workerState(s,id,s.workers[id]).toLowerCase()
     idle.set(state,[...idle.get(state)??[],workerName(id)])
   }
-  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used)
+  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now)
   return <div className="accountTip" data-thread={a.mark??''}>
     <header><Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>

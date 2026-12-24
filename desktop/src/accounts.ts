@@ -100,13 +100,22 @@ export function drawn(a:Account){
 }
 type MateAllowance={number?:string;says:string}
 /** An allowance without a thread of its own. */
-export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolean):MateAllowance|undefined{
+export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolean,now:number):MateAllowance|undefined{
   if(a.kind!=='Persistent agent')return
   if(!a.uses)return a.state==='no_limit'&&!a.limits.length?{number:'∞',says:states.no_limit}:undefined
   const plan=accounts?.find(o=>o.id===a.uses)
   if(!plan)return {says:'shared limit not read'}
-  const left=tightest(plan)?.percent_left,number=left==null?undefined:about(used?100-left:left)
-  return {number,says:'uses the '+plan.name.replace(/ subscription$/,'')+' subscription'+(number?', '+number+(used?' used':' left'):'')}
+  const prefix='uses the '+plan.name.replace(/ subscription$/,'')+' subscription'
+  const l=tightest(plan),left=l?.percent_left,n=left==null?undefined:about(used?100-left:left)
+  const last=n?', last read '+n+(used?' used':' left'):''
+  // The bot's activity and its parent subscription are different facts. Never
+  // turn an old or unavailable plan reading into a live capacity indicator.
+  if(plan.state==='signed_out'||plan.state==='paused')return {number:plan.state==='paused'?'paused':'sign in',says:prefix+', '+stateOf(plan,now)+last}
+  if(!l||l.state==='unread')return {says:prefix+', shared limit not read'}
+  if(l.state==='blocked')return {number:'blocked',says:prefix+', blocked'+last}
+  if(l.state==='ended'||l.state==='started_over'||(l.resets_at??l.ends_at??Infinity)<=now)return {number:'not read',says:prefix+', reading expired'+last}
+  if(l.state==='old')return {number:'old',says:prefix+last+(l.read_at?', '+roughly(now-l.read_at)+' old':', age unknown')}
+  return n?{number:n,says:prefix+', '+n+(used?' used':' left')}:{says:prefix+', shared limit not read'}
 }
 type Glance={known?:string;word?:string;number?:string;time?:string}
 /** One limit at a glance: what is left and when it starts over, or a word in place of both. */

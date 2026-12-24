@@ -211,7 +211,7 @@ test('a persistent agent says whether it is there, and what it draws from',async
   await shot(page,'agents')
   await account('Grok Bot').hover()
   await expect(tip).toContainText('Waits for you: “Waiting for a key of the test server”.')
-  await expect(tip).toContainText('Uses the Grok subscription.')
+  await expect(tip).toContainText('Uses the Grok subscription, shared limit not read.')
   await account('Devin').hover()
   await expect(tip).toContainText('Devin Bot draws from it too')
   expect(errors).toEqual([])
@@ -255,6 +255,28 @@ test('Grok Bot and Devin Bot show the parent subscription percentage without its
   await account('Grok Bot').hover()
   await expect(tip).toContainText('Uses the Grok subscription, 0% left.')
   await expect(tip.locator('.strand')).toHaveCount(0)
+})
+
+test('the inherited subscription reading never stands in for bot activity',async({page})=>{
+  const plan={...devin,state:'old',limits:[limit('devin-week','Weekly',0,2*day,{state:'old',read_at:now-3*hour,tightest:true})]}
+  const mate=bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'working'},'devin')
+  const {account,snapshot,look,tip}=await open(page,{accounts:[plan,mate]})
+  const row=account('Devin Bot')
+  await expect(row).toHaveText('Devin BotWorkingold')
+  await expect(row).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, last read 0% left, 3h old')
+  await row.hover()
+  await expect(tip).toContainText('Uses the Devin subscription, last read 0% left, 3h old.')
+  snapshot.accounts![0]={...plan,state:'used_up',limits:[limit('devin-week','Weekly',0,2*day,{state:'used_up',tightest:true})]}
+  await look()
+  await expect(row).toHaveText('Devin BotWorking0%')
+  snapshot.accounts![0]={...plan,state:'ready',limits:[limit('devin-week','Weekly',78,-hour,{state:'current',tightest:true})]}
+  await look()
+  await expect(row).toHaveText('Devin BotWorkingnot read')
+  await expect(row).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, reading expired, last read 78% left')
+  snapshot.accounts![0]={...plan,state:'unread',limits:[unread('devin-week','Weekly',{tightest:true})]}
+  await look()
+  await expect(row).toHaveText('Devin BotWorking')
+  await expect(row).toHaveAccessibleName('Devin Bot, working, uses the Devin subscription, shared limit not read')
 })
 
 test('a row has the thread of the limit to watch, and below it that of one more for the whole account',async({page})=>{
