@@ -414,6 +414,15 @@ pub(super) const WORDS: &[Words] = &[
         best: "",
         nothing: "If you do nothing, your changes wait as long as now." },
 
+    Words { of: "stranger", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The change on GitHub, where you can let it land or close it.", ""),
+            way("go", "", "It stays open, and you hear of it again once something is added to it.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it stays open and does not land." },
+
     // Programs on this computer.
     Words { of: "outgrown", several: "",
         ask: "", why: "",

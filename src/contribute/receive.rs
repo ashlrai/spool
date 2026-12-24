@@ -38,6 +38,8 @@ const DIFF: &str = "change.diff";
 const EARLIER: &str = "earlier.diff";
 const PAUSE: Duration = Duration::from_secs(60);
 const HOUR: u64 = 3600;
+/// Of a change that waits for a person, up to so many bytes stay here.
+const KEPT: usize = 256 * 1024;
 /// What one person landed in so many days counts as one change, for its size and for
 /// whoever reads the next one.
 const TOGETHER: u64 = 14 * DAY;
@@ -55,6 +57,9 @@ pub struct Options {
     /// Look again each minute for so long. `spool service start receive` keeps it going.
     #[arg(long, default_value_t = 0, value_name = "SECONDS")]
     for_seconds: u64,
+    /// Show what is known and contact nobody.
+    #[arg(long, conflicts_with = "for_seconds")]
+    list: bool,
 }
 
 /// One request, by its newest commit.
@@ -74,6 +79,8 @@ struct Sent {
     why: Vec<String>,
     /// Who said what: a maker, and a sentence.
     readers: Vec<[String; 2]>,
+    /// What the readers saw. Whoever read something else is asked again.
+    read: String,
     tries: u8,
     /// Each time that agents began to read it, also with the commits before this one.
     reads: Vec<u64>,
@@ -137,6 +144,9 @@ fn load(state: &Path) -> Result<Book> {
 
 pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
+    if options.list {
+        return Ok(shown(&load(state)?, &options.repo));
+    }
     fs::create_dir_all(state)?;
     let desk = Desk::new(&options.repo, pool, state)?;
     loop {
@@ -284,24 +294,7 @@ impl<'a> Desk<'a> {
             open.contains(key) || !key.starts_with(&mine) || now() < sent.at + 90 * DAY
         });
         save(&self.state.join(BOOK), &book)?;
-        let rows = book.values().filter(|sent| sent.repo == self.gh.repo);
-        let rows: Vec<_> = rows.map(row).collect();
-        let lines = rows.iter().map(|row| {
-            let why = row["why"].as_str().unwrap_or_default();
-            format!(
-                "{}  #{} {}  {why}",
-                row["stage"].as_str().unwrap_or_default(),
-                row["number"],
-                row["title"].as_str().unwrap_or_default()
-            )
-        });
-        let lines: Vec<_> = lines.collect();
-        let summary = if lines.is_empty() {
-            "Nobody outside sent anything.".into()
-        } else {
-            lines.join("\n")
-        };
-        Ok(json!({"version":1,"repo":self.gh.repo,"requests":rows,"summary":summary}))
+        Ok(shown(&book, self.gh.repo))
     }
 
     /// A person has to decide, and hears why.
@@ -406,10 +399,6 @@ impl<'a> Desk<'a> {
                 TOGETHER / DAY
             ));
         }
-        if !why.is_empty() {
-            self.person(sent, why);
-            return Ok(());
-        }
         let diff = [
             "diff",
             "--no-ext-diff",
@@ -418,12 +407,30 @@ impl<'a> Desk<'a> {
             "--no-color",
             "-U25",
         ];
-        sent.diff = self.text(&[&diff[..], &[there, &both]].concat())?;
+        let diff = self.text(&[&diff[..], &[there, &both]].concat());
+        if !why.is_empty() {
+            // Whoever reads the next one of this person sees this one too, if a person
+            // lets it land and it is not longer than anybody reads.
+            sent.diff = diff.unwrap_or_default();
+            if sent.diff.len() > KEPT {
+                sent.diff.clear();
+            }
+            self.person(sent, why);
+            return Ok(());
+        }
+        sent.diff = diff?;
         if !self.checked(&number, sent)? {
             return Ok(());
         }
         let earlier: Vec<_> = before.iter().map(|b| &*b.diff).collect();
-        if !self.agreed(pull, sent, &earlier.join("\n"), book)? {
+        let earlier = earlier.join("\n");
+        // The project went on meanwhile, or something else of this person landed.
+        let read = spec::digest(format!("{}\0{earlier}", sent.diff).as_bytes());
+        if sent.read != read {
+            sent.readers.clear();
+            sent.read = read;
+        }
+        if !self.agreed(pull, sent, &earlier, book)? {
             return Ok(());
         }
         // Only this commit. Whoever pushes another one meanwhile starts over.
@@ -578,12 +585,18 @@ impl<'a> Desk<'a> {
             checks.head_ref_oid == sent.head,
             "somebody added to it just now"
         );
+        // Another program can say that all is well before the project's own checks begin.
         let runs = format!(
-            "repos/{}/actions/runs?status=action_required&head_sha={}",
+            "repos/{}/actions/runs?per_page=100&head_sha={}",
             self.gh.repo, sent.head
         );
-        let held: Runs = self.gh.json(&["api", &runs], "could not read the runs")?;
-        for run in &held.workflow_runs {
+        let runs: Runs = self.gh.json(&["api", &runs], "could not read the runs")?;
+        let runs = runs.workflow_runs;
+        let is = |run: &Run, what: &str| {
+            [&run.status, &run.conclusion].contains(&&Some(what.to_owned()))
+        };
+        let held: Vec<_> = runs.iter().filter(|r| is(r, "action_required")).collect();
+        for run in &held {
             let path = format!("repos/{}/actions/runs/{}/approve", self.gh.repo, run.id);
             self.gh.gh(
                 &["api", "--method", "POST", &path],
@@ -602,10 +615,11 @@ impl<'a> Desk<'a> {
             .iter()
             .filter(|c| ended(c) && !fine.contains(&&*result(c)))
             .collect();
-        if !held.workflow_runs.is_empty() || !all.iter().all(ended) || all.is_empty() {
+        let own = runs.iter().all(|run| is(run, "completed")) && held.is_empty();
+        if !own || !all.iter().all(ended) || all.is_empty() || runs.is_empty() {
             sent.why = vec!["Its checks have not all ended.".into()];
             // A project without checks has nothing to go by.
-            if all.is_empty() && held.workflow_runs.is_empty() && now() > sent.at + HOUR {
+            if runs.is_empty() && now() > sent.at + HOUR {
                 self.person(sent, vec!["No check of the project ran with it.".into()]);
             }
             return Ok(false);
@@ -625,7 +639,7 @@ impl<'a> Desk<'a> {
             );
             return Ok(false);
         }
-        if !all.iter().any(|c| result(c) == "SUCCESS") {
+        if !runs.iter().any(|run| is(run, "success")) {
             self.person(sent, vec!["No check of the project passed with it.".into()]);
             return Ok(false);
         }
@@ -785,6 +799,30 @@ struct Runs {
 #[derive(Deserialize)]
 struct Run {
     id: u64,
+    status: Option<String>,
+    conclusion: Option<String>,
+}
+
+fn shown(book: &Book, repo: &str) -> Value {
+    let rows = book.values().filter(|s| s.repo.eq_ignore_ascii_case(repo));
+    let rows: Vec<_> = rows.map(row).collect();
+    let line = |row: &Value| {
+        let said = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        let line = format!("{}  #{} {}", said("stage"), row["number"], said("title"));
+        // One that landed has no reason any more.
+        [
+            vec![line],
+            said("why").lines().map(|why| format!("  {why}")).collect(),
+        ]
+        .concat()
+        .join("\n")
+    };
+    let lines: Vec<_> = rows.iter().map(line).collect();
+    let summary = match lines.is_empty() {
+        true => "Nobody outside sent anything.".into(),
+        false => lines.join("\n"),
+    };
+    json!({"version":1,"repo":repo,"requests":rows,"summary":summary})
 }
 
 /// What strangers landed lately that this one could build on: all of the same person, and
