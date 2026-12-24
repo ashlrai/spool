@@ -986,3 +986,44 @@ fn extra_repair_hints_with_a_failure_line_are_refused_before_checking() {
     assert_eq!(r.read("count").lines().count(), 0);
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn blank_repair_failure_line_is_refused_before_checking() {
+    let r = Repo::new();
+    for line in ["", "   "] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                line,
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("--failure-line"), "{line:?}: {error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

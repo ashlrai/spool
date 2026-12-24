@@ -89,6 +89,13 @@ impl Options {
             !self.family.trim().is_empty(),
             "repair --family cannot be blank"
         );
+        ensure!(
+            !self
+                .failure_line
+                .as_deref()
+                .is_some_and(|line| line.trim().is_empty()),
+            "repair --failure-line cannot be blank"
+        );
         // Spellings that resolve to one source must share one repair.
         for names in [&mut self.write, &mut self.context] {
             for name in names {
