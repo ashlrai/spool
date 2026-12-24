@@ -335,6 +335,9 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   waits for the next one.
 - When a loop runs it, a new version waits while `main` has changes of that loop that no
   judge has read yet.
+- After a change from somebody outside, a new version waits until that change has been on
+  `main` for six hours, so that somebody can still take it back. The page of the release
+  names these changes. `--at-once` does not wait. It is for a person who has read them.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
 - A release has 15 files: two for each of six systems, the source, the checksums and the

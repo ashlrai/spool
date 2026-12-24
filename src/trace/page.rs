@@ -157,6 +157,12 @@ fn says(event: &Value) -> Option<String> {
             }
         }
         "handoff" => format!("Gave the job to {}", word("writer")?),
+        "held" if word("reason") == Some("lost_calls") => {
+            "Nobody is left to ask. It can go on when an agent answers again, or after a while"
+                .into()
+        }
+        crate::store::RETRY => "Somebody wants it tried again".into(),
+        "worker_recovered" => "It goes on".into(),
         "unavailable" => {
             let names = detail["workers"].as_array().into_iter().flatten();
             let names: Vec<_> = names.filter_map(Value::as_str).collect();

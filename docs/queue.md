@@ -260,6 +260,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID` |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
+| `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was. A find still goes on if the edit [allows it no more](discovery.md#many-checks-again-and-again) | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |

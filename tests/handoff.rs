@@ -1298,6 +1298,77 @@ fn lost_calls_hold_the_job_without_an_ask_until_a_worker_answers() {
 }
 
 #[test]
+fn a_job_whose_only_agent_broke_off_goes_on_when_asked_and_after_a_while() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["allow_resources"] = json!(["primary"]);
+    f.mission["attempts"] = json!(1);
+    f.mission["budget"] = json!(8);
+    let agent = f.dir.path().join("primary");
+    fs::write(&agent, STOPPED).unwrap();
+    let shift = ["queue", "work", "--all-in"];
+    let calls = |f: &Fixture| f.calls().lines().count();
+    let job = |f: &Fixture, id: &str| f.cli(&["queue", "status", id], 0);
+    // How long it waits, in minutes.
+    let waits = |job: &Value| {
+        assert_eq!(
+            (&job["status"], &job["reason"]),
+            (&json!("held"), &json!("lost_calls"))
+        );
+        (job["until"].as_u64().unwrap() - job["updated_at"].as_u64().unwrap()).div_ceil(60)
+    };
+    for id in ["one", "two"] {
+        f.cli(&["queue", "add", "mission.json", "--id", id], 0);
+    }
+    f.cli(&shift, 0);
+    assert_eq!(calls(&f), 2);
+    assert_eq!((waits(&job(&f, "one")), waits(&job(&f, "two"))), (10, 10));
+    let listed = f.cli(&["queue", "status"], 0);
+    assert_eq!(listed["jobs"][0]["until"], job(&f, "one")["until"]);
+    assert_eq!(
+        f.cli(&["status", "q-one"], 1)["until"],
+        job(&f, "one")["until"]
+    );
+    f.cli(&shift, 0);
+    assert_eq!(calls(&f), 2);
+
+    // A person can have it tried at once.
+    f.cli(&["queue", "retry", "one"], 0);
+    f.cli(&shift, 0);
+    assert_eq!(calls(&f), 3);
+    assert_eq!(waits(&job(&f, "one")), 20);
+
+    // Later it tries by itself, one job for all that wait.
+    let change = |path: &str, change: &dyn Fn(&mut Value)| {
+        let path = f.dir.path().join(".spool").join(path);
+        let mut value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut value);
+        fs::write(path, value.to_string()).unwrap();
+    };
+    for id in ["one", "two"] {
+        change(&format!("runs/q-{id}/record.json"), &|record| {
+            for event in record["events"].as_array_mut().unwrap() {
+                event["at"] = json!(event["at"].as_u64().unwrap() - 1200);
+            }
+        });
+    }
+    // The agent itself rests as long after three calls.
+    change("capacity.json", &|ledger| ledger["rests"] = json!({}));
+    f.cli(&shift, 0);
+    assert_eq!(calls(&f), 4);
+
+    // The answer to one brings back the other.
+    fs::write(&agent, "solo").unwrap();
+    f.cli(&shift, 0);
+    for id in ["one", "two"] {
+        assert_eq!(job(&f, id)["status"], "verified", "{id}");
+        assert_eq!(job(&f, id)["until"], Value::Null);
+    }
+    assert_eq!(calls(&f), 6);
+    let trace = f.invoke(&["trace", "q-one", "--json"], 0);
+    assert!(trace.contains("retry"), "{trace}");
+}
+
+#[test]
 fn rejected_writers_are_not_replayed_on_a_later_resume() {
     for mode in ["edit", REJECT, STOPPED] {
         let mut f = Fixture::new();
