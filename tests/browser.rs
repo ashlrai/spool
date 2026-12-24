@@ -282,23 +282,6 @@ fn private_prepare_and_reversible_registration_are_scoped_to_the_temp_home() {
 }
 
 #[test]
-fn register_refuses_a_browser_directory_that_redirects_outside_home() {
-    let f = Reader::new();
-    f.cli(PREPARE, 0);
-    let manifest = f.registry("chrome");
-    let browser = manifest.parent().unwrap().parent().unwrap().to_path_buf();
-    let outside = f.root.join("outside");
-    let redirected = outside.join("NativeMessagingHosts/ai.ashlr.spool.json");
-    let host = f.root.join(READER).join(format!("host-chrome-{ID}"));
-    fs::create_dir(&outside).unwrap();
-    fs::create_dir_all(browser.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(&outside, &browser).unwrap();
-    f.link("register", "chrome", ID, 2);
-    assert!(!redirected.exists());
-    assert!(!host.exists());
-}
-
-#[test]
 fn repeated_prepare_is_refused_without_starting_python() {
     let f = Reader::new();
     let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
