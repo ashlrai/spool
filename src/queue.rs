@@ -873,7 +873,8 @@ impl Queue<'_> {
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
         let mut known = existing.identity.clone();
-        if !existing.pinned() {
+        // The name of a find holds the pool it was found with.
+        if !existing.pinned() || existing.grant_sha256.is_some() {
             known.pool_sha256.clone_from(&identity.pool_sha256);
         }
         ensure!(

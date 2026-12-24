@@ -58,8 +58,8 @@ new pool. One that is under way keeps what its agents wrote and goes on. If its 
 no longer there, somebody else goes on who may do the job. A running `queue work` takes
 the edit up by itself, and a call that runs ends as it began. While the file cannot be
 read, nothing new starts. If you started the queue in the app, it waits until you allow
-the new version there. One that also [looks for work](discovery.md) ends, because the
-budget of a campaign is for one pool.
+the new version there. One that also [looks for work](discovery.md#many-checks-again-and-again) ends if
+the edit takes a worker from its campaign or allows it more than before.
 
 ## Keep going for hours
 
@@ -262,7 +262,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
-| `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
+| `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was. A find still goes on if the edit [allows it no more](discovery.md#many-checks-again-and-again) | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
 
 ## When an agent hangs or only fails
 
