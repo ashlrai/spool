@@ -425,7 +425,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         } else {
             ensure!(
                 !run_dir(state, &t.run)?.try_exists()? && !initial.pending.contains_key(&t.run),
-                "run id {} already exists",
+                "run id {} already exists, inspect it or use another --id",
                 t.run
             );
             remaining.insert(i);

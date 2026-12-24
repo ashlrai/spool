@@ -772,6 +772,30 @@ fn preflight_rejects_duplicate_ids_bad_limits_and_existing_run_names() {
 }
 
 #[test]
+fn an_existing_run_id_says_what_to_do_next() {
+    let batch = Batch::new(&[("one", "a")]);
+    fs::create_dir_all(batch.root().join(".spool/runs/tasks-one")).unwrap();
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("run id tasks-one already exists, inspect it or use another --id"),
+        "{stderr}"
+    );
+    assert!(!batch.root().join(".spool/batches").exists());
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn missions_outside_the_batch_folder_are_refused() {
     let mut batch = Batch::new(&[("one", "a")]);
