@@ -168,10 +168,14 @@ fn known(mut book: Book, state: &Path) -> Book {
             continue;
         }
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
+        let quoted = |s: &str| {
+            (s.starts_with('"') && s.ends_with('"'))
+                || (s.starts_with('\'') && s.ends_with('\''))
+        };
         if let Some(canonical) = line.strip_prefix("canonical:") {
             let canonical = value(canonical);
             aliases = (!canonical.is_empty()).then(|| book.entry(canonical).or_default());
-        } else if listing && !line.contains(": ") && !line.ends_with(':') {
+        } else if listing && (quoted(line) || (!line.contains(": ") && !line.ends_with(':'))) {
             let alias = value(line);
             if !alias.is_empty()
                 && let Some(aliases) = &mut aliases

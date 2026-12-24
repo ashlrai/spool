@@ -1744,3 +1744,22 @@ fn a_run_that_ended_does_not_have_its_actions_counted_again() {
     assert_eq!(live["hands"]["actions"], json!(actions));
     drop(locks);
 }
+
+#[test]
+fn a_quoted_alias_may_contain_a_colon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI\n  aliases:\n    - 'say: ashler'\n",
+    )
+    .unwrap();
+    let args = ["--pool", "demo/pool.json", "words", "fix", "ask say ashler"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{shown}");
+    let fixed: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(fixed["text"], "ask Ashlr.AI");
+}
