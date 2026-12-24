@@ -51,19 +51,22 @@ def parse_plan(text):
     lines = re.split(r"\r\n?|\n", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
-    plans = [
-        line.strip()[5:].strip().lower()
-        for line in lines
-        if re.match(r"[ \t]*plan[ \t]*:", line, re.I)
-    ]
-    malformed = any(
-        re.match(r"[ \t]*plan\b(?![ \t]*:)", line, re.I)
-        for line in lines
-    )
-    positive = any(
-        re.match(r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b", line, re.I)
-        for line in lines
-    )
+    plans, malformed, positive = [], False, False
+    for line in lines:
+        match = re.match(
+            r"([ \t]*plan[ \t]*:)|([ \t]*plan\b(?![ \t]*:))|"
+            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b)",
+            line,
+            re.I,
+        )
+        if not match:
+            continue
+        if match[1]:
+            plans.append(line.strip()[5:].strip().lower())
+        elif match[2]:
+            malformed = True
+        else:
+            positive = True
     negative = re.search(
         r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
         r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",

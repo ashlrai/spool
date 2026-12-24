@@ -143,6 +143,20 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plan_checks_each_status_line_once(self):
+        lines = ["Workspace busy"] * 50 + ["Logged in", "Plan: Max"]
+        calls = 0
+        real = devin.re.match
+
+        def match(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real(*args, **kwargs)
+
+        with patch.object(devin.re, "match", side_effect=match):
+            self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
+        self.assertEqual(calls, len(lines))
+
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
             payload(
