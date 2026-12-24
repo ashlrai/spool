@@ -277,7 +277,7 @@ test('a session in the cloud is one more agent at work, and says where to look',
     44:offer(4,'mean: Say less',{session:{...session,handed:at+200,pull:url+50,over:true},done:50,over:at+400}),
   }}}})
   await native.load(page)
-  await expect(page.getByRole('heading',{name:'2 at work',level:1})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'2 work entries',level:1})).toBeVisible()
   await expect(page.getByText('5 agents on 1 computer and 1 agent in the cloud. 1 working on 2 jobs')).toBeVisible()
   await expect(page.getByRole('navigation').getByRole('button',{name:'Live'})).toContainText('2')
   await expect(page.getByRole('row',{name:/^Improve mean 4 Verified Claude Cloud/})).toBeVisible()
