@@ -127,7 +127,7 @@ fn timing_avoids_wasting_a_natural_refill_and_avoids_full_or_expired_balances() 
     v.observed_at = 100;
     v.reset_at = 12000;
     v.duet.remove("duet-week");
-    assert!(!v.valid(100));
+    assert!(v.valid(100));
 }
 
 #[test]
@@ -531,5 +531,19 @@ fn a_future_reading_says_how_far_ahead_it_is_and_how_to_recover() {
     assert_eq!(
         error.to_string(),
         "Claude usage reading is 5 seconds in the future; check the clock and take a new reading"
+    );
+}
+
+#[test]
+fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
+    let (p, mut l, mut view) = fixture();
+    view.duet.remove("duet-week");
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(e.matched);
+    assert!(!e.duet);
+    assert_eq!(e.deadline(&p, WEEK, 100), Some(1200));
+    assert_eq!(
+        unread(&view, &e, true),
+        "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     );
 }

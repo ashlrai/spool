@@ -75,30 +75,36 @@ struct Panel {
     #[serde(deserialize_with = "unique_map")]
     duet: Map<Reading>,
 }
+
+fn future(end: u64, at: u64, days: u64) -> bool {
+    end > at && end - at <= days * 86400u64
+}
+
 impl Panel {
     fn valid(&self, at: u64) -> bool {
-        let future = |end: u64, days| end > at && end - at <= days * 86400u64;
         self.version == 1
             && self.observed_at <= at
             && at - self.observed_at <= 30
             && self.remaining_bps <= 10_000
-            && future(self.reset_at, 7u64)
-            && self.boost_until.is_none_or(|t| future(t, 100))
-            && self.weekly_expires_at.is_none_or(|t| future(t, 100))
+            && future(self.reset_at, at, 7)
+            && self.boost_until.is_none_or(|t| future(t, at, 100))
+            && self.weekly_expires_at.is_none_or(|t| future(t, at, 100))
             && (!self.holiday_weekly
                 || self
                     .weekly_expires_at
                     .zip(self.boost_until)
                     .is_some_and(|(a, b)| a <= b))
-            && (matches!(self.duet.len(), 0 | 2)
-                && self.duet.iter().all(|(k, r)| {
-                    r.remaining_bps <= 10_000
-                        && match k.as_str() {
-                            "duet-week" => future(r.reset_at, 7),
-                            "duet-day" => future(r.reset_at, 1),
-                            _ => false,
-                        }
-                }))
+    }
+    fn duet_valid(&self, at: u64) -> bool {
+        matches!(self.duet.len(), 0 | 2)
+            && self.duet.iter().all(|(k, r)| {
+                r.remaining_bps <= 10_000
+                    && match k.as_str() {
+                        "duet-week" => future(r.reset_at, at, 7),
+                        "duet-day" => future(r.reset_at, at, 1),
+                        _ => false,
+                    }
+            })
     }
     fn due(&self, at: u64) -> bool {
         self.weekly_expires_at.is_some_and(|end| {
@@ -321,6 +327,7 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         };
     let duet = coupled
         && !p.duet.is_empty()
+        && p.duet_valid(at)
         && meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok();
     Ok(Evidence {
         pool_sha256: signature,
