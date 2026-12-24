@@ -300,6 +300,20 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         running.stop.assert_called_once_with()
 
+    def test_cancelling_with_nested_true_does_not_stop_nested_one(self):
+        request = [1, {"id": 1}]
+        call = dict(id=request, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=[True, {"id": True}]))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=request, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_not_called()
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": request, "result": {"ok": True}})
+
     def test_a_call_with_null_id_is_answered(self):
         call = dict(id=None, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         line = json.dumps(call).encode() + b"\n"

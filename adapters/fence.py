@@ -260,13 +260,13 @@ def serve(folders, room):
 
     def frozen(value):
         if isinstance(value, list):
-            return tuple(map(frozen, value))
+            return list, tuple(map(frozen, value))
         if isinstance(value, dict):
-            return frozenset((key, frozen(item)) for key, item in value.items())
-        return value
+            return dict, frozenset((key, frozen(item)) for key, item in value.items())
+        return type(value), value
 
     def slot(request):
-        return (type(request), frozen(request)) if request is not None else None
+        return frozen(request) if request is not None else None
 
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
