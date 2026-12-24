@@ -282,9 +282,9 @@ impl Challenge {
             Checks => {
                 return format!(
                     "A project has files 1 to a (a <= 150). File k imports file k+b, if there is \
-                     one (b is 1..4). Each file has one check. It runs when that file changed or \
+                     one (b is 1 to 4). Each file has one check. It runs when that file changed or \
                      any file that it leads to, over any number of imports. Files c and d are two \
-                     different ones (each 1..a). Changing only file c must run exactly {n} checks, \
+                     different ones (each 1 to a). Changing only file c must run exactly {n} checks, \
                      and changing file d as well must run exactly {n} more and leave exactly {n} \
                      that do not run."
                 );
@@ -292,10 +292,10 @@ impl Challenge {
             Pause => {
                 return format!(
                     "Workers A and B share an account that can spend s units in any five hours (s \
-                     is 1..32). A call spends its units when it starts, and they come back exactly \
-                     five hours later. A call of A costs a units (1..32) and a call of B costs b \
-                     units (2..8), with b < a <= s. B starts a call at minute 0 and another every \
-                     c minutes (1..149). These calls use up all s units, so s is a multiple of b. \
+                     is 1 to 32). A call spends its units when it starts, and they come back exactly \
+                     five hours later. A call of A costs a units (1 to 32) and a call of B costs b \
+                     units (2 to 8), with b < a <= s. B starts a call at minute 0 and another every \
+                     c minutes (1 to 149). These calls use up all s units, so s is a multiple of b. \
                      The next call of B, at minute c*s/b, comes before minute 300 and is refused. \
                      B then stops, and A waits for enough units for one call. A must be able to \
                      start exactly {n} {minutes} after the first units come back, and one more unit \
@@ -306,7 +306,7 @@ impl Challenge {
                 return format!(
                     "Workers A and B are both free, and A's plan ends first. A passed its last c \
                      tries at this kind of job in a minutes each, and B its last d tries in b \
-                     minutes each (a and b are 1..250, c and d are 1..8). Let m be the mean of all \
+                     minutes each (a and b are 1 to 250, c and d are 1 to 8). Let m be the mean of all \
                      these tries, (a*c + b*d)/(c + d). Spool counts one more try of m minutes for \
                      each worker, so that A needs (m + a*c)/(c + 1) minutes for a job and B needs \
                      (m + b*d)/(d + 1). A gets the job, to use up its plan, unless it needs more \

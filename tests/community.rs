@@ -929,6 +929,25 @@ fn hourly_prompts_state_the_range_of_c_in_plain_words() {
 }
 
 #[test]
+fn non_hourly_prompts_state_their_ranges_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, phrase) in [
+        ("checks-2", "b is 1 to 4"),
+        ("checks-2", "each 1 to a"),
+        ("pause-1", "s is 1 to 32"),
+        ("pause-1", "a units (1 to 32)"),
+        ("pause-1", "b units (2 to 8)"),
+        ("pause-1", "c minutes (1 to 149)"),
+        ("turn-1", "a and b are 1 to 250"),
+        ("turn-1", "c and d are 1 to 8"),
+    ] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(prompt.contains(phrase), "{id}: {prompt}");
+    }
+}
+
+#[test]
 fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
