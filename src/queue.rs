@@ -295,6 +295,37 @@ pub(crate) struct Queue<'a> {
     checking: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
+    // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
+    // all of them each time that it has a place free.
+    open: std::sync::Mutex<Map<(Stamp, Entry)>>,
+}
+
+/// What tells a file from every one that was there before it. A save makes a new file.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp([i64; 6]);
+
+impl Stamp {
+    /// None right after a save. Some disks count in steps of two seconds, and the next file
+    /// can get the number of the one before it.
+    #[cfg(unix)]
+    fn of(meta: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let age = meta.modified().ok()?.elapsed().ok()?;
+        if age < Duration::from_secs(2) {
+            return None;
+        }
+        let changed = [meta.ctime(), meta.ctime_nsec()];
+        let saved = [meta.mtime(), meta.mtime_nsec()];
+        let which = [meta.ino() as i64, meta.size() as i64];
+        Some(Self([
+            which[0], which[1], saved[0], saved[1], changed[0], changed[1],
+        ]))
+    }
+
+    #[cfg(not(unix))]
+    fn of(_: &fs::Metadata) -> Option<Self> {
+        None
+    }
 }
 
 impl<'a> Queue<'a> {
@@ -305,6 +336,7 @@ impl<'a> Queue<'a> {
             reviewing: Default::default(),
             checking: Default::default(),
             closed: Default::default(),
+            open: Default::default(),
         }
     }
 
@@ -535,15 +567,27 @@ impl Queue<'_> {
             }
             found => found?,
         };
-        ensure!(
-            dir.is_dir() && receipt.symlink_metadata()?.is_file(),
-            "invalid queue receipt"
-        );
-        let mut e: Entry = read(&receipt)?;
-        ensure!(
-            e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
-            "invalid submission"
-        );
+        let meta = receipt.symlink_metadata()?;
+        ensure!(dir.is_dir() && meta.is_file(), "invalid queue receipt");
+        let stamp = Stamp::of(&meta);
+        let open = || self.open.lock().expect("open jobs");
+        let known = open().get(id).filter(|(s, _)| Some(*s) == stamp).cloned();
+        let mut e = match known {
+            Some((_, e)) => e,
+            None => {
+                let e: Entry = read(&receipt)?;
+                ensure!(
+                    e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
+                    "invalid submission"
+                );
+                // If it was saved between the look and the read, its stamp fits no file.
+                match stamp.filter(|_| e.open()) {
+                    Some(stamp) => open().insert(id.into(), (stamp, e.clone())),
+                    None => open().remove(id),
+                };
+                e
+            }
+        };
         // A crash can leave the receipt at running. Settlement updates only
         // the bound run and ledger. Recover both the final route and debits
         // here so a settled claim cannot block discovery or be resumed.
