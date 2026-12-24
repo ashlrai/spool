@@ -247,7 +247,12 @@ impl Outside {
     }
     fn run(&self, args: &[&str]) -> std::process::Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        if self.root().join("busy").exists() {
+            // A check gives cores to its tests, and then nobody asks how full it is.
+            command.env_remove("SPOOL_CORES");
+        }
+        command
             .current_dir(self.root())
             .env(
                 "PATH",
@@ -1249,6 +1254,7 @@ impl Outside {
     }
     /// As if other work waited for all the cores of this computer.
     fn full(&self) -> fs::File {
+        fs::write(self.root().join("busy"), "").unwrap();
         let door = self.root().join("cache/spool/cores/door");
         fs::create_dir_all(door.parent().unwrap()).unwrap();
         let door = fs::File::create(door).unwrap();
