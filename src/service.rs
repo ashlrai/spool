@@ -738,15 +738,16 @@ impl Keeper<'_> {
             }
         })?;
         self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
+        let mut reads = 0;
         loop {
-            self.round()?;
+            reads += self.round()?;
             {
                 // A `start` that comes now waits, and then begins anew.
                 let _hold = hold(state)?;
                 if load(state)?.wanted().next().is_none() {
                     let _ = fs::remove_file(state.join(RECORD));
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":reads}));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
@@ -776,10 +777,14 @@ impl Keeper<'_> {
     }
 
     /// Starts all of them and comes back once all have ended.
-    fn round(&self) -> Result<()> {
+    fn round(&self) -> Result<u64> {
         let began = Instant::now();
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
+        let record = self.state.join(RECORD);
+        let mut book = load(self.state)?;
+        let mut reads = 1;
+        let mut marked = stamp(&record);
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -790,7 +795,12 @@ impl Keeper<'_> {
                     self.finish(&name, run, status)?;
                 }
             }
-            let mut book = load(self.state)?;
+            let mark = stamp(&record);
+            if mark != marked {
+                book = load(self.state)?;
+                reads += 1;
+                marked = mark;
+            }
             let stops = queue.stop_generation()?;
             let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
             if book.wanted().any(|(_, kept)| kept.halted(stops))
@@ -823,7 +833,7 @@ impl Keeper<'_> {
                 }
             }
             if runs.is_empty() && (left == 0 || longest.is_none()) {
-                return Ok(());
+                return Ok(reads);
             }
             thread::sleep(Duration::from_millis(500));
         }

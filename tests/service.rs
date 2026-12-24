@@ -938,6 +938,21 @@ fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
 }
 
 #[test]
+fn a_quiet_round_is_not_read_again_and_again() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let reads = finished["record_reads"].as_u64().unwrap();
+    assert!(reads <= 5, "{finished}");
+    place.end();
+}
+
+#[test]
 fn stop_does_not_list_a_stopping_command_as_kept_going() {
     let place = Place::new();
     place.hold();
