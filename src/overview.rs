@@ -24,6 +24,9 @@ pub struct Options {
     /// Of the jobs that are over, include only those that changed at this Unix time or later.
     #[arg(long, requires = "jobs", value_name = "SECONDS", default_value_t = 0)]
     pub since: u64,
+    /// Also those that are over and that somebody may have to look at.
+    #[arg(skip)]
+    asking: bool,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -145,9 +148,20 @@ impl Options {
             id: None,
             jobs: true,
             since: 0,
+            asking: false,
             table: false,
             refresh: false,
             permissions: Permissions::default(),
+        }
+    }
+
+    /// The same with only the jobs that can wait for a person. How long the history is
+    /// makes no difference then.
+    pub(crate) fn waiting() -> Self {
+        Self {
+            since: u64::MAX,
+            asking: true,
+            ..Self::offline()
         }
     }
 }
@@ -331,7 +345,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     snapshot["inbox"] = inbox::list(pool, state, &snapshot);
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
-        jobs.as_array_mut().expect("jobs").truncate(listed);
+        if !opts.asking {
+            jobs.as_array_mut().expect("jobs").truncate(listed);
+        }
     } else {
         drop(jobs.take());
         show::trim(&mut snapshot);
