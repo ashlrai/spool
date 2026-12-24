@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BrowserContext, Page } from '@playwright/test'
 import { visit } from './app'
-import { createFleet, test } from './native'
+import { answer, createFleet, test } from './native'
+import type { History } from '../src/types'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
@@ -117,7 +118,7 @@ test('a long reply opens in a reading view with an outline',async({page,native,c
   const open=page.getByRole('button',{name:'Open reading view'})
   await open.focus()
   await page.keyboard.press('Enter')
-  const view=page.getByRole('dialog',{name:'Reply from Local model'})
+  const view=page.getByRole('dialog',{name:'Reply from Worker local, model not recorded'})
   const text=view.getByRole('document')
   await expect(text).toBeFocused()
   await shot(page,'markdown-reading')
@@ -182,6 +183,21 @@ test('a long reply opens in a reading view with an outline',async({page,native,c
     await page.getByRole('button',{name:'Switch theme'}).click()
     await open.click()
   }
+})
+
+test('reading view names the model recorded on a historical reply',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  await native.load(page)
+  const history:History={unreadable:0,turns:[{id:'recorded-reply',message:'Recorded review',answer:review,at:Math.floor(Date.now()/1000),
+    writer:'local',status:'verified',action:null,units:1,handoffs:0,resume:null,
+    uses:{name:'Recorded model B',words:'Recorded model B',exact:true,fast:false}}]}
+  await answer(page,'history',history)
+  await page.getByRole('button',{name:'Reload conversation'}).click()
+  await page.getByRole('button',{name:'Open reading view'}).click()
+  const view=page.getByRole('dialog',{name:'Reply from Recorded model B'})
+  await expect(view.getByRole('document')).toBeFocused()
+  await expect(view.getByRole('navigation',{name:'Outline'}).getByRole('button')).toHaveText(['Retry review','Findings','Fix','Flow','Before you merge'])
 })
 
 test('a goal and a shared memory are formatted, each in its own dialog',async({page,native})=>{
