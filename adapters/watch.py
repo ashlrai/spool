@@ -178,12 +178,8 @@ class Mission:
                 raise Refused("invalid", "mission")
             path = self.root / name
             self.sources.append(path)
-            parent = path.parent
-            chain = []
-            while parent not in seen_dirs:
-                seen_dirs.add(parent)
-                chain.append(parent)
-                parent = parent.parent
+            chain = [parent for parent in path.parents if parent not in seen_dirs]
+            seen_dirs.update(chain)
             self.dirs.extend(reversed(chain))
         self.definition = self.last_error = self.settled = self.pending = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
