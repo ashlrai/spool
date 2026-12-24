@@ -431,8 +431,13 @@ changes in a row did not make it a tenth shorter, the loop goes on with the next
 and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
 a bigger goal. After a month the part gets another chance.
 
-`spool analytics` says after its first sentence what is done about the longest part.
-If no area owns it, it says that.
+Sometimes no code can help: jobs wait for an agent because all of them are at work, the plans
+are used up, or a disk is full. Then the loop orders none for that part and takes the next one.
+It goes on with what your pool allows, and one entry in the inbox says why jobs wait and what
+would help. Only you decide about anything that costs money, needs an account or raises a limit.
+
+`spool analytics` says after its first sentence what is done about the longest part, or why
+nothing can be. If no area owns it, it says that.
 
 ## Checks
 

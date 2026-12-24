@@ -3911,6 +3911,41 @@ fn the_longest_part_of_the_way_becomes_the_next_job() {
     assert_eq!(longest["after"], Value::Null, "{status}");
 }
 
+#[test]
+fn a_part_that_waits_for_a_plan_becomes_no_job_but_one_entry_in_the_inbox() {
+    let f = Factory::new();
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"],"owns":["place"]}]}),
+    );
+    f.lands_first();
+    let queue = f.root().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let line = |n: u64| {
+        json!({"job":format!("improve-own-mean-{n}"),"area":"mean","to":"main","at":at - 600,
+        "took":{"agent":300,"place":1200}})
+        .to_string()
+            + "\n"
+    };
+    let lines: String = (1..=12).map(line).collect();
+    fs::write(queue.join("arrived.jsonl"), lines).unwrap();
+    // Far more than the short rounds of this test add.
+    let hours = json!({(at / 3600).to_string():{"ann":{"limit":40_000_000,"works":9_000_000}}});
+    fs::write(queue.join("places.json"), hours.to_string()).unwrap();
+    f.round();
+    for asked in f.asked(false) {
+        let goal = asked["goal"].as_str().unwrap();
+        assert!(!goal.contains("waiting for an agent with room"), "{goal}");
+    }
+    let because = "because the plans with a free place were used up.";
+    let does = f.json(&["analytics"])["way"]["does"].clone();
+    assert!(does.as_str().unwrap().ends_with(because), "{does}");
+    let inbox = f.json(&["inbox"]).to_string();
+    assert_eq!(inbox.matches(because).count(), 1, "{inbox}");
+    assert!(inbox.contains("Another plan"), "{inbox}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {
