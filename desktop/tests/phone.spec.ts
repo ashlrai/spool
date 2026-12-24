@@ -1599,6 +1599,11 @@ exec "${real}" "$@"
     await shot(page,'desk-chat-linked')
     say('status')
     await expect.poll(heard,{timeout:10_000}).toContain('1 waiting')
+    await sheet.getByRole('button',{name:'All chat apps'}).click()
+    const telegram=sheet.getByRole('button',{name:/Telegram/})
+    await expect(telegram).toContainText('Linked. The service last reported ready.')
+    await expect(telegram).not.toContainText('is listening')
+    await telegram.click()
     // The token never comes back to the window or into the shared record.
     expect(await page.content()).not.toContain('123456789:right')
     expect(readFileSync(join(native.root,'.spool','remote.json'),'utf8')).not.toContain('123456789:right')
