@@ -38,6 +38,8 @@ const REST: Duration = Duration::from_secs(3);
 const CONTENTS: u64 = 1 << 30;
 /// Runs of this computer on one other at once, even if that says it has room for more.
 const MOST: usize = 16;
+/// For how many seconds it is known here what another computer did.
+const HOUR: u64 = 3600;
 /// Disk that a first build takes, where nobody knows better.
 pub(super) const BUILD: u64 = 3 << 30;
 /// Below the home folder there.
@@ -553,10 +555,78 @@ impl Place {
         None
     }
 
+    /// Remember for an hour that something was done there in place of here.
+    fn did(&self, what: What, seconds: f64) {
+        let file = self.file.with_extension("hour");
+        // Nothing depends on it, so what cannot be written down is left out.
+        let Ok(_alone) = store::wait(&file.with_extension("counts")) else {
+            return;
+        };
+        let mut done: Vec<Done> = read(&file).unwrap_or_default();
+        done.retain(|d| now().saturating_sub(d.at) < HOUR);
+        done.push(Done {
+            at: now(),
+            what,
+            seconds,
+        });
+        let _ = save(&file, &done);
+    }
+
     /// Those that work there go on, and one of them can be followed by another.
     fn rest(&self, held: &Held) -> Result<()> {
         save(&self.at(held.n, "json"), &(now() + 60))
     }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+    Check,
+    Proof,
+}
+
+/// Something that another computer did, and when that was known here.
+#[derive(Deserialize, Serialize)]
+struct Done {
+    at: u64,
+    what: What,
+    seconds: f64,
+}
+
+/// What another computer does for this one, for everybody who uses Spool here.
+#[derive(Default)]
+pub(crate) struct There {
+    /// Runs of checks and proofs that have a place there now.
+    pub runs: usize,
+    /// In the last hour, and only what counted.
+    pub checks: usize,
+    pub proofs: usize,
+    pub seconds: f64,
+    /// It did not answer or had no room, so it is left alone for a moment.
+    pub rests: bool,
+}
+
+/// Never asks that computer.
+pub(crate) fn there(host: &str) -> There {
+    let Ok(place) = Place::of(host) else {
+        return There::default();
+    };
+    let taken = |n: &usize| store::held(&place.at(*n, "lock"));
+    let rests = |n: usize| read::<u64>(&place.at(n, "json")).is_ok_and(|until| now() < until);
+    let done: Vec<Done> = read(&place.file.with_extension("hour")).unwrap_or_default();
+    let mut there = There {
+        runs: (0..MOST).filter(taken).count(),
+        rests: (0..MOST).any(rests),
+        ..There::default()
+    };
+    for done in done.iter().filter(|d| now().saturating_sub(d.at) < HOUR) {
+        match done.what {
+            What::Check => there.checks += 1,
+            What::Proof => there.proofs += 1,
+        }
+        there.seconds += done.seconds;
+    }
+    there
 }
 
 /// Start Spool on another computer, and hear what that has. Nothing once it is over.
@@ -595,19 +665,19 @@ pub(crate) type Said = Option<String>;
 /// What is known about a proof on its way to another computer.
 #[derive(Default)]
 struct News {
-    said: Option<Said>,
+    said: Option<(String, Said)>,
     over: bool,
     /// It should have ended there by then.
     until: Option<Instant>,
 }
 
 /// Let another computer prove a change while this one has no room for it. Gives the
-/// turn to do it here, or how it ended there.
+/// turn to do it here, or which computer proved it and how it ended there.
 pub(crate) fn elsewhere(
     hosts: Vec<String>,
     command: &[String],
     files: &Map<String>,
-) -> Result<cores::Turn, Said> {
+) -> Result<cores::Turn, (String, Said)> {
     let parallel = prove::parallel_requested(command);
     if hosts.is_empty() || !cores::crowded() {
         return Ok(cores::take_proof(parallel));
@@ -660,7 +730,7 @@ fn ask(
     command: &[String],
     files: &Map<String>,
     news: &Mutex<News>,
-) -> Result<Option<Said>> {
+) -> Result<Option<(String, Said)>> {
     let here = Folder::new()?;
     crate::spec::materialize(here.path(), files)?;
     let options = prove::asked(command, here.path()).context("no proof with a project")?;
@@ -682,6 +752,7 @@ fn ask(
             let Some(mut held) = place.hold() else {
                 continue;
             };
+            let since = Instant::now();
             let mut first = || -> Result<Option<Value>> {
                 let Some((mut line, hello)) = call(&place.host, &source, &[], &over)? else {
                     return Ok(None);
@@ -701,7 +772,14 @@ fn ask(
                 line.answer(&over)
             };
             match first() {
-                Ok(Some(said)) => return Ok(heard(&said)),
+                Ok(Some(said)) => {
+                    let said = heard(&said);
+                    // Whoever asked can have proven it here meanwhile.
+                    if said.is_some() && !over() {
+                        place.did(What::Proof, since.elapsed().as_secs_f64());
+                    }
+                    return Ok(said.map(|said| (place.host.clone(), said)));
+                }
                 Ok(None) => {}
                 Err(_) => place.rest(&held)?,
             }
@@ -940,6 +1018,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             Some(check) => Some(check.group),
             None => self.plan.groups.iter().find(|g| first(g) == id),
         };
+        let mut counts = None;
         let mut board = self.board();
         let here = board.away.here.get(id).copied().unwrap_or_default();
         let peer = &mut board.away.peers[n];
@@ -970,6 +1049,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             let peer = &mut board.away.peers[n];
             peer.passed += 1;
             peer.seconds += seconds;
+            counts = Some((peer.host.clone(), seconds));
             eprintln!("{} ✓ {id} {seconds:.1} s", peer.host);
             board.done.push(Outcome {
                 id: id.into(),
@@ -984,6 +1064,9 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         }
         drop(board);
         self.changed.notify_all();
+        if let Some((host, seconds)) = counts {
+            Place::of(&host)?.did(What::Check, seconds);
+        }
         Ok(())
     }
 }

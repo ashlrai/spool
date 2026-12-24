@@ -1,6 +1,7 @@
 //! Live host pressure is a short-lived routing hint, never budget authority.
 //! Cached status is offline and never starts an SSH connection.
 use crate::{
+    checks::There,
     cores,
     fleet::{self, Scope},
     report::countdown,
@@ -8,6 +9,7 @@ use crate::{
     spec::{Map, Pool, hash, read, unique_map},
     storage::Disk,
     store::{lock, now, save},
+    trace::many,
     transport,
 };
 use anyhow::{Result, anyhow, ensure};
@@ -223,6 +225,11 @@ impl Machine {
         self.trend
             .last()
             .filter(|s| !self.scan_failed && s.fresh(at))
+    }
+    /// Not older than two rounds of a shift, which takes a sample every minute.
+    fn recent(&self, at: u64) -> Option<&Sample> {
+        let last = self.trend.last().filter(|_| !self.scan_failed);
+        last.filter(|s| at.saturating_sub(s.observed_at) <= 120)
     }
     fn receive(&mut self, reading: Option<Sample>, at: u64) {
         self.scan_failed = true;
@@ -470,6 +477,58 @@ pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
         })
 }
 
+/// What Spool does on this computer, and what it could still take.
+fn own() -> Value {
+    let spool = cores::report();
+    let number = |key: &str| spool[key].as_u64().unwrap_or(0);
+    let used = number("cores_in_use");
+    let does = match used {
+        0 => "nothing".to_owned(),
+        n => format!("checks and builds on {}", many(n, "core")),
+    };
+    let left = number("cores_allowed").saturating_sub(used);
+    json!({"does":does,"could_take":takes(left, "all it may use are busy")})
+}
+
+fn takes(cores: u64, or: &str) -> String {
+    match cores {
+        0 => format!("nothing, {or}"),
+        n => many(n, "core"),
+    }
+}
+
+/// The same for another computer, as far as it is known here, and what moved there in
+/// the last hour. Nobody asks that computer for it.
+fn lent(there: &There, named: bool, last: Option<&Sample>) -> Value {
+    let does = match there.runs as u64 {
+        0 => "nothing from here".to_owned(),
+        n => format!("{} from here", many(n, "run")),
+    };
+    // The Spool there keeps a quarter free, if nobody said otherwise.
+    let left = |s: &Sample| {
+        let (all, busy) = (u64::from(s.cpu_threads), s.cpu_busy_bps.map(u64::from)?);
+        Some((all - all / 4).saturating_sub((all * busy).div_ceil(10_000)))
+    };
+    let could_take = if !named {
+        Some("nothing, `checks` in the pool does not name it".to_owned())
+    } else if there.rests {
+        Some("nothing, it had no room or did not answer".to_owned())
+    } else if let Some(why) = last.and_then(|s| s.refuses(false)) {
+        Some(format!("nothing, {why}"))
+    } else {
+        last.and_then(left).map(|n| takes(n, "it is busy"))
+    };
+    let part = |count: usize, what| (count > 0).then(|| many(count as u64, what));
+    let parts = [part(there.checks, "check"), part(there.proofs, "proof")];
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    let took = countdown(there.seconds.ceil().max(1.0) as u64);
+    let last_hour = match parts.is_empty() {
+        true => "nothing".to_owned(),
+        false => format!("{} in {took}", parts.join(" and ")),
+    };
+    json!({"does":does,"could_take":could_take,"last_hour":last_hour})
+}
+
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
     let (mut history, unsaved) = if refresh {
@@ -481,6 +540,7 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         (h, None)
     };
     let at = now();
+    let helpers = fleet::checkers(pool);
     let mut machines = Map::new();
     for host in hosts {
         let m = history.machines.remove(&host).unwrap_or_default();
@@ -490,8 +550,21 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
             .filter(|(_, r)| !r.disabled && r.computer() == Some(&host))
             .map(|(id, _)| id)
             .collect();
-        machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
-            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()}));
+        let mut share = match &*host {
+            fleet::LOCAL => own(),
+            _ => lent(
+                &crate::checks::there(&host),
+                helpers.contains(&host),
+                m.recent(at),
+            ),
+        };
+        share["cpu_busy_bps"] = json!(m.recent(at).and_then(|s| s.cpu_busy_bps));
+        let mut row = json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
+            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()});
+        if let Some((row, share)) = row.as_object_mut().zip(share.as_object_mut()) {
+            row.append(share);
+        }
+        machines.insert(host, row);
     }
     let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines,
         "spool":cores::report()});
