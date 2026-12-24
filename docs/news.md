@@ -28,6 +28,9 @@ source IDs are retained for their separate change log feeds. See [their connecti
 `check --source lm-studio,codex` reads exactly those, this once. Name the program
 behind a `local` worker that way, because the pool does not say which one it is.
 
+A page that could not be read stands under **Failed** with the reason, and its last entries
+stay. The next check tries it again.
+
 It also looks, at most once a day, whether the pages of the [offers](offers.md) that fit your
 accounts still name the same amounts.
 

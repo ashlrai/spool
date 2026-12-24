@@ -9,6 +9,7 @@ mod slack;
 use super::*;
 use crate::spec::unique_map;
 pub(super) use events::Before;
+pub(crate) use slack::next as slack_next;
 use std::collections::VecDeque;
 
 #[derive(Default, Serialize, Deserialize)]
