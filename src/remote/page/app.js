@@ -933,7 +933,7 @@ function leaderView() {
     try { await api('leader', { message: sending }) } catch (err) { lost = trouble(err) }
     refresh()
   }
-  view.append(log); dock.append(inbox, ask.node)
+  view.append(inbox, log); dock.append(ask.node)
   ask.write(ask.box.value)
   redraw()
   paint = waiting

@@ -708,7 +708,8 @@ test('the whole page is used with a keyboard, and a refresh never takes the focu
   await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
   for(const size of ['','200%']){
     await page.evaluate(size=>{document.documentElement.style.fontSize=size},size)
-    await page.getByRole('button',{name:/^Inbox/}).focus()
+    // Home is now the first navigation button, directly after the last job.
+    await page.getByRole('navigation').getByRole('button',{name:'Home',exact:true}).focus()
     expect((await walk(11,next.replace('Tab','Shift+Tab'))).every(name=>name.startsWith('job-'))).toBe(true)
   }
   await close();await server.stop()
@@ -1619,6 +1620,8 @@ test('the leader shows pending inbox decisions apart from the conversation and o
     await expect(card).toContainText('Should the export keep the old column names?')
     await expect(card).toContainText('Its job waits for your answer.')
     await expect(card.getByRole('button')).toHaveCount(1)
+    await expect(page.getByRole('main',{name:'Leader'}).getByRole('region',{name:'Inbox decisions'})).toBeVisible()
+    await expect(page.locator('.dock .leader-inbox')).toHaveCount(0)
     await expect(page.locator('.chat')).not.toContainText(entry.ask)
     await expect(draft).toBeFocused()
     await expect(draft).toHaveValue('A question for the leader, not an inbox answer.')
