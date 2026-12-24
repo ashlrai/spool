@@ -343,6 +343,16 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
+    def test_agy_models_drops_a_list_from_a_cli_that_does_not_exit(self):
+        # The read has no timeout, so a CLI that keeps stdout open is ended instead.
+        home = self.fake_cli(
+            "agy", 'print("gemini-4-neon-low\\tGemini Neon (Low)", flush=True)\\ntime.sleep(30)'
+        )
+        soon = lambda seconds, expire: threading.Timer(0.5, expire)
+        with _DIRECT, patch.object(usage, "Timer", soon):
+            with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
+                usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
+
     def test_a_late_model_list_ends_the_fetch_at_the_deadline(self):
         # The list is optional, so its failure is quiet. Being late is not.
         self.fake_cli(

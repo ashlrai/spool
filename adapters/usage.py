@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 import time
 
 
@@ -453,10 +454,19 @@ def agy_models(binary, cwd, env):
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
+
+    def expire():
+        # A read has no timeout of its own, so after ten seconds end the CLI instead.
+        with suppress(OSError):
+            child.kill()
+
+    timer = Timer(10, expire)
+    timer.start()
     try:
         said = child.stdout.read(MAX_BYTES + 1)
-        require(len(said) <= MAX_BYTES and child.wait(timeout=10) == 0)
+        require(len(said) <= MAX_BYTES and child.wait() == 0)
     finally:
+        timer.cancel()
         stop(child)
     names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said.decode())
     names = [name for name in names if "orchestrator" not in name]
@@ -550,8 +560,6 @@ def fetch(provider, timeout, *, want_models=True):
         # Spool's Windows job also supervises the CLI's descendants.
         expired = []
         if WINDOWS:
-            from threading import Timer
-
             def expire():
                 expired.append(1)
                 with suppress(OSError):
