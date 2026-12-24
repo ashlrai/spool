@@ -1123,6 +1123,13 @@ fn changelog_rejects_malformed_versions() {
         wrong.contains("the changelog has no 0.1.9.foo. It has "),
         "{wrong}"
     );
+    let (code, shown) = run(dir.path(), false, &["changelog", "0.01.9"]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap()["error"].to_string();
+    assert!(
+        wrong.contains("the changelog has no 0.01.9. It has "),
+        "{wrong}"
+    );
     let file = dir.path().join("config/spool/version.json");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, r#"{"now":"bad","before":null}"#).unwrap();

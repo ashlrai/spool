@@ -646,7 +646,13 @@ fn releases() -> Vec<Release> {
 /// Versions in their order, which is not that of their letters.
 fn number(version: &str) -> Option<Vec<u32>> {
     let numbers = version.strip_prefix('v').unwrap_or(version).split('.');
-    numbers.map(|number| number.parse().ok()).collect()
+    numbers
+        .map(|number| {
+            let valid = number.bytes().all(|b| b.is_ascii_digit())
+                && (number.len() == 1 || !number.starts_with('0'));
+            valid.then_some(number).and_then(|number| number.parse().ok())
+        })
+        .collect()
 }
 
 /// What is new in the version asked for, or since the one that worked here
