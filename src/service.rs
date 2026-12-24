@@ -116,6 +116,19 @@ pub(crate) fn without_time(command: Vec<String>) -> Vec<String> {
     args
 }
 
+fn with_time(command: &[String], seconds: u64) -> Vec<String> {
+    let mut args = command.to_vec();
+    if seconds > 0 {
+        let at = command
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(command.len());
+        args.insert(at, "--for-seconds".into());
+        args.insert(at + 1, seconds.to_string());
+    }
+    args
+}
+
 impl Order {
     /// What to keep going, and what it is called if nobody says.
     fn new(command: Vec<String>, state: &Path, pool: &Path) -> Result<(String, Self)> {
@@ -253,7 +266,7 @@ impl Kept {
         if self.status(alive) == "failed" {
             lines.push(format!(
                 "To try now: spool service start --name {name} {}",
-                self.order.args.join(" ")
+                with_time(&self.order.args, self.order.seconds).join(" ")
             ));
         }
         if let Some(error) = self.failure() {
@@ -859,14 +872,7 @@ impl Keeper<'_> {
         let mut seconds = left;
         if order.seconds > 0 {
             seconds = left.min(order.seconds);
-            let at = order
-                .args
-                .iter()
-                .position(|arg| arg == "--")
-                .unwrap_or(order.args.len());
-            command.args(&order.args[..at]);
-            command.args(["--for-seconds", &seconds.to_string()]);
-            command.args(&order.args[at..]);
+            command.args(with_time(&order.args, seconds));
         } else {
             command.args(&order.args);
         }
