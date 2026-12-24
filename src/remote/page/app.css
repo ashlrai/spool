@@ -72,6 +72,31 @@ nav button .icon{grid-column:2}
 nav span{grid-area:2/1/auto/-1}
 nav b{grid-area:1/3;justify-self:start;min-width:1.25rem;padding:0 .3rem;border-radius:1rem;background:var(--solid);color:#fff;font-size:.9375rem;line-height:1.25rem}
 .hero p{margin-top:6px}
+.home-inbox{width:100%;justify-content:flex-start;gap:12px;text-align:left;margin-top:14px;padding:12px 15px;border-color:var(--tint-edge);background:var(--tint)}
+.home-inbox>.icon{color:var(--brand)}
+.home-inbox span{display:grid;min-width:0;gap:1px}
+.home-inbox small{color:var(--text);font-weight:430}
+.home-loop{display:grid;justify-items:center;gap:12px;padding:18px 14px;margin-top:16px;background:var(--paper);border:1px solid var(--rule);border-radius:20px}
+.home-thread{display:block;width:min(100%,290px);height:auto}
+.home-front{stroke:var(--solid)}
+.home-rear{stroke:#a2afff}
+.home-motion{visibility:hidden;stroke:#fff;stroke-dasharray:50 600;opacity:.25}
+.home-loop.moving .home-motion{visibility:visible;animation:home-thread 12s linear infinite}
+.home-loop.moving .home-motion.front{animation-delay:-7s}
+@keyframes home-thread{to{stroke-dashoffset:-650}}
+.home-bead rect{fill:var(--paper);stroke:var(--edge);stroke-width:.5}
+.home-bead text{fill:var(--ink)}
+.home-marks{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;width:100%}
+.home-marks li{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 9px;min-width:0;max-width:100%;border-radius:12px;background:var(--bg);font-size:.9375rem}
+.home-marks li span{min-width:0;overflow-wrap:anywhere}
+.home-marks b{font-variant-numeric:tabular-nums;color:var(--ink)}
+@media(prefers-color-scheme:dark){.home-rear{stroke:#5a68dd;stroke-opacity:.5}.home-front{stroke:#a2afff}}
+@media(prefers-reduced-motion:reduce){.home-motion{visibility:hidden!important}}
+.offline .home-motion{visibility:hidden!important;animation:none!important}
+.home-host-note{margin-bottom:10px;font-size:.9375rem}
+.home-hosts li{display:grid;gap:3px;padding:12px 16px}
+.home-hosts li p{font-size:.9375rem}
+
 /* One question with everything that answers it. */
 .ask{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 /* Somebody else's words can be long. */
@@ -167,6 +192,11 @@ dialog::backdrop{background:#0b0f1c80}
 .dock{padding:10px var(--side);background:var(--bg)}
 .dock .compose{max-width:604px;margin:0 auto}
 .chat{gap:14px}
+.leader-inbox:empty{display:none}
+.leader-inbox{width:100%;max-width:604px;margin:0 auto}
+.leader-inbox section{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 12px;background:var(--paper);border:1px solid var(--edge);border-radius:12px}
+.leader-inbox-preview{flex:1 1 12rem;min-width:0;display:grid;gap:3px;font-size:.9375rem}
+.leader-inbox button{flex:0 1 auto;margin-left:auto;color:var(--brand)}
 .mine{justify-self:end;max-width:88%;border-bottom-right-radius:5px}
 .reply+.mine{margin-top:14px}
 .reply{gap:10px}
@@ -210,4 +240,9 @@ th,td{max-width:17em;padding:9px 14px;vertical-align:top}
 @keyframes drop{from{transform:translateY(-60%);opacity:0}}
 .toasts .bad{background:var(--bad-bg);color:var(--bad)}
 .toasts .heard{position:absolute;clip-path:inset(50%)}
+/* The leader can be reading or composing while new decisions arrive. Keep their
+   announcement in the page flow instead of covering the conversation or its card. */
+body:has(> #app > main[aria-label=Leader]){display:flex;flex-direction:column}
+body:has(> #app > main[aria-label=Leader])>.toasts{position:relative;inset:auto;order:-1;width:calc(100% - 2*var(--side));z-index:auto}
+body:has(> #app > main[aria-label=Leader])>.toasts:has(> p:not(.heard)){padding-top:calc(var(--top) + 10px)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
