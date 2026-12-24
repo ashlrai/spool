@@ -343,6 +343,29 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
+fn an_uncertain_call_keeps_its_joined_wait_in_latency() {
+    let p = Fleet::new();
+    let id = "uncertain_wait";
+    let events = vec![
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+        ),
+        ("unknown", json!({"step":1,"worker":"a"})),
+        (
+            "joined",
+            json!({"step":1,"role":"writer","elapsed_ms":2_460_000}),
+        ),
+    ];
+    p.save(id, &record(id, &p.current, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["workload"]["uncertain"], 1);
+    assert_eq!(r["workload"]["latency_samples"], 1);
+    assert_eq!(r["workload"]["p50_ms"], 2_460_000);
+    assert_eq!(r["workers"]["a"]["latency_samples"], 1);
+}
+
+#[test]
 fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
