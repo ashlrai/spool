@@ -323,6 +323,9 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(re.fullmatch(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
+    root = packet.get("thread")
+    if root is not None:
+        check(isinstance(root, str) and re.fullmatch(STAMP, root) and stamp != root)
     user = pending_sender(packet, token)
     check(user == sender, "different_sender")
     floor = packet.get("service_time")
@@ -331,10 +334,8 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
-    root = packet.get("thread")
     if root is not None:
         # Thread replies normally do not appear on a channel's timeline.
-        check(re.fullmatch(STAMP, root) and stamp != root)
         fields.update(ts=root, limit=2)
     method = "conversations.history" if root is None else "conversations.replies"
     rows = api(token, method, fields).get("messages")

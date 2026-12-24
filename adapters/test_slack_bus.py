@@ -428,6 +428,19 @@ class SlackTests(unittest.TestCase):
                 connected.assert_not_called()
                 api.assert_not_called()
 
+    def test_reconcile_holds_invalid_thread_timestamps_before_calling_slack(self):
+        stamp = "1700000001.000000"
+        for bad in ("not-a-timestamp", 1700000000, stamp):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                          submitted=1700000000, service_time=None, thread=bad)
+            local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, packet=packet: packet)
+            with self.subTest(thread=bad), patch.object(bus, "pending_sender") as sender, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], stamp, USER)
+                sender.assert_not_called()
+                api.assert_not_called()
+
     def test_timed_out_or_failed_local_calls_hold_as_local_hold(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
