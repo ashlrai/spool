@@ -849,6 +849,21 @@ class DevinCommandTests(unittest.TestCase):
         for entries in seen:
             self.assertEqual(entries, [str(self.home), "/opt/homebrew/bin", "/usr/local/bin"])
 
+    def test_inventory_without_an_absolute_path_entry_reports_a_missing_cli(self):
+        # Windows adds no fallback entry, and which() would search the current directory.
+        message = "Devin CLI not found; install it or add it to PATH and try again"
+        for dirty in ("", ".", os.pathsep.join(("", ".", "relative/bin"))):
+            with (
+                patch.object(devin.os, "name", "nt"),
+                patch.object(devin, "Path", type(self.home)),
+                patch.dict(os.environ, {"PATH": dirty}),
+                patch("shutil.which", return_value=os.path.join(os.curdir, "devin.exe")),
+                self.assertRaises(devin.MissingCLI) as stopped,
+            ):
+                devin.inventory()
+            self.assertEqual(str(stopped.exception), message)
+        self.assertEqual(self.args, [])
+
     def test_inventory_rejects_missing_or_relative_systemroot_on_windows(self):
         for bad in ({}, {"SYSTEMROOT": ""}, {"SYSTEMROOT": "relative"}):
             env = {k: v for k, v in self.ambient.items() if k != "SYSTEMROOT"}
