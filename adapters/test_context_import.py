@@ -466,6 +466,9 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Bot 123456789:ABCDEFGHIJ0123456789abcdefghijABCD-", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
         self.note.write_text("Telegram bot tokens use a numeric bot ID and a colon.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
