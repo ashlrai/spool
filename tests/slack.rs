@@ -1014,6 +1014,31 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_wrong_reconcile_digest_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        let wrong = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            "0".repeat(64)
+        );
+        assert_eq!(f.call(&wrong, "ok", 1), hold("preview_changed"));
+        assert_eq!(count(), starts);
+        assert_eq!(
+            f.get("bus status")["deliveries"][0]["state"],
+            "submitted"
+        );
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn a_recorded_reconcile_is_delivered_even_when_the_adapter_stops_early() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));

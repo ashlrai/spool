@@ -368,11 +368,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             }
             Err(_) => true,
         }
-    } else if matches!(opts.action, Action::Reconcile { .. }) {
-        if let Ok(pending) = delivery::pending(pool, &state, &opts.id)
-            && pending["sender_sha256"].as_str().is_none()
-        {
-            return Ok(hold("sender_unbound"));
+    } else if let Action::Reconcile { review, .. } = &opts.action {
+        if let Ok(pending) = delivery::pending(pool, &state, &opts.id) {
+            if pending["sender_sha256"].as_str().is_none() {
+                return Ok(hold("sender_unbound"));
+            }
+            if pending["expect"] != review.expect {
+                return Ok(hold("preview_changed"));
+            }
         }
         load(pool, &state).ok().flatten().is_none_or(|t| {
             t.bus
