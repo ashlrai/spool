@@ -48,6 +48,15 @@ function result(host:HostReport,service:Service,now:number):Outcome{
   return entry.evidence==='unsupported'||!service.source&&entry.evidence==='status'?status.unsupported:status.unknown
 }
 
+/** Only a timestamped result of the tool's status command is historical evidence.
+ * It is not a current sign-in when the report is stale or the check failed. */
+function recordedStatus(host:HostReport,service:Service,now:number){
+  const at=host.observed_at,entry=host.providers[service.id]
+  if(typeof at!=='number'||!Number.isSafeInteger(at)||at<=0||at>now||!service.source||entry?.evidence!=='status')return null
+  if(entry.state!=='signed_in'&&entry.state!=='signed_out')return null
+  return {at,state:entry.state==='signed_in'?'signed in':'signed out'}
+}
+
 function linkedWorkers(hosts:[string,HostReport][],service:Service,s:Snapshot,now:number){
   return hosts.flatMap(([host,m])=>{
     const entry=m.providers[service.id]
@@ -104,8 +113,13 @@ function SignInSteps({service,host,show,canCheck}:{
 }
 
 /** The computers this session may ask, this one first. */
-function hosts(app:App,data:AccessReport|null){
-  return Object.entries(data?.machines??{}).filter(([id])=>app.session!.access.allIn||id==='local')
+function samePool(app:App,data:AccessReport|null){
+  const expected=app.snapshot?.pool_sha256
+  return typeof expected==='string'&&/^[a-f0-9]{64}$/.test(expected)&&data?.pool_sha256===expected
+}
+function hosts(app:App,data:AccessReport|null,failed=false){
+  return Object.entries(samePool(app,data)?data!.machines:{})
+    .map(([id,m]):[string,HostReport]=>[id,failed?{...m,scan_failed:true}:m]).filter(([id])=>app.session!.access.allIn||id==='local')
     .sort(([a],[b])=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
 }
 /** The sign-ins somebody has to renew, tool by tool. */
@@ -115,12 +129,13 @@ function ended(machines:[string,HostReport][],now:number){
     return found===status.no||found.works&&found!==status.yes?[{service,host}]:[]
   }))
 }
-export function signInsAnswer(app:App,data:AccessReport|null){
-  const machines=hosts(app,data), due=ended(machines,app.now)
+export function signInsAnswer(app:App,data:AccessReport|null,failed=false){
+  if(data&&!samePool(app,data))return {lead:'No current sign-in report for this factory',text:'Check sign-ins reads this factory’s tools. No previous factory’s status counts here.'}
+  const machines=hosts(app,data,failed), due=ended(machines,app.now)
   if(!machines.some(([,m])=>m.observed_at||m.scan_failed))return null
   if(!due.length)return services.some(s=>machines.some(([,m])=>result(m,s,app.now).works))
-    ?{lead:'No sign-in needs you',text:'Every tool that can tell says that it is signed in.'}
-    :{lead:'No sign-in is known now',text:'Check sign-ins asks each tool whether it is signed in.'}
+    ?{lead:'No known sign-in needs you',text:'At least one tool currently reports signed in. Other results may be unknown, too old or unsupported.'}
+    :{lead:'No sign-in is known now',text:'Sign-in evidence expires after 15 minutes. Configured or working agents do not confirm a current CLI sign-in. Check sign-ins asks each tool.'}
   const places=services.flatMap(service=>{
     const at=due.filter(d=>d.service===service).map(d=>d.host==='local'?'this computer':d.host)
     return at.length?[service.label+' on '+at.join(at.length===2?' and ':', ')]:[]
@@ -139,7 +154,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
   const [picked,pick]=useLasting<{service:Service;host:string}|null>('access.picked',null)
   const [frame,width]=useWidth<HTMLElement>(0)
   const fleet=app.session!.access.allIn
-  const machines=hosts(app,data)
+  const machines=hosts(app,data,!!error)
   // What needs somebody is open at first.
   const {service,host}=picked??ended(machines,app.now)[0]??{service:services[0],host:'local'}
   const setHost=(host:string)=>pick({service,host})
@@ -149,6 +164,8 @@ function SignIns({app,report:{data,error,busy}}:Props){
   const current=machines[index]
   const visible=machines.slice(start,start+columns)
   const outcome=current&&result(current[1],service,app.now)
+  const recorded=current&&recordedStatus(current[1],service,app.now)
+  const historical=outcome===status.stale||outcome===status.failed||outcome===status.unchecked||outcome===status.unknown
   const routes=error?[]:linkedWorkers(machines,service,app.snapshot!,app.now)
   const alternatives=routes.filter(route=>route.host!==current?.[0])
   const other=alternatives.find(r=>r.state==='Ready')??alternatives[0]
@@ -160,6 +177,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
     service.id!=='grok'&&service.id!=='gemini'?service.id:null
 
   return <section className="am" ref={frame} aria-label="Sign-ins" aria-busy={busy}>
+    {data&&!samePool(app,data)&&<p role="status">No current sign-in report for this factory.</p>}
     {error&&<p role="alert" className="errorBox">Sign-ins could not be checked.{data?' These are older.':''}</p>}
     {!data&&busy?<Spin text="Reading sign-ins…"/>:!machines.some(([,m])=>m.observed_at||m.scan_failed)?
       <Empty icon={Laptop} title="No computer was checked yet" body="Check sign-ins asks each tool whether it is signed in."/>:
@@ -205,6 +223,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
               <h3>{service.label} on {current[0]==='local'?'this computer':current[0]}</h3>
             </div>
             <p>{outcome.detail}</p>
+            {historical&&<p className="caption">{recorded?<span title={absolute(recorded.at)}>Last recorded tool status: {recorded.state}, {elapsed(recorded.at,app.now)}. Not current.</span>:'No reliable recorded sign-in result.'} Configured or working agents do not confirm this sign-in.</p>}
             {command&&<small>Asked with <code>{command}</code></small>}
             {outcome!==status.yes&&outcome!==status.missing&&<SignInSteps
               key={JSON.stringify([service.id,current[0],outcome.name])} service={service} host={current[0]}
