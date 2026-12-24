@@ -10,16 +10,22 @@ import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { persistentReceipts } from './persistent-receipts.mjs'
+import './pace.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
 const out = mkdtempSync(join(tmpdir(), 'spool-site-'))
 // Numbers as large as they may get, one moment for each week of two years.
 const rows = Array.from({ length: 105 }, (_, week) => [new Date(Date.UTC(2026, 0, 5) + week * 7 * 864e5).toISOString(), week * 900, week * 850, week * 90])
+const latest = Date.parse(rows.at(-1)[0]) / 1000
+const pace = { bucket_seconds: 900, rows: [
+  ...rows.slice(1, -1).map(([at]) => [Date.parse(at) / 1000, 900, 850]),
+  [latest - 3600, 300, 283], [latest - 1800, 300, 284], [latest, 300, 283],
+]}
 writeFileSync(join(out, 'counted.json'), JSON.stringify({
   repository: 'ashlrai/spool', commit: 'c'.repeat(40), started_at: rows[0][0], read_at: rows.at(-1)[0], changes: 93600, verified: 88400, verified_since: rows[1][0],
   written_by_loop: 70000, last_7_days: { changes: 900, verified: 850 }, minutes_to_land: 38, releases: 120, stars: 9360, projects_with_topic: 3, people: ['somebody'], people_without_account: 0,
-  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows },
+  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows }, pace,
 }))
 execFileSync('node', [at('build.mjs'), out, join(out, 'counted.json')])
 // Every system has a text face of its own, and a wide one leaves less room. The
@@ -147,6 +153,49 @@ describe('site pages', { concurrency: 6 }, () => {
       assert.deepEqual(parts, Array(4).fill({ drawn: true, cut: false, inside: true, clear: true }))
     }))
   }
+
+  test('Provider beads use a raster sheet and rebuild their marks when a phone restores the page', () => withPage({ ...phone, reducedMotion: 'reduce' }, async page => {
+    const ready = async () => {
+      await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(0)
+      assert.equal(await page.evaluate(() => window.beadTrace.crops), 0, 'do not crop a vector image into a bead')
+      assert.ok(await page.evaluate(() => window.beadTrace.whole > 0))
+    }
+    await ready()
+    // A synthetic damaged detached atlas: retain the bead circles but erase their marks.
+    const before = await page.evaluate(() => {
+      const trace = window.beadTrace, atlas = trace.atlas, context = atlas.getContext('2d')
+      trace.before = atlas.toDataURL()
+      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bead')
+      for (let y = 0; y < atlas.height; y += 128) for (let x = 0; x < atlas.width; x += 128) context.fillRect(x + 26, y + 26, 76, 76)
+      if (trace.before === atlas.toDataURL()) throw new Error('test did not damage the marks')
+      const previous = trace.last
+      const restored = new Event('pageshow')
+      Object.defineProperty(restored, 'persisted', { value: true })
+      dispatchEvent(restored)
+      return previous
+    })
+    await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(before)
+    await expect.poll(() => page.evaluate(() => window.beadTrace.atlas.toDataURL() === window.beadTrace.before)).toBe(true)
+    await page.goto('/docs')
+    await page.goBack()
+    await ready()
+    await page.reload()
+    await ready()
+  }, `const draw = CanvasRenderingContext2D.prototype.drawImage
+    window.beadTrace = { whole: 0, crops: 0, last: 0 }
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      const trace = window.beadTrace
+      if (source instanceof HTMLImageElement && new URL(source.src).pathname === '/logos.svg') {
+        if (args.length === 8) trace.crops++
+        else trace.whole++
+      }
+      if (source instanceof HTMLCanvasElement && source.width === 128 && source.height === 128 && this.canvas.width === 1024 && args.length === 2) {
+        trace.atlas = this.canvas
+        const last = document.querySelectorAll('[data-mark]').length - 1
+        if (args[0] === last % 8 * 128 && args[1] === Math.floor(last / 8) * 128) trace.last++
+      }
+      return draw.call(this, source, ...args)
+    }`))
 
   test('With very large letters the name keeps clear of the button', () => withPage({ viewport: { width: 250, height: 440 } }, async page => {
     const name = await page.locator('.top .name').evaluate(el => {
@@ -369,6 +418,42 @@ describe('site pages', { concurrency: 6 }, () => {
     await curve.hover({ position: { x: width / 2, y: height / 2 } })
     assert.equal(await curve.locator('.at').nth(52).evaluate(el => getComputedStyle(el).opacity), '1')
     await expect(told.nth(52)).toHaveText('Jan 4, 2027: 44,200 of 46,800 verified')
+  }))
+
+  test('Public landing pace changes the interval without inventing landings', () => withPage({ ...phone, reducedMotion: 'reduce' }, async page => {
+    await page.goto('/numbers')
+    const panel = page.locator('[data-pace-panel]'), period = panel.getByLabel('Period', { exact: true }), interval = panel.getByLabel('Interval', { exact: true })
+    await expect(period).toBeVisible()
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('.pace-summary strong').nth(1)).toHaveText('850')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(48)
+    await interval.selectOption('900')
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(95)
+    await period.selectOption('1')
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(671)
+    await period.selectOption('3')
+    await expect(interval).toHaveValue('604800')
+    await expect(panel.locator('.pace-resolution')).toBeVisible()
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('93,600')
+    await expect(panel.locator('.pace-summary strong').nth(1)).toHaveText('88,400')
+    await expect(panel.locator('.pace-table summary')).toBeVisible()
+    await panel.locator('.pace-table summary').click()
+    await expect(panel.getByRole('columnheader', {name: 'Verified'})).toBeVisible()
+    for (const width of [320,390,768,1440]) {
+      await page.setViewportSize({width,height:900})
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1), 'page overflows at '+width)
+      for (const select of [period, interval]) assert.ok((await select.boundingBox()).height >= 44)
+    }
+  }))
+
+  test('Public landing pace keeps its default chart without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
+    await page.goto('/numbers')
+    const panel = page.locator('[data-pace-panel]')
+    await expect(panel.locator('.pace-controls')).toBeHidden()
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(48)
   }))
 
   test('One click copies a line, and the button says so', () => withPage({}, async page => {
