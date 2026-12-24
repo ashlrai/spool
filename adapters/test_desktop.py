@@ -539,6 +539,31 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_unwritable_stdout_is_named(self):
+        class BlockedOutput:
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                raise BrokenPipeError()
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        raw = json.dumps(obj).encode()
+        err = io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
+            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.sys.stdout", BlockedOutput()),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(
+            err.getvalue(),
+            "No output. The report could not be written to standard output. "
+            "Run again with it open and writable.\n",
+        )
+
     def test_unique_stops_at_first_duplicate_key(self):
         seen = 0
 

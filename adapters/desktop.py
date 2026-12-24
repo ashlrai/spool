@@ -273,7 +273,15 @@ def main(argv):
                 message = "No display reading. desktop.swift did not print one UTF-8 JSON document."
                 raise
             result = report(rows, int(time.time()), plan)
-        print(json.dumps(result, separators=(",", ":")))
+        output = json.dumps(result, separators=(",", ":"))
+        try:
+            print(output, flush=True)
+        except (OSError, ValueError):
+            message = (
+                "No output. The report could not be written to standard output. "
+                "Run again with it open and writable."
+            )
+            raise ValueError()
         return 0
     except Exception as exc:
         print(ERRORS.get(type(exc), message), file=sys.stderr)
