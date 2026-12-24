@@ -169,8 +169,7 @@ fn known(mut book: Book, state: &Path) -> Book {
         }
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         let quoted = |s: &str| {
-            (s.starts_with('"') && s.ends_with('"'))
-                || (s.starts_with('\'') && s.ends_with('\''))
+            (s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))
         };
         if let Some(canonical) = line.strip_prefix("canonical:") {
             let canonical = value(canonical);
