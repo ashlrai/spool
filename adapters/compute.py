@@ -715,7 +715,8 @@ def collect(disk_only=False):
 def spool():
     # What Spool's own updater wrote down about the command line here.
     record = json.loads((home() / ".local/share/spool/updates/auto.json").read_bytes())
-    return {"spool": next(place["version"] for place in record["places"].values() if place["kind"] == "cli")}
+    version = next(place["version"] for place in record["places"].values() if place["kind"] == "cli")
+    return {"spool": version} if isinstance(version, str) else {}
 
 
 def main():

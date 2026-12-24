@@ -821,6 +821,16 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 0)
                 self.assertEqual(json.loads(out.getvalue()), {"version": 1, **({"spool": said} if said else {})})
 
+    def test_a_non_text_spool_version_never_hides_the_compute_sample(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stdout(io.StringIO()) as out, \
+                patch.object(m.Path, "home", return_value=Path(home)), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            folder = Path(home, ".local/share/spool/updates")
+            folder.mkdir(parents=True)
+            (folder / "auto.json").write_text('{"places":{"cli":{"kind":"cli","version":NaN}}}')
+            self.assertEqual(m.main(), 0)
+            self.assertEqual(json.loads(out.getvalue()), {"version": 1})
+
     def test_a_relative_home_never_reads_spool_version_from_the_current_directory(self):
         record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
         previous = os.getcwd()
