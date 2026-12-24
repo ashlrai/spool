@@ -857,6 +857,19 @@ fn disk_forecast_never_compares_free_with_available_bytes() {
 }
 
 #[test]
+fn an_unrepresentable_disk_full_time_is_left_out_of_the_forecast() {
+    let p = Pool::new();
+    let mut trend = [sample(u64::MAX - 300), sample(u64::MAX)];
+    trend[0]["disk_available_bytes"] = json!(10000);
+    trend[1]["disk_available_bytes"] = json!(9400);
+    let history = json!({"machines":{"local":{"trend":trend,"scan_failed":false}}});
+    write(&p.cache("compute", "local"), history.to_string());
+    let forecast = &p.ok(&["compute"])["machines"]["local"]["disk_forecast"];
+    assert_eq!(forecast["bytes_per_hour"], 7200);
+    assert!(forecast["full_at"].is_null());
+}
+
+#[test]
 fn local_is_reserved_for_the_coordinator_before_peer_setup_or_inventory() {
     let mut p = Pool::new();
     for alias in ["local", "LOCAL", "LoCaL"] {

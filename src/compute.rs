@@ -301,7 +301,7 @@ impl Machine {
         let full_at = (hourly > 0)
             .then(|| left * 3600 / hourly)
             .filter(|ahead| *ahead < 7 * 86_400)
-            .map(|ahead| last.observed_at + ahead as u64);
+            .and_then(|ahead| last.observed_at.checked_add(ahead as u64));
         Some(json!({"bytes_per_hour":i64::try_from(hourly).ok()?,"full_at":full_at}))
     }
 }
