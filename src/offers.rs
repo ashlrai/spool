@@ -2,7 +2,7 @@
 //! multiplier nor a button ever authorizes one more dispatch. Only an
 //! independently collected balance can do that.
 use crate::{
-    meter,
+    meter, show,
     spec::{Map, Pool, hash, unique_map},
     store::{self, Ledger, lock, now, save},
     transport::{self, PYTHON},
@@ -536,6 +536,18 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
         "offer":evidence,"more":table::rows(pool, state, at)}),
     )
+}
+
+/// The report for a person. The reset that Claude can offer comes first, if there is one.
+pub(crate) fn text(report: &Value) -> String {
+    let rows = report["more"].as_array().map_or(&[][..], Vec::as_slice);
+    let more = show::plain(&table::text(rows, report["as_of"].as_u64().unwrap_or(0)));
+    let more = show::wrap(&more);
+    if report["offer"].is_null() {
+        return more.trim_end().into();
+    }
+    let reset = show::pick(report, &["state", "offer"]);
+    format!("{}\n\n{}", show::text(&reset), more.trim_end())
 }
 
 #[cfg(test)]
