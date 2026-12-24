@@ -71,10 +71,12 @@ pub(crate) fn heard(text: &str, state: &Path) -> String {
 
 fn own() -> Result<Book> {
     let path = home()?.join("words.json");
-    if path.symlink_metadata().is_ok() {
-        read(&path)
-    } else {
-        Ok(Book::new())
+    match path.symlink_metadata() {
+        Ok(_) => read(&path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Book::new()),
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot read {}", path.display()))
+        }
     }
 }
 

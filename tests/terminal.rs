@@ -1347,6 +1347,27 @@ fn a_broken_words_symlink_is_reported_as_an_error() {
 }
 
 #[test]
+fn a_words_path_that_cannot_be_read_is_reported_as_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+    let spool_home = config.join("spool");
+    if spool_home.is_dir() {
+        fs::remove_dir_all(&spool_home).unwrap();
+    }
+    fs::write(&spool_home, "not a folder").unwrap();
+    let args = ["--pool", "demo/pool.json", "words"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let error = wrong["error"].as_str().unwrap();
+    assert!(error.contains("cannot read"), "{error}");
+    assert!(error.contains("words.json"), "{error}");
+}
+
+#[test]
 fn a_dot_or_underscore_is_not_a_space_between_words() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
