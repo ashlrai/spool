@@ -878,6 +878,7 @@ class WatchTests(unittest.TestCase):
             ".git/index",
             str(self.guard),
             "C:/project/src/file.py",
+            "C:file.py",
             "./a b",
             "a//b",
         ):
