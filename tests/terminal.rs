@@ -1111,6 +1111,23 @@ fn an_unclosed_call_before_a_new_dispatch_is_marked_lost() {
     assert_eq!(calls[1]["outcome"], "working");
     assert!(calls[1]["end"].is_null());
     drop(locks);
+
+    let (code, piped) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{piped}");
+    let report: Value = serde_json::from_str(&piped).unwrap();
+    let live = report["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["run"] == "q-live")
+        .unwrap_or_else(|| panic!("{piped}"));
+    assert_eq!(live["status"], "interrupted");
+    assert_eq!(live["calls"][1]["outcome"], "lost");
+    assert_eq!(live["calls"][1]["why"], "nobody is working on it");
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let told = "b: nobody is working on it (see spool status q-live)";
+    assert!(shown.contains(told), "{shown}");
 }
 
 #[test]

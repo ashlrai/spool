@@ -244,6 +244,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         if !alive {
             call.outcome = "lost";
             call.end = Some(call.start);
+            call.why = Some("nobody is working on it".into());
         }
     }
     (calls, marks)
