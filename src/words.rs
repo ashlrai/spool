@@ -143,7 +143,10 @@ fn known(mut book: Book, state: &Path) -> Book {
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
     let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let origin = origin.as_deref().map_or("", |url| {
-        url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or_default()
+        url.trim_end_matches('/')
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or_default()
     });
     for name in [folder, origin.trim_end_matches(".git")] {
         if !name.is_empty() {
