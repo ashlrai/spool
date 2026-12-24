@@ -75,6 +75,16 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// The map names a job `job:fix`, so a model writes that here too.
+    fn plain(mut self) -> Self {
+        let of = can(&self.what).map_or("", |can| can.of);
+        let name = self.to.strip_prefix(of).and_then(|to| to.strip_prefix(':'));
+        if let Some(name) = name.filter(|_| !of.is_empty()) {
+            self.to = name.into();
+        }
+        self
+    }
+
     pub fn fits(&self) -> bool {
         let short = |text: &str, most| text.len() <= most && !text.chars().any(char::is_control);
         let about = self.what.len() + self.to.len();
@@ -270,6 +280,7 @@ pub(super) fn take(
         if known.contains_key(&id) {
             continue;
         }
+        let step = step.plain();
         let mut row = Row {
             id,
             n: n + 1,

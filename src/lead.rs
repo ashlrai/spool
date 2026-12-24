@@ -14,7 +14,7 @@ use crate::{
         pick::{self, Pick},
     },
     overview, report, show,
-    spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier, read},
+    spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier, left_of_limit, read},
     store::{Ledger, Record, lock, lock_run, now, run_dir, save},
     team::{Focus, Focused},
     transport::object,
@@ -332,7 +332,8 @@ pub(crate) fn told(m: &Mission, rec: &Record) -> String {
     let left = usize::from(m.attempts.saturating_sub(1)).saturating_sub(rec.looked.len());
     let next = match left {
         0 => "Answer now. You cannot ask again.".into(),
-        n => format!("Answer now, or ask again. You can {n} more times."),
+        1 => "Answer now, or ask once more.".into(),
+        n => format!("Answer now, or ask again, up to {n} times."),
     };
     let facts = json!(rec.looked.values().collect::<Vec<_>>());
     format!(
@@ -409,7 +410,7 @@ fn fleet(data: &Value) -> Value {
             json!({
                 "account":account(&r["group"]), "uses":r["uses"]["words"], "remote":r["remote"],
                 "state":r["state"], "blocked":r["blocked"],
-                "free_slots":f["free_slots"], "funded":f["funded"], "spend_by":f["spend_by"],
+                "free_slots":f["free_slots"], "funded":f["funded"].as_u64().and_then(left_of_limit), "spend_by":f["spend_by"],
                 "target_next_hour":data["mix"]["calls"][name],
             }),
         );
@@ -823,6 +824,24 @@ pub(crate) fn so_far(said: &str) -> Option<String> {
     within(&file, "answer").filter(|answer| !answer.is_empty())
 }
 
+/// Why a question ended without an answer, for the person who asked it.
+fn unanswered(record: &Record) -> &'static str {
+    let mut replies = record.events.iter().filter(|e| e["event"] == "reply");
+    let last = replies.next_back().map(|e| &e["detail"]);
+    let reply = last.and_then(|d| {
+        let key = format!("{}-writer-{}", d["step"], d["worker"].as_str()?);
+        record.replies.get(&key)
+    });
+    match reply {
+        None => "No agent gave an answer.",
+        Some(reply) if asks(reply).is_some() => {
+            "It still wanted to look something up, and may not ask any more. With a larger --budget \
+             it can ask up to three times."
+        }
+        Some(_) => "Its answer did not have the form that Spool needs.",
+    }
+}
+
 fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value> {
     let result = if record.status == "verified" {
         record.check_candidate(dir)?;
@@ -851,6 +870,10 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
         "units":record.units, "handoffs":handoffs, "answer":result.as_ref().map(|r| &r.answer),
         "action":result.as_ref().map(|r| &r.action), "do":result.as_ref().map(|r| &r.steps)
     });
+    if record.status == "failed" {
+        out["why"] = json!(unanswered(record));
+        out["more"] = json!(format!("spool trace {}", record.id));
+    }
     let mut events = record.events.iter().rev();
     if let Some(uses) = events.find_map(|e| name::noted(&e["detail"])) {
         out["uses"] = uses;

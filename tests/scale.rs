@@ -453,10 +453,10 @@ fn the_short_look_at_a_factory_says_what_a_look_at_every_job_says() {
         // From now to two weeks ago, some of them in another pool.
         job["updated_at"] = json!(now - (n * n * 350) as u64);
         if n % 7 == 3 {
-            job["identity"]["pool_sha256"] = json!("0".repeat(64));
+            job["pool_sha256"] = json!("0".repeat(64));
         }
         if n % 11 == 5 {
-            job["identity"]["revises"] = json!("past-0000");
+            job["revises"] = json!("past-0000");
         }
         fs::write(path, job.to_string()).unwrap();
     }
@@ -482,6 +482,8 @@ fn the_short_look_at_a_factory_says_what_a_look_at_every_job_says() {
                 factory.run(&["snapshot"]);
                 let (quick, whole) = factory.both(args);
                 assert_eq!(quick, whole, "{what}, {args:?}");
+                // Some belong to another pool.
+                assert_ne!(quick["counts"], quick["all_counts"]);
             }
         }
     };

@@ -322,7 +322,9 @@ impl Queue<'_> {
         let latest = counts.latest.iter();
         let latest = latest.filter(|r| since.is_some_and(|at| r.at >= at));
         let asking = counts.asking.iter().filter(|(at, _)| *at > lately);
-        let abandoned = counts.abandoned.iter().filter(|_| since.is_some());
+        // Nobody has to look at one that was given up.
+        let listed = since.is_some_and(|at| at < u64::MAX);
+        let abandoned = counts.abandoned.iter().filter(|_| listed);
         // A job that ended can still have a call that nobody has settled.
         let held = ledger
             .pending
