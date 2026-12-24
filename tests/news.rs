@@ -1554,10 +1554,8 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
 fn a_fetched_link_to_another_site_is_dropped() {
     let f = Factory::new();
     let good = "https://github.com/ollama/ollama/releases/tag/v2";
-    let mut page: Value =
-        serde_json::from_str(&changelog(&[("a", "v1"), ("b", "v2")])).unwrap();
-    page["sources"]["ollama"]["entries"][0]["url"] =
-        json!("https://evil.example/ollama/releases");
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1"), ("b", "v2")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["url"] = json!("https://evil.example/ollama/releases");
     page["sources"]["ollama"]["entries"][1]["url"] = json!(good);
     serve_changelog(f.root(), &page.to_string());
     let view = check_news(&f);

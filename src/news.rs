@@ -559,10 +559,7 @@ fn domain(host: &str) -> &str {
 fn fixed_host(id: &str) -> Option<String> {
     for line in SCRIPT.lines() {
         let mut parts = line.split('"');
-        if parts.next() == Some("    ")
-            && parts.next() == Some(id)
-            && parts.next() == Some(": ")
-        {
+        if parts.next() == Some("    ") && parts.next() == Some(id) && parts.next() == Some(": ") {
             return host(parts.next()?).map(|host| host.to_owned());
         }
     }
@@ -574,11 +571,7 @@ fn safe_link(url: String, site: Option<&str>) -> String {
     let same_site = host(&url)
         .zip(site)
         .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
-    if same_site {
-        url
-    } else {
-        String::new()
-    }
+    if same_site { url } else { String::new() }
 }
 
 fn safe_url(url: String) -> String {
