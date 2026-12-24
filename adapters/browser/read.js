@@ -54,9 +54,14 @@ function readDashboard(source, account, labels, offers) {
   // Read fixed labels, never the dialog body. A weekly reset row and a
   // matching banner are two views of the same benefit.
   function bonus(panel, rows, nodes, under) {
-    const groups = title => nodes.filter(g => g.matches(group) &&
-      g.getAttribute("aria-label") === title && g.closest(dialog) === panel && rendered(g) && !under.has(g));
-    const item = groups("Weekly reset"), promos = groups("2x usage and a free reset");
+    const item = [], promos = [];
+    for (const g of nodes) {
+      if (!g.matches(group)) continue;
+      const title = g.getAttribute("aria-label");
+      const target = title === "Weekly reset" ? item :
+        title === "2x usage and a free reset" ? promos : null;
+      if (target && g.closest(dialog) === panel && rendered(g) && !under.has(g)) target.push(g);
+    }
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {

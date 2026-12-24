@@ -242,6 +242,23 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.equal(run("claude", [p], opts), null);
 });
 
+test("offer capture scans usage dialog nodes once for both group titles", () => {
+  const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, ...extra]);
+  let scans = 0;
+  for (const card of p.children.slice(1)) {
+    const bar = card.children[0];
+    const original = bar.matches;
+    bar.matches = function (selector) {
+      if (selector === 'div[role="group"]') scans++;
+      return original.call(this, selector);
+    };
+  }
+  assert.deepEqual(run("claude", [p], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  assert.equal(scans, extra.length + 1);
+});
+
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";
