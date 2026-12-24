@@ -177,6 +177,7 @@ fn accepted(
     state: &Path,
     opts: &Options,
     scope: &str,
+    scan_from: &Value,
     result: transport::Output,
 ) -> Option<Value> {
     if result.code == Some(2) {
@@ -273,9 +274,16 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
+            let start = order(scan_from.as_str());
             let committed = delivered(pool, state, scope, &opts.id)
                 && delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
-                    (*replay || order(t["after"].as_str()) >= next)
+                    let current = order(t["after"].as_str());
+                    let ordered = if *matched == 0 {
+                        start <= next
+                    } else {
+                        next > start
+                    };
+                    (*replay || (ordered && current >= next))
                         && (next.is_some() || t["after"].is_null())
                 });
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
@@ -395,8 +403,15 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
+    let scan_from = if matches!(opts.action, Action::Replies { .. }) {
+        delivery::thread(pool, &state, &opts.id)
+            .map(|thread| thread["after"].clone())
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, out))
+        .and_then(|out| accepted(pool, &state, &opts, scope, &scan_from, out))
         .unwrap_or_else(|| hold("unavailable"));
     // The ledger, not the adapter's output, proves a new delivery, even if the
     // adapter stops or reports unavailable after recording it.

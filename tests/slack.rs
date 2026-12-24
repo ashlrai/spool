@@ -867,6 +867,19 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_matched_reply_scan_cannot_reuse_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(scan["matched"], 1);
+        assert_eq!(
+            f.call("replies", "uncommitted", 1),
+            hold("unavailable")
+        );
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
     fn an_empty_reply_scan_cannot_discard_the_saved_cursor() {
         let f = Fixture::simulated();
         f.call(&f.post(), "ok", 0);
