@@ -507,6 +507,55 @@ fn the_newest_supported_protocol_version_is_accepted() {
 }
 
 #[test]
+fn long_app_lists_are_named_on_demand_not_repeated_in_every_schema() {
+    let project = Project::new();
+    let names: Vec<String> = (0..32)
+        .map(|i| format!("{i:02}-{}", "x".repeat(900)))
+        .collect();
+    let apps: Vec<_> = names
+        .iter()
+        .map(|name| format!("build/{name}.app"))
+        .collect();
+    let pool = project.path().join("pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["apps"] = json!(apps);
+    fs::write(&pool, edited.to_string()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let ask = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"apps","arguments":{}}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}\n{list}\n{ask}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    let offered = said[1]["result"]["tools"].as_array().unwrap();
+    assert!(offered.iter().any(|tool| tool["name"] == "apps"));
+    let tools = serde_json::to_string(offered).unwrap();
+    assert!(tools.len() < 20_000, "{} bytes", tools.len());
+    assert!(!tools.contains(&"x".repeat(900)), "{tools}");
+    let answered = said[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(answered, json!(names).to_string());
+}
+
+#[test]
 fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
