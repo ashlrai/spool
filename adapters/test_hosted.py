@@ -251,6 +251,21 @@ class CodexTests(unittest.TestCase):
         self.assertIn("Permission denied", str(raised.exception))
         self.assertFalse(path.exists())
 
+    def test_codex_refuses_and_cleans_up_when_no_executable_was_found(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10, cli=None)
+
+        def start(argv, **options):
+            if argv[0] is None:
+                raise TypeError("expected str, bytes or os.PathLike object, not NoneType")
+            raise FileNotFoundError(2, "No such file or directory")
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("No such file or directory", str(raised.exception))
+        self.assertFalse(path.exists())
+
     def test_codex_look_does_not_scan_path_for_the_cli(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

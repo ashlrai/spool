@@ -72,7 +72,7 @@ def codex_start(args, job):
     itself, and what it says is read from a file."""
     path = codex_log(job)
     path.parent.mkdir(parents=True, exist_ok=True)
-    argv = [getattr(args, "cli", "codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
+    argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
         log = path.open("xb")  # A second session for a job ends here.
