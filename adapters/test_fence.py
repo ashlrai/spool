@@ -33,13 +33,16 @@ def attempt(name, do):
 LEAVE = """
 import os, socket, time
 server = socket.create_server(("127.0.0.1", 0))
+said, says = os.pipe()
 if not os.fork():
     os.setsid()
     if not os.fork():
         print(server.getsockname()[1], flush=True)
         os.close(1)
+        os.write(says, b".")
         time.sleep(60)
     os._exit(0)
+os.read(said, 1)  # Whoever ends first takes the other one along, also before it said anything.
 server.close()
 """
 
