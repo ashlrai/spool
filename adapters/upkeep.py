@@ -419,9 +419,9 @@ def restart(install, target, now):
             if observed != install:
                 # The new one has to be by the same maker. If not, it stays closed.
                 verify(observed, cwd)
+            require(observed == install or observed.current == target, "update_unconfirmed")
             command(["/usr/bin/open", "-g", install.path], cwd)
             require(observed != install, "restart_brought_nothing")
-            require(observed.current == target, "update_unconfirmed")
             return report("updated", "verified", observed, target)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Refusal) else "restart_failed"

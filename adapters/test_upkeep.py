@@ -697,6 +697,11 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(go(), ("failed", "signature_mismatch"))
             self.assertEqual(calls, [words, "codesign"], "nobody opens what somebody else signed")
             version("1.14.0")
+            brings, maker = "1.15.1", True
+            self.assertEqual(go(), ("failed", "update_unconfirmed"))
+            self.assertEqual(calls, [words, "codesign"], "nobody opens an unconfirmed version")
+            version("1.14.0")
+            brings = "1.15.0"
             # A person decides about what works in it.
             maker, table = True, [*rests, (13, 12, "00:01", "/bin/sh")]
             self.assertEqual(go("--now"), ("updated", "verified"))
