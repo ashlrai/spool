@@ -72,10 +72,7 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
 
 impl Ticket {
     fn active(&self) -> bool {
-        matches!(
-            self.progress.status,
-            State::Queued | State::Waiting
-        )
+        matches!(self.progress.status, State::Queued | State::Waiting)
     }
 
     fn closed(&self) -> bool {
