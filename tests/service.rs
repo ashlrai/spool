@@ -1131,6 +1131,23 @@ fn for_seconds_stays_before_positional_arguments() {
 }
 
 #[test]
+fn a_rotated_log_stays_whole_for_whoever_was_reading_it() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let row = format!("{}\n", json!({"old":" ".repeat(90)}));
+    fs::write(&log, row.repeat((1 << 20) / row.len() + 1)).unwrap();
+    let reading = place.at(".spool/reading");
+    fs::hard_link(&log, &reading).unwrap();
+    let before = fs::read(&reading).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read(&reading).unwrap(), before);
+    place.end();
+}
+
+#[test]
 fn an_unreadable_record_is_not_mistaken_for_an_empty_one() {
     let place = Place::new();
     place.start("usage --watch 60");

@@ -14,7 +14,7 @@ use crate::{
     remote,
     report::countdown,
     spec::{Map, identifier, read},
-    store::{BUSY, held, now, save, wait},
+    store::{BUSY, held, now, replace, save, wait},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{CommandFactory, parser::ValueSource};
@@ -369,7 +369,12 @@ fn log(state: &Path, mut row: Value) {
     {
         let newer = &text[text.len() / 2..];
         let line = newer.iter().position(|byte| *byte == b'\n');
-        let _ = fs::write(&path, &newer[line.map_or(0, |at| at + 1)..]);
+        let half = &newer[line.map_or(0, |at| at + 1)..];
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(state)
+            && file.write_all(half).is_ok()
+        {
+            let _ = replace(file, &path);
+        }
     }
     if let Ok(mut file) = File::options().create(true).append(true).open(path) {
         let _ = writeln!(file, "{row}");
