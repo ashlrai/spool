@@ -1576,7 +1576,9 @@ class UpdateTests(unittest.TestCase):
     def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
         keeper = updater.Keeper(self.home, self.target)
         updater.tree(self.home, keeper.base, create=True)
-        parcel = {"rows": {"cli latest": {"tag": "v1.1.0"}},
+        row = {"tag": "v1.1.0", "sha": "a" * 40, "source": False,
+               "asset": "b" * 64, "asset_size": 1, "bundle": "c" * 64, "bundle_size": 1}
+        parcel = {"rows": {"cli latest": row},
                   "notes": ["\x1b[31m" + "x" * 300]}
         with patch.object(updater, "PARCEL", parcel):
             with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
@@ -1588,11 +1590,16 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(json.loads(keeper.record.read_bytes())["notes"], ["A plain change"])
 
     def test_malformed_parcel_rows_report_invalid_metadata(self):
+        row = {"tag": "v1.1.0", "sha": "a" * 40, "source": False,
+               "asset": "b" * 64, "asset_size": 1, "bundle": "c" * 64, "bundle_size": 1}
         cases = (
             {"notes": []},
             {"rows": None},
             {"rows": ["cli latest"]},
             {"rows": {"cli latest": "bad"}},
+            {"rows": {"cli latest": {**row, "source": True}}},
+            {"rows": {"cli latest": {**row, "sha": "not-a-commit"}}},
+            {"rows": {"cli latest": {**row, "extra": "x"}}},
         )
         for parcel in cases:
             with self.subTest(parcel=parcel), patch.object(updater, "PARCEL", parcel):
@@ -1600,6 +1607,11 @@ class UpdateTests(unittest.TestCase):
                     updater.published("cli", self.target)
         with patch.object(updater, "PARCEL", {"rows": {"cli latest": None}}):
             self.assertIsNone(updater.published("cli", self.target))
+        with patch.object(updater, "PARCEL", {"rows": {"cli latest": row}}):
+            self.assertEqual(updater.published("cli", self.target), row)
+        with patch.object(updater, "PARCEL", {"rows": {"cli v1.0.0": row}}):
+            with self.assertRaisesRegex(updater.Stop, "tag_mismatch"):
+                updater.published("cli", self.target, "v1.0.0")
 
     def test_receive_rejects_an_oversized_parcel_header(self):
         folder = self.home / "parcel"

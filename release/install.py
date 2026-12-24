@@ -229,6 +229,15 @@ def published(kind, target, tag=None, source=False):
         require(key in rows, "not_sent")
         row = rows[key]
         require(row is None or isinstance(row, dict), "invalid_metadata")
+        if row is not None:
+            require(row.keys() == {"tag", "sha", "source", "asset", "asset_size", "bundle", "bundle_size"}
+                    and row["source"] is False and is_hex(row["sha"], 40) and is_hex(row["asset"])
+                    and is_hex(row["bundle"])
+                    and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
+                    and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB,
+                    "invalid_metadata")
+            tag_version(row["tag"])
+            require(tag is None or row["tag"] == tag, "tag_mismatch")
         return row
     wanted = tag
     try:
