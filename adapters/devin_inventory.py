@@ -37,6 +37,10 @@ class MissingCLI(ValueError):
     pass
 
 
+class UnusableCatalog(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError("Devin inventory unavailable")
@@ -198,7 +202,14 @@ def inventory(included_only=False):
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
         require(not included_only or plan in INCLUDED_PLANS)
-        report = project(call("models", "list", "--format", "json", *mode), plan)
+        catalog = call("models", "list", "--format", "json", *mode)
+        try:
+            report = project(catalog, plan)
+        except ValueError as err:
+            raise UnusableCatalog(
+                "Devin returned an unusable model catalog; "
+                "update the Devin CLI and try again"
+            ) from err
         return report, modern
 
 
@@ -234,6 +245,8 @@ if __name__ == "__main__":
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
     except MissingCLI as err:
+        sys.exit(str(err))
+    except UnusableCatalog as err:
         sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")
