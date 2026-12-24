@@ -347,8 +347,10 @@ class Models:
         if os.path.exists(usage):
             with contextlib.suppress(ImportError):
                 import sqlite3  # Not every Python has it.
-                with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
-                    last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+                # Half written, locked or not to be opened. The models are still listed, only not when each was last used.
+                with contextlib.suppress(sqlite3.Error):
+                    with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
+                        last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
         for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep

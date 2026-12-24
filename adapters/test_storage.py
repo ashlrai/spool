@@ -965,6 +965,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
 
+    def test_a_usage_list_that_cannot_be_read_hides_no_omlx_models(self):
+        self.file(self.home / ".omlx/models/own/model.safetensors")
+        # Made and never filled, and interrupted while it was made.
+        for usage in (b"", b"SQLite format 3\0" + bytes(64)):
+            with self.subTest(usage=usage):
+                self.file(self.home / ".omlx/usage.sqlite3", usage)
+                report = self.sweep("--free", 0)
+                self.assertEqual([row["name"] for row in report["models"]], ["own"])
+                self.assertEqual(report["refused"], {})
+
     def test_a_server_of_ollama_is_asked_and_one_that_is_gone_says_nothing(self):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
