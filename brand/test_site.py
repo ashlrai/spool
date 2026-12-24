@@ -480,6 +480,9 @@ class Site(unittest.TestCase):
             self.assertEqual("data-latest-receipt" in first, same)
             self.assertEqual("data-latest-receipt" in (made / "numbers.html").read_text(), same)
             self.assertNotIn("data-latest-receipt", (made / "docs.html").read_text())
+            diagnostic = (made / "look.html").read_text()
+            self.assertNotIn("data-latest-receipt", diagnostic)
+            self.assertNotRegex(diagnostic, r'<script[^>]+src="/latest-numbers\.\w+\.mjs"')
 
     def test_the_page_of_the_numbers_says_what_was_counted(self):
         page, text = PAGES["/numbers"], (OUT / "numbers.md").read_text()
@@ -551,7 +554,10 @@ class Site(unittest.TestCase):
         # The first page can say what a browser does with it. That is the same page and one more script.
         self.assertEqual((answer("/", "text/html", {"look"}), answer("/", "text/html")), ("/look", "/"))
         look = re.sub(r'<meta name="robots" content="noindex">\s*<script src="/look\.\w+\.js"></script>\s*', "", PAGES["/look"].source)
-        self.assertEqual(look, HOME.source)
+        static_home = re.sub(r'<div hidden data-latest-receipt>[^<]*</div><script type="module" src="/latest-numbers\.\w+\.mjs"></script>', "", HOME.source)
+        self.assertEqual(look, static_home)
+        self.assertNotIn("data-latest-receipt", PAGES["/look"].source)
+        self.assertNotRegex(PAGES["/look"].source, r'<script[^>]+src="/latest-numbers\.\w+\.mjs"')
         for path in ("/about", "/contact", "/privacy"):
             self.assertIn(answer(path), PAGES)
         for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
@@ -590,6 +596,11 @@ class Site(unittest.TestCase):
         rules = config["headers"]
         policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
         self.assertEqual(set(policies), {strict, enabled})
+        diagnostic = next(r for r in config["routes"] if r["src"] == "/" and
+                          {"type": "query", "key": "look"} in r.get("has", []))
+        self.assertEqual(diagnostic["dest"], "/look")
+        self.assertFalse(diagnostic.get("continue", False))
+        self.assertEqual(diagnostic["headers"]["Content-Security-Policy"], strict)
         self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}})
 
         def applies(part, host, accept, query):

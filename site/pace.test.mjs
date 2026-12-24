@@ -113,3 +113,31 @@ test('the native public count handler limits methods, upstream, output and cache
   assert.equal(project(publicReceipt,{now:now(),floor:publicReceipt}),null)
   await assert.rejects(readCount(()=>new Promise(()=>{}),base,{signal:AbortSignal.abort()}))
 })
+
+test('diagnostic pages never start public count refresh, with or without a receipt', async () => {
+  const {boot,controller} = await import('./latest-numbers.mjs')
+  const read_at='2026-01-01T00:01:00Z', started_at='2026-01-01T00:00:00Z'
+  const receipt={version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),
+    read_at,started_at,changes:2,verified:1,history:{step:'hour',rows:[[read_at,2,1,null]]},
+    pace:{bucket_seconds:900,rows:[[start,2,1]]}}
+  for(const [path,eligible] of [['/',true],['/numbers',true],['/?look',false],['/?look=',false],
+    ['/?look=1',false],['/?%6cook=1',false],['/?look=0&look=1',false],['/look',false],
+    ['/look?look=1',false],['/docs',false]]) {
+    for(const present of [true,false]){
+      let calls=0, events=0
+      const doc={visibilityState:'visible',querySelector:q=>q==='[data-latest-receipt]'&&present?{textContent:JSON.stringify(receipt)}:null,
+        addEventListener:()=>events++}
+      const win={location:new URL('https://spool.ashlr.ai'+path),addEventListener:()=>events++,setInterval:()=>events++}
+      const fetcher=async()=>{calls++;throw new Error('synthetic refusal')}
+      const expected=eligible&&present
+      assert.equal(Boolean(boot(win,doc,fetcher)),expected,path)
+      await new Promise(queueMicrotask)
+      await new Promise(queueMicrotask)
+      assert.equal(calls,expected?1:0,path)
+      assert.equal(events,expected?4:0,path)
+      const state=controller({doc,location:win.location,fetcher})
+      assert.equal(state.eligible(),expected,path)
+      if(!expected)assert.equal(await state.poll(),false,path)
+    }
+  }
+})

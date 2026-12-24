@@ -48,11 +48,11 @@ test('it says who delivers, what a job costs and whether both get better',async(
   await expect(costs).toContainText('Since '+day(first+4*DAY)+' it is 1.3, before that it was 4.')
   await expect(page.locator('.anCompare')).toContainText('Antigravity brought 25 of 42 jobs through the check. Claude passed most often, with 83% of its jobs.')
   // Every number of a chart is there for a keyboard and a screen reader.
-  const chart=page.getByRole('slider',{name:'Jobs that passed over time'})
-  await expect(chart).toHaveAttribute('aria-valuetext',day(first+6*DAY)+', 10 passed, 0 did not')
+  const chart=page.getByRole('slider',{name:'Writer-job days and recorded passes'})
+  await expect(chart).toHaveAttribute('aria-valuetext',day(first+6*DAY)+', 10 recorded passes, 0 other writer-job days')
   await chart.press('Home')
-  await expect(chart).toHaveAttribute('aria-valuetext',day(first)+', 4 passed, 6 did not')
-  await expect(passed.locator('.barsSay')).toHaveText(day(first)+'4 passed6 did not')
+  await expect(chart).toHaveAttribute('aria-valuetext',day(first)+', 4 recorded passes, 6 other writer-job days')
+  await expect(passed.locator('.barsSay')).toHaveText(day(first)+'4 recorded passes6 other writer-job days')
   await page.getByRole('slider',{name:'Units for each job that passed over time'}).press('Home')
   await expect(costs.locator('.barsSay')).toHaveText(day(first)+'5 units for each')
   const rows=page.getByRole('table',{name:'Workers'}).locator('tbody tr')
@@ -66,6 +66,31 @@ test('it says who delivers, what a job costs and whether both get better',async(
   await page.setViewportSize({width:480,height:800})
   expect(await page.locator('.anCompare .tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
   await expect(passed.locator('.barsTicks span:visible')).toHaveText([0,2,4,6].map(i=>day(first+i*DAY)))
+})
+
+test('a job spanning UTC days is one verified job but more than one writer-job day',async({page,native})=>{
+  await job(native)
+  await native.load(page,async(request,said)=>{
+    if(request.op!=='analytics'||request.days!==365)return said
+    const r=said as AnalyticsReport, blank={...r.workload,runs:0,writer_runs:0,verified:0,calls:0,units:0}
+    const work=r.trend.length-2
+    return {...r,trend:r.trend.map((d,i)=>({...blank,day_start:d.day_start,
+      ...(i===work?{runs:1,writer_runs:1,calls:1,units:1}:i===work+1?{runs:1,writer_runs:1,verified:1,calls:1,units:1}:{})})),
+      workload:{...r.workload,runs:1,writer_runs:1,verified:1,calls:2,units:2}}
+  })
+  await visit(page,'Analytics')
+  await page.getByLabel('Period').selectOption('365')
+  const passed=page.locator('.anResults section').first()
+  await expect(page.locator('.intro')).toContainText('Some jobs span days, so daily counts cannot be compared as distinct-job pass rates.')
+  await expect(page.locator('.lead')).toHaveText('100% of the jobs passed')
+  await expect(passed.locator('.figure')).toHaveText('1of 1')
+  await expect(passed).toContainText('not that it was merged or released')
+  await expect(passed).toContainText('other writer-job days do not mean failed checks')
+  const chart=page.getByRole('slider',{name:'Writer-job days and recorded passes'})
+  await chart.press('End')
+  await expect(chart).toHaveAttribute('aria-valuetext',/1 recorded pass, 1 other writer-job day$/)
+  await chart.press('Home')
+  await expect(chart).toHaveAttribute('aria-valuetext',/0 recorded passes, 0 other writer-job days$/)
 })
 
 test('the page stays while another period loads',async({page,native})=>{
