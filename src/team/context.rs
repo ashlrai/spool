@@ -109,7 +109,7 @@ impl Team {
                     && prev.to == to
                     && prev.text == text
                     && prev.reply_to == reply_to,
-                "message ID already used"
+                "message ID already used with different fields; run `spool team read --kind message --id {id}` to inspect it, then choose a different ID"
             );
             return Ok(false);
         }

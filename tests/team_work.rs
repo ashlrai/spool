@@ -1057,6 +1057,31 @@ fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
 }
 
 #[test]
+fn a_reused_message_id_names_the_read_command_and_next_step() {
+    let f = Fixture::new();
+    f.init();
+    f.send("note", "operator", "a", None);
+    let before = f.ok(&["status"]);
+    let args = ["send", "--id", "note", "--from", "operator", "--to", "a"];
+    let out = f
+        .child(&args, Some(json!({"text":"PRIVATE_REQUEST_changed"})))
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains("message ID already used with different fields"),
+        "{message}"
+    );
+    assert!(
+        message.contains("spool team read --kind message --id note"),
+        "{message}"
+    );
+    assert!(message.contains("choose a different ID"), "{message}");
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
 fn a_message_cannot_hide_its_reading_order_from_the_operator() {
     let f = Fixture::new();
     f.init();
