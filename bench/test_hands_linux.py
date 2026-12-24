@@ -212,6 +212,7 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.assertIn(("Show details", Atspi.Role.PUSH_BUTTON), observed)
                 self.assertIn(("Items", Atspi.Role.LIST_BOX), observed)
                 self.assertIn(("Item 60", Atspi.Role.LABEL), observed)
+                self.check_name_editing(shop, Atspi)
                 self.check_preview(shop, Atspi)
                 self.check_details(desktop, process, shop, Atspi)
                 self.check_confirmation(shop, Atspi)
@@ -224,6 +225,15 @@ class AccessibilityBusTests(unittest.TestCase):
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+
+    def check_name_editing(self, shop, atspi):
+        name, = (node for node in self.tree(shop)
+                 if node.get_name() == "Name" and node.get_role() == atspi.Role.TEXT)
+        self.assertEqual(name.get_text(0, -1), "")
+        for value in ("Café 茶", "Sample", ""):
+            with self.subTest(value=value):
+                self.assertTrue(name.set_text_contents(value))
+                self.assertEqual(name.get_text(0, -1), value)
 
     def check_size_popup(self, shop, atspi):
         size, = (node for node in self.tree(shop)

@@ -135,8 +135,10 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
   /usr/bin/python3 -B -m unittest discover -s bench -p test_hands_linux.py
 ```
 
-This starts Shop in a separate process and reads only its accessibility tree.
+This starts Shop in a separate process and uses only its accessibility tree.
 It checks the roles and names of the input, popup, buttons and scrolling list.
+It writes, replaces and clears Unicode text in the **Name** field and reads
+back each value.
 It also activates **Show details** and **Add order** through AT-SPI to check
 that both windows show **Enter a name** when the form is empty, then uses
 the confirmation dialog to cancel and confirm a sample order. It chooses
