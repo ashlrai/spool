@@ -1,0 +1,1 @@
+instinct.webp: the exact figure from https://instinct.com/redesign/stickman.webp, used by the official Instinct landing page. Owned by Instinct. SHA-256: 9fc940c0a603866dae4ffb5a5eeb1a1fa3768a4e0f7a012a8224fa128019d506.

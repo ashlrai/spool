@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { persistentReceipts } from './persistent-receipts.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
@@ -29,6 +30,16 @@ for (const name of readdirSync(out).filter(name => name.endsWith('.css'))) {
   const css = readFileSync(join(out, name), 'utf8').replaceAll('system-ui', 'Text')
   writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
 }
+test('The persistent-agent guide supplies only exact contribution receipts', () => {
+  const repo = 'https://github.com/ashlrai/spool'
+  const header = '| Agent | What it needs once | A change of it that is part of Spool |\n| --- | --- | --- |\n'
+  const rows = '| Alice | [incidental](' + repo + '/pull/2) | |\n| Bob | setup | [change](' + repo + '/pull/1) |\n'
+  assert.deepEqual([...persistentReceipts(header + rows, ['Alice', 'Bob'], repo)], ['Bob'])
+  for (const bad of [header.replace('Agent', 'Name') + rows, header + rows + rows, header + rows.replace('Alice', 'Other'), header + rows.replace(/\| Alice.*?\n/, ''), header + rows.replace('/pull/1', '/issues/1'), header + rows.replace('[change]', 'uncited [change]')]) {
+    assert.throws(() => persistentReceipts(bad, ['Alice', 'Bob'], repo))
+  }
+})
+
 const { apps } = JSON.parse(readFileSync(at('release.json')))
 const policy = JSON.parse(readFileSync(at('vercel.json'))).headers[0].headers[0]
 // Safari's engine on a Mac and Chrome's elsewhere, as in the tests of the app.
@@ -179,6 +190,38 @@ describe('site pages', { concurrency: 6 }, () => {
   ]) test(`The story moves wherever the thumb rests, on ${what}`, () => withPage(options, async page => {
     assert.deepEqual(await moving(page), [true, true, true, true])
   }, first))
+
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents keep their names and receipts at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const section = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Persistent agents', exact: true }) })
+    await section.scrollIntoViewIfNeeded()
+    await expect(section.locator('p')).toHaveText('6 persistent agents listed. 4 have a contribution recorded here.')
+    await expect(section.locator('.work-label')).toHaveText([
+      'Claude Duet Contribution recorded', 'OpenAI Dot Contribution recorded', 'Instinct Contribution recorded',
+      'Grok Bot Contribution not yet recorded', 'Devin Bot Contribution recorded', 'Meta Muse Contribution not yet recorded',
+    ])
+    const status = section.locator('.work-label small')
+    await expect(status).toHaveCount(6)
+    for (const label of await status.all()) await expect(label).toBeVisible()
+    const mark = section.locator('img[src="/images/instinct.webp"]')
+    await expect(mark).toHaveCount(1)
+    await mark.scrollIntoViewIfNeeded()
+    await expect.poll(() => mark.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([135, 355])
+    await expect(mark).toHaveCSS('object-fit', 'contain')
+    await expect(mark).toHaveCSS('filter', colorScheme === 'dark' ? /invert\(1\)/ : 'none')
+    const link = section.getByRole('link', { name: /Instinct.*Contribution recorded/ })
+    await link.focus()
+    await expect(link).toBeFocused()
+    await expect(link).toHaveAttribute('href', '/docs/persistent-agents#what-each-one-needs')
+    assert.ok(await section.evaluate(el => [...el.querySelectorAll('a')].every(a => a.scrollWidth <= a.clientWidth + 1 && a.getBoundingClientRect().height >= 44)), 'the names and status must fit every link')
+    await expect(section.locator('a').filter({ hasText: 'Meta Muse' }).locator('.work-tip')).toHaveText('Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests.')
+    const coding = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Coding agents', exact: true }) })
+    const claude = coding.getByRole('link', { name: /^Claude Code/ })
+    await expect(claude.locator('.work-label')).toHaveCount(0)
+    const tip = claude.locator('.work-tip')
+    await expect(tip).toHaveText('Has finished jobs here. Spool reads what is left of its plan. --connect claude')
+    if (width <= 900) await expect(tip).toBeHidden()
+    else { await claude.hover(); await expect(tip).toHaveCSS('opacity', '1') }
+  }))
 
   test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
     await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
