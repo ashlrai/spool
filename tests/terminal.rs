@@ -1167,6 +1167,21 @@ fn the_changelog_says_when_it_cannot_read_which_version_worked_here_before() {
 }
 
 #[test]
+fn a_version_path_that_cannot_be_checked_is_reported_as_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("spool"), "not a folder").unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("spool cannot read "), "{shown}");
+    assert!(
+        shown.contains("so nobody knows which version worked here before.\n"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn blank_lines_and_comments_in_lexicon_are_not_aliases() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
