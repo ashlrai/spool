@@ -87,7 +87,6 @@ impl Options {
                 .ok()
                 .and_then(|item| item.to_str())
                 .context("expected a UTF-8 path")?;
-            ensure!(!rel.is_empty(), "invalid repair file {name:?}");
             Ok(rel.replace('\\', "/"))
         }
         let root = self
@@ -115,16 +114,13 @@ impl Options {
             "repair --failure-line cannot be blank"
         );
         // Spellings that resolve to one source must share one repair.
-        for names in [&mut self.write, &mut self.context] {
-            for name in names {
-                let resolved = resolve(&root, state, name)?;
-                *name = resolved;
-            }
+        for name in self.write.iter_mut().chain(self.context.iter_mut()) {
+            *name = resolve(&root, state, name)?;
         }
         // Option order has no meaning and must not fund the same repair twice.
-        for names in [&mut self.write, &mut self.context, &mut self.resource] {
-            names.sort();
-        }
+        self.write.sort();
+        self.context.sort();
+        self.resource.sort();
         let mut seen = BTreeSet::new();
         for name in &self.write {
             ensure!(
