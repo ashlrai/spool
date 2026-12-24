@@ -153,6 +153,38 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex", "claude-agent", "mcp"]))
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_sdk_markers_never_follow_symlinks_outside_the_installation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scanned = root / "site-packages"
+            outside = root / "outside"
+            scanned.mkdir()
+            outside.mkdir()
+            (scanned / "openai-1.2.3.dist-info").symlink_to(
+                outside, target_is_directory=True
+            )
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(scanned)),
+                patch("integrations.site.getusersitepackages", return_value=str(scanned)),
+            ):
+                python_result = scan.python_sdks()
+
+            binary = root / "bin" / "node"
+            package = root / "lib" / "node_modules" / "openai"
+            target = root / "outside-file"
+            package.mkdir(parents=True)
+            target.write_text(PRIVATE)
+            (package / "package.json").symlink_to(target)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+            ):
+                node_result = scan.node_sdks()
+
+        self.assertEqual(python_result, scan.sdks(()))
+        self.assertEqual(node_result, scan.sdks(()))
+
     def test_python_sdks_scan_each_location_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

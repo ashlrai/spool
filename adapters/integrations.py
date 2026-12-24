@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import site
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -237,6 +238,20 @@ def sdks(labels):
     return dict(state="ok", items=[item(name) for name in sorted(set(labels))], other=0)
 
 
+def real_directory(path):
+    try:
+        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def real_file(path):
+    try:
+        return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
 def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
@@ -251,7 +266,7 @@ def python_sdks():
         if root and os.path.isabs(root)
         for path in Path(root).glob("*-[0-9]*.dist-info")
         for name, _, version in [path.name.lower().partition("-")]
-        if name in PYTHON and "0" <= version[:1] <= "9" and path.is_dir()
+        if name in PYTHON and "0" <= version[:1] <= "9" and real_directory(path)
     )
 
 
@@ -288,7 +303,9 @@ def node_sdks(path=None):
         label
         for root in roots
         for package, label in NODE.items()
-        if ((root if WINDOWS else root.parent) / prefix / package / "package.json").is_file()
+        if real_file(
+            (root if WINDOWS else root.parent) / prefix / package / "package.json"
+        )
     )
 
 
