@@ -250,6 +250,24 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
   }))
 
+  test('Local model examples name their serving runtime and retain their attributed marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
+    const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
+    await expect(models.locator('p')).toContainText('DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','ollama','nemotron-3.5-lightning']]) {
+      const row = models.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
+      const image = row.locator('img')
+      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await row.scrollIntoViewIfNeeded()
+      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth), name + ' cannot fit at phone width')
+      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      assert.ok(plain.includes('- ' + name + ': ') && plain.includes('`' + model + '`. Not separately tested in Spool.'))
+    }
+  }))
+
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {
