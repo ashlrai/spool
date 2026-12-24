@@ -1,6 +1,8 @@
 /* The page about what is proven in this repository, from the numbers that
    `adapters/public_numbers.py` counted. Its words are Markdown like every other page,
    so people and agents read the same. The curve and the bars are made here too. */
+import { pacePanel } from './pace.mjs'
+
 const REPO = 'https://github.com/ashlrai/spool'
 const HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY, MONDAY = 4 * DAY
 const SHORT = { month: 'short', year: 'numeric' }
@@ -34,7 +36,7 @@ export function tell(n, at) {
 
 A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
 
-GitHub counts again every two hours. This page was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. You can get it [as JSON](https://spool.ashlr.ai/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
+The repository schedules a count every 30 minutes; GitHub may run it later. This page was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. You can get it [as JSON](https://spool.ashlr.ai/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
 
 ## Count it yourself
 
@@ -147,7 +149,7 @@ export function draw(n, html, markOf) {
   }))
   return `<div class="hero">${top.replace(/<h1>([\d,]+)/, '<h1><span>$1</span>').replace('</p>', () => `</p>
 </div>${thread}<div class="hero">
-<p class="small">The thick thread is what a check has proven, the thin one every change.${known}</p>`)}</div>${parts.join('\n')}`
+<p class="small">The thick thread is what a check has proven, the thin one every change.${known}</p>`)}</div>${pacePanel(n)}${parts.join('\n')}`
 }
 
 /** One line for the first page, with the thread as small as a word. */
