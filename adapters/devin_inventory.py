@@ -48,13 +48,13 @@ def unique(pairs):
 
 def parse_plan(text):
     plain = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))", "", text)
-    lines = plain.splitlines()
+    lines = re.split(r"\r\n?|\n", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plans = [
         line.strip()[5:].strip().lower()
         for line in lines
-        if re.match(r"\s*plan\s*:", line, re.I)
+        if re.match(r"[ \t]*plan[ \t]*:", line, re.I)
     ]
     positive = any(
         re.match(r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b", line, re.I)
