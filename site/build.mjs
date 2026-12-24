@@ -215,11 +215,11 @@ const alone = table.filter(({ kind, name }) => kind === 'persistent' && !agents.
 const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
 const receipts = persistentReceipts(read('docs/persistent-agents.md'), table.filter(({ kind }) => kind === 'persistent').map(({ name }) => name), REPO)
 // These are distinct connections in the same renamed product family, not new adapter IDs.
-const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP (former Cursor)' }
+const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
 const works = [
   ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
-    agents.map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), ...kind ? {
-      how: `${tried ? 'Has finished jobs here.' : 'Starts the way its maker documents. Not tried here yet.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent',
+    agents.map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
+      how: `${id === 'cursor' ? 'Formerly Cursor. ' : ''}${tried ? 'Has finished jobs here.' : 'Starts the way its maker documents. Not tried here yet.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent',
     } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: 'docs/providers.md#choose-the-accounts' } }))],
   ['Persistent agents', `${alone.length} persistent agents listed. ${alone.filter(({ name }) => receipts.has(name)).length} have a contribution recorded here.`,
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
@@ -237,9 +237,9 @@ const logo = mark => {
   write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
   return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt="" width="28" height="28" loading="lazy">`
 }
-const worksRow = ({ name, mark, how, page, grokFamily }, persistent) => {
+const worksRow = ({ name, mark, how, page, grokFamily, former }, persistent) => {
   const [file, part] = page.split('#')
-  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${persistent ? ' class="persistent-agent"' : grokFamily ? ' class="grok-family"' : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${persistent ? ' class="persistent-agent"' : grokFamily ? ' class="grok-family"' : ''}${former ? ` aria-description="${safe(former)}"` : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
 }
 // The homepage groups persistent agents by what they are. The guide and llms.txt keep
 // the separate evidence of which agents contributed; a place here is not that claim.
