@@ -81,11 +81,55 @@ def table(pairs):
     return tuple(entries)
 
 
+class Whole:
+    """Replace overlapping forms longest first."""
+
+    def __init__(self, entries):
+        rank, forms = {}, []
+        for n, (form, _) in enumerate(entries):
+            if form not in rank:
+                rank[form] = n
+                forms.append(form)
+        self.rank = rank
+        self.prefix = {
+            form: tuple(short for short in forms if len(short) < len(form) and form.startswith(short))
+            for form in forms
+        }
+        self.search = re.compile(
+            b"(?=(" + b"|".join(re.escape(form) for form in forms) + b"))"
+        ).finditer
+
+    def sub(self, replace, data):
+        if not self.rank:
+            return data
+        found = []
+        for hit in self.search(data):
+            start = hit.start()
+            longest = hit[1]
+            for form in (longest, *self.prefix[longest]):
+                found.append((self.rank[form], start, start + len(form), form))
+        if not found:
+            return data
+        used = bytearray(len(data))
+        chosen = []
+        for _, start, end, form in sorted(found):
+            if any(used[start:end]):
+                continue
+            used[start:end] = b"\x01" * (end - start)
+            chosen.append((start, end, form))
+        out, at = [], 0
+        for start, end, form in sorted(chosen):
+            out += [data[at:start], replace(form)]
+            at = end
+        out.append(data[at:])
+        return b"".join(out)
+
+
 @functools.cache
 def passes(entries):
     """The two searches over a chunk, however many forms. A reply used to go over each
     chunk once per form, and compare its ending with the start of every form."""
-    whole = re.compile(b"|".join(re.escape(form) for form, _ in entries))
+    whole = Whole(entries)
     part = re.compile(b"(?:" + b"|".join(re.escape(form[:n]) for form, _ in entries for n in range(len(form) - 1, 0, -1)) + b")\\Z")
     # A form that two keys share keeps the name of the first, as before.
     return whole, part, dict(reversed(entries))
@@ -109,7 +153,7 @@ class Scrub:
         data = self.rest + data
         wait = 0
         if self.keys:
-            data = self.whole.sub(lambda hit: self.names[hit[0]], data)
+            data = self.whole.sub(lambda form: self.names[form], data)
             if not last:
                 found = self.part.search(data, max(0, len(data) - self.cut))
                 wait = len(data) - found.start() if found else 0

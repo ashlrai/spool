@@ -198,6 +198,13 @@ class VaultTests(unittest.TestCase):
         ])
         self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
 
+    def test_a_longer_key_that_starts_later_is_scrubbed_first(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "abcdef"},
+            {"name": "LONG", "secret": "cdefghij"},
+        ])
+        self.assertEqual(scrub.feed(b"abcdefghij", True), b"ab[LONG]")
+
     def test_each_chunk_is_searched_once_for_all_the_forms(self):
         # A reply used to go over each chunk once per form, and compare its ending with
         # the start of every form, so the work grew with the keys and their length.
