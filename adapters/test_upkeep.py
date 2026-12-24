@@ -1063,6 +1063,14 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaisesRegex(u.Refusal, "installed_newer"):
             u.validate_pair(newer, "0.3.9")
 
+    def test_lmstudio_build_on_zero_patch_orders_below_higher_patch(self):
+        for current in ("0.3.0+1", "0.3.0+2"):
+            installed = u.Install("lm-studio", current, "app", u.MAC_APPS / "LM Studio.app")
+            u.validate_pair(installed, "0.3.1")
+        newer = u.Install("lm-studio", "0.3.1", "app", u.MAC_APPS / "LM Studio.app")
+        with self.assertRaisesRegex(u.Refusal, "installed_newer"):
+            u.validate_pair(newer, "0.3.0+2")
+
     def test_fetch_rejects_wrong_digest_redirect_or_unbounded_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
         for i, (code, size) in enumerate([(200, 3), (302, 3), (200, u.MAX_ARCHIVE + 1), (200, 0)]):

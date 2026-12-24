@@ -111,8 +111,8 @@ def version(tool, value):
 def number(value):
     base, plus, build = value.split("-")[0].partition("+")
     parts = [int(part) for part in base.split(".")]
-    while len(parts) > 1 and parts[-1] == 0:
-        parts.pop()
+    while len(parts) < 4:
+        parts.append(0)
     if plus:
         parts.append(int(build))
     return tuple(parts)
