@@ -454,7 +454,7 @@ test('the leader describes system dictation and keeps inserted text and composin
   await answered(page,1)
   expect(await panel(page).locator('.question').textContent()).toBe(text)
   await expect(message,'a deliberate successful send clears the draft').toHaveValue('')
-  await expect(message).toBeFocused()
+  await expect(message,'focus comes back after the deliberate send has settled').toBeFocused()
 
   // The existing failure path returns to the text field without sending a second turn.
   const unsent='Keep this until the engine can accept it.'
@@ -463,7 +463,7 @@ test('the leader describes system dictation and keeps inserted text and composin
   await send.click()
   await expect(page.getByRole('alert')).toContainText('Synthetic refused send')
   await expect(message,'a refused send restores the same draft').toHaveValue(unsent)
-  await expect(message).toBeFocused()
+  await expect(message,'focus comes back to a refused draft after the engine settles').toBeFocused()
   await expect(panel(page).locator('.question')).toHaveCount(1)
 
   // Different factory/session keys don't inherit the previous draft. Returning
@@ -479,4 +479,43 @@ test('the leader describes system dictation and keeps inserted text and composin
   await page.keyboard.press('ControlOrMeta+l')
   await expect(message,'a previous factory/session draft is not resurrected').toHaveValue('')
   await expect(message).toBeFocused()
+})
+
+test('an answer that arrives later does not take focus from the person reading another place',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  let release=()=>{}
+  let stopped=new Promise<void>(done=>{release=done})
+  await native.load(page,async(op,said)=>{if(op.op==='lead')await stopped;return said})
+  const message=box(page),send=panel(page).getByRole('button',{name:'Send message'})
+  const work=page.getByRole('button',{name:'Work',exact:true})
+  try{
+    await message.fill('What can wait?')
+    await send.click()
+    await expect(message).toBeDisabled()
+    await work.focus()
+    await expect(work).toBeFocused()
+    release()
+    await answered(page,1)
+    await expect(message).toBeEnabled()
+    await expect(work,'the delayed answer does not steal keyboard focus').toBeFocused()
+
+    stopped=new Promise<void>(done=>{release=done})
+    await message.fill('What is next?')
+    await send.click()
+    await expect(message).toBeDisabled()
+    await page.getByRole('button',{name:'Close leader'}).click()
+    const open=page.getByRole('button',{name:'Show leader',exact:true})
+    await expect(open).toBeFocused()
+    await expect(message).toHaveCount(0)
+    // Reopening is the person's choice while the old panel's reply is pending.
+    await open.click()
+    await expect(message).toBeDisabled()
+    await work.focus()
+    release()
+    await answered(page,2)
+    await expect(message).toBeEnabled()
+    await expect(message).toHaveValue('')
+    await expect(work,'a reply to the closed panel cannot move focus after reopening').toBeFocused()
+  }finally{release()}
 })
