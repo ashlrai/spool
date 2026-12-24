@@ -540,24 +540,39 @@ mod tests {
             let look: Look = serde_json::from_value(json!({
                 "version":1,"observed_at":123,"complete":complete,
                 "busy":busy,"refused":refused,"kinds":{}
-            })).unwrap();
+            }))
+            .unwrap();
             look.validate().unwrap();
             maintenance_receipt(Ok(look))
         };
-        assert_eq!(receipt(true, false, json!({})), json!({
-            "freed_bytes":0,"busy":false,"complete":true,"observed_at":123,"refused_count":0
-        }));
-        assert_eq!(receipt(false, false, json!({})), json!({
-            "freed_bytes":0,"busy":false,"complete":false,"observed_at":123,"refused_count":0
-        }));
-        assert_eq!(receipt(false, true, json!({})), json!({
-            "freed_bytes":0,"busy":true,"complete":false,"observed_at":123,"refused_count":0
-        }));
-        assert_eq!(receipt(true, false, json!({"synthetic": "not searched"})), json!({
-            "freed_bytes":0,"busy":false,"complete":true,"observed_at":123,"refused_count":1
-        }));
-        assert_eq!(maintenance_receipt(Err(anyhow::anyhow!("fixture read failed"))),
-            json!({"scan_failed":true}));
+        assert_eq!(
+            receipt(true, false, json!({})),
+            json!({
+                "freed_bytes":0,"busy":false,"complete":true,"observed_at":123,"refused_count":0
+            })
+        );
+        assert_eq!(
+            receipt(false, false, json!({})),
+            json!({
+                "freed_bytes":0,"busy":false,"complete":false,"observed_at":123,"refused_count":0
+            })
+        );
+        assert_eq!(
+            receipt(false, true, json!({})),
+            json!({
+                "freed_bytes":0,"busy":true,"complete":false,"observed_at":123,"refused_count":0
+            })
+        );
+        assert_eq!(
+            receipt(true, false, json!({"synthetic": "not searched"})),
+            json!({
+                "freed_bytes":0,"busy":false,"complete":true,"observed_at":123,"refused_count":1
+            })
+        );
+        assert_eq!(
+            maintenance_receipt(Err(anyhow::anyhow!("fixture read failed"))),
+            json!({"scan_failed":true})
+        );
     }
 
     #[test]
