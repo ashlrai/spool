@@ -276,6 +276,15 @@ pub(crate) struct Verdict {
     pub hints: Vec<String>,
     /// How its program crashed, even if it passed when it ran again.
     pub crash: Option<&'static str>,
+    /// The other computer that proved it.
+    pub computer: Option<String>,
+}
+
+/// How one command of a check went, and what a `Verdict` says about it.
+struct Tested {
+    out: crate::transport::Output,
+    crash: Option<&'static str>,
+    computer: Option<String>,
 }
 
 impl Verdict {
@@ -284,6 +293,7 @@ impl Verdict {
             passed,
             hints: vec![],
             crash,
+            computer: None,
         }
     }
 }
@@ -1811,7 +1821,11 @@ impl Engine<'_> {
         files: &Map<String>,
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<Verdict> {
-        let (out, crash) = self.test_command(
+        let Tested {
+            out,
+            crash,
+            computer,
+        } = self.test_command(
             files,
             &self.mission.verify,
             self.mission.timeout_ms,
@@ -1829,22 +1843,29 @@ impl Engine<'_> {
                 );
                 return Ok(Verdict {
                     hints: self.mission.verify_hints.keys().cloned().collect(),
+                    computer,
                     ..Verdict::new(false, crash)
                 });
             }
             return Ok(Verdict {
                 hints: feedback::select(&self.mission.verify_hints, &out.stdout),
+                computer,
                 ..Verdict::new(false, crash)
             });
         }
         // Run guards in independent directories. Never relay a regression
         // check's diagnostics or interpret them as the current goal's hints.
-        let mut verdict = Verdict::new(true, crash);
+        let mut verdict = Verdict {
+            computer,
+            ..Verdict::new(true, crash)
+        };
         for guard in &self.mission.guards {
-            let (out, crash) =
-                self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
-            verdict = Verdict::new(out.success, crash.or(verdict.crash));
-            if !out.success {
+            let guard = self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
+            verdict = Verdict {
+                computer: guard.computer.or(verdict.computer),
+                ..Verdict::new(guard.out.success, guard.crash.or(verdict.crash))
+            };
+            if !verdict.passed {
                 break;
             }
         }
@@ -1873,7 +1894,7 @@ impl Engine<'_> {
         &self,
         files: &Map<String>,
         command: &[String],
-    ) -> Result<Option<cores::Turn>, crate::checks::Said> {
+    ) -> Result<Option<cores::Turn>, (String, crate::checks::Said)> {
         let hosts = crate::fleet::checkers(self.pool);
         let alone = hosts.is_empty() || self.pool.check_inside.is_some();
         if alone || !self.proves(files, command).1 {
@@ -1888,13 +1909,13 @@ impl Engine<'_> {
         command: &[String],
         timeout_ms: u64,
         admitted: &dyn Fn() -> Result<()>,
-    ) -> Result<(crate::transport::Output, Option<&'static str>)> {
+    ) -> Result<Tested> {
         // It can take a while, so it is no part of the time for the check.
         let room = self.room(files, command);
         self.verify_inputs()?;
         let _turn = match room {
             Ok(turn) => turn,
-            Err(why) => {
+            Err((computer, why)) => {
                 admitted()?;
                 // As `spool prove` answers here.
                 let stdout = why.as_ref().map_or(vec![], |why| {
@@ -1906,7 +1927,11 @@ impl Engine<'_> {
                     signal: None,
                     stdout,
                 };
-                return Ok((proven, None));
+                return Ok(Tested {
+                    out: proven,
+                    crash: None,
+                    computer: Some(computer),
+                });
             }
         };
         let once = || {
@@ -1963,7 +1988,11 @@ impl Engine<'_> {
                 "verifier modified its inputs: {name}"
             );
         }
-        Ok((out, crash))
+        Ok(Tested {
+            out,
+            crash,
+            computer: None,
+        })
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -2183,6 +2212,7 @@ impl Engine<'_> {
                 passed,
                 hints,
                 crash,
+                ..
             } = self.assess(&self.files)?;
             let mut detail = json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,
                 "hint_count":hints.len(),"sandboxed":sandboxed});
@@ -2249,6 +2279,7 @@ impl Engine<'_> {
                 passed,
                 hints,
                 crash,
+                computer,
             } = if changed {
                 queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
@@ -2288,6 +2319,9 @@ impl Engine<'_> {
             }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
+            }
+            if let Some(computer) = computer {
+                detail["computer"] = json!(computer);
             }
             rec.event(dir, "check", detail)?;
             if passed || self.leads() {

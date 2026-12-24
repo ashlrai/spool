@@ -113,6 +113,17 @@ in `checks`, they [run some of them](checks.md#use-another-computer).
 spool compute --fleet --refresh
 ```
 
+There is one line for each computer, with its load and what goes on there:
+
+- **Does** is what Spool does there. On this computer that is every check and build of Spool,
+  on another one the runs that were sent from here.
+- **Could take** is what still fits, in cores, or why nothing does. It leaves a quarter of
+  another computer free, although you may have [said something else](queue.md#keep-room-for-yourself)
+  there. Without a sample from the last two minutes it is missing.
+- **Last hour** is what counted there and so did not have to run here, and how long it took.
+
+`spool trace RUN` names the computer that proved a change, if it was another one.
+
 Each sample has the use of processors, memory, swap and disk. **Memory pressure**,
 **Disk pressure** and, for all together, **Pressure** are `normal`, `elevated`,
 `critical` or `unknown`. What a system does not tell is missing.

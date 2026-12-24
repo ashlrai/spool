@@ -150,7 +150,10 @@ fn says(event: &Value) -> Option<String> {
             let how = if passed { "passed" } else { "failed" };
             match same && !passed {
                 true => "Nothing new to check: it is a version that failed before".into(),
-                false => format!("The check {how}{changed}"),
+                false => {
+                    let place = word("computer").map(|c| format!(" on {c}"));
+                    format!("The check {how}{}{changed}", place.unwrap_or_default())
+                }
             }
         }
         "handoff" => format!("Gave the job to {}", word("writer")?),
