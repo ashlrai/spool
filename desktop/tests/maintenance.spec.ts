@@ -225,6 +225,31 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
 })
 
+test('the three Grok Build software entries keep their own existing versions and scope',async({page,fixture})=>{
+  const tools=fixture.machines.local.tools as Record<string,object>
+  const observed_at=fixture.snapshot.as_of
+  tools.grok={manager:'native',current:'1.1.1',available:null,state:'current',detail:'',observed_at}
+  tools['cursor-cli']={manager:'native',current:'2.2.2',available:null,state:'current',detail:'',observed_at}
+  tools.cursor={manager:'app',current:'3.3.3',available:null,state:'current',detail:'',observed_at}
+  fixture.tools.push('grok','cursor-cli','cursor')
+  fixture.workspace.maintenance=approval
+  fixture.policy!.tools.push('cursor-cli')
+  await page.goto('/')
+  await visit(page,'Updates')
+  const table=page.getByRole('table',{name:'Software on This computer'})
+  for(const [name,version,scope] of [
+    ['Grok Build TUI','1.1.1','Excluded'],
+    ['Grok Build CLI (former Cursor CLI)','2.2.2','Approved'],
+    ['Grok Build Desktop (former Cursor)','3.3.3','Excluded'],
+  ]) {
+    const row=table.getByRole('row').filter({has:page.getByText(name,{exact:true})})
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText(version)
+    await expect(row).toContainText(scope)
+  }
+  expect(fixture.calls.filter(c=>c.op==='maintenance'||c.op==='maintain'||c.op==='restart'||c.op==='updateItself')).toEqual([])
+})
+
 test('an app that has its update says that it waits for a restart, and since when',async({page,fixture})=>{
   const now=fixture.snapshot.as_of
   const row={manager:'app',current:'1.14.0',available:'1.15.0',observed_at:now},day=86400
