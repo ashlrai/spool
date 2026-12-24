@@ -507,8 +507,11 @@ function homeWork(live) {
 const HOME_FRONT = 'M242 63A39 39 0 1 0 274.36 123.77L303.64 80.23A39 39 0 1 1 336 141'
 const HOME_BACK = 'M242 63A39 39 0 0 1 274.36 80.23L303.64 123.77A39 39 0 0 0 336 141'
 const HOME_BEADS = [[242,63], [221.15,134.96], [296.89,90.27], [373.46,91.15]]
+// This preference controls only the illustration, never the factory or its work.
+let homeMotionPaused = false
 function homeLoop({ agents, brands }, stale) {
-  return h('div.home-loop', { key: 'home-loop', class: !stale && agents ? 'moving' : '' },
+  const mayMove = !stale && agents > 0
+  return h('div.home-loop', { key: 'home-loop', class: mayMove && !homeMotionPaused ? 'moving' : '' },
     s('svg.home-thread', { viewBox: '190 50 198 104', role: 'img', 'aria-label': stale ? 'Factory loop, last observed work' : 'Factory loop, ' + count(agents, 'agent') + ' observed working' },
       s('defs', s('mask', { id: 'home-crossing', maskUnits: 'userSpaceOnUse', x: 190, y: 50, width: 198, height: 104 },
         s('path', { fill: '#fff', d: 'M190 50h198v104H190Z' }), s('path', { d: HOME_FRONT, fill: 'none', stroke: '#000', 'stroke-width': 35 }))),
@@ -518,15 +521,20 @@ function homeLoop({ agents, brands }, stale) {
       s('path.home-motion.front', { d: HOME_FRONT, fill: 'none', 'stroke-width': 26 }),
       brands.slice(0, HOME_BEADS.length).map(({ id, maker, name, workers }, n) => {
         const [x, y] = HOME_BEADS[n]
-        return s('g.home-bead', { key: id, transform: `translate(${x} ${y})` },
+        return s('g.home-bead.bead-' + n, { key: id, transform: `translate(${x} ${y})` },
           s('title', name + ': ' + count(workers, 'agent') + (stale ? ' last observed' : ' observed working')),
           s('rect', { x: -13, y: -8, width: 26, height: 16, rx: 8 }),
           maker ? s('image.mark.' + maker, { href: '/brands/' + maker + '.svg', x: -10, y: -5, width: 10, height: 10 })
             : s('svg', { x: -10, y: -5, width: 10, height: 10, viewBox: '0 0 24 24' }, s('path.icon', { d: paths.chip })),
           s('text', { x: 6, y: 3, 'text-anchor': 'middle', 'font-size': workers > 9 ? 7 : 8, 'font-weight': 650 }, workers > 99 ? '99+' : String(workers)))
       })),
+    brands.length > HOME_BEADS.length && h('p.soft.home-loop-note', 'The loop shows four groups; every observed group is listed below.'),
     brands.length > 0 && h('ul.home-marks', { 'aria-label': stale ? 'Agents last observed working' : 'Agents observed working' },
-      brands.map(({ id, name, workers, calls }) => h('li', { key: id }, mark(id, 20), h('span', name), h('b', workers === calls ? String(workers) : count(workers, 'agent') + ', ' + count(calls, 'call'))))))
+      brands.map(({ id, name, workers, calls }) => h('li', { key: id }, mark(id, 20), h('span', name), h('b', workers === calls ? String(workers) : count(workers, 'agent') + ', ' + count(calls, 'call'))))),
+    mayMove && h('button.home-motion-toggle', { key: 'home-motion', type: 'button', onclick() {
+      homeMotionPaused = !homeMotionPaused
+      put(view, drawNow())
+    } }, homeMotionPaused ? 'Play loop animation' : 'Pause loop animation'))
 }
 // A configured host groups its workers; the reading does not prove where a call ran.
 function projectRoster(snapshot, { stale = true } = {}) {
