@@ -692,6 +692,12 @@ class PeerSetupTests(unittest.TestCase):
             self.assertFalse(self.works())
         self.assertEqual(run.call_args.args[0][0], "/bin/ps")
 
+    def test_ps_cannot_inherit_environment_secrets(self):
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")) as run:
+            self.assertFalse(self.works())
+        self.assertEqual(run.call_args.kwargs["env"], {})
+
     def test_pruning_many_stale_files_does_not_stat_each_one(self):
         self.prior()
         stale = set()

@@ -162,7 +162,7 @@ def works():
     try:
         if sys.platform != "linux":
             return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
-                                          capture_output=True, timeout=20, check=True).stdout
+                                          capture_output=True, env={}, timeout=20, check=True).stdout
         # A small Linux has no ps.
         for number in filter(str.isdecimal, os.listdir("/proc")):
             with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
