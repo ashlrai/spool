@@ -1,5 +1,6 @@
 import datetime
 import json
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -320,6 +321,19 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(bad.stdout, b"")
         self.assertIn(b"longer than 8192 bytes", bad.stderr)
         self.assertIn(b"Usage dialog", bad.stderr)
+
+    def test_closed_output_pipe_says_the_output_reader_closed(self):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=json.dumps(labels()).encode(), stdout=write_fd,
+                                 stderr=subprocess.PIPE, timeout=10)
+        finally:
+            os.close(write_fd)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn(b"output reader closed", bad.stderr)
+        self.assertNotIn(b"BrokenPipeError", bad.stderr)
 
     def test_time_zone_cannot_name_a_file_outside_the_zone_folder(self):
         with tempfile.TemporaryDirectory() as folder:
