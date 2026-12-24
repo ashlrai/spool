@@ -1629,3 +1629,73 @@ fn the_project_name_is_read_without_starting_git() {
         .count();
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn a_run_that_ended_does_not_have_its_actions_counted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let actions = 17;
+    let line = json!({"at":at,"event":"hands","detail":{"worker":"a","did":"press","app":"Notes","failed":null}});
+    let log = vec![line.to_string(); actions].join("\n");
+    let write_run = |folder: &Path, id: &str, status: &str, events: Value| {
+        let record = json!({
+            "id":id,"input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":status,"units":1,"events":events,"candidate_sha256":null,"replies":{}
+        });
+        let run_dir = folder.join(id);
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(run_dir.join("record.json"), record.to_string()).unwrap();
+        fs::write(run_dir.join("hands.jsonl"), &log).unwrap();
+        run_dir
+    };
+    let mut locks = Vec::new();
+    for folder in runs {
+        let ended = json!([
+            {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+            {"event":"reply","at":at,"detail":{"step":1,"worker":"a","elapsed_ms":0}},
+        ]);
+        write_run(&folder, "q-done", "verified", ended);
+        let working = json!([
+            {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+        ]);
+        let live = write_run(&folder, "q-live", "running", working);
+        let lock = fs::File::create(live.join("lock")).unwrap();
+        lock.lock().unwrap();
+        locks.push(lock);
+    }
+    let args = ["--pool", "demo/pool.json", "activity", "--all"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{shown}");
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    let rows = report["runs"].as_array().unwrap();
+    let done = rows
+        .iter()
+        .find(|row| row["run"] == "q-done")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert!(done.get("hands").is_none(), "{done}");
+    let live = rows
+        .iter()
+        .find(|row| row["run"] == "q-live")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(live["hands"]["actions"], json!(actions));
+    drop(locks);
+}

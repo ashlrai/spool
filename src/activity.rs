@@ -394,7 +394,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             units: record.units,
             calls,
             marks,
-            hands: last_app(dir),
+            hands: if live { last_app(dir) } else { None },
             run: record.id,
         }
     })?;
