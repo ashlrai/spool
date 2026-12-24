@@ -86,6 +86,8 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         // is wrapped, covered or faded and cannot be read itself.
         const prior = previous;
         previous = null;
+        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        if (!match && !/^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(line.replace(/:$/, ''))) continue;
         if (rects.length > 1 || node.length > 160 ||
             el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) continue;
         const r = rects[0];
@@ -94,7 +96,6 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (hidden(el) || blank.get(el)) continue;
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
         if (hit !== el) continue;
-        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         if (!match) {
             previous = {text:line.replace(/:$/, ''), el:el, rect:r};
             continue;
