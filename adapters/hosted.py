@@ -176,9 +176,13 @@ def api(host, name, method, path, body=None, headers=None):
     return json.loads(raw or b"{}")
 
 
-def pull_request(links):
+def pull_request(links, remote):
+    own = repository(remote)
     links = (link for link in links if isinstance(link, str))
-    return next((link for link in links if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", link)), None)
+    for link in links:
+        found = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
+        if found and own.isascii() and found[1].casefold() == own.casefold():
+            return link
 
 
 def started(maker, session_id, link=None):
@@ -212,8 +216,8 @@ def devin_look(args, job):
     detail = now.get("status_detail") or ""
     over = now["status"] in ("exit", "error", "suspended") or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request(p.get("pr_url") for p in now.get("pull_requests") or []
-                                          if isinstance(p, dict)))
+                pull_request=pull_request((p.get("pr_url") for p in now.get("pull_requests") or []
+                                          if isinstance(p, dict)), job["remote"]))
 
 
 def devin_stop(args, job):
@@ -246,7 +250,7 @@ def grok_look(args, job):
     works = now["status"] in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
     branches = (now.get("git") or {}).get("branches") or []
     return dict(state="working" if works else "ended",
-                pull_request=pull_request(b.get("prUrl") for b in branches if isinstance(b, dict)))
+                pull_request=pull_request((b.get("prUrl") for b in branches if isinstance(b, dict)), job["remote"]))
 
 
 def grok_stop(args, job):
