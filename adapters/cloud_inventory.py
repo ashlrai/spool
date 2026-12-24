@@ -269,7 +269,7 @@ def empty(state):
 def inspect(tool, exe, folder, deadline):
     prefix = ["--no-auto-update"] if tool == "grok" else []
     # The first start after an install or reboot can be slow; later ones are not.
-    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512, wait=8).strip()
+    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512, wait=DEADLINE).strip()
     identity = re.fullmatch(IDENTITIES[tool], version)
     require(identity)
     version = identity[1]

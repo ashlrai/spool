@@ -411,7 +411,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
     def test_slow_first_start_does_not_fail_the_cli(self):
-        needs = iter(((6, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
+        needs = iter(((9, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
         child = Mock(returncode=0)
         child.wait.return_value = 0
 
