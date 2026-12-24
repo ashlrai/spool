@@ -1115,9 +1115,13 @@ impl<'a> See<'a> {
                         "Look at what keeps your changes waiting.",
                         format!(
                             "{mean} of the way of a change is {what}. {}",
-                            match part["nobody"] == true {
-                                true => "No area of the loop owns it.",
-                                false => "Three changes of the loop did not make that shorter.",
+                            match (part["because"].as_str(), part["nobody"] == true) {
+                                (Some(why), _) => format!(
+                                    "No code can shorten that, because {why}. {}.",
+                                    said(part, "help")
+                                ),
+                                (_, true) => "No area of the loop owns it.".into(),
+                                _ => "Three changes of the loop did not make that shorter.".into(),
                             }
                         ),
                     )
