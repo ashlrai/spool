@@ -76,10 +76,21 @@ function change({trend}:AnalyticsReport,of:(s:Sum)=>number|null,show:(n:number|n
   const [then,now]=[show(of(before)),show(of(since))]
   return then===now?'It was the same before '+day+'.':'Since '+day+' it is '+now+', before that it was '+then+'.'
 }
+/** Daily totals can count one job on more than one day. A unique-job comparison
+ * would require the identities for each half, which this report does not carry. */
+function rateChange(r:AnalyticsReport){
+  if(sum(r.trend).writer_runs>r.workload.writer_runs)
+    return 'Some jobs span days, so daily counts cannot be compared as distinct-job pass rates.'
+  return change(r,rate,share)
+}
+function jobDayBar(d:Sum){
+  return {value:d.verified,rest:d.writer_runs-d.verified,
+    says:[count(d.verified,'recorded pass','recorded passes'),count(d.writer_runs-d.verified,'other writer-job day')]}
+}
 function Answer({report:r}:{report:AnalyticsReport}){
   const w=r.workload
   return <><p className="lead">{!w.writer_runs?'No job was worked on':w.verified?share(rate(w))+' of the jobs passed':'No job passed yet'}</p>
-    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&change(r,rate,share)}</p></>
+    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&rateChange(r)}</p></>
 }
 /** What came out and what it took. A chart needs two days, or it repeats the number above it. */
 function Results({report:r}:{report:AnalyticsReport}){
@@ -87,8 +98,11 @@ function Results({report:r}:{report:AnalyticsReport}){
   const chart=r.trend.filter(day=>day.writer_runs).length>1
   return <div className="anResults">
     <section><h2>Jobs that passed</h2><p className="figure">{formatNum(w.verified)}<small>of {formatNum(w.writer_runs)}</small></p>
-      {chart&&<Bars name="Jobs that passed over time" good bars={bars(d=>({value:d.verified,rest:d.writer_runs-d.verified,
-        says:[formatNum(d.verified)+' passed',formatNum(d.writer_runs-d.verified)+' did not']}))}/>}</section>
+      <p className="caption">A pass means a change passed its check, not that it was merged or released.</p>
+      {chart&&<>
+        <Bars name="Writer-job days and recorded passes" good bars={bars(jobDayBar)}/>
+        <p className="caption">A writer-job day counts a job once on each UTC day it was worked on. Passes count on the day the verifying writer call began; other writer-job days do not mean failed checks.</p>
+      </>}</section>
     <section><h2>What one of them costs</h2><p className="figure">{price(cost(w))}{w.verified>0&&<small>{cost(w)===1?'unit':'units'}</small>}</p>
       <p className="caption">{w.verified?'A unit is one call, unless the pool says more. Failed tries count too.'+(chart?' '+change(r,cost,price):''):count(w.units,'unit')+' and nothing passed yet.'}</p>
       {chart&&<Bars name="Units for each job that passed over time" format={price} bars={bars(d=>({value:cost(d)??0,
