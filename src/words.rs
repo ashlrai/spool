@@ -74,9 +74,7 @@ fn own() -> Result<Book> {
     match path.symlink_metadata() {
         Ok(_) => read(&path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Book::new()),
-        Err(error) => {
-            Err(error).with_context(|| format!("cannot read {}", path.display()))
-        }
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 
