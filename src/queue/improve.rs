@@ -2010,6 +2010,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     };
     p.progress.trials.follow(p.program.trial);
     if opts.plan {
+        // It asks nobody, and it still says what would stop the loop at once.
+        ensure!(
+            p.tree.elsewhere || p.tree.text(&["cat-file", "-e", "HEAD:checks.json"]).is_ok(),
+            "this repository has no checks.json. Write one with `spool check --write`, then commit it"
+        );
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();

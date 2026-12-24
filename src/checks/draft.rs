@@ -346,6 +346,13 @@ fn code(path: &str) -> bool {
     path.ends_with(".py") && own && !words.any(|w| one_of(w, other))
 }
 
+/// A folder where `unittest` looks for tests, and the name of a file in it.
+fn python_test(path: &str) -> Option<(&str, &str)> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    (["tests", "test", ""].contains(&folder) && name.starts_with("test") && name.ends_with(".py"))
+        .then_some((folder, name))
+}
+
 impl Script {
     /// Every word that can be the name of another, as in `$(MAKE) b` or `npm:b`.
     fn words(&self) -> impl Iterator<Item = &str> {
@@ -386,6 +393,8 @@ impl<'a> Project<'a> {
                     .collect()
             } else if makes(path) {
                 targets(body)
+            } else if python_test(path).is_some() {
+                continue;
             } else if path.ends_with("sh") || body.starts_with("#!") {
                 vec![(String::new(), body.clone())]
             } else {
@@ -591,10 +600,12 @@ impl<'a> Project<'a> {
         };
         let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
         let pytest = settings.into_iter().find(|p| self.says(p, "pytest"));
+        let (unittest, from) = self.unittest().unzip();
         let usual = [
             (format!("cargo test{all}"), Some("Cargo.toml")),
             ("go test ./...".into(), Some("go.mod")),
             ("python3 -m pytest".into(), pytest),
+            (unittest.unwrap_or_default(), from),
         ];
         for (line, from) in usual {
             let run = argv(&line);
@@ -606,6 +617,38 @@ impl<'a> Project<'a> {
                 self.take(tool(run), &line, from);
             }
         }
+    }
+
+    /// The tests of a Python project that needs nothing but Python, and a file that says so.
+    fn unittest(&self) -> Option<(String, &'a str)> {
+        let tests = self
+            .text
+            .iter()
+            .filter(|(path, _)| python_test(path).is_some());
+        let tests: Vec<_> = tests.map(|(path, text)| (*path, text)).collect();
+        // One that needs pytest does not run without it.
+        let brings = |text: &str, what: &str| {
+            let lines = text.lines().map(str::trim);
+            let mut lines = lines.filter(|l| l.starts_with("import ") || l.starts_with("from "));
+            lines.any(|line| line.split([' ', ',', '.']).any(|word| word == what))
+        };
+        if tests.iter().any(|(_, text)| brings(text, "pytest")) {
+            return None;
+        }
+        let mut own = tests
+            .into_iter()
+            .filter(|(_, text)| brings(text, "unittest"));
+        let (from, _) = own.next_back()?;
+        let (folder, _) = python_test(from)?;
+        let line = match folder {
+            "" => "python3 -m unittest".into(),
+            // Its files are part of a package, so they can import each other.
+            _ if self.has(&format!("{folder}/__init__.py")) => {
+                format!("python3 -m unittest discover -s {folder} -t .")
+            }
+            _ => format!("python3 -m unittest discover -s {folder}"),
+        };
+        Some((line, from))
     }
 
     /// What it takes to run at all.
@@ -986,6 +1029,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
         program
             || makes(p)
+            || python_test(p).is_some()
             || any("package.json sh")
             || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
             || p.starts_with(".github/workflows/") && any(".yml .yaml")
@@ -1402,6 +1446,48 @@ mod tests {
         assert_eq!(look(&own).0, want);
         let own = [&own[..], &[("Makefile", "test:\n\ta\n")]].concat();
         assert_eq!(look(&own).0, ["make-test: make test, "]);
+    }
+
+    #[test]
+    fn tests_that_need_nothing_but_python_are_found_without_a_setting() {
+        let unit = "#!/usr/bin/env python3\nimport sys, unittest\n";
+        let one = |all: &[(&str, &str)]| look(all).0;
+        assert_eq!(
+            one(&[("tests/test_a.py", unit), ("a.py", "")]),
+            ["unittest: python3 -m unittest discover -s tests, "]
+        );
+        assert_eq!(
+            one(&[
+                ("test/test_a.py", "from unittest import main"),
+                ("test/__init__.py", "")
+            ]),
+            ["unittest: python3 -m unittest discover -s test -t ., "]
+        );
+        assert_eq!(
+            one(&[("test_a.py", unit)]),
+            ["unittest: python3 -m unittest, "]
+        );
+        for none in [
+            // A word in a sentence is no import.
+            &[("tests/test_a.py", "# Like unittest, import it.\n")][..],
+            &[
+                ("tests/test_a.py", unit),
+                ("tests/test_b.py", "import pytest\n"),
+            ],
+            &[("tests/help.py", unit)],
+            &[("lib/tests/test_a.py", unit)],
+        ] {
+            assert_eq!(one(none), [""; 0], "{none:?}");
+        }
+        // What the project says itself comes first.
+        let own = [("tests/test_a.py", unit), ("tox.ini", "[pytest]\n")];
+        assert_eq!(one(&own), ["pytest: python3 -m pytest, "]);
+        let flow = "jobs:\n  a:\n    steps:\n      - run: python -m unittest tests/test_a.py\n";
+        let own = [("tests/test_a.py", unit), (".github/workflows/a.yml", flow)];
+        assert_eq!(
+            one(&own),
+            ["unittest: python3 -m unittest tests/test_a.py, "]
+        );
     }
 
     #[test]

@@ -1767,6 +1767,11 @@ fn terminal_and_uncertain_outcomes_are_never_dispatched_again() {
         q.status("bad", "failed", 1);
         q.status("clean", "already_passing", 0);
     }
+    let more = |id: &str| q.json(&["status", id])["more"].clone();
+    assert_eq!(
+        (more("bad"), more("clean")),
+        (json!("spool trace q-bad"), Value::Null)
+    );
     q.invoke(&["retry", "lost"], 2);
     q.invoke(&["cancel", "lost"], 2);
     // This agent stopped before the first shift ended.

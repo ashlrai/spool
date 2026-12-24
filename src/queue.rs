@@ -1731,6 +1731,10 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if view["status"] == "failed" {
+                // Only its log says what went wrong.
+                view["more"] = json!(format!("spool trace q-{id}"));
+            }
             Ok(view)
         }
         Command::Cancel { id } => queue.control(&id, false),

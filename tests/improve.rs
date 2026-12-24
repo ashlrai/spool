@@ -5332,3 +5332,16 @@ fn an_agent_cannot_take_a_leader_step() {
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("an agent cannot answer for a person"), "{err}");
 }
+
+#[test]
+fn a_plan_says_at_once_that_the_project_has_no_checks() {
+    let f = Factory::new();
+    fs::remove_file(f.root().join("app/checks.json")).unwrap();
+    f.commit("No checks");
+    for options in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"], options].concat());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{options:?}");
+        assert!(said.contains("has no checks.json"), "{options:?}: {said}");
+    }
+}

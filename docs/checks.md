@@ -13,8 +13,8 @@ spool check --write
 
 It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
-these runs the tests of a Cargo project, a Go module or pytest, it adds the usual
-command. Then it tries each one:
+these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
+it adds the usual command. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
