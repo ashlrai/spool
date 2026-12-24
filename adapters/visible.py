@@ -357,10 +357,7 @@ def _read(browser, script, url, limit, *extra):
                 raise
             data = b""
             stream = process.stdout.fileno()
-            while len(data) <= limit:
-                chunk = os.read(stream, limit + 1 - len(data))
-                if not chunk:
-                    break
+            while len(data) <= limit and (chunk := os.read(stream, limit + 1 - len(data))):
                 data += chunk
     except OSError:
         raise _ReadFailed() from None
