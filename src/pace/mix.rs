@@ -66,7 +66,10 @@ fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse 
         .filter(|(groups, windows)| {
             groups
                 .iter()
-                .all(|(id, d)| source.group(pool, id, at).0 >= d.units)
+                .all(|(id, d)| {
+                    let slots: u64 = pool.groups[id].slots.into();
+                    source.group(pool, id, at).0 >= d.units && slots >= d.slots()
+                })
                 && windows.iter().all(|(id, units)| {
                     let most = match pool.windows[id] {
                         Window::Expires { .. } => source.window(pool, id, at).0,
