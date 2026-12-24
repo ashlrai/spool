@@ -64,19 +64,16 @@ fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse 
         })
         .map(|a| demand(pool, &a.readers, &a.writer))
         .filter(|(groups, windows)| {
-            groups
-                .iter()
-                .all(|(id, d)| {
-                    let slots: u64 = pool.groups[id].slots.into();
-                    source.group(pool, id, at).0 >= d.units && slots >= d.slots()
-                })
-                && windows.iter().all(|(id, units)| {
-                    let most = match pool.windows[id] {
-                        Window::Expires { .. } => source.window(pool, id, at).0,
-                        _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
-                    };
-                    most >= *units
-                })
+            groups.iter().all(|(id, d)| {
+                let slots: u64 = pool.groups[id].slots.into();
+                source.group(pool, id, at).0 >= d.units && slots >= d.slots()
+            }) && windows.iter().all(|(id, units)| {
+                let most = match pool.windows[id] {
+                    Window::Expires { .. } => source.window(pool, id, at).0,
+                    _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
+                };
+                most >= *units
+            })
         });
     let mut last = LastUse::default();
     for (groups, windows) in consumers {
