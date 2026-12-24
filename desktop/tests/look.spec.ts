@@ -122,7 +122,12 @@ test('persistent agents work on the loop even without a local agent or job',asyn
         teammate:{kind:'chatgpt-dot',state:'idle',open:[]}},
     ]
   })
-  await expect(page.getByRole('heading',{name:'1 at work',level:1})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Recent reported activity',level:1})).toBeVisible()
+  const evidence=page.getByRole('region',{name:'Persistent agent evidence'})
+  await expect(evidence).toContainText('Claude Duet')
+  await expect(evidence).toContainText('Last observation unavailable')
+  await expect(evidence).toContainText('Current status not confirmed')
+  await expect(evidence).not.toContainText('OpenAI Dot')
   await expect(beads(page)).toHaveCount(1)
   await expect(page.locator('.bead.free')).toHaveCount(0)
   const duet=beads(page).and(page.getByRole('button',{name:'Claude Duet, Pushed a fix to #17',exact:true}))

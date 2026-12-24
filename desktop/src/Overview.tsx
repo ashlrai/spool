@@ -17,7 +17,7 @@ import { Leftovers } from './Leftovers'
 import { Shares } from './Share'
 import { Standstill } from './Factories'
 import { SpoolRack } from './Spools'
-import { doing, WorkingNow } from './Live'
+import { doing, PersistentEvidence, WorkingNow } from './Live'
 import type { Panel } from './layout'
 
 function More({app,page}:{app:App;page:Page}){
@@ -62,12 +62,12 @@ function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
-  const mates=(s.accounts??[]).filter(a=>a.teammate?.state==='working'),active=all.length+mates.length,total=agents.length+mates.length
+  const mates=[...new Map((s.accounts??[]).filter(a=>a.teammate?.state==='working').map(a=>[a.id,a])).values()],active=new Set(all.map(w=>w.row.worker)).size,total=agents.length+mates.length
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=total-here.length
+  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=agents.length-here.length
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' in the cloud']
-  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' working'].filter(Boolean)
+  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' with recent reported evidence'].filter(Boolean)
   const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} mates={mates}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
@@ -76,17 +76,21 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
       <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
   }
-  return <div className="view">
-    <Standstill app={app}/>
-    {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
-      <div><h1>{active?<><Count n={active}>{formatNum(active)}</Count> at work</>:headline(total,0)}</h1>
-        {total?<><Calm app={app}>{out}</Calm><p>{where.filter(Boolean).join(' and ')}. <span>{states.join(', ')}.</span></p></>:
+  const questions=asks(app), entry=questions[0]
+  const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null
+  const ordinaryHero=<div className="intro hero">
+      <div><h1>{active?<><Count n={active}>{formatNum(active)}</Count> at work</>:mates.length?'Recent reported activity':headline(total,0)}</h1>
+        {total?<>{passive?out:<Calm app={app}>{out}</Calm>}<p>{where.some(Boolean)&&where.filter(Boolean).join(' and ')+'. '}<span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
             {out}</>}</div>
       {loop}
-    </div>}
+    </div>
+  return <div className="view">
+    <Standstill app={app}/>
+    {questions.length?<Inbox app={app} compact={passive}>{passive?ordinaryHero:<>{loop}{out}</>}</Inbox>:ordinaryHero}
     {busy&&<WorkingNow app={app} all={all}/>}
+    <PersistentEvidence app={app} mates={mates}/>
     {later.length>0&&<section aria-label="Waiting"><div className="sectionHead"><h2>Waiting</h2><More page="queue" app={app}/></div>
       {later.map(wait=><WaitLine key={wait.says} wait={wait}/>)}</section>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
