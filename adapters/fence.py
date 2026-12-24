@@ -252,6 +252,9 @@ def serve(folders, room):
     calls, by_id, rest, cancelled = set(), {}, b"", object()
     deadlines = []
 
+    def not_json(value):
+        raise ValueError(value)
+
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
@@ -331,7 +334,7 @@ def serve(folders, room):
                 *lines, rest = (rest + said).split(b"\n")
                 for line in lines:
                     try:
-                        take(json.loads(line))
+                        take(json.loads(line, parse_constant=not_json))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
     for call in calls:
