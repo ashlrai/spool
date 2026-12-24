@@ -1167,3 +1167,27 @@ fn an_unreadable_record_is_not_mistaken_for_an_empty_one() {
     fs::write(&record, before).unwrap();
     place.end();
 }
+
+#[test]
+fn a_named_stop_keeps_other_stopped_commands_in_the_record() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.start("remote serve --port 0");
+    place.start("usage --watch 60");
+    place.until("worker", || place.at("started").exists());
+
+    place.json(&["service", "stop", "queue"]);
+    place.system("power-off");
+    let answer = place.json(&["service", "stop", "remote"]);
+    assert_eq!(answer["stopped"], json!(["remote"]));
+    assert_eq!(answer["finishing"], json!([]));
+
+    let commands = place.record()["commands"].take();
+    assert_eq!(commands["queue"]["stopped"], json!(true));
+    assert_eq!(commands["remote"], Value::Null);
+    assert_eq!(commands["usage"]["stopped"], json!(false));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.end();
+}

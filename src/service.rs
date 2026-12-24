@@ -546,7 +546,9 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         }
     }
     if !alive {
-        book.commands.retain(|_, kept| !kept.stopped);
+        book.commands.retain(|id, kept| {
+            !kept.stopped || name.is_some_and(|name| name != id)
+        });
     }
     let left = book.wanted().next().is_some();
     if left || alive {
