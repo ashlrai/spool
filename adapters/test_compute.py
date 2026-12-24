@@ -924,6 +924,16 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling does not support this system. Retrying will not help. "
                                          "Use a macOS, Linux or Windows computer.\n")
 
+    def test_unknown_arguments_are_rejected_with_a_next_step(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}) as collect:
+            self.assertEqual(m.main(["--diskonly"]), 1)
+        collect.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
+                                         "Run it with no arguments, or with --disk-only for only disk data.\n")
+
     def test_missing_cpu_or_memory_totals_explain_what_failed_on_stderr(self):
         for threads, total, expected in (
             (0, 8 * m.GIB, "CPU thread count"),

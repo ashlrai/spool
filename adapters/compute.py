@@ -722,10 +722,14 @@ def spool():
     return {"spool": version} if isinstance(version, str) else {}
 
 
-def main():
+def main(argv=()):
     try:
-        if sys.argv[1:] == ["--disk-only"]:
+        if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
+        elif argv:
+            print("Compute sampling does not understand its arguments. "
+                  "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
+            raise ValueError
         else:
             report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
@@ -743,4 +747,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
