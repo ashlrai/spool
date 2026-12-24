@@ -872,10 +872,7 @@ sys.exit(code)
         f.call(&f.post(), "ok", 0);
         let scan = f.call("replies", "ok", 0);
         assert_eq!(scan["matched"], 1);
-        assert_eq!(
-            f.call("replies", "uncommitted", 1),
-            hold("unavailable")
-        );
+        assert_eq!(f.call("replies", "uncommitted", 1), hold("unavailable"));
         assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
     }
 
