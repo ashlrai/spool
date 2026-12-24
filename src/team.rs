@@ -180,7 +180,10 @@ fn message() -> Result<String> {
 fn plain_instructions(root: &Path) -> Result<()> {
     for name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
         if let Ok(metadata) = fs::symlink_metadata(root.join(name)) {
-            ensure!(metadata.is_file(), "expected plain project instruction files");
+            ensure!(
+                metadata.is_file(),
+                "expected plain project instruction files"
+            );
         }
     }
     Ok(())
