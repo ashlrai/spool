@@ -434,7 +434,7 @@ def scan(cli, binary, keys, deadline):
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
             command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-            if not re.search(rb"(?m)^[ \t]+" + command + rb"[ \t]+\S", help_text):
+            if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
                 raise Unsupported()
             if rpc:
                 run_cli([binary, "app-server"], cwd, env, deadline, found)
