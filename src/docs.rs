@@ -725,16 +725,16 @@ impl Versions {
     fn load() -> (Self, Option<PathBuf>) {
         let file = Self::file().ok();
         let meta = file.as_ref().and_then(|file| file.symlink_metadata().ok());
-        let link = meta
+        let plain = meta
             .as_ref()
-            .is_some_and(|meta| meta.file_type().is_symlink());
+            .is_some_and(|meta| meta.file_type().is_file());
         let said = file
             .as_ref()
-            .filter(|_| !link)
+            .filter(|_| plain)
             .and_then(|file| read::<Self>(file).ok());
         // No file is a first start. One that is there and cannot be read
         // lost the version that worked here.
-        let unreadable = file.filter(|_| meta.is_some() && (link || said.is_none()));
+        let unreadable = file.filter(|_| meta.is_some() && (!plain || said.is_none()));
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);
@@ -754,8 +754,10 @@ impl Versions {
 /// never fails with it.
 pub(crate) fn seen() {
     if let Ok(file) = Versions::file() {
-        let link = file.is_symlink();
-        if !link && read::<Versions>(&file).map_or(true, |last| last.now != VERSION) {
+        let plain = file
+            .symlink_metadata()
+            .map_or(true, |meta| meta.file_type().is_file());
+        if plain && read::<Versions>(&file).map_or(true, |last| last.now != VERSION) {
             let _ = save(&file, &Versions::load().0);
         }
     }

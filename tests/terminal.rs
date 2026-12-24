@@ -1273,6 +1273,44 @@ fn a_version_symlink_is_neither_read_nor_written() {
 }
 
 #[test]
+fn a_version_fifo_is_neither_read_nor_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config/spool/version.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    assert!(Command::new("mkfifo").arg(&file).status().unwrap().success());
+    let finish = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..150 {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("spool {} waited on the fifo", args.join(" "));
+        }
+        child.wait_with_output().unwrap()
+    };
+    let done = finish(&["changelog"]);
+    assert_eq!(done.status.code(), Some(0));
+    let shown = String::from_utf8([done.stdout, done.stderr].concat()).unwrap();
+    assert!(shown.contains("spool cannot read "), "{shown}");
+    let done = finish(&["init", "team", "--model", "tiny"]);
+    assert_eq!(done.status.code(), Some(0));
+    assert!(!file.symlink_metadata().unwrap().file_type().is_file());
+}
+
+#[test]
 fn a_broken_words_symlink_is_reported_as_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
