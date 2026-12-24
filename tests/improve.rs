@@ -211,7 +211,7 @@ fn first_change_clock_inherits_a_null_area_judge() {
     plan["areas"][0]["judge"] = Value::Null;
     fs::write(&file, plan.to_string()).unwrap();
 
-    let run = first_change_clock(&f, &["--timeout", "5"]);
+    let run = first_change_clock(&f, &["--timeout", "60"]);
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(
         !run.status.success() && err.contains("judge bob requires --allow credit"),

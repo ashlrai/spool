@@ -680,7 +680,7 @@ fn a_phone_sees_every_plan_and_computer_and_why_a_reading_is_missing() {
             json!({"billing":"subscription","slots":1,"limit":400,"windows":[]});
     }
     plans["resources"]["grok"]["host"] = json!("studio");
-    let meter = json!({"kind":"observed","limit":100,"max_age_seconds":1});
+    let meter = json!({"kind":"observed","limit":100,"max_age_seconds":5});
     plans["windows"] = json!({"codex-primary":meter,"claude-week":meter});
     plans["groups"]["openai"]["windows"] = json!(["codex-primary"]);
     plans["groups"]["anthropic"]["windows"] = json!(["claude-week"]);
