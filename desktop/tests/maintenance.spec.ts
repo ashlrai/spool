@@ -1,6 +1,6 @@
 import { type Locator, type Page } from '@playwright/test'
 import { test as base, expect, soon, visit } from './app'
-import type { Job, Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
+import type { Activity, Job, Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
 import type { ComputeSample } from '../src/Compute'
 import type { Renewal } from '../src/Renewal'
 
@@ -70,6 +70,7 @@ function factory(){
       case 'menuBar':return true
       case 'companion':return false
       case 'history':return {turns:[],unreadable:0}
+      case 'activity':return {as_of:snapshot.as_of,since:snapshot.as_of-req.minutes*60,runs:[],unreadable:0,truncated:false,hands_stopped:false} satisfies Activity
       case 'snapshot':
         if(state.lost&&req.refresh)throw Error('Connection lost')
         if(state.readLost&&!req.refresh)throw Error('Private synthetic read failure')
@@ -732,6 +733,7 @@ test('a failed passive ledger read labels cached work as not current until a suc
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool}]
   await page.clock.install()
   await page.goto('/')
+  await expect.poll(()=>fixture.calls.some(c=>c.op==='activity'&&c.minutes===1)).toBe(true)
   await visit(page,'Work queue')
   const status=page.locator('.systemState')
   const job=page.getByRole('table',{name:'Working now',exact:true}).getByRole('button',{name:'still-here',exact:true})
