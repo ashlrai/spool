@@ -109,9 +109,12 @@ def version(tool, value):
 
 
 def number(value):
-    parts = [int(part) for part in value.split("-")[0].replace("+", ".").split(".")]
+    base, plus, build = value.split("-")[0].partition("+")
+    parts = [int(part) for part in base.split(".")]
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
+    if plus:
+        parts.append(int(build))
     return tuple(parts)
 
 

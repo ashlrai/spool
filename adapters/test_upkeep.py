@@ -1056,6 +1056,13 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.package_source(app, "1.14.0", meta)
 
+    def test_lmstudio_zero_build_orders_after_the_same_version(self):
+        current = u.Install("lm-studio", "0.3.9", "app", u.MAC_APPS / "LM Studio.app")
+        newer = u.Install("lm-studio", "0.3.9+0", "app", u.MAC_APPS / "LM Studio.app")
+        u.validate_pair(current, "0.3.9+0")
+        with self.assertRaisesRegex(u.Refusal, "installed_newer"):
+            u.validate_pair(newer, "0.3.9")
+
     def test_fetch_rejects_wrong_digest_redirect_or_unbounded_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
         for i, (code, size) in enumerate([(200, 3), (302, 3), (200, u.MAX_ARCHIVE + 1), (200, 0)]):
