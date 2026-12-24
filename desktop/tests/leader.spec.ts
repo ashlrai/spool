@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { type Locator, type Page } from '@playwright/test'
 import { expect } from './app'
 import { answer, createFleet, test } from './native'
-import type { Snapshot } from '../src/types'
+import type { Snapshot, Turn } from '../src/types'
 
 const panel=(page:Page)=>page.getByRole('complementary',{name:'Leader'})
 const who=(page:Page)=>panel(page).getByRole('button',{name:/^Who answers/})
@@ -274,7 +274,7 @@ test('a model that its tool has no more gives way to its successor, and a new on
   }
   await pick('6.2-astra high','GPT-6.2-Astra, high')
   await check('gpt-6.4-astra','gpt-6.1-terra')
-  await expect(panel(page)).toContainText('GPT-6.2-Astra is no longer offered, so GPT-6.4-Astra answers.')
+  await expect(panel(page)).toContainText('GPT-6.2-Astra is no longer offered, so GPT-6.4-Astra is selected.')
   await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.4-Astra, high')
   await who(page).click()
   await named(list(page).getByRole('group',{name:/^Codex/}).getByRole('option'),['GPT-6.4-Astra, high, chosen','GPT-6.1 Terra, medium'])
@@ -297,15 +297,15 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   const {token}=await native.trust(true),line=panel(page).locator('.disclosure'),refresh=page.getByRole('button',{name:'Refresh usage and probes'})
   await native.load(page)
   await refresh.click()
-  await expect(line.locator('summary')).toHaveText(/^GPT-6\.3-Astra answers\. Then Fable 5\.2\. Data on/)
+  await expect(line.locator('summary')).toHaveText(/^Next eligible: GPT-6\.3-Astra\. Fallback: Fable 5\.2\. Data on/)
   // As soon as its limit is used up, the next one is named, with what holds the first one.
   writeFileSync(join(native.root,'left.json'),'{"codex-primary":0}')
   await refresh.click()
-  await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
+  await expect(line.locator('summary')).toHaveText(/^Next eligible: Fable 5\.2\. Fallback: Opus 5\.6\. Data on/)
   await line.locator('summary').click()
   await expect(line).toContainText(/GPT-6\.3-Astra: used up, back in \dd\./)
   await who(page).click()
-  await expect(row(page,/^Auto/)).toContainText('Fable 5.2 answers now')
+  await expect(row(page,/^Auto/)).toContainText('Next eligible: Fable 5.2')
   await page.keyboard.press('Escape')
   await box(page).fill('Is anything stuck?')
   await page.keyboard.press('Enter')
@@ -317,19 +317,19 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   Object.assign(s.workers.fable,{off:true,blocked:'fable is turned off'})
   await checked(page)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
+  await expect(line.locator('summary')).toHaveText(/^Next eligible: Fable 5\.2\. Fallback: Opus 5\.6\. Data on/)
   // Only when nothing is left anywhere, nobody does. Then it says who is back first.
   const pause=(id:string,hours:number)=>{const w=s.workers[id];w.leader_blocked=w.blocked=`group ${w.group} paused until later`;s.groups[w.group].paused_until=s.as_of+hours*3600+60}
   pause('fable',4);pause('claude',4);pause('agy',2)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Local model answers\. Data on/)
+  await expect(line.locator('summary')).toHaveText(/^Next eligible: Local model\. Data on/)
   pause('local',5)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Spool answers from the map\. Antigravity is back in 2h\./)
+  await expect(line.locator('summary')).toHaveText(/^Spool can answer from the map\. Antigravity is back in 2h\./)
   await expect(line).toContainText('Opus 5.6: used up, back in 4h.')
 })
 
-test('Spool answers from the map when no model can answer',async({page,native})=>{
+test('Spool can answer from the map when no model can answer',async({page,native})=>{
   withModels(native.root)
   const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
   delete pool.groups.workstation.spare
@@ -340,7 +340,7 @@ test('Spool answers from the map when no model can answer',async({page,native})=
   native.cli('queue','add','mission.json','--id','waiting')
   await native.invoke({token,request:{op:'snapshot',refresh:true}})
   await native.load(page)
-  await expect(panel(page).locator('summary')).toContainText('Spool answers from the map.')
+  await expect(panel(page).locator('summary')).toContainText('Spool can answer from the map.')
   await box(page).fill('What waits?')
   await box(page).press('Enter')
   const turn=panel(page).locator('.turn').last()
@@ -393,4 +393,36 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await page.keyboard.press('Escape')
   await panel(page).getByRole('button',{name:'Let Spool pick'}).click()
   await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
+})
+
+test('the next preference and recorded answers are separate facts',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  const line=panel(page).locator('.disclosure summary')
+  await expect(line).toContainText('Next eligible: GPT-6.3-Astra.')
+  const at=Math.floor(Date.now()/1000)
+  const result=(id:string,writer:string|null,status:string,uses?:Turn['uses']):Turn=>({
+    id,writer,status,uses,message:id,answer:'Recorded answer',at,action:null,units:1,handoffs:0,resume:null})
+  const turns=[
+    result('receipt-map',null,'map'),
+    result('receipt-older','codex','verified'),
+    result('receipt-actual','fable','verified',{name:'Fable 5.2 archived',words:'Fable 5.2 archived',mark:'claude',effort:'high',exact:true,fast:false})
+  ]
+  await answer(page,'history',{turns,unreadable:0})
+  await page.getByRole('button',{name:'Reload conversation'}).click()
+  const shown=(id:string)=>panel(page).locator('.turn').filter({has:page.getByText(id,{exact:true})})
+  await expect(shown('receipt-actual').locator('.speaker')).toContainText('Fable 5.2 archived')
+  await expect(shown('receipt-older').locator('.speaker')).toContainText('Worker codex, model not recorded')
+  await expect(shown('receipt-older').locator('.speaker')).not.toContainText('GPT-6.3-Astra')
+  await expect(shown('receipt-map').locator('.speaker')).toContainText('Spool')
+  await expect(shown('receipt-map').locator('.turnMeta')).toContainText('From the map, no model called')
+  await who(page).click()
+  await expect(row(page,'Opus 5.6')).toBeVisible()
+  await page.keyboard.type('opus max')
+  await page.keyboard.press('Enter')
+  await expect(line).toContainText('Selected: Opus 5.6.')
+  await expect(shown('receipt-actual').locator('.speaker')).toContainText('Fable 5.2 archived')
+  await expect(shown('receipt-older').locator('.speaker')).toContainText('Worker codex, model not recorded')
 })

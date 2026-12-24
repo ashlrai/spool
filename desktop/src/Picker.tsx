@@ -106,7 +106,7 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     return !way||!free.length&&!note?[]:[{id:(at+'-'+m.name).replace(/\W+/g,'-'),name:m.name,a,m,ways:free,way,note,dim:!free.length,mine:asked.now?.m===m,run:free.length?undefined:()=>app.open({type:'agent',id:way.worker})}]
   }
   const groups:Group[]=[],out:Row[]=[]
-  if(words.every(w=>'auto spool'.includes(w)))groups.push({name:'',rows:[{id:'auto',name:'Auto',note:next[0]?next[0]+' answers now':'Nobody in your order can answer now',mine:!asked.now}]})
+  if(words.every(w=>'auto spool'.includes(w)))groups.push({name:'',rows:[{id:'auto',name:'Auto',note:next[0]?'Next eligible: '+next[0]:'Nobody in your order can answer now',mine:!asked.now}]})
   if(!words.length&&asked.last.length)groups.push({name:'Last used',rows:asked.last.flatMap(({a,m,way})=>row('last',a,m,way)).filter(r=>!r.dim).map(r=>({...r,mark:r.m!.mark??'local'}))})
   for(const a of arranged(app,state).rows){
     const rows=(a.models??[]).flatMap(m=>row(a.id,a,m,asked.last.find(old=>old.m===m)?.way)).sort((x,y)=>Number(!!x.dim)-Number(!!y.dim)),more=rows.length-4
