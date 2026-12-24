@@ -359,7 +359,7 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('Public landing pace changes the interval without inventing landings', () => withPage({ ...phone, reducedMotion: 'reduce' }, async page => {
     await page.goto('/numbers')
-    const panel = page.locator('[data-pace-panel]'), period = panel.getByLabel('Period'), interval = panel.getByLabel('Interval')
+    const panel = page.locator('[data-pace-panel]'), period = panel.getByLabel('Period', { exact: true }), interval = panel.getByLabel('Interval', { exact: true })
     await expect(period).toBeVisible()
     await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
     await expect(panel.locator('.pace-summary strong').nth(1)).toHaveText('850')
