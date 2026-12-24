@@ -154,6 +154,11 @@ pub(crate) fn unlimited() -> u64 {
     u32::MAX.into()
 }
 
+/// What is left of a limit in units, or none where nobody set one.
+pub(crate) fn left_of_limit(units: u64) -> Option<u64> {
+    Some(units).filter(|n| *n <= unlimited() / 2)
+}
+
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {

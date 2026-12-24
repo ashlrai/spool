@@ -86,6 +86,7 @@ other computers you still quit the app yourself.
 | State | What to do |
 | --- | --- |
 | `current` | Nothing. |
+| `missing` | It is not installed. Nothing, unless you want it. |
 | `available` | Apply it. An app that has it ready waits for a restart. |
 | `running` | Finish what you do in that program, then try again. |
 | `manual` | Update it the way you installed it. |

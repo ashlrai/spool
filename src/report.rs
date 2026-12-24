@@ -1,6 +1,6 @@
 //! Text presentation of the same snapshot consumed by agents. Never derive
 //! observed percentages from locally reserved dispatch units.
-use crate::show;
+use crate::{show, spec};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -58,7 +58,10 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
                     .as_u64()
                     .map_or_else(|| "-".into(), |v| v.to_string())
             };
-            let funded = number("funded");
+            let funded = match row["funded"].as_u64().map(spec::left_of_limit) {
+                Some(None) => "no limit".into(),
+                _ => number("funded"),
+            };
             let hour = number("next_hour");
             let left = row["spend_by"]
                 .as_u64()

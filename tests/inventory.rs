@@ -1545,6 +1545,10 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert_eq!(node(&known, "tool:local:claude")["state"], "signed_out");
     fs::remove_file(access).unwrap();
     let nearby = p.ok(&["topology", "--focus", "account:plan"]);
+    assert_eq!(
+        node(&nearby, "account:plan")["evidence"],
+        json!(["subscription · 2 slots", "8 of 100 units reserved or spent"])
+    );
     assert!(node(&nearby, "worker:cli").is_object());
     assert!(node(&nearby, "worker:local").is_null());
     assert!(
