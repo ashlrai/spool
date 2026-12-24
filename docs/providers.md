@@ -327,8 +327,10 @@ there. [A limit of yours](usage.md#limits-of-your-own) can say how many calls it
 ### Local models
 
 Spool asks the server on this computer only, without a password. That server can
-still pass requests on, so switch its cloud features off. If answers of an Ollama
-model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
+still pass requests on, so switch its cloud features off. See Ollama's
+[GPU hardware support](https://docs.ollama.com/gpu), including compatible NVIDIA GPUs.
+Spool talks to the model server; the runtime manages acceleration, not Spool. If answers
+of an Ollama model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
 for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
 
 Ollama can run only while a job needs it. Give the worker a port that nothing else

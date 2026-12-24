@@ -213,6 +213,9 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works ul:hover a:focus-visible:not(:hover) .work-tip {opacity: 0}
 .works a.persistent-agent {min-height: 44px; white-space: normal}
 .works a.persistent-agent img {flex: none}
+/* Compute resources can have longer names; let their labels wrap on a phone. */
+.works section:last-child a {white-space: normal; min-width: 0; min-height: 44px}
+.works section:last-child img {flex: none}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
