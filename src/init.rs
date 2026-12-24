@@ -71,6 +71,13 @@ pub struct Options {
         value_name = "UID"
     )]
     devin_preview: Option<String>,
+    /// Allow every model that the signed-in CLI marks Free, not only SWE.
+    #[arg(
+        long,
+        requires = "devin_workspace",
+        conflicts_with_all = ["devin_model", "devin_preview"]
+    )]
+    devin_free: bool,
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
@@ -133,14 +140,6 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
         "choose a local Ollama model"
     );
     Ok(())
-}
-
-/// Whether a name stays on one model. The provider decides what an alias means.
-fn pinned(name: &str) -> bool {
-    !name
-        .to_ascii_lowercase()
-        .split(['-', '_', '.'])
-        .any(|part| matches!(part, "auto" | "latest" | "default"))
 }
 
 fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
@@ -507,7 +506,7 @@ fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str
             && model
                 .strip_prefix("claude-")
                 .is_some_and(|id| { id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) })
-            && pinned(model),
+            && crate::providers::pinned(model),
         "pin an exact claude- model for {CONSOLE}"
     );
     ensure!(
@@ -792,6 +791,7 @@ pub fn init(options: Options) -> Result<Value> {
         devin_workspace,
         devin_model,
         devin_preview,
+        devin_free,
         replace,
     } = options;
     let described = agents::described(&connect);
@@ -820,7 +820,7 @@ pub fn init(options: Options) -> Result<Value> {
                 && devin_model.is_none()
                 && crate::providers::public_id(uid)
                 && uid.split(['-', '_', '.']).next() != Some("swe")
-                && pinned(uid),
+                && crate::providers::pinned(uid),
             "name one exact non-SWE model of Devin with --devin-preview"
         );
     }
@@ -884,7 +884,7 @@ pub fn init(options: Options) -> Result<Value> {
         models
             .chain(&glm_model)
             .chain(&devin_model)
-            .all(|name| pinned(name)),
+            .all(|name| crate::providers::pinned(name)),
         "pin an exact model, not a name that can move to another one"
     );
     ensure!(
@@ -1045,6 +1045,9 @@ pub fn init(options: Options) -> Result<Value> {
                 .extend(["--devin-included".into(), "--decline-events".into()]);
             if let Some(uid) = devin_preview {
                 r.command.extend(["--devin-preview".into(), uid]);
+            }
+            if devin_free {
+                r.command.push("--devin-free".into());
             }
             r.group = "devin-included".into();
             let mut group = pool.groups["devin"].clone();

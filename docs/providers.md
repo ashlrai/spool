@@ -177,18 +177,22 @@ spool init my-devin --all-in --track devin-max-cli --connect devin \
 
 This uses the newest `swe-high`, which is free on some plans. Before every prompt the
 worker asks the signed-in CLI whether that exact model is still free, and declines the
-job if not. Two other ways:
+job if not. Three other ways:
 
+- `--devin-free` allows every model that Devin lists as free, from whichever maker. With
+  `--all-in --learn`, the queue tries them and goes on with those that do best. Some cost
+  nothing because their maker is still testing them, so read there what happens to your code first.
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
   [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
-- `--devin-preview UID` uses that model for as long as Devin lists it as free.
+- `--devin-preview UID` uses that one model for as long as Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
 
-`spool providers --refresh` lists the models of your plan by price. This worker never
-starts Devin Cloud. [Another one](hosted.md#devin) can.
+`spool providers --refresh` lists the models of your plan by price, and from then on
+`spool models` shows them too. `spool upkeep configure --integrations` lets Spool read them
+again [by itself](integrations.md#let-it-happen-by-itself). This worker never starts Devin Cloud. [Another one](hosted.md#devin) can.
 
 ### Grok Build
 
@@ -672,7 +676,8 @@ that do best.
 spool models
 ```
 
-**Offered** holds the models that each account's tool listed last, and their efforts.
+**Offered** holds the models that each account's tool listed last, and their efforts. For Devin
+it also says the **price** in its plan, and whether your worker is **allowed** to use the model.
 **Work** holds a row for each kind of job, agent and model of the last two weeks, with how
 many went well and the usual time. Its **state** says whether the queue uses this model,
 still tries it or has left it. The app shows the same in the details of an agent.

@@ -75,6 +75,10 @@ pub struct Offer {
     /// Its place in the list, which starts with what the tool likes best.
     #[serde(default)]
     pub place: u32,
+    /// What it costs of the plan, where the tool says so: `free`, `low`, `medium`,
+    /// `high`, or `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<String>,
 }
 
 impl Offer {
@@ -85,6 +89,7 @@ impl Offer {
         Self {
             usual: self.usual.shown(plain),
             efforts: self.efforts.into_iter().filter(word).take(16).collect(),
+            price: self.price.filter(word),
             ..self
         }
     }
