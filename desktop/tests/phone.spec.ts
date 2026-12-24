@@ -154,9 +154,19 @@ const flaws=(page:Page)=>page.evaluate(()=>{
   }
   // The header and the tabs lie over what scrolls below them. Anything else has its own place.
   const layer=(e:Element)=>e.closest('header,.foot')
+  const rect=(r:DOMRect)=>[r.x,r.y,r.width,r.height].map(v=>Math.round(v*10)/10).join(',')
+  const detail=(e:Element,r:DOMRect)=>{
+    const style=getComputedStyle(e)
+    return `${e.tagName.toLowerCase()}.${e.getAttribute('class')??''} "${(e.textContent??'').slice(0,45)}" range=${rect(r)} box=${rect(e.getBoundingClientRect())} font=${style.fontSize}/${style.lineHeight} display=${style.display} adjust=${style.getPropertyValue('-webkit-text-size-adjust')}`
+  }
   lines.forEach(([e,a],n)=>{
-    if(lines.slice(n+1).some(([other,b])=>layer(e)===layer(other)&&Math.min(a.right,b.right)-Math.max(a.left,b.left)>2&&
-      Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.3*Math.min(a.height,b.height)))note('under other text',e)
+    const next=lines.slice(n+1).find(([other,b])=>layer(e)===layer(other)&&Math.min(a.right,b.right)-Math.max(a.left,b.left)>2&&
+      Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.3*Math.min(a.height,b.height))
+    if(next){
+      const [other,b]=next
+      found.push('under other text: '+detail(e,a)+' vs '+detail(other,b)+
+        ` | viewport=${innerWidth}x${innerHeight} visual=${visualViewport?.width}x${visualViewport?.height} scale=${visualViewport?.scale} dpr=${devicePixelRatio} scrollY=${scrollY}`)
+    }
   })
   return found
 })
