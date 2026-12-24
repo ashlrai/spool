@@ -228,6 +228,7 @@ impl Campaign {
             },
             templates: vec![t],
             targets: vec![Target::Mission { index: 0, paths }],
+            now_sha256: pool_sha256.clone(),
             pool_sha256,
             pin,
         })
@@ -323,6 +324,7 @@ pub(in crate::queue) fn run(
             pool_path,
             opts,
             cancelled: &cancelled,
+            first: None,
             pin: campaign.pin.clone(),
             end: None,
             generation: 0,
