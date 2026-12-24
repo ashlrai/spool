@@ -223,15 +223,13 @@ def help_fields(text, usage):
     tail = re.escape(" " + rest[0]) if rest else ""
     require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[]|$)", plain))
-    headings = {"commands:", "subcommands:"}
-    if usage == "devin":
-        headings.add("sessions:")
     commands, section = set(), False
     for line in plain.splitlines():
         if line and not line[0].isspace():
             # Cobra and the like qualify the table, e.g. "Available Commands:".
             heading = line.strip().lower()
-            section = heading in headings or heading.endswith((" commands:", " subcommands:"))
+            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
+                       or (usage == "devin" and heading == "sessions:"))
         if section:
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
                              r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)
