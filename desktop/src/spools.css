@@ -22,6 +22,7 @@
 .shelf .old strong {color:var(--soft)}
 .shelf li b {font-size:13px;color:var(--text)}
 .shelf li small {font-size:12px;line-height:1.45;color:var(--soft);white-space:nowrap}
+.shelf li small.rackDollars{display:block;font-weight:430;white-space:normal}
 .shelf h3 {margin:8px 8px 0;font-weight:550;color:var(--text)}
 
 .view .mixList>div {grid-template-columns:minmax(150px,30%) 1fr 132px}

@@ -523,9 +523,12 @@ describe('site pages', { concurrency: 6 }, () => {
   }))
 
   for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Game development guide is readable from the homepage at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {
-    const section = page.locator('#game-development')
-    await expect(section.getByRole('heading', { name: 'A software factory for game development' })).toBeVisible()
-    const guide = section.getByRole('link', { name: 'Read the game development guide' })
+    const section = page.locator('#audiences')
+    await expect(section.getByRole('heading', { name: 'Who Spool is for' })).toBeVisible()
+    await expect(section.getByRole('listitem')).toHaveCount(4)
+    await expect(section.getByRole('heading', { name: 'Products and games' })).toBeVisible()
+    assert.ok(await section.evaluate(el => el.previousElementSibling.classList.contains('help') && el.nextElementSibling.id === 'contact'))
+    const guide = section.locator('#game-development').getByRole('link', { name: 'game development' })
     await guide.scrollIntoViewIfNeeded()
     const box = await guide.boundingBox()
     assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, 'the guide link fits a tap target')
@@ -663,6 +666,29 @@ describe('site pages', { concurrency: 6 }, () => {
       assert.ok(plain.includes('- ' + name + ': ' + tip))
     }
     for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
+  }))
+
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const section = page.locator('.works section').first()
+    const rows = section.locator('a')
+    for (const [name, mark] of [['Grok Build TUI', 'grok'], ['Grok Build ACP', 'cursor']]) {
+      const row = section.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row.locator('img')).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await expect(row).toHaveAttribute('href', /\/docs\/providers/)
+    }
+    await expect(section.getByRole('link', { name: /^Grok Build ACP/ })).toHaveAttribute('aria-description', 'Formerly Cursor.')
+    const bounds = await rows.evaluateAll(links => links.map(link => {
+      const text = Array.from(link.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      return { lines: range.getClientRects().length, fits: link.scrollWidth <= link.clientWidth + 1, height: link.getBoundingClientRect().height }
+    }))
+    assert.ok(bounds.every(row => row.lines === 1 && row.fits))
+    if (width <= 390) {
+      assert.ok(bounds.every(row => row.height >= 44))
+      assert.equal(new Set(bounds.map(row => row.height)).size, 1)
+    }
   }))
 
   test('Every page fits into the window', async () => {
