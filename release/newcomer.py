@@ -293,7 +293,7 @@ def received(folder):
             if not isinstance(row, dict) or not isinstance(row.get("system"), str) or not isinstance(row.get("failed"), dict):
                 raise ValueError("not a result")
             yield row
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             print(f"Cannot read {path}: {error}")
 
 
