@@ -1,7 +1,17 @@
 use super::{Entry, Ledger, Map, Queue, Status, Value, read, save, show, sync_directory};
+use crate::inbox::WEEK;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, fs, path::PathBuf, time::SystemTime};
+use std::{
+    cmp::Reverse,
+    collections::BTreeSet,
+    fs::{self, File},
+    path::PathBuf,
+    time::SystemTime,
+};
+
+/// Older ones are counted anew.
+const VERSION: u8 = 2;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Counts {
@@ -10,6 +20,40 @@ pub(super) struct Counts {
     statuses: Map<usize>,
     units: u64,
     latest: Vec<Recent>,
+    /// The same sums for the jobs of each pool.
+    pools: Map<Sums>,
+    last_finished: Option<u64>,
+    /// When a job ended that somebody may have to look at, for a week.
+    asking: Vec<(u64, String)>,
+    /// Their runs can know more than their receipts.
+    abandoned: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Sums {
+    pub(super) statuses: Map<usize>,
+    pub(super) units: u64,
+    pub(super) last_verified: Option<u64>,
+}
+
+/// What a report about all jobs needs, without those that only count.
+pub(super) struct Known {
+    pub(super) entries: Vec<Entry>,
+    pub(super) unreadable: Vec<String>,
+    /// The sums of all finished jobs that are not among the entries.
+    pub(super) rest: Map<Sums>,
+    pub(super) last_finished: Option<u64>,
+}
+
+impl Known {
+    pub(super) fn all(entries: Vec<Entry>, unreadable: Vec<String>) -> Self {
+        Self {
+            entries,
+            unreadable,
+            rest: Map::new(),
+            last_finished: None,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -42,8 +86,54 @@ fn name(status: Status) -> Result<String> {
         .context("invalid receipt status")
 }
 
-impl Counts {
+impl Sums {
     fn add(&mut self, e: &Entry) -> Result<()> {
+        *self.statuses.entry(name(e.status)?).or_default() += 1;
+        self.units = self.units.checked_add(e.units).context("unit overflow")?;
+        if e.status == Status::Verified {
+            self.last_verified = self.last_verified.max(Some(e.updated_at));
+        }
+        Ok(())
+    }
+
+    /// None if it was never added.
+    fn take(&mut self, e: &Entry) -> Option<()> {
+        let total = self.statuses.get_mut(&name(e.status).ok()?)?;
+        *total = total.checked_sub(1)?;
+        self.units = self.units.checked_sub(e.units)?;
+        Some(())
+    }
+}
+
+impl Counts {
+    fn new() -> Self {
+        Self {
+            version: VERSION,
+            jobs_changed: None,
+            statuses: Map::new(),
+            units: 0,
+            latest: Vec::new(),
+            pools: Map::new(),
+            last_finished: None,
+            asking: Vec::new(),
+            abandoned: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, e: &Entry) -> Result<()> {
+        let pool = &e.identity.pool_sha256;
+        self.pools.entry(pool.clone()).or_default().add(e)?;
+        if e.worked() {
+            self.last_finished = self.last_finished.max(Some(e.updated_at));
+        }
+        let lately = super::now().saturating_sub(WEEK);
+        self.asking.retain(|(at, _)| *at > lately);
+        if e.asks_after_its_end() && e.updated_at > lately {
+            self.asking.push((e.updated_at, e.id.clone()));
+        }
+        if e.status == Status::Abandoned {
+            self.abandoned.push(e.id.clone());
+        }
         *self.statuses.entry(name(e.status)?).or_default() += 1;
         self.units = self.units.checked_add(e.units).context("unit overflow")?;
         self.latest.push(Recent::of(e));
@@ -81,7 +171,7 @@ impl Counts {
             .statuses
             .values()
             .try_fold(0usize, |a, b| a.checked_add(*b));
-        self.version == 1
+        self.version == VERSION
             && total.is_some_and(|n| n.min(show::LATEST) == self.latest.len())
             && self.statuses.keys().all(|s| {
                 serde_json::from_value::<Status>(Value::String(s.clone()))
@@ -124,6 +214,11 @@ impl Queue<'_> {
     pub(super) fn save_receipt(&self, old: &Entry, new: &Entry) -> Result<()> {
         let done = new.status.finished();
         let was_done = old.status.finished();
+        // What changes after the end is seldom something that counts here.
+        let sums = |e: &Entry| (Recent::of(e), e.identity.pool_sha256.clone());
+        if done && was_done && sums(old) == sums(new) {
+            return save(&self.receipt(&new.id), new);
+        }
         let mut counts = (done && !was_done).then(|| self.read_counts()).flatten();
         if done || was_done {
             self.invalidate_counts()?;
@@ -182,19 +277,97 @@ impl Queue<'_> {
         Ok((entries, unreadable, None))
     }
 
+    /// The jobs that a report about all of them shows: the open ones, those that somebody
+    /// may have to look at, and with `since` those that ended from then on. None where only
+    /// a look at every job can tell.
+    pub(super) fn known(&self, ledger: &Ledger, since: Option<u64>) -> Option<Known> {
+        // Whoever reads waits for no shift, and no shift for them.
+        let _edit = self.dir.is_dir().then(|| self.edit_now())??;
+        if !self.has_active_dir().ok()? {
+            return None;
+        }
+        if let Some(counts) = self.read_counts() {
+            let total: usize = counts.statuses.values().sum();
+            // Only so many of the last ones are kept by their time.
+            let oldest = counts.latest.last().map_or(0, |r| r.at);
+            if since.is_some_and(|at| at <= oldest) && total > counts.latest.len() {
+                return None;
+            }
+            if let Some(known) = self.indexed(counts, ledger, since) {
+                return Some(known);
+            }
+        }
+        let (entries, unreadable) = self.entries_at(Some(ledger)).ok()?;
+        let settled = |e: &Entry| !e.status.finished() || !e.in_hand(ledger);
+        if entries.iter().all(settled) {
+            let _ = self.rebuild_counts(&entries, &unreadable, ledger);
+        }
+        Some(Known::all(entries, unreadable))
+    }
+
+    /// None if the index does not fit the receipts.
+    fn indexed(&self, counts: Counts, ledger: &Ledger, since: Option<u64>) -> Option<Known> {
+        let (mut entries, mut unreadable) = (vec![], vec![]);
+        let active = self.active_ids(false).ok()?;
+        for id in &active {
+            match self.get_at(id, Some(ledger)) {
+                // The run of one that is open can say that it was given up.
+                Ok(e) if !e.status.finished() || e.status == Status::Abandoned => entries.push(e),
+                Ok(_) => return None,
+                Err(_) if self.has_job(id).ok()? => unreadable.push(id.clone()),
+                Err(_) => {}
+            }
+        }
+        let lately = super::now().saturating_sub(WEEK);
+        let latest = counts.latest.iter();
+        let latest = latest.filter(|r| since.is_some_and(|at| r.at >= at));
+        let asking = counts.asking.iter().filter(|(at, _)| *at > lately);
+        let abandoned = counts.abandoned.iter().filter(|_| since.is_some());
+        // A job that ended can still have a call that nobody has settled.
+        let held = ledger
+            .pending
+            .keys()
+            .filter_map(|run| run.strip_prefix("q-"));
+        let held = held.filter(|id| !active.iter().any(|a| a == id) && self.path(id).is_dir());
+        let ended: BTreeSet<&str> = (latest.map(|r| &*r.id))
+            .chain(asking.map(|(_, id)| &**id))
+            .chain(abandoned.map(|id| &**id))
+            .chain(held)
+            .collect();
+        let mut rest = counts.pools;
+        for id in ended {
+            let e = self.get_at(id, Some(ledger)).ok()?;
+            if !e.status.finished() {
+                return None;
+            }
+            rest.get_mut(&e.identity.pool_sha256)?.take(&e)?;
+            entries.push(e);
+        }
+        Self::order(&mut entries);
+        unreadable.sort();
+        Some(Known {
+            entries,
+            unreadable,
+            rest,
+            last_finished: counts.last_finished,
+        })
+    }
+
+    /// The lock of `edit`, unless somebody has it.
+    fn edit_now(&self) -> Option<File> {
+        let file = crate::store::lock_file(&self.dir.join("edit.lock")).ok()?;
+        file.try_lock().ok()?;
+        crate::io_counts::locked();
+        Some(file)
+    }
+
     fn rebuild_counts(
         &self,
         entries: &[Entry],
         unreadable: &[String],
         ledger: &Ledger,
     ) -> Result<()> {
-        let mut counts = Counts {
-            version: 1,
-            jobs_changed: None,
-            statuses: Map::new(),
-            units: 0,
-            latest: Vec::new(),
-        };
+        let mut counts = Counts::new();
         self.invalidate_counts()?;
         if !self.has_active_dir()? {
             self.publish_active(entries, unreadable)?;

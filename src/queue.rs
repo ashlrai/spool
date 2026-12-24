@@ -270,6 +270,19 @@ impl Entry {
         self.status.finished() && self.status != Status::Abandoned
     }
 
+    /// A person cancels a job or gives it up, so that is no work of a factory.
+    fn worked(&self) -> bool {
+        matches!(
+            self.status,
+            Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered
+        )
+    }
+
+    /// Whether somebody may have to look at it for a week after it ended.
+    fn asks_after_its_end(&self) -> bool {
+        self.status == Status::Failed || self.identity.revises.is_some()
+    }
+
     /// The run and the ledger can know more than the receipt of such a job. Any
     /// other is what its receipt says.
     fn in_hand(&self, ledger: &Ledger) -> bool {
@@ -1513,24 +1526,47 @@ pub(crate) fn activity(
     since: Option<u64>,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let (entries, unreadable) = q.entries_at(Some(ledger))?;
+    let known = match q.known(ledger, since) {
+        Some(known) => known,
+        None => {
+            let (entries, unreadable) = q.entries_at(Some(ledger))?;
+            counts::Known::all(entries, unreadable)
+        }
+    };
+    let (entries, unreadable) = (known.entries, known.unreadable);
     let active = q.consumer_active()?;
     let mut counts = Map::<usize>::new();
     let mut units = 0_u64;
     let mut other_pending = 0;
     let mut last_verified = None;
-    let mut last_finished = None;
+    let mut last_finished = known.last_finished;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
     let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
-    let (from, older) = latest(ended.collect(), LISTED);
+    let ended: Vec<_> = ended.collect();
+    let not_read: usize = known.rest.values().flat_map(|s| s.statuses.values()).sum();
+    let too_many = (ended.len() + not_read).saturating_sub(LISTED);
+    let (from, mut older) = latest(ended, LISTED);
+    if not_read > 0 {
+        // All that are not read ended before `since`.
+        older = too_many;
+    }
+    for (pool, sums) in &known.rest {
+        for (status, n) in sums.statuses.iter().filter(|(_, n)| **n > 0) {
+            *all_counts.entry(status.clone()).or_default() += n;
+            if pool == pool_hash {
+                *counts.entry(status.clone()).or_default() += n;
+            }
+        }
+        if pool == pool_hash {
+            units += sums.units;
+            last_verified = sums.last_verified;
+        }
+    }
     let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
     let lately = now().saturating_sub(crate::inbox::WEEK);
-    let asks = |e: &Entry| {
-        let ended = e.status == Status::Failed || e.identity.revises.is_some();
-        e.open() || ended && e.updated_at > lately
-    };
+    let asks = |e: &Entry| e.open() || e.asks_after_its_end() && e.updated_at > lately;
     let mut asking = vec![];
     let rows = spread(&entries, |e| {
         if listed(e) || asks(e) || e.in_hand(ledger) {
@@ -1541,10 +1577,7 @@ pub(crate) fn activity(
     });
     for (e, row) in entries.iter().zip(rows) {
         let row = row?;
-        // A person cancels a job or gives it up, so that is no work of a factory.
-        if let Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered =
-            e.status
-        {
+        if e.worked() {
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;

@@ -731,7 +731,7 @@ fn took(state: &Path, run: &str) -> Option<u64> {
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
-    let data = overview::run(pool, state, overview::Options::offline())?;
+    let data = overview::run(pool, state, overview::Options::waiting())?;
     let book = Book::load(state)?;
     let entries = sources::all(pool, state, &book, &data);
     Ok((book, entries))
@@ -1671,7 +1671,7 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
         Ok(())
     };
     let look = || {
-        let mut data = overview::run(pool, state, overview::Options::offline())?;
+        let mut data = overview::run(pool, state, overview::Options::waiting())?;
         let mut inbox = data["inbox"].take();
         inbox["version"] = json!(1);
         inbox["as_of"] = data["as_of"].take();
