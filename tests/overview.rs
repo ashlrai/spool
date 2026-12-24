@@ -705,6 +705,24 @@ fn exhaustion_and_returned_percentages_remain_distinct_from_dispatch_units() {
 }
 
 #[test]
+fn live_status_never_probes_workers_whose_window_reading_is_unconfirmed() {
+    let f = Fleet::new();
+    let poll = ["status", "--refresh", "--all-in"];
+    f.write("remaining", "0");
+    f.cli(&poll);
+    f.write("remaining", "6250");
+    let pending = f.cli(&poll);
+    assert_eq!(pending["windows"]["week"]["doubt"], true);
+
+    let live = f.cli(&["status", "--live", "--all-in"]);
+    assert!(f.root().join("cpu.probe").exists());
+    for id in ["main", "alias"] {
+        assert!(!f.root().join(format!("{id}.probe")).exists());
+        assert_eq!(live["workers"][id]["state"], "blocked");
+    }
+}
+
+#[test]
 fn nested_program_arguments_remain_outside_worker_metadata() {
     let mut f = Fleet::new();
     let command = |tail: &[&str]| json!([&["python3", "-I", "kit/worker.py"], tail].concat());
