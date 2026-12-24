@@ -181,7 +181,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     for index in promoted..item.checks {
         let job = key(id, index);
         ensure!(
-            !q.path(&job).try_exists()?,
+            entry_missing(&q.path(&job))?,
             "unrecorded job {} blocks registration; register again with a different --id",
             job
         );
@@ -256,7 +256,7 @@ fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
     // Publication can precede a progress update. Bound the search by the plan length.
     for n in 0..checks.min(32) {
         let job = key(id, n);
-        if !q.path(&job).try_exists()? {
+        if entry_missing(&q.path(&job))? {
             break;
         }
         match q.get(&job) {
@@ -292,6 +292,14 @@ fn is_real_dir(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(meta) => Ok(meta.is_dir()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn entry_missing(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e.into()),
     }
 }

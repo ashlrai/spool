@@ -850,6 +850,23 @@ fn registration_explains_how_to_recover_from_an_unrecorded_job() {
 }
 
 #[test]
+fn registration_refuses_a_dangling_symlink_in_a_job_path() {
+    let d = Shift::new(&["fix"]);
+    let job = d.root().join(".spool/queue/jobs/seq-fix-1");
+    fs::create_dir_all(job.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("missing", &job).unwrap();
+    let error = d.refused(&["advance", "fix/plan.json", "--id", "fix", "--enqueue"]);
+    assert!(
+        error.contains("unrecorded job seq-fix-1 blocks registration"),
+        "{error}"
+    );
+    assert!(
+        error.contains("register again with a different --id"),
+        "{error}"
+    );
+}
+
+#[test]
 fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
     let d = Shift::blocked();
     let path = d.root().join("fix/solution.py");
