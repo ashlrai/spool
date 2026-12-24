@@ -252,7 +252,13 @@ class Site(unittest.TestCase):
         address = "/docs/game-development"
         guide = LISTED[address]
         self.assertIn("game-development", HOME.ids)
-        self.assertIn('<a class="button" href="/docs/game-development">Read the game development guide</a>', HOME.source)
+        self.assertIn('<a href="/docs/game-development">game development</a>', HOME.source)
+        self.assertLess(HOME.source.index('id="get"'), HOME.source.index('id="audiences"'))
+        self.assertLess(HOME.source.index('id="audiences"'), HOME.source.index('id="game-development"'))
+        self.assertLess(HOME.source.index('id="game-development"'), HOME.source.index('id="contact"'))
+        self.assertEqual(HOME.source.count('id="game-development"'), 1)
+        self.assertIn("Spool’s core is MIT-licensed.", HOME.source)
+        self.assertIn("commercial licensing and enterprise support", HOME.source)
         self.assertTrue(any(a.get("href") == address for a in PAGES["/docs"].all("a")))
         self.assertTrue(any(a.get("href") == address for a in PAGES["/agents"].all("a")))
         self.assertIn("does not include a game engine or an engine-specific adapter", "".join(guide.text))
@@ -645,7 +651,7 @@ class Site(unittest.TestCase):
         names = [a["data-mark"] for _, a in HOME.tags if "data-mark" in a]
         self.assertEqual(len(names), len(set(names)))
         self.assertIn('<li data-mark="grok">Grok Build TUI</li>', HOME.source)
-        self.assertIn('<li data-mark="cursor">Grok Build ACP (former Cursor)</li>', HOME.source)
+        self.assertIn('<li data-mark="cursor">Grok Build ACP</li>', HOME.source)
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
@@ -657,7 +663,8 @@ class Site(unittest.TestCase):
         programs = {row["program"]: row for row in reversed(table) if row.get("program")}
         # A persistent agent that is a coding agent, too, is shown once, there.
         alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in {one["name"] for one in programs.values()}]
-        labels = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP (former Cursor)"}
+        labels = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP"}
+        self.assertIn('aria-description="Formerly Cursor."', page)
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
         wanted = [coding, alone, read("workbenches"), others["models"], others["chat"], others["places"]]
         parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
@@ -690,6 +697,8 @@ class Site(unittest.TestCase):
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "Starts the way its maker documents. Not tried here yet.") + f' `--connect {one["id"]} --project FOLDER`'
                         target = "docs/providers.md#use-any-other-agent"
+                        if one["id"] == "cursor":
+                            how = "Formerly Cursor. " + how
                     else:
                         how = f'Has finished jobs here. Spool reads what is left of its plan. `--connect {one["id"]}`'
                         target = "docs/providers.md#choose-the-accounts"
