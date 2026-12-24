@@ -223,7 +223,7 @@ function SignIns({app,report:{data,error,busy}}:Props){
               <h3>{service.label} on {current[0]==='local'?'this computer':current[0]}</h3>
             </div>
             <p>{outcome.detail}</p>
-            {historical&&<p className="caption">{recorded?<span title={absolute(recorded.at)}>Last recorded tool status: {recorded.state}, {elapsed(recorded.at,app.now)}. Not current.</span>:'No reliable recorded sign-in result.'} Configured or working agents do not confirm this sign-in.</p>
+            {historical&&<p className="caption">{recorded?<span title={absolute(recorded.at)}>Last recorded tool status: {recorded.state}, {elapsed(recorded.at,app.now)}. Not current.</span>:'No reliable recorded sign-in result.'} Configured or working agents do not confirm this sign-in.</p>}
             {command&&<small>Asked with <code>{command}</code></small>}
             {outcome!==status.yes&&outcome!==status.missing&&<SignInSteps
               key={JSON.stringify([service.id,current[0],outcome.name])} service={service} host={current[0]}
