@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -179,6 +180,9 @@ print(commands[tuple(sys.argv[2:])])
                 chunk = super().read(size)
                 self.lengths.append(len(chunk))
                 return chunk
+
+            def read1(self, size=-1):
+                return self.read(size)
 
         padding = b"x" * (48 * 1024) + b"\n"
         payloads = {
@@ -401,6 +405,9 @@ print(commands[tuple(sys.argv[2:])])
                 self.reads += 1
                 return super().read(size)
 
+            def read1(self, size=-1):
+                return self.read(size)
+
         # The flag line comes first, so one chunk holds all the evidence.
         payloads = {
             ("--version",): b"grok 1.0.0",
@@ -426,6 +433,28 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unrecognized")
         self.assertEqual(len(children), 4)
         self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
+
+    def test_help_scans_do_not_wait_for_a_full_chunk(self):
+        class Pipe(io.BytesIO):
+            def read(self, size=-1):
+                time.sleep(1)
+                return super().read(size)
+
+            def read1(self, size=-1):
+                return super().read(size)
+
+        child = Mock()
+        child.stdout = Pipe(b"  usage    Show the plan\n")
+        child.wait.return_value = 0
+        deadline = time.monotonic() + 0.5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            scan = grok.UsageScan()
+            self.assertTrue(
+                grok.local_scan("grok", (), str(self.root), {}, deadline, scan)
+            )
 
     def test_json_help_plan_scan_starts_at_the_flag_line(self):
         noise = b"  --verbose  Make noise\n" * 128

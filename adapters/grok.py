@@ -185,7 +185,7 @@ def local_scan(binary, args, cwd, env, deadline, scan):
     def consume(child):
         left = 128 * 1024 + 1
         while left:
-            chunk = child.stdout.read(min(4096, left))
+            chunk = child.stdout.read1(min(4096, left))
             if not chunk:
                 break
             left -= len(chunk)
