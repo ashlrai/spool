@@ -1802,9 +1802,7 @@ fn an_import_cannot_create_a_member_in_the_observed_grok_bot_namespace() {
 fn one_ack_command_can_settle_a_full_inbox_page() {
     let f = Fixture::new();
     f.init();
-    let ids = (0..16)
-        .map(|n| format!("note{n:02}"))
-        .collect::<Vec<_>>();
+    let ids = (0..16).map(|n| format!("note{n:02}")).collect::<Vec<_>>();
     for id in &ids {
         f.send(id, "operator", "a", None);
     }
