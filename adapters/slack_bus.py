@@ -71,6 +71,7 @@ def service_time(header):
 
 
 _CONTEXT = None
+_CONNECTION = None
 
 
 def _context():
@@ -78,6 +79,20 @@ def _context():
     if _CONTEXT is None:
         _CONTEXT = trust()
     return _CONTEXT
+
+
+def _connection():
+    global _CONNECTION
+    if _CONNECTION is None:
+        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_context())
+    return _CONNECTION
+
+
+def _drop(connection):
+    global _CONNECTION
+    if _CONNECTION is connection:
+        _CONNECTION = None
+    connection.close()
 
 
 def _retry_details(response):
@@ -93,7 +108,7 @@ def api(token, method, params):
                      "conversations.history", "conversations.replies"))
     check(isinstance(token, str) and token and token.isascii() and token.isprintable()
           and not any(c.isspace() for c in token) and len(token) < 2048, "missing_oauth")
-    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_context())
+    conn = _connection()
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         path = "/api/" + method
@@ -123,11 +138,15 @@ def api(token, method, params):
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
+        if getattr(response, "will_close", False) is True:
+            _drop(conn)
         return data
     except (http.client.HTTPException, OSError):
+        _drop(conn)
         raise Hold("service_unavailable")
-    finally:
-        conn.close()
+    except Exception:
+        _drop(conn)
+        raise
 
 
 def _label(labels, key, value):

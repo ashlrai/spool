@@ -22,6 +22,10 @@ BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
 
 
 class SlackTests(unittest.TestCase):
+    def setUp(self):
+        bus._CONNECTION = None
+        self.addCleanup(setattr, bus, "_CONNECTION", None)
+
     def test_channel_time_comes_from_one_https_date_and_not_the_json_body(self):
         header = "Sun, 06 Nov 1994 08:49:37 GMT"
         self.assertEqual(bus.service_time(header), 784111777)
@@ -281,6 +285,9 @@ class SlackTests(unittest.TestCase):
             response.read.return_value = b'{"ok":true}'
             for _ in range(20):
                 bus.api(TOKEN, "auth.test", {})
+            self.assertEqual(http.call_count, 1)
+            self.assertEqual(http.return_value.request.call_count, 20)
+            http.return_value.close.assert_not_called()
             self.assertEqual(trust.call_count, 1)
 
     def test_rate_limit_output_carries_the_retry_after_second_count(self):
