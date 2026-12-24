@@ -412,7 +412,8 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         verify_reader_files(&dir, files)?;
         ensure!(
             binding.binary == std::env::current_exe()?
-                && binding.python == python(&binding.profile.timezone)?,
+                && binding.python.is_absolute()
+                && binding.python.is_file(),
             "prepare with the installed Spool and Python executables"
         );
         let script = launcher(&binding, &dir, &origin)?;

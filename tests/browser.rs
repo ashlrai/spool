@@ -691,6 +691,42 @@ fn register_reports_when_a_host_is_already_registered() {
 }
 
 #[test]
+fn successful_register_reuses_the_python_checked_during_prepare() {
+    let f = Reader::new();
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |args: &[&str], starts: usize| {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?} {out:?}");
+        assert!(out.stderr.is_empty());
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), starts, "{args:?}");
+    };
+    run(PREPARE, 1);
+    run(
+        &["browser", "register", READER, "--extension-id", ID],
+        1,
+    );
+}
+
+#[test]
 fn repeated_register_is_refused_without_starting_python() {
     let f = Reader::registered();
     let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
@@ -1426,7 +1462,7 @@ fn changed_reader_registration_is_refused_without_starting_python() {
     fs::write(&extra, "").unwrap();
     run(2, 0);
     fs::remove_file(&extra).unwrap();
-    run(0, 1);
+    run(0, 0);
 }
 
 #[test]
