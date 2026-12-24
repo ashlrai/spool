@@ -1551,6 +1551,29 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
 
 #[cfg(unix)]
 #[test]
+fn a_fetched_link_to_another_site_is_dropped() {
+    let f = Factory::new();
+    let good = "https://github.com/ollama/ollama/releases/tag/v2";
+    let mut page: Value =
+        serde_json::from_str(&changelog(&[("a", "v1"), ("b", "v2")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["url"] =
+        json!("https://evil.example/ollama/releases");
+    page["sources"]["ollama"]["entries"][1]["url"] = json!(good);
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    let rows = view["sources"].as_array().unwrap();
+    let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+    assert_eq!(
+        ollama["url"].as_str().unwrap(),
+        "https://github.com/ollama/ollama/releases"
+    );
+    let news = saved_news(&f);
+    assert_eq!(news["entries"]["a"]["url"], "");
+    assert_eq!(news["entries"]["b"]["url"].as_str().unwrap(), good);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_fetched_link_that_is_not_https_is_dropped() {
     for bad in [
         "file:///etc/passwd",
