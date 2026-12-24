@@ -87,7 +87,10 @@ number, set for example `"backlog": 6`.
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
 `spool improve status`. It shows what is open and the last 20 changes that ended.
-`--all` shows every one, and how far each area is.
+`--all` shows every one, and how far each area is. `nothing_because` counts the changes that
+came to nothing by their reason, the most frequent first: which of their own tests failed, or
+that no agent answered, the calls broke off or somebody cancelled the job. The next request
+gets that reason too, but only where it says something about the change.
 
 Some parts need a worker that can try things out, such as a page in an app. Give
 the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)

@@ -1991,6 +1991,9 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 #[test]
 fn a_report_has_what_is_open_and_the_latest_that_closed() {
     let f = Factory::new();
+    // One that never ran says how to begin.
+    let first = f.json(&["improve", "status"])["summary"].take();
+    assert!(first.as_str().unwrap().contains("spool improve run"));
     let long = "It looks right. ".repeat(20);
     let change = |n: u64, state: &str| {
         json!({"job":format!("job-{n}"),"area":"mean","angle":"defect","at":n,"state":state,
@@ -2007,6 +2010,7 @@ fn a_report_has_what_is_open_and_the_latest_that_closed() {
 
     let short = f.json(&["improve", "status"]);
     assert!(!short.to_string().contains("null"), "{short}");
+    assert!(short.get("summary").is_none(), "{short}");
     assert_eq!(
         short["open"],
         json!([{"job":"job-26","state":"landing","title":"Change 26"}])
@@ -2133,6 +2137,8 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
             edit(&receipt, |job| {
                 job["status"] = json!(status);
                 job["reason"] = json!(reason);
+                // Not one that nobody had begun.
+                job["units"] = json!(1);
             });
         };
         if why == "held" {
@@ -2147,6 +2153,17 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
         assert_eq!(jobs().len(), 3, "the old job, a new one and its review");
         let old: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
         assert_eq!(old["status"], "cancelled");
+        let told = f.json(&["improve", "status"]);
+        let because = match why {
+            "options" => "It had begun in a shift with other options.",
+            _ => "An error stopped it, and nobody tried it again.",
+        };
+        let expected = json!([{"changes":1,"why":because}]);
+        assert_eq!(told["nothing_because"], expected, "{told}");
+        // The next writer has nothing to learn from that.
+        let asked = f.asked(false);
+        let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+        assert!(!goal.contains("came to nothing"), "{goal}");
     }
 }
 
@@ -5117,6 +5134,9 @@ fn the_next_request_names_why_the_last_job_failed() {
     let f = failed_twice();
     let done = f.pass();
     assert!(done["nothing"].as_u64().unwrap() >= 1, "{done}");
+    // The most frequent reason first.
+    let because = done["nothing_because"].as_array().unwrap();
+    assert_eq!(because[0]["changes"], done["nothing"], "{done}");
     let recent = done["recent"].as_array().unwrap();
     assert!(
         recent

@@ -594,11 +594,11 @@ impl Desk<'_, '_> {
                 && let Some(ended) = self.p.over(job, false)?
             {
                 let said = match ended {
-                    Some(entry) => {
+                    Ok(entry) => {
                         let (before, after, _) = self.p.q.verified(&entry)?;
                         verdict(after[VERDICT].as_bytes(), &before[DIFF])
                     }
-                    None => None,
+                    Err(_) => None,
                 };
                 pull.verdict = match said {
                     Some(v) if v.verdict == "land" => {

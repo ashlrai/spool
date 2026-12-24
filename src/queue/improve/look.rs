@@ -254,7 +254,7 @@ pub fn hear(p: &mut Round) -> Result<bool> {
         // One that never read them says nothing about them.
         let had = had(p, &job)?;
         let (mut said, mut by) = (Map::new(), None);
-        if let Some(entry) = ended {
+        if let Ok(entry) = ended {
             let (files, answer, _) = p.q.verified(&entry)?;
             said = heard(answer[FAULTS].as_bytes(), &files).unwrap_or_default();
             by = Some(entry.writer.context("missing judge")?);
