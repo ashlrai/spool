@@ -650,7 +650,9 @@ fn number(version: &str) -> Option<Vec<u32>> {
         .map(|number| {
             let valid = number.bytes().all(|b| b.is_ascii_digit())
                 && (number.len() == 1 || !number.starts_with('0'));
-            valid.then_some(number).and_then(|number| number.parse().ok())
+            valid
+                .then_some(number)
+                .and_then(|number| number.parse().ok())
         })
         .collect()
 }
