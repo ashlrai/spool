@@ -490,8 +490,16 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");
-    let fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
+    let mut fetched: Fetched =
+        transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
+    for id in &ids {
+        fetched.sources.entry(id.clone()).or_insert_with(|| Page {
+            ok: false,
+            url: String::new(),
+            entries: vec![],
+        });
+    }
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
     let mut news = News::load(state)?;

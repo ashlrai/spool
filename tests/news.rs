@@ -874,6 +874,29 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
 
 #[cfg(unix)]
 #[test]
+fn a_reply_that_leaves_out_a_requested_source_marks_it_failing() {
+    let f = Factory::new();
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "ollama,codex"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let view: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(view["unread"], 1);
+    let rows = view["sources"].as_array().unwrap();
+    let codex = rows.iter().find(|s| s["id"] == "codex").unwrap();
+    assert_eq!(codex["failing"], true);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_update_holds_until_that_version_or_a_newer_one_is_current() {
     let apply = |f: &Factory, state: &str, installed: &str, from: &str, to: &str| {
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
