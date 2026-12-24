@@ -212,9 +212,10 @@ impl Options {
             );
             ensure!(file.is_file(), "repair pin {name:?} is not a file");
             ensure!(
-                !files
-                    .iter()
-                    .any(|p| root.join(p).canonicalize().is_ok_and(|p| same_file(&p, &file))),
+                !files.iter().any(|p| root
+                    .join(p)
+                    .canonicalize()
+                    .is_ok_and(|p| same_file(&p, &file))),
                 "keep checker pins separate from worker files: {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
