@@ -34,9 +34,11 @@ export function tell(n, at) {
   const others = n.people_without_account, commit = n.commit.slice(0, 12)
   return `# ${whole(n.verified)} verified changes
 
-A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
+This is the dated build snapshot. A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
 
 The repository schedules a count every 30 minutes; GitHub may run it later. This page was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. You can get it [as JSON](https://spool.ashlr.ai/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
+
+The headline, cumulative history, and reproducible commands describe that dated build snapshot. The landing pace panel below names its own receipt and may show a newer validated count without changing this snapshot.
 
 ## Count it yourself
 
@@ -157,7 +159,7 @@ export function line(n) {
   const rows = n.history.rows, start = Date.parse(rows[0][0]), end = Date.parse(n.read_at)
   const path = rows.map(([at, , proven]) => `${((Date.parse(at) - start) / Math.max(end - start, 1) * 60 + 3).toFixed(1)} ${(19 - proven / Math.max(n.verified, 1) * 14).toFixed(1)}`).join('L')
   const label = `${whole(n.verified)} verified changes`
-  return `<a href="/numbers" title="Count of ${day(n.read_at)} at ${hour(n.read_at)}" aria-label="${label}, count of ${day(n.read_at)} at ${hour(n.read_at)}"><svg aria-hidden="true" width="70" height="24" viewBox="0 0 70 24"><path d="M${path}"/><circle cx="63" cy="5" r="5"/></svg>${label}</a>`
+  return `<a href="/numbers" data-latest-curve title="Count of ${day(n.read_at)} at ${hour(n.read_at)}" aria-label="${label}, count of ${day(n.read_at)} at ${hour(n.read_at)}"><svg aria-hidden="true" width="70" height="24" viewBox="0 0 70 24"><path d="M${path}"/><circle cx="63" cy="5" r="5"/></svg><span data-latest-label>${label}</span></a>`
 }
 
 /** What there is without numbers, for example in a copy of the repository without that branch. */

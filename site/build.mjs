@@ -180,7 +180,7 @@ const facts = {
     ? 'macOS asks once whether you want to open it.'
     : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
   written: numbers
-    ? `Spool builds itself, with people steering. <a href="/numbers">${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of ${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
+    ? `Spool builds itself, with people steering. <a href="/numbers" data-latest-total>${numbers.verified.toLocaleString('en-US')} of ${numbers.changes.toLocaleString('en-US')} changes passed their checks before landing</a> in the count of <time data-latest-at datetime="${safe(numbers.read_at)}">${long(numbers.read_at)} at ${new Date(numbers.read_at).toISOString().slice(11, 16)} UTC</time>. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`
     : `Spool builds itself, with people steering. This build has no count. <a href="${REPO}/blob/numbers/numbers.json">Latest public count</a>.`,
   proven: numbers ? line(numbers) : '<a href="/numbers">What a check has proven</a>',
 }
@@ -264,7 +264,19 @@ function page(file, address, { title, about, nodes, main, words }) {
   map.push({ address, day: changed[file] })
 }
 
+// Static build data remains authoritative without JavaScript. Only the two
+// public count pages have a lightweight same-origin freshness client.
+function attachLatest(name) {
+  if (!numbers) return
+  const receipt = { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
+    commit: numbers.commit, started_at: numbers.started_at, read_at: numbers.read_at, changes: numbers.changes, verified: numbers.verified,
+    history: numbers.history && { step: numbers.history.step, rows: numbers.history.rows.map(([at,all,verified]) => [at,all,verified,null]) },
+    pace: numbers.pace && { bucket_seconds: numbers.pace.bucket_seconds, rows: numbers.pace.rows } }
+  const html = readFileSync(join(OUT, name+'.html'), 'utf8')
+  write(name+'.html', html.replace('</body>', () => `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div><script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
+}
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
+attachLatest('index')
 
 /* The same page with a script before all others that says on the screen what the browser does with it. */
 const first = readFileSync(join(OUT, 'index.html'), 'utf8')
@@ -304,6 +316,7 @@ page(NUMBERS, '/numbers', {
   words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
   main: `<link rel="stylesheet" href="${papers}">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n<script type="module" src="${named('pace.mjs')}"></script>\n</main>`,
 })
+attachLatest('numbers')
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')
 page('docs/README.md', '/docs', {
