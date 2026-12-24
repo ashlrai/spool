@@ -457,6 +457,11 @@ class OfferReaderTests(unittest.TestCase):
             D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), now)
         self.assertEqual(exc.exception.args, ("date not within 100 days",))
 
+    def test_leap_day_in_two_common_years_is_reported_as_out_of_range(self):
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), START)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
     def test_unexpected_arguments_say_to_pipe_json_to_stdin(self):
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT, "PRIVATE.json"],
                              input=json.dumps(labels()).encode(), capture_output=True, timeout=10)
