@@ -752,7 +752,6 @@ class Installer:
         self.current = current
         local = self.home / ".local/share/spool"
         self.base = local / "updates" / kind
-        self.record = self.base / "state.json"
         self.destination = None
         if kind == "cli":
             self.destination = local / "bin" / ("spool.exe" if target in WIN_CPU else "spool")
@@ -763,9 +762,8 @@ class Installer:
             self.destination = destination
             name = hashlib.sha256(os.fsencode(destination)).hexdigest()[:16]
             self.base = self.base.with_name(f"{kind}-{name}")
-            self.record = self.base / "state.json"
-        self.state = {"version": 1, "target": target, "kind": kind, "pending": None,
-                      "installed": None, "previous": None, "staged": None}
+        self.record = self.base / "state.json"
+        self.state = {"version": 1, "target": target, "kind": kind, "pending": None, **dict.fromkeys(SLOTS)}
         self.managed = False
         self.newest = None
         self.signature = None
