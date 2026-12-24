@@ -476,9 +476,13 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.close.call_count, 2)
 
     def test_chunked_response_cut_short_says_it_was_cut_short(self):
-        self.response.read.side_effect = glm_usage.http.client.IncompleteRead(PRIVATE.encode())
+        incomplete = glm_usage.http.client.IncompleteRead(PRIVATE.encode())
+        self.response.read.side_effect = incomplete
+        with self.assertRaises(glm_usage.QuotaError) as failure:
+            glm_usage.fetch()
+        self.assertIs(failure.exception.__context__, incomplete)
         self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
-        self.connection.close.assert_called_once_with()
+        self.assertEqual(self.connection.close.call_count, 2)
 
     def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
         for length in (0, None):

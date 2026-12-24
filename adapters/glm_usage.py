@@ -38,6 +38,7 @@ WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_-]{1,96}")
 NO_READING = "The quota service did not return a reading. Try again later."
+CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 _TLS_CONTEXT = None
@@ -118,12 +119,10 @@ def fetch(connections=None):
         try:
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
-            raw = None
-        if raw is None or (size is not None and len(raw) != size):
+            raise QuotaError(CUT_SHORT)
+        if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
-            raise QuotaError(
-                "The quota response was cut short. Check your connection and try again."
-            )
+            raise QuotaError(CUT_SHORT)
         if not raw:
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
