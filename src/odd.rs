@@ -64,13 +64,14 @@ impl Odd {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
             }
-            return text;
+        } else {
+            text.extend_from_slice(self.pick(valid).as_ref());
+            for _ in 0..=self.below(3) {
+                let other = self.pick(valid);
+                self.change(&mut text, other.as_ref());
+            }
         }
-        text.extend_from_slice(self.pick(valid).as_ref());
-        for _ in 0..=self.below(3) {
-            let other = self.pick(valid);
-            self.change(&mut text, other.as_ref());
-        }
+        text.shrink_to_fit();
         text
     }
 

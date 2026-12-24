@@ -89,6 +89,22 @@ fn odd_text_has_up_to_three_changes() {
 }
 
 #[test]
+fn odd_text_keeps_only_the_bytes_it_uses() {
+    let valid = vec![vec![b'x'; 4096]];
+    let mut spare = 0usize;
+    let mut most = 1usize;
+    for seed in 0..64 {
+        let mut rng = odd::Odd::new(seed);
+        for _ in 0..16 {
+            let text = rng.text(&valid);
+            spare += text.capacity() - text.len();
+            most = most.max(text.capacity() / text.len().max(1));
+        }
+    }
+    assert_eq!((spare, most), (0, 1));
+}
+
+#[test]
 fn quoted_text_is_one_word() {
     let text = br#"xx "a b" yy"#;
     assert_eq!(odd::word(text, 4), 3..8);
