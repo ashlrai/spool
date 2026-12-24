@@ -27,11 +27,12 @@ const actions:Record<Exclude<Action,'none'>,string>={
   refresh:'Refresh readings',pause:'Pause admissions',resume:'Open admissions',checkpoint:'Stop at checkpoint',drain:'Drain queue',
 }
 
-/** Who answers: its model, or its own name as long as nobody knows that. */
-function Speaker({id,uses,at,local}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean}){
+/** Who answers: use only recorded model information for a historical turn. */
+const receiptSpeaker=(id?:string|null)=>id?'Worker '+id+', model not recorded':'Model not recorded'
+function Speaker({id,uses,at,local,recorded}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean;recorded?:boolean}){
   const {profile}=useContext(LeaderIdentity)
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
-    <>{id?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
+    <>{id&&!recorded?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':recorded?receiptSpeaker(id):id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
 function took({elapsed_ms,bills,units,handoffs}:Turn){
@@ -93,7 +94,6 @@ function Growing({app,grew}:{app:App;grew:()=>void}){
 }
 
 function Reply({app,turn}:{app:App;turn:Turn}){
-  const {profile}=useContext(LeaderIdentity)
   const action=turn.action
   function run(action:Action){
     switch(action){
@@ -109,9 +109,9 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local}/>
+    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local} recorded/>
     <Looked up={turn.looked}/>
-    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):profile.name.trim()||'the leader'))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
@@ -185,7 +185,7 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
     {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&!app.history.turns[0]?.steps?.length&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={includeContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
-      {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
+      {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' is selected':'Spool picks'}.</p>}
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} rows={3} value={input}
@@ -201,7 +201,7 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>{next.length?next[0]+' answers.':'Spool answers from the map. '+back}{next[1]&&' Then '+next[1]+'.'} {next.length>0&&'Data on your fleet and any notes you share with a team go along. '}<span className="link">Details</span></summary>
+        <summary>{next.length?(who?'Selected: ':'Next eligible: ')+next[0]+'.':'Spool can answer from the map. '+back}{next[1]&&' Fallback: '+next[1]+'.'} {next.length>0&&'Data on your fleet and any notes you share with a team go along. '}<span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
         {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}
