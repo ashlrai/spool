@@ -339,21 +339,19 @@ footer nav a:hover {text-decoration: underline}
 footer .small {max-width: 52em; margin: 24px 0 40px}
 .huge {max-width: none; margin: 0 -1vw -.12em; font: 400 35.5vw/.9 Spool; text-align: center; white-space: nowrap}
 @media (prefers-color-scheme: dark) {.huge {font-palette: --night}}
-/* The footer's unchanged wordmark is also a small native disclosure. */
-.footer-egg > summary {display: block; list-style: none; cursor: pointer}
+.footer-egg > summary {display: block; list-style: none; text-align: center}
 .footer-egg > summary::-webkit-details-marker {display: none}
-.footer-egg > summary::marker {content: ""}
 .footer-egg > summary:focus-visible {outline-offset: -4px}
 .footer-egg .huge {display: block}
-.footer-terminal {max-width: 36rem; margin: 16px auto 40px; padding: clamp(16px, 4vw, 30px); border: 1px solid #435093; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 500 clamp(12px, 3.5vw, 15px)/1.55 ui-monospace, SFMono-Regular, Consolas, monospace}
-.footer-terminal p {max-width: none; overflow-wrap: anywhere}
-.footer-terminal-title {color: #a2afff; font-weight: 700; letter-spacing: .05em}
-.footer-terminal pre {width: max-content; max-width: 100%; margin: 16px auto; padding: 0; white-space: pre; overflow: visible; text-align: left; color: #a2afff; font: 500 clamp(10px, 3vw, 18px)/1.25 ui-monospace, SFMono-Regular, Consolas, monospace}
-.footer-terminal-note {margin-top: 12px; color: #c3cbf5; font-size: 13px}
-@media (prefers-reduced-motion: no-preference) {
-  .footer-egg[open] .footer-terminal {animation: footer-note-in .18s ease-out both}
-  @keyframes footer-note-in {from {opacity: 0; transform: translateY(6px)} to {opacity: 1; transform: translateY(0)}}
-}
+.footer-terminal {max-width: 36rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
+.footer-terminal .views {margin: 0; justify-content: center}
+.footer-terminal label:hover {color: var(--ink)}
+.footer-terminal pre {position: relative; width: max-content; max-width: 100%; margin: 12px auto; padding: 0; white-space: pre; color: #a2afff; line-height: 1.25}
+.footer-terminal pre b {position: absolute; left: 2ch; top: 0; color: #fff}
+.footer-terminal:has(#sf-v:checked) pre b {left: 8ch}
+.footer-terminal:has(#sf-s:checked) pre b {left: 14ch}
+.footer-terminal details summary {color: inherit; padding: 12px 0}
+@media (prefers-reduced-motion: no-preference) {.footer-terminal pre b {transition: left .3s ease}}
 
 @media (max-width: 900px) {
   .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
