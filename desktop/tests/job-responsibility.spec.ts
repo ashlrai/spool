@@ -24,12 +24,15 @@ test('a held receipt does not prove a question owner when evidence is absent or 
 
 test('mission shows the requester and routes to the existing question, without answering',async({page})=>{
   await page.setViewportSize({width:900,height:700})
-  await demo(page,{snapshot:snapshot([q])},now)
+  let answers=0
+  const fixture={snapshot:snapshot([q]),get answer(){answers++;return {}}}
+  await demo(page,fixture,now)
+  expect(answers).toBe(0)
   await visit(page,job.id)
   const dialog=page.getByRole('dialog'), evidence=dialog.getByRole('region',{name:'Decision evidence'})
   await expect(evidence).toBeVisible()
   await expect(evidence).toContainText('Requester')
-  await expect(evidence).toContainText('Codex')
+  await expect(evidence.getByTitle(q.from!)).toHaveText('codex (GPT-6.3-Astra medium)')
   await expect(evidence).toContainText('Named decision owner not recorded')
   await expect(evidence).toContainText(q.ask)
   const link=evidence.getByRole('button',{name:'Open question in Inbox'})
@@ -39,6 +42,7 @@ test('mission shows the requester and routes to the existing question, without a
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('region',{name:'Needs you'})).toContainText(q.ask)
   await expect(page.getByRole('region',{name:'Needs you'}).getByRole('button',{name:'First',exact:true})).toBeVisible()
+  expect(answers).toBe(0)
 })
 
 test('mission preserves an unresolved hold when no matching open question is recorded',async({page})=>{

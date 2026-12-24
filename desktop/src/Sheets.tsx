@@ -180,7 +180,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
       {question&&<section aria-label="Decision evidence">
         {question.state==='confirmed'?<>
-          <Detail label="Requester">{question.entry.from?<span title={question.entry.from}>{workerName(question.entry.from)}</span>:'Not recorded'}</Detail>
+          <Detail label="Requester">{question.entry.from?<span title={question.entry.from}>{question.entry.from}{workerName(question.entry.from)!==question.entry.from&&` (${workerName(question.entry.from)})`}</span>:'Not recorded'}</Detail>
           <Detail label="Asked">{question.at!==null?<span title={absolute(question.at)}>{elapsed(question.at,app.now)}</span>:'Time not recorded'}</Detail>
           <Detail label="Decision needed">Human answer. Named decision owner not recorded.</Detail>
           <p className="hint">{question.entry.ask}</p>
