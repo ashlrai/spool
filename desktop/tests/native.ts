@@ -79,6 +79,17 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   }
 }
 
+/** The bridge ends in the middle of an answer, and the engine it asked still writes for a moment.
+ * `maxRetries` tries only the folder again, not what came into it meanwhile. */
+async function gone(folder:string){
+  for(const end=Date.now()+10_000;;)try {
+    return rmSync(folder,{force:true,recursive:true,maxRetries:3})
+  } catch(err) {
+    if(Date.now()>end)throw err
+    await new Promise(done=>setTimeout(done,50))
+  }
+}
+
 export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
   native:async({page,baseURL},use)=>{
     // Exercise paths containing spaces while displaying a stable project name.
@@ -97,7 +108,7 @@ export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
       return route.abort()
     })
     try {await use(native)} finally {
-      try {await native.close()} finally {rmSync(sandbox,{force:true,recursive:true,maxRetries:3})}
+      try {await native.close()} finally {await gone(sandbox)}
       expect(errors).toEqual([])
       expect(external).toEqual([])
     }
