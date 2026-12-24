@@ -334,6 +334,11 @@ def require_option(ok):
         raise _InvalidOptions()
 
 
+def _valid_label(label):
+    return (isinstance(label, str) and label == label.strip() and
+            bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
+
+
 def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
         raise _UnsupportedPlatform()
@@ -365,6 +370,7 @@ def _read(browser, script, url, limit, *extra):
 
 def read_visible(browser, url, label):
     require(url in PAGES)
+    require(_valid_label(label))
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -441,8 +447,7 @@ def observe(argv):
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
     require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
-    require_option(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", args.label))
-    require_option(args.label == args.label.strip())
+    require_option(_valid_label(args.label))
     require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     now = int(time.time())
     if args.reset_at > 253402300799:

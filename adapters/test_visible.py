@@ -697,6 +697,13 @@ class VisibleTests(unittest.TestCase):
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
         self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
 
+    def test_untrusted_label_never_reaches_the_browser_command(self):
+        for label in ("", " credits", "Promotional credits\n", "a" * 97,
+                      "credits;rm"):
+            with self.assertRaises(ValueError):
+                visible.read_visible("chrome", URL, label)
+        self.spawn.assert_not_called()
+
     def test_exact_page_only(self):
         for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),
