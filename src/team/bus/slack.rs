@@ -343,14 +343,18 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let token = env::var(TOKEN)
         .ok()
         .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Post(_))
-        && load(pool, &state).ok().flatten().is_some_and(|t| {
+    if token.is_none() && valid_paths && matches!(opts.action, Action::Post(_)) {
+        if load(pool, &state).ok().flatten().is_some_and(|t| {
             t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
-        })
-    {
-        return Ok(hold("local_hold"));
+        }) {
+            return Ok(hold("local_hold"));
+        }
+        if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
+            && let Action::Post(ref review) = opts.action
+            && preview["expect"] != review.expect
+        {
+            return Ok(hold("preview_changed"));
+        }
     }
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));

@@ -361,6 +361,15 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
 }
 
 #[test]
+fn a_mismatched_post_reports_preview_change_before_slack_authorization() {
+    let f = Fixture::setup();
+    let wrong = f.post().replace(&f.digest, &"0".repeat(64));
+    assert_eq!(receipt(f.slack(&wrong), 1), hold("preview_changed"));
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn missing_local_state_is_an_invalid_path() {
     let f = Fixture::setup();
     fs::rename(
