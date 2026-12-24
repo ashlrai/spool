@@ -17,9 +17,8 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     guard AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success else { return nil }
     return value
 }
-func text(_ node: AXUIElement, _ key: String) -> String {
-    (attr(node, key) as? String ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-}
+func text(_ value: String) -> String { value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+func text(_ node: AXUIElement, _ key: String) -> String { text(attr(node, key) as? String ?? "") }
 // Roles and parent links already read for this snapshot. Keep one copy per reading.
 var knownRoles = [AXUIElement: String]()
 var knownSubroles = [AXUIElement: String]()
@@ -256,8 +255,7 @@ func panelAccount(_ data: Data) throws -> String {
           let object = try? JSONDecoder().decode([String:String].self, from:data),
           let label = object["account"],
           (1...128).contains(label.utf8.count),
-          label.rangeOfCharacter(from:.controlCharacters) == nil,
-          label.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ") == label
+          label.rangeOfCharacter(from:.controlCharacters) == nil, text(label) == label
     else { throw PanelError.accountInput }
     return label
 }
@@ -403,7 +401,7 @@ func grantRows<Element: Equatable>(
             } else {
                 for name in [title,description] where !name.isEmpty {
                     try check(name.utf8.count <= 1024)
-                    let normalized = name.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ").lowercased()
+                    let normalized = text(name).lowercased()
                     try check(!matches(normalized,
                         #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#))
                 }
@@ -421,7 +419,7 @@ func grantRows<Element: Equatable>(
         try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
         let raw = try field(node,"AXValue").unwrap()
         try check(raw.utf8.count <= 1024 && !matches(raw,#"\p{C}"#))
-        return raw.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+        return text(raw)
     }
     var candidates = [(Element,[Element])]()
     for table in tables {
@@ -895,7 +893,7 @@ func shows(_ label: String, _ deadline: Int, in zone: TimeZone = .current) -> Bo
     formatter.locale=Locale(identifier:"en_US_POSIX")
     formatter.timeZone=zone
     formatter.dateFormat="MMM d, h:mm a z"
-    let expected=formatter.string(from:Date(timeIntervalSince1970:TimeInterval(deadline))).split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
+    let expected=text(formatter.string(from:Date(timeIntervalSince1970:TimeInterval(deadline))))
     return label.replacingOccurrences(of:"GMT+0",with:"GMT")==expected.replacingOccurrences(of:"GMT+0",with:"GMT")
 }
 
