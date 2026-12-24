@@ -15,12 +15,14 @@ const ago=(at:number)=>{
 
 function Permissions({app,policy,set}:{app:App;policy:PhonePolicy;set:(p:PhonePolicy)=>void}){
   const all=!!app.session?.access.allIn
+  const leaders=policy.leaders.length?policy.leaders:app.leaders
+  const preference=leaders.length?workerName(leaders[0]):''
   return <div className="phoneChoices">
     <CheckRow title="Start work" checked={policy.start} onChange={start=>set({...policy,start})}
       detail={`Up to 8 hours at a time, using ${all?'your subscriptions and computers':'local models only'}, as set on this computer.`}/>
     <CheckRow title="Message the leader" checked={!!policy.leaders.length} disabled={!app.leaders.length&&!policy.leaders.length}
       onChange={on=>set({...policy,leaders:on?app.leaders:[]})}
-      detail={app.leaders.length||policy.leaders.length?`Answered by ${workerName((policy.leaders.length?policy.leaders:app.leaders)[0]!)}. Each message uses one call.`:'Choose a leader on this computer first.'}/>
+      detail={preference?`${policy.leaders.length?'First preference':'If enabled, first preference'}: ${preference}${leaders.length>1?', with '+(leaders.length-1)+' more allowed':''}. Who answered is shown in the conversation.`:'Choose a leader on this computer first.'}/>
   </div>
 }
 
