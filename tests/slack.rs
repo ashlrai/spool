@@ -1056,6 +1056,27 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_reconcile_timestamp_before_the_attempt_does_not_start_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        let early = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1700000000.000100",
+            f.digest
+        );
+        assert_eq!(f.call(&early, "ok", 1), hold("invalid_receipt"));
+        assert_eq!(count(), starts);
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn a_recorded_reconcile_is_delivered_even_when_the_adapter_stops_early() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));

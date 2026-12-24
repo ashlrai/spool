@@ -1170,6 +1170,30 @@ fn prepare_does_not_read_the_pool_for_an_empty_resource() {
 }
 
 #[test]
+fn prepare_refuses_duplicate_resources_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing-pool.json",
+                "community",
+                "prepare",
+                id.as_str(),
+                "PRIVATE work",
+                "--resource",
+                "search,search",
+            ]
+        ),
+        "select distinct, enabled resources from --pool"
+    );
+    assert!(!root.join("PRIVATE work").exists());
+}
+
+#[test]
 fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
