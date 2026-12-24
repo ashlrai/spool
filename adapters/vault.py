@@ -213,7 +213,7 @@ class Door(BaseHTTPRequestHandler):
         while size:
             data = self.rfile.read(min(size, CHUNK))
             if not data:
-                raise ConnectionError
+                raise Refused(400, "the upload ended before it was complete")
             size -= len(data)
             yield data
 

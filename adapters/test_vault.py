@@ -278,6 +278,21 @@ class VaultTests(unittest.TestCase):
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
 
+    def test_an_upload_that_ends_early_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/hangup HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Content-Length: 8\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "half"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"upload" in reply.read()), (400, True))
+
     def test_conflicting_body_lengths_are_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
