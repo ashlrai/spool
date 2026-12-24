@@ -70,6 +70,8 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Logged in (via Devin).\n  Failed to fetch from server: Connection failed", IN),
             ("devin", 0, "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)."
              "\nLogged in (via Devin).", IN),
+            ("devin", 0, "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)"
+             "\nLogged in (via Devin).", IN),
             ("devin", 0, "Not logged in.\n  Credentials path: PRIVATE\nRun an interactive login.", OUT),
             ("devin", 1, "Not logged in", OUT),
             ("grok", 0, "You are logged in with PRIVATE.\n\nDefault model: PRIVATE", IN),
