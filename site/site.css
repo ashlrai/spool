@@ -211,8 +211,9 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
 .works a:hover .work-tip, .works a:focus-visible .work-tip {opacity: 1}
 .works ul:hover a:focus-visible:not(:hover) .work-tip {opacity: 0}
-.works a.persistent-agent {min-height: 44px; white-space: normal}
-.works a.persistent-agent img {flex: none}
+.works a.persistent-agent, .works a.grok-family {min-height: 44px; white-space: normal}
+.works a.grok-family {min-width: 0}
+.works a.persistent-agent img, .works a.grok-family img {flex: none}
 /* Compute resources can have longer names; let their labels wrap on a phone. */
 .works section:last-child a {white-space: normal; min-width: 0; min-height: 44px}
 .works section:last-child img {flex: none}

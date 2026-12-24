@@ -76,13 +76,33 @@ export const share=(l:Limit,used:boolean)=>{
 /** Cents say nothing about hundreds of dollars. */
 const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
 const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'not connected',no_limit:'no limit for conversations'}
-const moods={working:'working',waits:'waits for you',idle:'connected',unseen:'not seen for a week'}
-/** How a persistent agent is, by the last thing it left. */
-export const mood=(a:Account)=>a.teammate&&(a.fix==='refresh'?'not looked for yet':moods[a.teammate.state])
+const moods={working:'reported work',waits:'waits for you',idle:'connected',unseen:'not seen for a week'}
+/** A timestamp is evidence only if it is real and not in the future. */
+export function mateSeen(a:Account,now:number){
+  const at=a.teammate?.seen_at
+  return typeof at==='number'&&Number.isFinite(at)&&at>0&&at<=now?at:null
+}
+/** How a persistent agent is, by the last thing it left, not a live model call. */
+export function mood(a:Account,now?:number){
+  const mate=a.teammate;if(!mate)return
+  if(a.fix==='refresh')return 'not looked for yet'
+  if(mate.state==='working'){
+    const at=mate.seen_at
+    if(typeof at!=='number'||!Number.isFinite(at)||at<=0||mate.failed||!mate.open.length||
+      (now!==undefined&&(at>now||now-at>=86400)))return 'work unconfirmed'
+  }
+  return moods[mate.state]
+}
+/** The explicit distinction from the separately measured subscription. */
+export function mateWork(a:Account,now:number){
+  if(a.teammate?.state!=='working')return ''
+  const at=mateSeen(a,now)
+  return (at===null?'Last observation unavailable':'Last seen '+roughly(now-at)+' ago')+'. Live session, model and entitlement unconfirmed'
+}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')
-  if(a.teammate&&!a.limits.length)return mood(a)!
+  if(a.teammate&&!a.limits.length)return mood(a,now)!
   return a.limits.length&&!['signed_out','too_new'].includes(a.state)?'':states[a.state]??a.state.replace(/_/g,' ')
 }
 /** What else has to be said of an account, the most urgent first. */
@@ -135,7 +155,8 @@ export function reading(l:Limit,now:number,used:boolean):Glance{
 export function glance(a:Account,now:number,used:boolean,busy:number,allowance?:MateAllowance):Glance{
   const l=tightest(a),works=busy?busy+' busy':'',help=lacks(a)
   if(a.teammate||allowance?.number&&!l){
-    const word=help?.[0]??(a.teammate?.state==='unseen'?'Not seen':mood(a)?.replace(/^./,c=>c.toUpperCase()))
+    const report=mood(a,now)
+    const word=help?.[0]??(a.teammate?.state==='unseen'?'Not seen':report==='reported work'?'Reported':report==='work unconfirmed'?'Unconfirmed':report?.replace(/^./,c=>c.toUpperCase()))
     const number=l?share(l,used)||reading(l,now,used).word:allowance?.number
     return number?{known:word,number}:{word}
   }
@@ -179,10 +200,10 @@ export function standing(a:Account,now:number,used:boolean){
 }
 /** An account in one line, for who cannot see the row. */
 export function spoken(a:Account,now:number,used:boolean,allowance?:MateAllowance){
-  if(allowance&&!a.limits.length)return [a.name,mood(a),allowance.says].filter(Boolean).join(', ')
+  if(allowance&&!a.limits.length)return [a.name,mood(a,now),allowance.says,mateWork(a,now)].filter(Boolean).join(', ')
   const word=news(a,now),l=tightest(a)
-  if(stateOf(a,now)||!l)return a.name+(word&&', '+word)
-  const name=a.name+(a.teammate?', '+mood(a):'')
+  if(stateOf(a,now)||!l)return [a.name,word,mateWork(a,now)].filter(Boolean).join(', ')
+  const name=a.name+(a.teammate?', '+mood(a,now):'')
   const end=l.state==='ended'||l.state==='started_over'?null:l.resets_at??l.ends_at
-  return name+', '+l.name+' '+said(l,used)+(end?', '+(l.state==='blocked'?'opens again in ':l.resets_at?'resets in ':'ends in ')+until(end,now):'')+(word&&', '+word)
+  return name+', '+l.name+' '+said(l,used)+(end?', '+(l.state==='blocked'?'opens again in ':l.resets_at?'resets in ':'ends in ')+until(end,now):'')+(word&&', '+word)+(mateWork(a,now)?', '+mateWork(a,now):'')
 }

@@ -644,6 +644,8 @@ class Site(unittest.TestCase):
     def test_every_tool_has_its_own_mark(self):
         names = [a["data-mark"] for _, a in HOME.tags if "data-mark" in a]
         self.assertEqual(len(names), len(set(names)))
+        self.assertIn('<li data-mark="grok">Grok Build TUI</li>', HOME.source)
+        self.assertIn('<li data-mark="cursor">Grok Build ACP (former Cursor)</li>', HOME.source)
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
@@ -655,7 +657,9 @@ class Site(unittest.TestCase):
         programs = {row["program"]: row for row in reversed(table) if row.get("program")}
         # A persistent agent that is a coding agent, too, is shown once, there.
         alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in {one["name"] for one in programs.values()}]
-        wanted = [list(programs.values()), alone, read("workbenches"), others["models"], others["chat"], others["places"]]
+        labels = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP (former Cursor)"}
+        coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
+        wanted = [coding, alone, read("workbenches"), others["models"], others["chat"], others["places"]]
         parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
         self.assertEqual(len(parts), len(wanted))
         # Independent read of the contribution column, not the runner's tried flag.
@@ -701,6 +705,8 @@ class Site(unittest.TestCase):
                 self.assertEqual(row["how"], how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
         self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows}), len(programs), "two agents have the same mark")
+        self.assertIn('class="grok-family"', parts[0][2])
+        self.assertEqual(parts[0][2].count('class="grok-family"'), 2)
         self.assertIn("Meta Muse", parts[1][2])
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
         self.assertIn(f" {len(known)} of these have ", parts[0][1])

@@ -340,6 +340,42 @@ test('Home counts only observed working calls, not connected or configured worke
     await expect(marks).toContainText('Claude1 agent, 2 calls')
     await expect(marks).toContainText('Codex1')
     await expect(marks).not.toContainText('Gemini')
+    // Motion follows observed groups only, remains upright and can be paused locally.
+    const bead=page.locator('.home-bead').first()
+    await expect(page.getByRole('button',{name:'Pause loop animation'})).not.toBeVisible()
+    expect(await bead.evaluate(el=>getComputedStyle(el).animationName)).toBe('none')
+    await page.emulateMedia({reducedMotion:'no-preference'})
+    const pauseMotion=page.getByRole('button',{name:'Pause loop animation'})
+    await expect(pauseMotion).toBeVisible()
+    await expect.poll(()=>bead.evaluate(el=>getComputedStyle(el).animationName)).toBe('home-orbit')
+    const positions=await bead.evaluate(async el=>{
+      const animation=el.getAnimations()[0]
+      if(!animation)return []
+      animation.pause()
+      await animation.ready
+      const values=[]
+      for(const at of [0,3000]){
+        animation.currentTime=at
+        const {a,b,c,d,e,f}=new DOMMatrix(getComputedStyle(el).transform)
+        values.push({a,b,c,d,e,f})
+      }
+      animation.play()
+      return values
+    })
+    expect(positions).toHaveLength(2)
+    expect(positions.map(({a,b,c,d})=>({a,b,c,d}))).toEqual([{a:1,b:0,c:0,d:1},{a:1,b:0,c:0,d:1}])
+    expect(positions[0].e).not.toBe(positions[1].e)
+    await pauseMotion.focus()
+    await pauseMotion.press('Enter')
+    const playMotion=page.getByRole('button',{name:'Play loop animation'})
+    await expect(playMotion).toBeFocused()
+    await expect(page.locator('.home-loop')).not.toHaveClass(/moving/)
+    expect(await bead.evaluate(el=>getComputedStyle(el).animationName)).toBe('none')
+    await playMotion.click()
+    await expect(page.locator('.home-loop')).toHaveClass(/moving/)
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await expect(page.getByRole('button',{name:'Pause loop animation'})).not.toBeVisible()
+    expect(await bead.evaluate(el=>getComputedStyle(el).animationName)).toBe('none')
     await expect(page.getByLabel('Working now').locator('article')).toHaveCount(3)
     const hosts=page.getByRole('region',{name:'Configured host groups'})
     await expect(hosts).toContainText('Workers grouped by configured host, not where a call ran.')
@@ -352,6 +388,7 @@ test('Home counts only observed working calls, not connected or configured worke
     await expect(page.getByRole('img',{name:'Factory loop, 0 agents observed working'})).toBeVisible()
     await expect(page.getByRole('list',{name:'Agents observed working'})).toHaveCount(0)
     await expect(page.locator('.home-loop')).not.toHaveClass(/moving/)
+    await expect(page.locator('.home-motion-toggle')).toHaveCount(0)
     await expect(hosts.getByRole('listitem').filter({hasText:'Local configuration'})).toContainText('No working call observed.')
     expect(posts).toEqual([])
   }finally{await close();await server.stop()}
@@ -854,6 +891,7 @@ test('a bad line never stops the page, and what it shows then says its age',asyn
   await expect(page.getByLabel('Last observed calls')).toContainText('Local model')
   await expect(page.getByRole('region',{name:'Configured host groups'})).toContainText('Current work unknown.')
   await expect(page.locator('.home-loop')).not.toHaveClass(/moving/)
+  await expect(page.locator('.home-motion-toggle')).toHaveCount(0)
   await page.getByRole('button',{name:'Steer first-job'}).click()
   await expect(page.getByRole('dialog',{name:'first-job'})).toContainText('Running, Local model is on it')
   await page.getByLabel('Note to this job’s agents').fill('Keep the newline.')
