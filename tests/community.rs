@@ -835,6 +835,28 @@ fn demo_with_missing_output_directory_skips_the_offline_worker() {
     assert!(msg.contains("--out") && msg.contains("directory"), "{msg}");
 }
 
+#[test]
+fn verification_reports_a_missing_answer_as_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    fs::remove_file(work.join("case-alias-1.json")).unwrap();
+    let out = Command::new(&verify[0])
+        .current_dir(&work)
+        .args(&verify[1..])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["status"], "failed", "{out:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn verification_refuses_a_symlinked_answer() {
