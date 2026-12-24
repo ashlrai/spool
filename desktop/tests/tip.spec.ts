@@ -1,7 +1,7 @@
 // The tips of the window: one layer draws each of them, and the system none.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { demo } from './demo'
+import { calm, demo } from './demo'
 
 const tip=(page:Page)=>page.getByRole('tooltip')
 /** Titles that the system would show for what is under the pointer. */
@@ -131,20 +131,26 @@ test('in a window of 200 pixels a tip stays inside',async({page})=>{
 test('neighboring resource rows switch even as the pointer crosses their children',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   await page.emulateMedia({reducedMotion:'reduce'})
-  await demo(page)
-  const a=page.locator('.pool [data-account="claude"]'),b=page.locator('.pool [data-account="openai"]')
+  // The shared demo has a second OpenAI organization row with the same ID.
+  // This fixture isolates exactly two adjacent subscription rows.
+  await demo(page,{snapshot:{...calm.snapshot,accounts:calm.snapshot.accounts!.filter(a=>a.kind==='Subscription'&&['claude','openai'].includes(a.id))}})
+  const subscriptions=page.locator('.pool section[aria-label="Subscriptions"]')
+  const a=subscriptions.locator('[data-account="claude"]'),b=subscriptions.locator('[data-account="openai"]')
   const name=()=>tip(page).locator('.accountTip header b')
+  await expect(a).toHaveCount(1)
+  await expect(b).toHaveCount(1)
   await a.hover()
   await expect(name()).toHaveText('Claude subscription')
   // Two native pointerover-shaped events within the same row, before the short
   // switch delay has run, independent of the test runner's mouse event pacing.
-  async function across(ids:string[]){
-    await page.evaluate(ids=>{
+  async function across(ids:string[],throughTip=false){
+    await page.evaluate(({ids,throughTip})=>{
       for(const id of ids){
-        const row=document.querySelector<HTMLElement>('.pool [data-account="'+id+'"]')!,r=row.getBoundingClientRect()
+        const row=document.querySelector<HTMLElement>('.pool section[aria-label="Subscriptions"] [data-account="'+id+'"]')!,r=row.getBoundingClientRect()
         for(const [i,child] of [row,row.querySelector('b')!].entries())child.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:r.left+4+i,clientY:r.top+5}))
       }
-    },ids)
+      if(throughTip)document.querySelector('.tipBody')!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}))
+    },{ids,throughTip})
   }
   await across(['openai'])
   await expect(name()).toHaveText('Codex subscription')
@@ -155,8 +161,23 @@ test('neighboring resource rows switch even as the pointer crosses their childre
   await across(['claude','openai'])
   await page.waitForTimeout(150)
   await expect(name()).toHaveText('Codex subscription')
-  await page.mouse.move(700,500)
+  // The old card is still copyable; returning to it cancels the pending switch
+  // without stopping a fresh entry into the adjacent row afterwards.
+  await across(['claude'],true)
+  await page.waitForTimeout(150)
+  await expect(name()).toHaveText('Codex subscription')
+  await across(['claude'])
+  await expect(name()).toHaveText('Claude subscription')
+  // The blank target is part of this fixture, not an assumed empty Home coordinate.
+  await page.evaluate(()=>{
+    const blank=document.createElement('div')
+    blank.id='tip-test-blank';blank.style.cssText='position:fixed;left:0;bottom:0;width:44px;height:44px;z-index:19'
+    document.body.append(blank)
+  })
+  const blank=page.locator('#tip-test-blank')
+  await blank.hover()
   await expect(tip(page)).toHaveCount(0)
+  await blank.evaluate(e=>e.remove())
   await b.hover()
   await expect(name()).toHaveText('Codex subscription')
   await a.hover()
