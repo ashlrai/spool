@@ -482,9 +482,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         }
         let at = if options.plan { preview_time } else { now() };
         let due = refresh
-            && refreshed.is_none_or(|last| {
-                now().saturating_sub(last) >= REFRESH_INTERVAL.as_secs()
-            });
+            && refreshed
+                .is_none_or(|last| now().saturating_sub(last) >= REFRESH_INTERVAL.as_secs());
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
