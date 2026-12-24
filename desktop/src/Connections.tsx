@@ -280,7 +280,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
   const filtered=!!(filters.host||filters.query||filters.status!=='all'), found=lines(all.filter(row=>matches(row,filters)))
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>
     <RefreshCw size={16} className={busy?'spin':''}/>{busy?'Checking…':name}</button>
-  const signIns=tab==='access'&&signInsAnswer(app,access.data)
+  const signIns=tab==='access'&&signInsAnswer(app,access.data,!!access.error)
   return <div className="view connections">
     <h1>Connections</h1>
     <div className="intro">

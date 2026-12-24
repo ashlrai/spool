@@ -614,3 +614,44 @@ test('an active queue or unsettled call permits inspection and holds the install
   expect(calls.filter(r=>r.op==='peerSetup')).toHaveLength(1)
   expect(errors).toEqual([])
 })
+
+test('stale and failed sign-in evidence is historical, never a route or a new reading',async({page})=>{
+  const {report,button,details,view,calls}=await signs(page,false)
+  report.machines.local.observed_at=report.as_of-901
+  report.machines.local.fresh=false
+  await button('Check sign-ins').click()
+  await button('Codex, This computer, Too old').click()
+  await expect(details).toContainText('Last recorded tool status: signed in')
+  await expect(details).toContainText('Not current.')
+  await expect(details.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
+  report.machines.local.scan_failed=true
+  await button('Check sign-ins').click()
+  await button('Codex, This computer, Check failed').click()
+  await expect(details).toContainText('Last recorded tool status: signed in')
+  report.machines.local.scan_failed=false
+  report.machines.local.observed_at=report.as_of+500
+  await button('Check sign-ins').click()
+  await button('Codex, This computer, Too old').click()
+  await expect(details).toContainText('No reliable recorded sign-in result.')
+  report.machines.local.observed_at=undefined
+  report.machines.local.fresh=false
+  await button('Check sign-ins').click()
+  await expect(view).toContainText('No computer was checked yet')
+  expect(calls.filter(x=>x.op==='accessReport'&&x.refresh)).toHaveLength(4)
+})
+
+test('mixed current and unknown results do not promise every sign-in is known',async({page})=>{
+  const {report,button,view}=await signs(page,false)
+  for(const key of ['claude','devin'] as const)report.machines.local.providers[key]={state:'unknown',evidence:'unavailable',workers:[]}
+  await button('Check sign-ins').click()
+  await expect(view).toContainText('No known sign-in needs you')
+  await expect(view).toContainText('Other results may be unknown, too old or unsupported.')
+  await expect(button('Codex, This computer, Signed in')).toBeVisible()
+  report.pool_sha256='c'.repeat(64)
+  await button('Check sign-ins').click()
+  // useReport rejects the mismatched response and retains only the prior row as failed/historical.
+  await expect(view.getByRole('alert')).toContainText('Sign-ins could not be checked.')
+  await expect(button('Codex, This computer, Check failed')).toBeVisible()
+  await expect(button('Codex, This computer, Signed in')).toHaveCount(0)
+  await expect(view.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
+})
