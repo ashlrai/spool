@@ -5,6 +5,11 @@
     {"name": "xAI", "mark": "xai", "how": "Answers with a key in `XAI_API_KEY`. You add this worker by hand.", "page": "docs/providers.md#api-credits"},
     {"name": "Meta", "mark": "meta", "how": "Its Muse models answer with a key in `META_API_KEY`. You add this worker by hand.", "page": "docs/providers.md#api-credits"},
     {"name": "Z.ai", "mark": "zai", "how": "Answers from your coding plan, and Spool reads what is left of it. `--connect glm`", "page": "docs/providers.md#zai-coding-plan"},
+    {"name": "DeepSeek", "mark": "deepseek", "how": "Local model example in Ollama: `deepseek-r1`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
+    {"name": "Qwen", "mark": "qwen", "how": "Local model example in Ollama: `qwen4`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
+    {"name": "Mistral", "mark": "mistral", "how": "Local model example in Ollama: `mistral-small3.2`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
+    {"name": "Gemma", "mark": "gemma", "how": "Local model example in Ollama: `gemma3`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
+    {"name": "Nemotron", "mark": "ollama", "how": "NVIDIA Nemotron example in Ollama: `nemotron-3.5-lightning`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
     {"name": "Ollama", "mark": "ollama", "how": "Any model you have at home. `spool init my-pool --model NAME`", "page": "docs/providers.md#local-models"},
     {"name": "LM Studio", "mark": "lmstudio", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"},
     {"name": "vLLM", "mark": "vllm", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"}
