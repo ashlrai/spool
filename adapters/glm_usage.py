@@ -252,7 +252,10 @@ def readings(rows, now, *, summary=False):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise QuotaError("Use --summary for display or --map PERIOD=WINDOW for collection.")
+        raise QuotaError(
+            "Arguments were not accepted. Use standard input or --fetch for a fresh response. "
+            "Use --summary for display or --map PERIOD=WINDOW for collection."
+        )
 
 
 def _parser():

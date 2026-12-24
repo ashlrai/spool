@@ -388,6 +388,18 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), "--fetch")
         self.https.assert_not_called()
 
+    def test_rejected_arguments_explain_the_input_modes(self):
+        for args in (
+            ("--fetsh", PRIVATE),
+            ("--fetch", "--map"),
+            ("--map", "5h=short", "--summary"),
+        ):
+            with self.subTest(args=args):
+                for text in ("Arguments were not accepted", "standard input or --fetch"):
+                    self.invoke(envelope(SHORT), *args, reason=text)
+        self.https.assert_not_called()
+        self.stdin.buffer.read.assert_not_called()
+
     def test_rejected_map_explains_the_argument_not_the_response(self):
         for args in (
             ("--map", "daily=short"),
