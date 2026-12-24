@@ -350,6 +350,17 @@ fn a_local_hold_does_not_wait_for_idle_maintenance() {
 }
 
 #[test]
+fn a_claimed_post_reports_its_hold_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("local_hold"));
+    assert_eq!(
+        receipt(f.slack("check --pending"), 1),
+        hold("missing_oauth")
+    );
+}
+
+#[test]
 fn missing_local_state_is_an_invalid_path() {
     let f = Fixture::setup();
     fs::rename(

@@ -335,17 +335,27 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     )?;
     ensure!(key(&opts.id), "invalid local message ID");
     let args = opts.action.args()?;
-    let Some(token) = env::var(TOKEN)
-        .ok()
-        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()))
-    else {
-        return Ok(hold("missing_oauth"));
-    };
     let state = path
         .parent()
         .context("missing pool directory")?
         .join(".spool");
-    if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    let valid_paths = state.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let token = env::var(TOKEN)
+        .ok()
+        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
+    if token.is_none()
+        && valid_paths
+        && matches!(opts.action, Action::Post(_))
+        && load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
+        })
+    {
+        return Ok(hold("local_hold"));
+    }
+    let Some(token) = token else {
+        return Ok(hold("missing_oauth"));
+    };
+    if !valid_paths {
         return Ok(hold("invalid_paths"));
     }
     // A claimed message can never be posted again, nor checked for a first
