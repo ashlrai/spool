@@ -1535,6 +1535,13 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert!(node(&map, "key:local:ANTHROPIC_API_KEY").is_null());
     assert_eq!(node(&map, "worker:remote")["provider"], "openai");
     assert_eq!(node(&map, "account:plan")["active"], 1);
+    let pending = map["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["label"] == "Pending reservation 1")
+        .unwrap();
+    assert_eq!(pending["state"], "reserved");
     for e in map["edges"].as_array().unwrap() {
         assert!(node(&map, e["from"].as_str().unwrap()).is_object());
         assert!(node(&map, e["to"].as_str().unwrap()).is_object());
