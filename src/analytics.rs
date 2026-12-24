@@ -723,7 +723,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         } else {
             "receipts were"
         };
-        format!("{unreadable} unreadable {word} skipped.")
+        format!(
+            "{unreadable} unreadable {word} skipped. Repair each one or move it out of the runs directory, then retry."
+        )
     });
     let says = [
         way["says"].as_str(),

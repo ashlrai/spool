@@ -1344,6 +1344,10 @@ fn unreadable_receipts_are_reported_in_says() {
     assert_eq!(r["coverage"]["unreadable"], 1);
     let says = r["says"].as_str().unwrap_or("");
     assert!(says.contains("1 unreadable receipt was skipped."), "{says}");
+    assert!(
+        says.contains("Repair each one or move it out of the runs directory, then retry."),
+        "{says}"
+    );
     let second = p.save("bad_two", &json!({}));
     fs::write(second.join("record.json"), b"{PRIVATE").unwrap();
     let r = p.analytics(&[]);
