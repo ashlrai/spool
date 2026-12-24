@@ -1091,6 +1091,16 @@ fn paused_account_demo_returns_the_direct_example() {
     assert_eq!(record["evidence"]["after"], json!([302, 300]));
 }
 
+#[test]
+fn expiring_credit_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "grant-3"]);
+    assert_eq!(record["values"], json!([6, 2, 11, 14]));
+    assert_eq!(record["evidence"]["before"], json!([1, 4]));
+    assert_eq!(record["evidence"]["after"], json!([2, 1]));
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_does_not_read_the_pool_for_an_empty_resource() {

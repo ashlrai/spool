@@ -487,6 +487,16 @@ impl Challenge {
             let values = [a, 2, c, d];
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
+        if self.rule == Grant
+            && let Ok(n) = u8::try_from(self.n)
+            && let Some(a) = n.checked_mul(2)
+            && let Some(four) = n.checked_mul(4)
+            && let Some(c) = four.checked_sub(1)
+            && let Some(s) = four.checked_add(2)
+        {
+            let values = [a, 2, c, s];
+            return (self.rule.covers(values) && check(values)).then_some(values);
+        }
         if self.rule == Pause
             && let Ok(n) = u8::try_from(self.n)
         {
@@ -946,6 +956,12 @@ mod tests {
     fn changed_file_examples_are_constructed_without_scanning_the_input_space() {
         let (first, last) = Checks.sizes();
         direct_examples(Checks, [first, last]);
+    }
+
+    #[test]
+    fn expiring_credit_examples_are_constructed_without_scanning_the_input_space() {
+        let (first, last) = Grant.sizes();
+        direct_examples(Grant, first..=last);
     }
 
     #[test]
