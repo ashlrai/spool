@@ -102,7 +102,7 @@ export function paintHome(doc,n){
 // A single poll at most each minute. Hidden tabs and unrelated pages do not
 // make requests; failures retain the prior dated render and do not retry early.
 export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,pace}){
-  const home=location.pathname==='/', numbers=location.pathname==='/numbers'
+  const home=location.pathname==='/'&&!new URLSearchParams(location.search??'').has('look'), numbers=location.pathname==='/numbers'
   const original=doc.querySelector('[data-latest-receipt]')
   let floor=null
   try{floor=project(JSON.parse(original?.textContent??'null'),{now:Infinity})}catch{}

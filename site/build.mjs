@@ -276,11 +276,10 @@ function attachLatest(name) {
   write(name+'.html', html.replace('</body>', () => `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div><script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
 }
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
-attachLatest('index')
-
 /* The same page with a script before all others that says on the screen what the browser does with it. */
 const first = readFileSync(join(OUT, 'index.html'), 'utf8')
 write('look.html', first.replace('<script src=', `<meta name="robots" content="noindex">\n  <script src="${named('look.js')}"></script>\n  <script src=`))
+attachLatest('index')
 write('404.html', fill(read('site/404.html'), files))
 
 const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
