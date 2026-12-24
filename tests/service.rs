@@ -1129,3 +1129,24 @@ fn for_seconds_stays_before_positional_arguments() {
     assert!(says(&row, "error", "cannot find --for-seconds=9"), "{row}");
     place.end();
 }
+
+#[test]
+fn an_unreadable_record_is_not_mistaken_for_an_empty_one() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let record = place.at(".spool/service.json");
+    let before = fs::read(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    let error = place.error(&["service", "stop"]);
+    assert!(error.contains("service.json"), "{error}");
+    assert_eq!(place.entries().len(), 1);
+
+    fs::remove_dir(&record).unwrap();
+    fs::write(&record, before).unwrap();
+    place.end();
+}

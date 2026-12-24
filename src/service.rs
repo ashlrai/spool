@@ -292,6 +292,14 @@ fn load(state: &Path) -> Result<Book> {
     Ok(book)
 }
 
+fn load_or_empty(state: &Path) -> Result<Book> {
+    match load(state) {
+        Ok(book) => Ok(book),
+        Err(err) if err.root_cause().is::<io::Error>() => Err(err),
+        Err(_) => Ok(Book::default()),
+    }
+}
+
 fn store(state: &Path, book: &mut Book) -> Result<()> {
     book.version = 1;
     save(&state.join(RECORD), book)
@@ -400,8 +408,8 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let life = state.join(LIFE);
     let hold = hold(state)?;
     let alive = held(&life);
-    // One that cannot be read has nothing left to keep.
-    let mut book = load(state).unwrap_or_default();
+    // One that cannot be understood has nothing left to keep.
+    let mut book = load_or_empty(state)?;
     let program = absolute(env::current_exe()?)?;
     let moved = book.program != program;
     book.program = program;
@@ -508,7 +516,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
 fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     let _hold = hold(state)?;
     let alive = alive(state);
-    let mut book = load(state).unwrap_or_default();
+    let mut book = load_or_empty(state)?;
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
