@@ -131,3 +131,50 @@
   .curve path.proven {stroke-width: 8}
   .numbers .makers li {grid-template-columns: 28px 6.6em minmax(0, 1fr) 3em; gap: 10px; font-size: 16px}
 }
+
+
+/* The public landing pace: one quiet band below the cumulative thread.
+   Use the desktop's chart language, with actual UTC intervals and a table. */
+.numbers .pace {display: block; margin-top: 64px}
+.pace .pace-head {display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 20px}
+.pace .pace-head h2 {margin: 0 0 12px}
+.pace .pace-head p {margin: 0}
+.pace-controls {display: flex; flex-wrap: wrap; gap: 12px}
+.pace-controls[hidden], .pace-resolution[hidden], .pace-data[hidden] {display: none}
+.pace-controls label {display: grid; gap: 6px; color: var(--soft); font-size: 14px}
+.pace-controls select {font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-height: 44px}
+.pace-controls select:focus-visible, .pace-scroll:focus-visible, .pace-table summary:focus-visible {outline: 2px solid var(--dye); outline-offset: 3px}
+.pace .small {margin: 16px 0 24px; color: var(--soft)}
+.pace-summary {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; border-block: 1px solid var(--line); padding: 20px 0}
+.pace-summary div {display: grid; align-content: start; gap: 3px}
+.pace-summary strong {font-size: clamp(24px,4vw,42px); line-height: 1.06; font-weight: 650; font-variant-numeric: tabular-nums}
+.pace-summary strong small {font-size: .5em; font-weight: 500; color: var(--soft); white-space: nowrap}
+.pace-summary span, .pace-range, .pace-key, .pace-picked {font-size: 15px; line-height: 1.45; color: var(--soft)}
+.numbers .pace-range {margin: 14px 0 4px}
+.pace-scroll {max-width: 100%; overflow: auto hidden; overscroll-behavior-inline: contain; padding: 5px 0 12px}
+.pace-scroll svg {display: block; min-width: 100%; max-width: none; height: auto; font-size: 12px; font-variant-numeric: tabular-nums}
+.pace-scroll text {fill: var(--soft)}
+.pace-grid {stroke: var(--line); stroke-width: 1}
+.pace-verified {fill: var(--dye); background: var(--dye)}
+.pace-unchecked {fill: var(--behind); background: var(--behind)}
+.pace-hit {fill: transparent}
+.pace-idle {fill: var(--line)}
+.pace-scroll g:hover .pace-hit {fill: var(--wash)}
+.pace-swipe {font-size: 14px; color: var(--soft)}
+.pace-swipe[hidden] {display: none}
+.pace-key {display: flex; flex-wrap: wrap; gap: 12px 22px}
+.pace-key span {display: inline-flex; align-items: center; gap: 8px}
+.pace-key i {display: inline-block; width: 12px; height: 12px; border-radius: 2px}
+.pace-picked {font-variant-numeric: tabular-nums; min-height: 1.45em}
+.pace-table summary {cursor: pointer; color: var(--ink); font-size: 16px; font-weight: 600; padding: 13px 0}
+.pace-table table {min-width: 550px}
+@media (max-width: 600px) {
+  .numbers .pace {margin-top: 44px}
+  .pace-summary {gap: 6px}
+  .pace-summary span {font-size: 13px}
+  .pace-summary strong small {display: block; margin-top: 3px}
+  .pace-controls {width: 100%; gap: 10px}
+  .pace-controls label {flex: 1; min-width: 0}
+  .pace-controls select {min-width: 0; width: 100%}
+  .pace-key {gap: 6px 14px}
+}
