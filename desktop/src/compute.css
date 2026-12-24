@@ -7,6 +7,13 @@
   font-variant-numeric:tabular-nums;
 }
 .computeView .intro select{flex-shrink:0;margin-left:auto}
+.computeView .computePolicy{flex-wrap:wrap;gap:12px}
+.computePolicy>div{flex:1 1 240px;min-width:0}
+.computePolicyTrack{display:flex;overflow:hidden;border:1px solid var(--rule);height:8px;border-radius:4px;margin:8px 0}
+.computePolicyTrack>*{display:block;flex-basis:0;min-width:0}
+.computePolicyTrack>i{background:var(--brand)}
+.computePolicyTrack>span{background:var(--hover)}
+.computePolicyTrack>b{background:var(--rule)}
 .computeView .sectionHead{justify-content:flex-start;flex-wrap:wrap;gap:8px 12px;margin-bottom:12px}
 .computeView .sectionHead .push{flex:1}
 .computeView .sectionHead>.btn{margin-left:auto}
