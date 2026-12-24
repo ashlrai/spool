@@ -17,6 +17,8 @@ RESET = NOW + 1000
 AMOUNT = ["--limit-cents", "50000"]
 PRIVATE = "PRIVATE_BROWSER_DATA"
 NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
+INVALID_OPTIONS = ("The options are invalid, so the browser was not read. Run this program "
+                   "with --help, correct them, and retry.\n")
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
                  "timestamp and retry.\n")
 READ_FAILED = ("The browser read failed. Open the --url page in the front tab, allow "
@@ -700,19 +702,19 @@ class VisibleTests(unittest.TestCase):
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),
                     URL.replace("platform.", "user@platform."), "https://example.com/usage"):
             self.args[3] = url
-            self.observe()
+            self.observe(error=INVALID_OPTIONS)
         self.spawn.assert_not_called()
 
     def test_reject_bad_options_before_automation(self):
         for mode in ([], AMOUNT + ["--percent-used"], ["--limit-cents", "0"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
                      ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
-            self.observe(mode)
+            self.observe(mode, error=INVALID_OPTIONS)
         for index, value in ((1, "CHROME"), (5, ""), (5, "a\nb"), (5, "a'; alert(1)"),
                              (7, "../private")):
             previous = self.args[index]
             self.args[index] = value
-            self.observe()
+            self.observe(error=INVALID_OPTIONS)
             self.args[index] = previous
         self.spawn.assert_not_called()
 

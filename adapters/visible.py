@@ -308,6 +308,10 @@ class _UnsupportedPlatform(ValueError):
     pass
 
 
+class _InvalidOptions(ValueError):
+    pass
+
+
 def _problem(error, target, fallback):
     if isinstance(error, _UnsupportedPlatform):
         return "Reading the browser directly is only supported on macOS."
@@ -323,6 +327,11 @@ def _problem(error, target, fallback):
 def require(ok):
     if not ok:
         raise ValueError()
+
+
+def require_option(ok):
+    if not ok:
+        raise _InvalidOptions()
 
 
 def _read(browser, script, url, limit, *extra):
@@ -412,13 +421,13 @@ def remaining(value, args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError()
+        raise _InvalidOptions()
 
 
 def observe(argv):
     # Reject a second URL, limit or direction instead of silently replacing it.
     flags = [word.partition("=")[0] for word in argv if word.startswith("--")]
-    require(len(flags) == len(set(flags)))
+    require_option(len(flags) == len(set(flags)))
     parser = Parser(description=__doc__, allow_abbrev=False,
                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--browser", choices=("chrome", "safari"), required=True)
@@ -431,10 +440,10 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", args.label))
-    require(args.label == args.label.strip())
-    require(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    require_option(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", args.label))
+    require_option(args.label == args.label.strip())
+    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     now = int(time.time())
     if args.reset_at > 253402300799:
         raise _ResetOutOfRange()
@@ -460,6 +469,9 @@ def main(argv):
     except _ResetOutOfRange:
         problem = ("The reset time is out of range. Set --reset-at to a future Unix "
                    "timestamp in seconds and retry.")
+    except _InvalidOptions:
+        problem = ("The options are invalid, so the browser was not read. Run this program "
+                   "with --help, correct them, and retry.")
     except Exception as error:
         problem = _problem(error, "--url page",
                            "No observation. Check the focused usage page, label and options.")
