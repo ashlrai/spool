@@ -1031,10 +1031,7 @@ sys.exit(code)
         );
         assert_eq!(f.call(&wrong, "ok", 1), hold("preview_changed"));
         assert_eq!(count(), starts);
-        assert_eq!(
-            f.get("bus status")["deliveries"][0]["state"],
-            "submitted"
-        );
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
         assert_eq!(f.attempts(), 1);
     }
 
