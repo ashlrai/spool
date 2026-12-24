@@ -600,12 +600,14 @@ class PublishTests(unittest.TestCase):
             "Fix it and 1 more", "Both.\n\n<!-- added by a tool -->", ("Fix it\n\nIt broke.\n\nReviewed by b: good", "Spool"),
             ("Fix that\n\nSpool-Job: 1", "Spool"), ("Repair a test",))
         _, (theirs,) = merge("Look here", "Changed after the merge.", ("Add a line\n\nAs it was.",), stranger=True)
+        marked = commit("Agent assisted repair\n\nSpool-Job: 2", "Contributor")[:8]
         direct = commit("Go straight to main")[:8]
         commit("Spool v0.1.1 on the website")
         with patch.object(publish, "run", run):
             sent, own = publish.merged("v0.1.0")
             self.assertEqual([tuple(change.values()) for change in sent], [
-                (direct, "Go straight to main", ""), (theirs, "Add a line", "As it was."),
+                (direct, "Go straight to main", ""), (marked, "Agent assisted repair", ""),
+                (theirs, "Add a line", "As it was."),
                 (loop, "Fix it and 1 more", "Both."), (one, "Show it", "People see it."), (old, "Old", "It is old.")])
             self.assertEqual([tuple(change.values()) for change in own],
                              [(second, "Fix that", ""), (first, "Fix it", "It broke.")])
@@ -618,7 +620,12 @@ class PublishTests(unittest.TestCase):
             self.assertEqual([change["title"] for change in asked.call_args[0][1]],
                              [change["title"] for change in sent[:-1] + own])
             self.assertIn("### Changed\n\n- `Go straight to main`\n", text)
-            self.assertTrue(text.endswith("\n\nSpool made 2 of the changes since v0.1.0 by itself."))
+            for title in ("Fix it", "Fix that", "Agent assisted repair"):
+                self.assertIn(f"- `{title}`", text)
+            self.assertNotIn("by itself", text)
+            self.assertTrue(text.endswith("/compare/v0.1.0...v0.1.1)"))
+            with patch.object(publish, "written", return_value="Clear release notes."):
+                self.assertEqual(publish.entry("v0.1.1", "v0.1.0"), "Clear release notes.")
 
     def test_a_release_waits_a_few_minutes_for_an_agent_and_no_longer(self):
         asked, states = [], []
