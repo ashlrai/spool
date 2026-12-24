@@ -258,8 +258,15 @@ def serve(folders, room):
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
+    def frozen(value):
+        if isinstance(value, list):
+            return tuple(map(frozen, value))
+        if isinstance(value, dict):
+            return frozenset((key, frozen(item)) for key, item in value.items())
+        return value
+
     def slot(request):
-        return (type(request), request) if isinstance(request, (str, int, float)) else None
+        return (type(request), frozen(request)) if request is not None else None
 
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
