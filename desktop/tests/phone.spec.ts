@@ -1466,3 +1466,38 @@ exec "${real}" "$@"
     expect(existsSync(join(native.root,'.spool','chat','telegram.json'))).toBe(false)
   }finally{await desk.close()}
 })
+
+test('Duet phone inbox distinguishes its last weekly reading from an unknown one without offering a local-only answer',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  const generic='Open the Claude Usage dialog in Chrome and check Accessibility access'
+  const entry:Entry={id:'page-duet-0',kind:'page',account:'claude-duet',provider:'claude',ask:'Read what Claude Duet has left.',
+    why:'Spool could not read Claude’s usage page.',failed:generic,waiting:0,
+    answers:[{id:'read',label:'Read it now',away:false},{id:'open',label:'See what it needs',open:'offers',away:false},{id:'go',label:'Do without it',away:true}]}
+  let hadReading=false,shown=entry
+  const writes:unknown[]=[]
+  try{
+    await page.route('**/api/state',async route=>{
+      const response=await route.fetch(),all=await response.json()
+      await route.fulfill({response,json:{...all,allowances:{...all.allowances,'duet-week':{...all.allowances['claude-week'],observed_at:hadReading?all.as_of-25*60*60:null}},inbox:{entries:[shown],done:[],always:kinds}}})
+    })
+    await page.route('**/api/inbox',route=>{writes.push(route.request().postDataJSON());return route.fulfill({json:{version:1,answered:[]}})})
+    await paired(page,server.address,native)
+    const inbox=page.getByRole('main',{name:'Inbox'})
+    await expect(inbox.getByText('No recorded Duet weekly reading is available in this ledger.')).toBeVisible()
+    await expect(inbox.getByRole('alert')).toHaveText('That did not work: Could not confirm a Claude Duet usage reading. Check access and the Claude Usage page in Chrome.')
+    await expect(inbox.getByRole('button',{name:'Read it now',exact:true})).toHaveCount(0)
+    await expect(inbox.getByRole('button',{name:'See what it needs',exact:true})).toHaveCount(0)
+    await expect(inbox.getByText('Only at your computer: “Read it now” or “See what it needs”.')).toBeVisible()
+    await expect(inbox.getByRole('button',{name:'Do without it',exact:true})).toBeVisible()
+    hadReading=true
+    await soon(page,expect=>expect(inbox.getByText(/Last recorded Duet weekly reading: .+ ago\. This is not a new reading\./)).toBeVisible())
+    await expect(inbox.getByText('No recorded Duet weekly reading is available in this ledger.')).toHaveCount(0)
+    shown={...entry,failed:'Other synthetic failure'}
+    await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: Other synthetic failure'))
+    shown={...entry,kind:'question',account:'other',ask:'Another question?'}
+    await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: '+generic))
+    await expect(inbox.getByText(/Last recorded Duet weekly reading:/)).toHaveCount(0)
+    expect(writes).toEqual([])
+  }finally{await close();await server.stop()}
+})
