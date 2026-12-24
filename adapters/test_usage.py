@@ -1143,6 +1143,7 @@ assert sys.stdin.read() == ""
             [dict(groups[0], name="A" * 97)],
             [dict(groups[0], name="a\n" + PRIVATE)],
             [dict(groups[0], name="a@example.org")],
+            [dict(groups[0], name="a/../" + PRIVATE)],
             [dict(groups[0], name="other"), groups[0]],
             [dict(groups[0], disabled=0)],
             [dict(groups[0], buckets=groups[0]["buckets"] * 2)],

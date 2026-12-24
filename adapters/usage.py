@@ -279,7 +279,7 @@ def agy_inventory(data, now):
     rows = []
     for group in groups:
         name = group["name"]
-        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&/-]{0,95}", name))
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}", name))
         require(name == name.strip())
         disabled = group.get("disabled", False)
         require(type(disabled) is bool)
