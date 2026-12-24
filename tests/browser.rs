@@ -691,6 +691,32 @@ fn register_reports_when_a_host_is_already_registered() {
 }
 
 #[test]
+fn register_names_a_missing_reader_and_the_prepare_step() {
+    let f = Reader::new();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args([
+            "browser",
+            "register",
+            "missing-reader",
+            "--extension-id",
+            ID,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("no prepared reader at missing-reader"),
+        "{error}"
+    );
+    assert!(error.contains("spool browser prepare"), "{error}");
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
 fn successful_register_reuses_the_python_checked_during_prepare() {
     let f = Reader::new();
     let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";

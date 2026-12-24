@@ -369,6 +369,12 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     );
     let dir = match opts.directory.canonicalize() {
         Ok(dir) => dir,
+        Err(e) if register && e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!(
+                "no prepared reader at {}; run `spool browser prepare` first",
+                opts.directory.display()
+            );
+        }
         Err(e) if !register && e.kind() == std::io::ErrorKind::NotFound => {
             // Allow cleanup if the reader was removed first. The complete
             // manifest, including its exact absolute path, must still match.
