@@ -2,25 +2,25 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "a7eba22cc6854206e1896dea4262d403b504cf98",
- "read_at": "2026-12-23T21:22:51Z",
+ "commit": "3ccb93a44757ed1c67f81a86cf6530ce96b28550",
+ "read_at": "2026-12-24T02:42:56Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 2,
- "changes": 3309,
- "verified": 3185,
+ "changes": 3360,
+ "verified": 3233,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 2072,
  "last_7_days": {
-  "changes": 3309,
-  "verified": 3185
+  "changes": 3360,
+  "verified": 3233
  },
- "merges": 452,
- "verified_merges": 437,
+ "merges": 486,
+ "verified_merges": 471,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 61,
- "releases": 7,
+ "releases": 8,
  "stars": 1,
  "agents": [
   {
@@ -39,7 +39,7 @@
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 387
+   "changes": 413
   },
   {
    "id": "grok",
@@ -465,9 +465,39 @@
     1
    ],
    [
-    "2026-12-23T21:22:51Z",
-    3309,
-    3185,
+    "2026-12-23T22:00:00Z",
+    3322,
+    3198,
+    1
+   ],
+   [
+    "2026-12-23T23:00:00Z",
+    3336,
+    3212,
+    1
+   ],
+   [
+    "2026-12-24T00:00:00Z",
+    3341,
+    3217,
+    1
+   ],
+   [
+    "2026-12-24T01:00:00Z",
+    3348,
+    3221,
+    1
+   ],
+   [
+    "2026-12-24T02:00:00Z",
+    3353,
+    3226,
+    1
+   ],
+   [
+    "2026-12-24T02:42:56Z",
+    3360,
+    3233,
     1
    ]
   ]
