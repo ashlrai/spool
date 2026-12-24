@@ -56,6 +56,10 @@ def parse_plan(text):
         for line in lines
         if re.match(r"[ \t]*plan[ \t]*:", line, re.I)
     ]
+    malformed = any(
+        re.match(r"[ \t]*plan\b(?![ \t]*:)", line, re.I)
+        for line in lines
+    )
     positive = any(
         re.match(r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b", line, re.I)
         for line in lines
@@ -66,7 +70,7 @@ def parse_plan(text):
         plain,
         re.I,
     )
-    if len(plans) != 1 or plans[0] not in PLANS or not positive or negative:
+    if malformed or len(plans) != 1 or plans[0] not in PLANS or not positive or negative:
         return "unknown"
     return plans[0]
 

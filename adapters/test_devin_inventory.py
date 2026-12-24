@@ -116,6 +116,8 @@ class DevinCatalogTests(unittest.TestCase):
             "Plan: Pro\nUnauthenticated",
             "not logged in\nPlan: Teams",
             "Plan: Pro\nPlan: Max",
+            "Logged in\nPlan Max\nPlan: Pro",
+            "Logged in\nPlan: Pro\nPlan Teams",
             "Plan: Max\nPlan: Max",
             "Logged in\nPlan: Max\nPlan : Free",
             "Logged in\nPlan : Max",
