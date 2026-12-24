@@ -539,6 +539,17 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "failed")
         run.assert_not_called()
 
+    def test_a_cli_that_cannot_be_launched_is_missing(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+
 
 if __name__ == "__main__":
     unittest.main()

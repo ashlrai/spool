@@ -150,15 +150,18 @@ class JsonScan(UsageScan):
 
 def local_process(binary, args, cwd, env, deadline, consume):
     require(time.monotonic() < deadline)
-    child = subprocess.Popen(
-        [binary, "--no-auto-update", *args],
-        env=env,
-        cwd=cwd,
-        start_new_session=not WINDOWS,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        child = subprocess.Popen(
+            [binary, "--no-auto-update", *args],
+            env=env,
+            cwd=cwd,
+            start_new_session=not WINDOWS,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        raise Problem("missing") from None
 
     def read():
         with child.stdout:
@@ -283,6 +286,9 @@ def inventory(usage):
                 info["usage"] = "invalid_response"
                 return info
             info["usage"] = "unrecognized"
+    except Problem as exc:
+        if str(exc) == "missing":
+            return unavailable("missing")
     except Exception:
         pass
     return info
