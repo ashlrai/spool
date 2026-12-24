@@ -364,10 +364,13 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         && valid_paths
         && let Action::Reconcile { ref review, .. } = opts.action
         && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
-        && pending["sender_sha256"].as_str().is_some()
-        && pending["expect"] != review.expect
     {
-        return Ok(hold("preview_changed"));
+        if pending["sender_sha256"].as_str().is_none() {
+            return Ok(hold("sender_unbound"));
+        }
+        if pending["expect"] != review.expect {
+            return Ok(hold("preview_changed"));
+        }
     }
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));

@@ -362,6 +362,19 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
 }
 
 #[test]
+fn an_unbound_reconcile_reports_sender_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let pending = f.get("bus pending --id handoff");
+    let ts = format!("{}.001234", pending["submitted"]);
+    let reconcile = format!(
+        "reconcile --sender {SENDER} --expect {} --timestamp {ts}",
+        f.digest
+    );
+    assert_eq!(receipt(f.slack(&reconcile), 1), hold("sender_unbound"));
+}
+
+#[test]
 fn a_mismatched_post_reports_preview_change_before_slack_authorization() {
     let f = Fixture::setup();
     let wrong = f.post().replace(&f.digest, &"0".repeat(64));
