@@ -222,6 +222,39 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .pool .drawn + .beside {margin-top: 110px}
 .app .drawn {margin: 0}
 .app .drawn img {width: 294px}
+.app .factory-illustration {width: min(100%, 294px); min-width: 0; color: var(--ink)}
+.factory-loop {display: block; width: 100%; height: auto; overflow: hidden}
+.factory-rear {stroke: var(--behind)}
+.factory-front {stroke: var(--dye)}
+.factory-bead rect {fill: var(--bead); stroke: var(--line); stroke-width: .45}
+.factory-bead text {fill: currentColor}
+.factory-rings {display: flex; justify-content: center; align-items: flex-start; gap: 8px; position: relative; margin-top: 12px; padding-bottom: 37px}
+.factory-rings details {flex: 0 1 44px; min-width: 0}
+.factory-rings summary {display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; list-style: none; border-radius: 50%}
+.factory-rings summary::-webkit-details-marker {display: none}
+.factory-rings svg {display: block; width: 38px; height: 38px}
+.factory-ring-track, .factory-ring-value {fill: none; stroke-width: 3.5}
+.factory-ring-track {stroke: #c6cdff}
+.factory-ring-value {stroke: var(--dye); stroke-linecap: round}
+.factory-detail, .factory-rings details:not([open]) summary:focus-visible::after {
+  position: absolute; top: 48px; left: 0; right: 0; text-align: center; font-size: 13px;
+  line-height: 1.3; color: var(--ink); background: var(--wash); padding: 5px; border-radius: 8px
+}
+.factory-rings details:not([open]) summary:focus-visible::after {content: attr(data-tip)}
+@media (hover: hover) {
+  .factory-rings details:not([open]) summary:hover::after {
+    content: attr(data-tip); position: absolute; z-index: 1; top: 48px; left: 0; right: 0; text-align: center;
+    font-size: 13px; line-height: 1.3; color: var(--ink); background: var(--wash); padding: 5px; border-radius: 8px
+  }
+}
+.factory-illustration figcaption {margin-top: 4px; font-size: 13px; line-height: 1.4}
+.factory-pause {border: 0; background: transparent; color: var(--soft); font: inherit; text-decoration: underline; cursor: pointer; min-height: 44px}
+.factory-pause[hidden] {display: none}
+@media (prefers-color-scheme: dark) {
+  .factory-rear {stroke: var(--behind); stroke-opacity: .42}
+  .factory-front {stroke: var(--behind)}
+  .factory-ring-track {stroke: #505b81}
+}
 @media (min-width: 1100px) {.app .beside {grid-template-columns: 1fr 1fr 294px; align-items: start}}
 
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}

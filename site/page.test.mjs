@@ -317,6 +317,73 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('The factory illustration uses its dated public source, not a changing reading', async () => {
+    const { factoryIllustration } = await import('./factory-illustration.mjs')
+    const archive = readFileSync(at('../docs/images/loop.svg'), 'utf8')
+    const dark = readFileSync(at('../docs/images/loop-dark.svg'), 'utf8')
+    const markup = factoryIllustration(archive)
+    assert.equal(factoryIllustration(dark), markup)
+    for (const changed of [
+      archive.replace('December 23, 2026', 'December 24, 2026'),
+      archive.replace('>4</text>', '>7</text>'),
+      archive.replace('stroke-dasharray="8, 100"', 'stroke-dasharray="9, 100"'),
+      archive.replace('symbol id="mark-zai"', 'symbol id="mark-x"'),
+    ]) assert.throws(() => factoryIllustration(changed))
+    assert.equal([...markup.matchAll(/<symbol id="factory-mark-/g)].length, 7)
+    assert.ok(!markup.includes('data:font') && !markup.includes('https://') && !markup.includes('<animate'))
+  })
+
+  test('The dated factory moves full vector marks only while visible, and can be paused', () => withPage(phone, async page => {
+    const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
+    const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
+    await expect(figure).toContainText('Archived view, not live usage')
+    await expect(beads).toHaveCount(4)
+    assert.deepEqual(await beads.locator('text').allTextContents(), ['4', '9', '5', '5'])
+    assert.deepEqual(await beads.locator('use').evaluateAll(items => items.map(el => el.getAttribute('href'))),
+      ['#factory-mark-zai', '#factory-mark-devin', '#factory-mark-grok', '#factory-mark-gemini'])
+    assert.ok(await beads.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    const initial = await marks()
+    await wait(150)
+    assert.equal(await marks(), initial, 'no offscreen animation')
+    await figure.scrollIntoViewIfNeeded()
+    await expect.poll(marks).not.toBe(initial)
+    await figure.getByRole('button', {name: 'Pause motion'}).click()
+    const stopped = await marks()
+    await wait(150)
+    assert.equal(await marks(), stopped)
+    await figure.getByRole('button', {name: 'Resume motion'}).click()
+    await expect.poll(marks).not.toBe(stopped)
+    await page.locator('footer').scrollIntoViewIfNeeded()
+    await wait(150)
+    const away = await marks()
+    await wait(150)
+    assert.equal(await marks(), away, 'offscreen animation stops')
+  }))
+
+  for (const options of [{...phone, reducedMotion: 'reduce'}, {...phone, javaScriptEnabled: false}, {viewport: {width: 320, height: 780}, colorScheme: 'dark', reducedMotion: 'reduce'}]) test(`The factory keeps its static marks and accessible resource rings with ${JSON.stringify(options)}`, () => withPage(options, async page => {
+    const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
+    await figure.scrollIntoViewIfNeeded()
+    const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
+    const before = await marks()
+    await wait(150)
+    assert.equal(await marks(), before)
+    await expect(figure.locator('.factory-pause')).toBeHidden()
+    const ring = figure.locator('summary')
+    await expect(ring).toHaveCount(4)
+    for (const control of await ring.all()) {
+      const {width, height, x} = await control.boundingBox()
+      assert.ok(width >= 44 && height >= 44 && x >= 0 && x + width <= options.viewport.width)
+    }
+    assert.ok(await ring.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    await ring.nth(1).focus()
+    await expect(ring.nth(1)).toBeFocused()
+    await ring.nth(1).press('Enter')
+    await expect(figure.locator('details[open]')).toContainText('Claude, ring 1: 8% left')
+    await ring.nth(3).click()
+    await expect(figure.locator('details').nth(3)).toHaveAttribute('open', '')
+    await expect(figure.locator('details').nth(3)).toContainText('Qwen: 98.85% left')
+  }))
+
   test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {

@@ -12,6 +12,7 @@ import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
+import { factoryIllustration } from './factory-illustration.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
@@ -247,6 +248,7 @@ facts['works with'] = works.map(([name, about, rows]) => {
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
 const frame = read('site/index.html'), map = []
+facts['factory illustration'] = factoryIllustration(read('docs/images/loop.svg'))
 function page(file, address, { title, about, nodes, main, words }) {
   const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
   if (words) write(picture, card(words))
