@@ -36,7 +36,7 @@ export function tell(n, at) {
 
 This is the dated build snapshot. A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
 
-The repository schedules a count every 30 minutes; GitHub may run it later. This page was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. You can get it [as JSON](https://spool.ashlr.ai/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
+The repository schedules a count every 30 minutes; GitHub may run it later. This page was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. You can get it [as JSON](https://spoolsf.com/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
 
 The headline, cumulative history, and reproducible commands describe that dated build snapshot. The landing pace panel below names its own receipt and may show a newer validated count without changing this snapshot.
 

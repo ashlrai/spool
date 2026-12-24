@@ -1013,6 +1013,22 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     }
 }
 
+/* Fixed, value-blind exit categories only for the Claude usage read. Other
+ * modes keep their existing failure status, including the one-shot redemption. */
+func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
+    guard arguments == ["--reload"] || arguments == ["--open","--reload"] ||
+          arguments == ["--behind","--reload"], let reason = error as? PanelError else { return 1 }
+    switch reason {
+    case .accessibility: return 41
+    case .automation: return 42
+    case .chromeNotRunning: return 43
+    case .chromeActive: return 44
+    case .pageMissing: return 45
+    case .unavailable: return 46
+    case .arguments, .accountInput, .accountMismatch: return 1
+    }
+}
+
 #if !SPOOL_RELOAD_TEST
 do {
     let action = try PanelAction(Array(CommandLine.arguments.dropFirst()))
@@ -1028,7 +1044,8 @@ do {
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:site,account:readPanelAccount()))
     }
 } catch {
-    FileHandle.standardError.write(Data(panelFailure(Array(CommandLine.arguments.dropFirst()), error).utf8))
-    exit(1)
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    FileHandle.standardError.write(Data(panelFailure(arguments, error).utf8))
+    exit(claudeReadExitCode(arguments, error))
 }
 #endif

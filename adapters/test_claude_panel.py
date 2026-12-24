@@ -144,6 +144,24 @@ let recovered = try? refreshed(selected:{
 }, pause:{ true })
 precondition(recovered == fresh.data)
 
+// Exit categories are scoped to the existing Claude usage read modes.
+let readErrors: [(PanelError, Int32)] = [
+    (.accessibility,41), (.automation,42), (.chromeNotRunning,43),
+    (.chromeActive,44), (.pageMissing,45), (.unavailable,46),
+    (.arguments,1), (.accountInput,1), (.accountMismatch,1)
+]
+for flags in [["--reload"],["--open","--reload"],["--behind","--reload"]] {
+    for (error, code) in readErrors {
+        precondition(claudeReadExitCode(flags, error) == code)
+    }
+    precondition(claudeReadExitCode(flags, NSError(domain:"fixture",code:42,userInfo:nil)) == 1)
+}
+for flags in [["--redeem-free","0","0"],["--grok","--reload"],["--grant","openai","--reload"],["--bad"]] {
+    for (error, _) in readErrors {
+        precondition(claudeReadExitCode(flags, error) == 1)
+    }
+}
+
 func opening(_ timeline: [UsageTab?], _ pages: [Screen?], expected: Screen? = nil) {
     var offset = 0, samples = 0
     let value = try? opened(target:others[2], lookup:{

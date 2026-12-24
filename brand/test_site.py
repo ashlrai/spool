@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "release"))
 import newcomer  # noqa: E402
 
 SITE = ROOT / "site"
-OURS = "https://spool.ashlr.ai"
+OURS = "https://spoolsf.com"
+FEED_ID = "https://spool.ashlr.ai/changelog"
 HUB = "https://github.com/ashlrai/spool"
 CODE = f"{HUB}/blob/main/"
 ENV = {k: v for k, v in os.environ.items() if k != "VERCEL"} | {
@@ -344,11 +345,14 @@ class Site(unittest.TestCase):
         name = "{http://www.w3.org/2005/Atom}"
         rows = [[row.find(name + part) for part in ("id", "title", "updated", "link", "content")] for row in feed.iter(f"{name}entry")]
         self.assertEqual([(at.text, title.text, updated.text) for at, title, updated, _, _ in rows],
-                         [(f"{OURS}/changelog#{version}", f"Spool {version}", f"{day}T00:00:00Z") for version, day in out])
+                         [(f"{FEED_ID}#{version}", f"Spool {version}", f"{day}T00:00:00Z") for version, day in out])
         for at, _, _, link, text in rows:
-            self.assertEqual((link.get("href"), text.get("type")), (at.text, "html"))
+            self.assertEqual((link.get("href"), text.get("type")), (OURS + "/changelog#" + at.text.split("#", 1)[1], "html"))
             self.assertRegex(text.text, "^\\s*<p>")
             self.assertNotIn('href="/', text.text)
+        self.assertEqual(feed.find(name + "id").text, FEED_ID)
+        self.assertEqual({link.get("rel", "alternate"): link.get("href") for link in feed.findall(name + "link")},
+                         {"alternate": OURS + "/changelog", "self": OURS + "/changelog.atom"})
         self.assertEqual(feed.find(name + "updated").text, rows[0][2].text)
         self.assertEqual([a["href"] for a in page.all("link") if a.get("type") == "application/atom+xml"], ["/changelog.atom"])
 
@@ -592,7 +596,7 @@ class Site(unittest.TestCase):
             self.assertRegex(target, r"^/[a-z0-9][a-z0-9./]*$")
         config = json.loads((SITE / "vercel.json").read_text())
         strict = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"
-        enabled = strict.replace("connect-src 'none'", "connect-src https://spool.ashlr.ai/api/latest-numbers")
+        enabled = strict.replace("connect-src 'none'", "connect-src https://spoolsf.com/api/latest-numbers")
         rules = config["headers"]
         policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
         self.assertEqual(set(policies), {strict, enabled})
@@ -609,14 +613,14 @@ class Site(unittest.TestCase):
 
         for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
                      "/numbers/", "/Numbers", "/api/latest-numbers", "/docs/about", "/images/a.svg", "/missing"):
-            for host in ("spool.ashlr.ai", "preview.invalid", None):
+            for host in ("spoolsf.com", "spool.ashlr.ai", "www.spoolsf.com", "preview.invalid", None):
                 for accept in ("text/html", "application/json, text/markdown", "*/*", None):
                     for query in ({}, {"look": ""}, {"look": "1"}):
                         selected = [h["value"] for r in rules if re.fullmatch(r["source"], path)
                                     and all(applies(p, host, accept, query) for p in r.get("has", []))
                                     and not any(applies(p, host, accept, query) for p in r.get("missing", []))
                                     for h in r["headers"] if h["key"] == "Content-Security-Policy"]
-                        live = host == "spool.ashlr.ai" and path in ("/", "/numbers") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
+                        live = host == "spoolsf.com" and path in ("/", "/numbers") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
                         self.assertEqual(selected, [enabled if live else strict], (path, host, accept, query))
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
