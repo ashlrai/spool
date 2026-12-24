@@ -135,8 +135,11 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK], {"weekly": weekly})
         self.display([DAY, WEEK], {"daily": daily, "weekly": weekly})
         self.display(
-            [["Daily quota", "100% used", "Resets in 10 minutes"]],
-            {"daily": {"remaining_bps": 0, "reset_hint": "Resets in 10 minutes"}},
+            [["Daily quota", "100% used", "Resets in 10 minutes"], WEEK],
+            {
+                "daily": {"remaining_bps": 0, "reset_hint": "Resets in 10 minutes"},
+                "weekly": weekly,
+            },
         )
         self.display(
             [["Weekly quota", "0% used", "Resets in 1 day"]],
@@ -177,6 +180,9 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK], argv=pro)
         self.display([DAY], argv=pro)
         self.display([DAY, WEEK], argv=max_plan)
+
+    def test_daily_rows_alone_are_rejected(self):
+        self.display([DAY])
 
     def test_plan_mismatch_in_display_is_named(self):
         expected = (
@@ -251,12 +257,15 @@ class DesktopTests(unittest.TestCase):
         ):
             for length in good:
                 hint = "Resets in " + length
-                self.display(
-                    [[label, "37% used", hint]],
-                    {key: {"remaining_bps": 6300, "reset_hint": hint}},
-                )
+                row = [label, "37% used", hint]
+                rows = [row, WEEK] if key == "daily" else [row]
+                expected = {key: {"remaining_bps": 6300, "reset_hint": hint}}
+                if key == "daily":
+                    expected["weekly"] = {"remaining_bps": 6300, "reset_hint": WEEK[2]}
+                self.display(rows, expected)
             for length in bad:
-                self.display([[label, "37% used", "Resets in " + length]])
+                row = [label, "37% used", "Resets in " + length]
+                self.display([row, WEEK] if key == "daily" else [row])
 
     def test_missing_developer_tools_are_named(self):
         def failure():
@@ -643,7 +652,7 @@ class IncludedTests(unittest.TestCase):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
             "before = set(sys.modules); "
-            "desktop.report([['Daily quota', '12.345% used', 'Resets in 1 hour']], 1798700000); "
+            "desktop.report([['Weekly quota', '12.345% used', 'Resets in 1 hour']], 1798700000); "
             "print(*sorted(set(sys.modules) - before), file=sys.stderr)"
         )
         result = subprocess.run(
