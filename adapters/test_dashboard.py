@@ -90,6 +90,22 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
 
+    def test_grok_included_plan_is_a_command_line_source(self):
+        rows = [["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]]
+        argv = [
+            "dashboard.py", "grok", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "weekly=plan",
+        ]
+        visible = {"capture_dashboard": lambda *args: rows}
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["plan"]["remaining_bps"], 9900)
+
     def test_slow_capture_never_moves_old_usage_past_a_reset(self):
         clock = [NOW - 1]
 

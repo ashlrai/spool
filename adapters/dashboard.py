@@ -319,7 +319,7 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     cli = Parser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("source", choices=("claude", "anthropic", "openai"))
+    cli.add_argument("source", choices=("claude", "grok", "anthropic", "openai"))
     cli.add_argument("--browser", required=True, choices=("chrome", "safari"))
     cli.add_argument("--timezone", required=True)
     cli.add_argument("--account", help="exact organization button label for API grants")
@@ -333,9 +333,9 @@ def main():
         "WINDOW is 1-96 letters, digits, '_' or '-',"
     )
     args = cli.parse_args()
-    if (args.account is not None) != (args.source != "claude"):
+    if (args.account is not None) != (args.source in ("anthropic", "openai")):
         raise InvalidCommand(
-            "--account is required for anthropic and openai and not allowed for claude"
+            "--account is required for anthropic and openai and not allowed for claude or grok"
         )
     if (args.grant is not None) != (args.source == "anthropic"):
         raise InvalidCommand(
