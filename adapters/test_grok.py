@@ -501,6 +501,18 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "failed"))
         self.assertEqual(seen, [("--version",), ("--help",)])
 
+    def test_malformed_usage_json_is_reported_as_invalid_response(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{broken"]),
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
+
     def test_relative_home_on_windows_falls_back_to_userprofile(self):
         os.environ["HOME"] = "relative"
         os.environ["USERPROFILE"] = str(self.root)
