@@ -522,6 +522,23 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByRole('link', { name: 'Enterprise contact' })).toHaveAttribute('href', '/#contact')
   }))
 
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Game development guide is readable from the homepage at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {
+    const section = page.locator('#game-development')
+    await expect(section.getByRole('heading', { name: 'A software factory for game development' })).toBeVisible()
+    const guide = section.getByRole('link', { name: 'Read the game development guide' })
+    await guide.scrollIntoViewIfNeeded()
+    const box = await guide.boundingBox()
+    assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, 'the guide link fits a tap target')
+    assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await guide.focus()
+    await expect(guide).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/docs\/game-development$/)
+    await expect(page.getByRole('heading', { level: 1, name: 'A software factory for game development' })).toBeVisible()
+    await expect(page.getByText('Spool does not include a game engine or an engine-specific adapter.', { exact: false })).toBeVisible()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+  }))
+
   test('On a phone there is room for a finger', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
       if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
