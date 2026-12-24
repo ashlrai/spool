@@ -160,6 +160,8 @@ class Pins:
                         now, current = fingerprint(target)
                         require(digest == current)
                         self.files[path] = (target, now, digest, kind)
+            except PermissionError:
+                raise Refused("unreadable", kind) from None
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", kind) from None
             if kind == "spool" and not os.access(target, os.X_OK):

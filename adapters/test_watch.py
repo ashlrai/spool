@@ -286,6 +286,27 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_unreadable_pool_after_startup_is_named(self):
+        mode = self.pool.stat().st_mode & 0o777
+        self.mock_spool(
+            after="if action == 'inspect': (root / 'pool.json').chmod(0o000)"
+        )
+        try:
+            (refusal,) = self.once(code=2)
+        finally:
+            self.pool.chmod(mode)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="unreadable",
+                component="pool",
+                action="make it readable or correct its path, then restart watch",
+            ),
+        )
+        self.assertNotIn("add ", self.calls.read_text())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)
