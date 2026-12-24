@@ -1038,3 +1038,23 @@ fn a_symlinked_registered_directory_cannot_reach_another_directory() {
     );
     assert_eq!(d.calls(), 0);
 }
+
+#[test]
+fn a_failed_check_takes_the_stopped_plan_off_the_open_index() {
+    let d = Shift::new(&["fix"]);
+    d.edit("fix/boundary.json", |m| {
+        m["verify"] = json!(["sh", "-c", "exit 1"])
+    });
+    d.enqueue("fix", false);
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "stopped");
+    assert_eq!(report["counts"], json!({"failed":1}));
+    assert_eq!(
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(d.run(&["work"])["finished"], 0);
+    assert_eq!(d.calls(), 1);
+}

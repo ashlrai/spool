@@ -74,7 +74,7 @@ impl Ticket {
     fn active(&self) -> bool {
         matches!(
             self.progress.status,
-            State::Queued | State::Waiting | State::Stopped
+            State::Queued | State::Waiting
         )
     }
 
