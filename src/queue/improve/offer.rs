@@ -6,6 +6,7 @@ use super::{
     ship::Hub, title, unlinked,
 };
 use crate::{
+    cores,
     spec::{Map, Pool, digest},
     store::now,
     topology::Environment,
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MOST: usize = 32;
 const LOOK: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(300);
 /// Such a comment keeps a job for whoever wrote it, for a day. This is Spool's.
@@ -88,7 +90,7 @@ pub struct Watch {
 
 pub fn check(p: &Program, pool: &Pool) -> Result<()> {
     ensure!(
-        p.offer == 0 || p.offer <= 32 && p.issues.is_some() && p.ship.is_some(),
+        p.offer == 0 || p.offer <= MOST && p.issues.is_some() && p.ship.is_some(),
         "`offer` is at most 32. It needs `issues` for the label of the jobs, and `ship` for what comes back"
     );
     for id in &p.cloud {
@@ -156,6 +158,12 @@ impl Offers {
         let open = self.jobs.iter();
         let open = open.filter(|(_, o)| o.over.is_none() || !o.pulls.is_empty());
         open.map(|(number, offer)| offer.view(*number)).collect()
+    }
+
+    /// Whether somebody works on a computer of their own now.
+    pub fn sessions(&self) -> bool {
+        let mut sessions = self.jobs.values().filter_map(|o| o.session.as_ref());
+        sessions.any(|session| !session.over)
     }
 
     /// Every session that worked on one of them.
@@ -307,8 +315,13 @@ fn first(question: &str) -> &str {
 /// Open the next job if there are too few.
 fn open(p: &mut Round, watch: &issues::Watch, hub: &Hub) -> Result<()> {
     let offers = &p.progress.tracker.offers;
-    let open = offers.jobs.values().filter(|o| o.over.is_none());
-    if watch.at == 0 || open.count() >= p.program.offer {
+    let open: Vec<_> = offers.jobs.values().filter(|o| o.over.is_none()).collect();
+    // While this computer is the bottleneck, there is a job for each place elsewhere.
+    let waits = open.iter().filter(|o| !o.taken()).count();
+    if watch.at == 0
+        || open.len() >= p.program.offer
+            && (open.len() >= MOST || !cores::crowded() || waits >= cloud::free(p)?)
+    {
         return Ok(());
     }
     let mut offer = match &offers.opening {
