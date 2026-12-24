@@ -456,6 +456,7 @@ class ServiceTests(unittest.TestCase):
             "https://keeper:secret@github.com/ashlrai/spool.git",
             "git@github.com:ashlrai/spool.git",
             "ssh://git@github.com/ashlrai/spool",
+            "ssh://git@github.com:22/ashlrai/spool.git",
         ):
             self.assertEqual(hosted.repository(remote), "ashlrai/spool")
         for bad in (
