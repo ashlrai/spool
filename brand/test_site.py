@@ -204,6 +204,8 @@ LISTED = {address: page for address, page in PAGES.items() if address not in ("/
 
 class Site(unittest.TestCase):
     def leads_somewhere(self, link, page):
+        if link == "mailto:support@ashlr.ai":
+            return  # The only direct email link; it opens a visitor-reviewed draft.
         path, _, part = link.replace(OURS, "", 1).partition("#")
         if not path and link.startswith(OURS):
             path = "/"
@@ -229,6 +231,19 @@ class Site(unittest.TestCase):
                         self.leads_somewhere(attrs[name], page)
                 if attrs.get("property") == "og:image":
                     self.leads_somewhere(attrs["content"], page)
+
+    def test_enterprise_contact_requires_the_visitor_to_open_email(self):
+        self.assertIn("contact", HOME.ids)
+        form = next(a for a in HOME.all("form") if a.get("id") == "enterprise-form")
+        self.assertIn("hidden", form)
+        self.assertNotIn("action", form)
+        fields = [a for a in HOME.all("input") + HOME.all("textarea") if a.get("id", "").startswith("enterprise-")]
+        self.assertEqual({a["id"] for a in fields}, {"enterprise-team", "enterprise-message"})
+        self.assertTrue(all("name" not in a for a in fields))
+        self.assertIn("required", next(a for a in fields if a["id"] == "enterprise-message"))
+        self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', HOME.source)
+        self.assertIn('<a href="/#contact">Enterprise contact</a>', HOME.source)
+        self.assertIn("form-action 'none'", json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"])
 
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
@@ -448,8 +463,16 @@ class Site(unittest.TestCase):
             self.assertEqual((made / "sitemap.xml").read_text(),
                              dated if same else re.sub("<lastmod>.*?</lastmod>", "", dated), name)
             first, told = (made / "index.html").read_text(), (made / "numbers.md").read_text()
-            self.assertIn("1,000 of its 1,500 changes" if same else "Agents write most of Spool.", first)
-            self.assertIn(">1,234 changes proven by a check so far</a>" if same else ">What a check has proven</a>", first)
+            self.assertIn("Spool builds itself, with people steering.", first)
+            self.assertIn("1,234 of 1,500 changes passed their checks before landing" if same else "This build has no count.", first)
+            self.assertIn('href="https://github.com/ashlrai/spool/blob/numbers/numbers.json">Latest public count</a>', first)
+            self.assertNotIn("1,000 of its 1,500 changes", first)
+            self.assertIn(">1,234 verified changes</a>" if same else ">What a check has proven</a>", first)
+            if same:
+                self.assertIn("in the count of January 3, 2026 at 06:30 UTC", first)
+                self.assertIn('aria-label="1,234 verified changes, count of January 3, 2026 at 06:30 UTC"', first)
+            else:
+                self.assertNotIn("changes passed their checks before landing", first)
             self.assertIn("# 1,234 verified changes\n" if same else "made without the numbers of Spool", told)
             self.assertEqual((made / "numbers.json").exists(), same)
 
@@ -462,6 +485,8 @@ class Site(unittest.TestCase):
                       "38 minutes or less for half of them", "No project has said yet"):
             self.assertIn(words, "".join(page.text))
             self.assertIn(words, text)
+        self.assertIn("The marker is not a count of all agent-written changes.", "".join(page.text))
+        self.assertIn("The marker is not a count of all agent-written changes.", text)
         # Whoever repeats it gets the same, also when more has landed since.
         proof = git(REPO, 5, "rev-parse", "--short=12", "numbers")
         for command in (f"git show {proof}:verified.tsv | sed 1d", f"git rev-list --count --no-merges {'c' * 12}\n", f"--grep '^Spool-Job: ' {'c' * 12}\n"):

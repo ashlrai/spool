@@ -46,7 +46,7 @@ does not say that every change is good.
 | --- | --- | --- |
 | `started_at`, `days` | When the first commit landed, and full days since then | `git log --reverse --format=%cs origin/main` |
 | `changes` | All changes on the main branch | `git rev-list --count --no-merges origin/main` |
-| `written_by_loop` | Those that [Spool's own loop](improve.md) wrote and landed | `git rev-list --count --no-merges --grep '^Spool-Job: ' origin/main` |
+| `written_by_loop` | Changes bearing the `Spool-Job:` marker from [Spool's own loop](improve.md); not all agent-written changes | `git rev-list --count --no-merges --grep '^Spool-Job: ' origin/main` |
 | `minutes_to_land` | Half of the changes that came with a merge took less time from the commit to the main branch | |
 | `releases`, `stars` | Published releases, and the stars there are today | `gh api repos/OWNER/REPO --jq .stargazers_count` |
 | `agents` | The coding agents that a commit names as its author, under `Co-Authored-By` or under `Written-By`, with the number of changes each took part in | `git log --format='%an %(trailers)' origin/main` |

@@ -46,6 +46,34 @@ for (const box of all('.copy')) {
   if ('send' in box.dataset && navigator.share && navigator.maxTouchPoints) add('Send', () => navigator.share({text: text()}).catch(() => {}))
 }
 
+/* Compose locally. The visitor, not this site, decides whether to send. */
+function enterpriseDraft(team, inquiry) {
+  const body = [team.trim() && `Team: ${team.trim()}`, inquiry.trim()].filter(Boolean).join('\n\n').replace(/\r\n?|\n/g, '\r\n')
+  return `mailto:support@ashlr.ai?subject=${encodeURIComponent('Spool enterprise inquiry')}&body=${encodeURIComponent(body)}`
+}
+const contact = one('#enterprise-form')
+if (contact) {
+  const team = one('#enterprise-team', contact), message = one('#enterprise-message', contact), status = one('#enterprise-status', contact)
+  message.addEventListener('input', () => message.setCustomValidity(''))
+  contact.addEventListener('submit', event => {
+    event.preventDefault()
+    if (!message.value.trim()) {
+      message.setCustomValidity('Please enter a short inquiry.')
+      message.reportValidity()
+      return
+    }
+    try {
+      const draft = document.createElement('a')
+      draft.href = enterpriseDraft(team.value, message.value)
+      draft.click()
+      status.textContent = 'Review the draft in your email app. If it did not open, use the email address above.'
+    } catch {
+      status.textContent = 'The draft could not open. You can email support@ashlr.ai directly.'
+    }
+  })
+  contact.hidden = false
+}
+
 /* A dated illustration only: move the existing vector beads, never change a
    number. Nothing runs when it's off screen, hidden or motion is unwanted. */
 const factory = one('.factory-illustration')
