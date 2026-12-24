@@ -319,6 +319,37 @@ fn idle_maintenance_and_external_submission_are_mutually_exclusive() {
 }
 
 #[test]
+fn a_local_hold_does_not_wait_for_idle_maintenance() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let path = f.root.path().join(".spool/software.lock");
+    let writer = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    writer.try_lock().unwrap();
+    let mut cmd = f.slack(&f.post());
+    cmd.env(TOKEN, FAKE);
+    std::thread::scope(|s| {
+        let held = s.spawn(|| receipt(cmd, 1));
+        // The ledger alone holds a claimed message. Allow time to read it,
+        // never the time idle maintenance could take.
+        let mut left = 250;
+        while !held.is_finished() && left > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            left -= 1;
+        }
+        let finished = held.is_finished();
+        drop(writer);
+        assert!(finished, "a local hold waited for the software lease");
+        assert_eq!(held.join().unwrap(), hold("local_hold"));
+    });
+}
+
+#[test]
 fn missing_local_state_is_an_invalid_path() {
     let f = Fixture::setup();
     fs::rename(

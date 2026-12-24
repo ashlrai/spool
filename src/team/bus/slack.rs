@@ -341,8 +341,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     else {
         return Ok(hold("missing_oauth"));
     };
-    // The bridge calls this same binary several times. Keep idle software
-    // replacement out of the interval between a claim and its receipt.
     let state = path
         .parent()
         .context("missing pool directory")?
@@ -350,7 +348,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Ok(hold("invalid_paths"));
     }
-    let _lease = crate::upkeep::using_tools(&state)?;
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
@@ -401,6 +398,10 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     if held {
         return Ok(hold("local_hold"));
     }
+    // The bridge calls this same binary several times. Keep idle software
+    // replacement out of the interval between a claim and its receipt. A
+    // local hold claims nothing, so it never waits for that lease.
+    let _lease = crate::upkeep::using_tools(&state)?;
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let scan_from = if matches!(opts.action, Action::Replies { .. }) {
