@@ -129,6 +129,7 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.name, self.tags, self.text, self.times, self.open = path.relative_to(OUT).as_posix(), [], [], [], None
+        self.receipt_times = []
         self.address = "/" + self.name[:-5].removesuffix("index")
         self.source = path.read_text()
         self.feed(self.source)
@@ -147,7 +148,8 @@ class Page(HTMLParser):
     def handle_data(self, data):
         self.text.append(data)
         if self.open and self.open[0] == "time":
-            self.times.append((self.open[1]["datetime"], data))
+            times = self.receipt_times if "data-latest-at" in self.open[1] else self.times
+            times.append((self.open[1]["datetime"], data))
         self.open = None
 
 
@@ -243,7 +245,7 @@ class Site(unittest.TestCase):
         self.assertIn("required", next(a for a in fields if a["id"] == "enterprise-message"))
         self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', HOME.source)
         self.assertIn('<a href="/#contact">Enterprise contact</a>', HOME.source)
-        self.assertIn("form-action 'none'", json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"])
+        self.assertTrue(all("form-action 'none'" in h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"))
 
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
@@ -467,19 +469,25 @@ class Site(unittest.TestCase):
             self.assertIn("1,234 of 1,500 changes passed their checks before landing" if same else "This build has no count.", first)
             self.assertIn('href="https://github.com/ashlrai/spool/blob/numbers/numbers.json">Latest public count</a>', first)
             self.assertNotIn("1,000 of its 1,500 changes", first)
-            self.assertIn(">1,234 verified changes</a>" if same else ">What a check has proven</a>", first)
+            self.assertIn(">1,234 verified changes</span></a>" if same else ">What a check has proven</a>", first)
             if same:
-                self.assertIn("in the count of January 3, 2026 at 06:30 UTC", first)
+                self.assertIn('in the count of <time data-latest-at datetime="2026-01-03T06:30:00Z">January 3, 2026 at 06:30 UTC</time>', first)
                 self.assertIn('aria-label="1,234 verified changes, count of January 3, 2026 at 06:30 UTC"', first)
             else:
                 self.assertNotIn("changes passed their checks before landing", first)
             self.assertIn("# 1,234 verified changes\n" if same else "made without the numbers of Spool", told)
             self.assertEqual((made / "numbers.json").exists(), same)
+            self.assertEqual("data-latest-receipt" in first, same)
+            self.assertEqual("data-latest-receipt" in (made / "numbers.html").read_text(), same)
+            self.assertNotIn("data-latest-receipt", (made / "docs.html").read_text())
 
     def test_the_page_of_the_numbers_says_what_was_counted(self):
         page, text = PAGES["/numbers"], (OUT / "numbers.md").read_text()
         self.assertEqual(json.loads((OUT / "numbers.json").read_text()), COUNTED)
         self.assertIn("1,234 verified changes", "".join(page.text))
+        self.assertIn("This is the dated build snapshot.", "".join(page.text))
+        self.assertIn("headline, cumulative history, and reproducible commands describe that dated build snapshot", "".join(page.text))
+        self.assertIn("This snapshot has no quarter-hour history.", "".join(page.text))
         # The same words for people and for agents, and when somebody looked.
         for words in ("Of 1,500 changes since then, 1,234 can show that.", "made from the count of January 3, 2026 at 06:30 UTC", "1 person has given Spool a star.",
                       "38 minutes or less for half of them", "No project has said yet"):
@@ -552,6 +560,8 @@ class Site(unittest.TestCase):
         for name in ("site.0123abcd.js", "docs.0123abcd.css"):
             self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
         for rule in config["headers"]:
+            if rule["source"] == "/((?!numbers$).+)":
+                continue  # Explicit single negative lookahead for the noncanonical paths.
             self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
         for before, skips in (("HEAD~1", False), ("HEAD", True), ("", False)):
@@ -574,9 +584,31 @@ class Site(unittest.TestCase):
                 self.assertFalse([a for a in attrs if a == "style" or a.startswith("on")], attrs)
         for target in re.findall(r"url\(([^)]*)\)", "".join(p.read_text() for p in OUT.glob("*.css"))):
             self.assertRegex(target, r"^/[a-z0-9][a-z0-9./]*$")
-        policy = json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"]
-        self.assertTrue(policy.startswith("default-src 'none'"))
-        self.assertNotRegex(policy, "unsafe|https:|data:|\\*")
+        config = json.loads((SITE / "vercel.json").read_text())
+        strict = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; manifest-src 'self'; media-src 'none'; worker-src 'none'; upgrade-insecure-requests"
+        enabled = strict.replace("connect-src 'none'", "connect-src https://spool.ashlr.ai/api/latest-numbers")
+        rules = config["headers"]
+        policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
+        self.assertEqual(set(policies), {strict, enabled})
+        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}})
+
+        def applies(part, host, accept, query):
+            value = {"host": host, "header": accept, "query": query.get(part.get("key"))}[part["type"]]
+            return value is not None and ("value" not in part or re.fullmatch(part["value"], value))
+
+        for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
+                     "/numbers/", "/Numbers", "/api/latest-numbers", "/docs/about", "/images/a.svg", "/missing"):
+            for host in ("spool.ashlr.ai", "preview.invalid", None):
+                for accept in ("text/html", "application/json, text/markdown", "*/*", None):
+                    for query in ({}, {"look": ""}, {"look": "1"}):
+                        selected = [h["value"] for r in rules if re.fullmatch(r["source"], path)
+                                    and all(applies(p, host, accept, query) for p in r.get("has", []))
+                                    and not any(applies(p, host, accept, query) for p in r.get("missing", []))
+                                    for h in r["headers"] if h["key"] == "Content-Security-Policy"]
+                        live = host == "spool.ashlr.ai" and path in ("/", "/numbers") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
+                        self.assertEqual(selected, [enabled if live else strict], (path, host, accept, query))
+        self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
+
 
     def test_every_tool_has_its_own_mark(self):
         names = [a["data-mark"] for _, a in HOME.tags if "data-mark" in a]
@@ -649,6 +681,7 @@ class Site(unittest.TestCase):
         self.assertEqual((OUT / "images/instinct.webp").read_bytes(), (SITE / "images/instinct.webp").read_bytes())
 
     def test_the_night_says_the_times_it_draws(self):
+        self.assertEqual(HOME.receipt_times, [(COUNTED["read_at"], "January 3, 2026 at 06:30 UTC")])
         times = HOME.times
         self.assertGreater(len(times), 50)
         for stamp, shown in times:

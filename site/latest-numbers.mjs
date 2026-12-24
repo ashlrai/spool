@@ -1,0 +1,148 @@
+// Shared, dependency-free public count projection and bounded response reader.
+const MAX_BYTES=256*1024, MAX_HISTORY=256, MAX_PACE=8192, QUARTER=900
+const integer=n=>Number.isSafeInteger(n)&&n>=0
+const date=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().replace('.000Z','Z')===value?Date.parse(value):NaN
+const whole=n=>n.toLocaleString('en-US')
+const stamp=at=>new Date(at).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})+' at '+new Date(at).toISOString().slice(11,16)+' UTC'
+export const route='/api/latest-numbers'
+
+// Accept only reconciled public model rows. A syntactically valid SHA is not
+// independent authentication of the underlying main commit.
+export function project(n,{floor=null,now=Date.now()}={}) {
+  if(!n||n.version!==1||n.repository!=='ashlrai/spool'||n.branch!=='main'||typeof n.commit!=='string'||!/^([a-f0-9]{40})$/.test(n.commit)||
+    !integer(n.changes)||!integer(n.verified)||n.verified>n.changes) return null
+  const start=date(n.started_at), end=date(n.read_at)
+  if(!Number.isFinite(start)||!Number.isFinite(end)||start>end||end>now+60000||
+    (floor&&(n.started_at!==floor.started_at||end<=date(floor.read_at)||n.changes<floor.changes||n.verified<floor.verified)))return null
+  const rows=n.history?.rows, pace=n.pace?.rows
+  if(!['hour','day','week'].includes(n.history?.step)||!Array.isArray(rows)||!rows.length||rows.length>MAX_HISTORY||
+    n.pace?.bucket_seconds!==QUARTER||!Array.isArray(pace)||pace.length>MAX_PACE)return null
+  const span={hour:3600,day:86400,week:604800}[n.history.step]*1000
+  let previous=-Infinity, all=0, verified=0
+  const history=[]
+  for(const row of rows){
+    if(!Array.isArray(row)||row.length!==4)return null
+    const [at,c,v]=row,t=date(at)
+    if(!Number.isFinite(t)||t<=previous||t<start-span||t>end||!integer(c)||!integer(v)||c<all||v<verified||v>c||c>n.changes||v>n.verified)return null
+    previous=t;all=c;verified=v;history.push([at,c,v,null])
+  }
+  if(previous!==end||all!==n.changes||verified!==n.verified)return null
+  previous=-1;all=verified=0
+  const pieces=[]
+  for(const row of pace){
+    if(!Array.isArray(row)||row.length!==3)return null
+    const [at,a,v]=row
+    if(!integer(at)||at%QUARTER||at<=previous||at<Math.floor(start/1000/QUARTER)*QUARTER||at>end/1000||!integer(a)||a===0||!integer(v)||v>a)return null
+    previous=at;all+=a;verified+=v;if(!integer(all)||!integer(verified))return null
+    pieces.push([at,a,v])
+  }
+  if(all!==n.changes||verified!==n.verified)return null
+  // A newer receipt must not rewrite a closed earlier quarter's landing count.
+  // A recorded check can be discovered later, but must not disappear.
+  if(floor){
+    const closed=Math.floor(date(floor.read_at)/1000/QUARTER)*QUARTER
+    const byTime=new Map(pieces.map(row=>[row[0],row]))
+    for(const [at,a,v] of floor.pace.rows)if(at<closed){
+      const next=byTime.get(at)
+      if(!next||next[1]!==a||next[2]<v)return null
+    }
+  }
+  return {version:1,repository:n.repository,branch:n.branch,commit:n.commit,started_at:n.started_at,read_at:n.read_at,changes:n.changes,verified:n.verified,
+    history:{step:n.history.step,rows:history},pace:{bucket_seconds:QUARTER,rows:pieces}}
+}
+
+// No redirects, no user headers, no credentials. Limit decoded bytes even
+// when Content-Length is absent, compressed, or incorrect.
+const abortable=(get,signal)=>new Promise((resolve,reject)=>{
+  if(signal.aborted){reject(signal.reason);return}
+  const stop=()=>reject(signal.reason)
+  signal.addEventListener('abort',stop,{once:true})
+  Promise.resolve().then(()=>{signal.throwIfAborted();return get()}).then(resolve,reject).finally(()=>signal.removeEventListener('abort',stop))
+})
+export async function readCount(fetcher,url,{plain=false,signal=AbortSignal.timeout(2000)}={}){
+  const response=await abortable(()=>fetcher(url,{method:'GET',headers:{Accept:'application/json'},credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal}),signal)
+  if(!response.body)return null
+  const type=(response.headers.get('content-type')??'').split(';')[0].trim().toLowerCase()
+  const declared=response.headers.get('content-length')
+  if(!response.ok||response.redirected||type!=='application/json'&&!(plain&&type==='text/plain')||declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>MAX_BYTES)){
+    void response.body.cancel().catch(()=>{});return null
+  }
+  const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true})
+  let bytes=0, text=''
+  try{
+    for(;;){
+      signal.throwIfAborted()
+      const {done,value}=await abortable(()=>reader.read(),signal)
+      signal.throwIfAborted()
+      if(done)break
+      if(!(value instanceof Uint8Array)||(bytes+=value.byteLength)>MAX_BYTES)return null
+      text+=decoder.decode(value,{stream:true})
+    }
+    text+=decoder.decode()
+    return JSON.parse(text)
+  }finally{void reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+
+// Prepare complete numeric/text updates before mutating the homepage.
+// The path comes only from validated finite monotonic counted rows.
+export function paintHome(doc,n){
+  const curve=doc.querySelector('[data-latest-curve]'), total=doc.querySelector('[data-latest-total]'), at=doc.querySelector('[data-latest-at]')
+  const path=curve?.querySelector('path'), label=curve?.querySelector('[data-latest-label]')
+  if(!curve||!total||!at||!path||!label)return false
+  const start=date(n.history.rows[0][0]), end=date(n.read_at)
+  const d='M'+n.history.rows.map(([t,,v])=>((date(t)-start)/Math.max(end-start,1)*60+3).toFixed(1)+' '+(19-v/Math.max(n.verified,1)*14).toFixed(1)).join('L')
+  const count=whole(n.verified)+' verified changes', when=stamp(n.read_at)
+  path.setAttribute('d',d);label.textContent=count
+  curve.setAttribute('title','Count of '+when);curve.setAttribute('aria-label',count+', count of '+when)
+  total.textContent=whole(n.verified)+' of '+whole(n.changes)+' changes passed their checks before landing'
+  at.textContent=when;at.setAttribute('datetime',n.read_at)
+  return true
+}
+
+// A single poll at most each minute. Hidden tabs and unrelated pages do not
+// make requests; failures retain the prior dated render and do not retry early.
+export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,pace}){
+  const home=location.pathname==='/', numbers=location.pathname==='/numbers'
+  const original=doc.querySelector('[data-latest-receipt]')
+  let floor=null
+  try{floor=project(JSON.parse(original?.textContent??'null'),{now:Infinity})}catch{}
+  let last=-Infinity,busy=false
+  const report=message=>{
+    if(!numbers||doc.visibilityState!=='visible')return
+    const status=doc.querySelector('[data-latest-status]')
+    if(status)status.textContent=message
+  }
+  const unchanged=()=>report('No newer valid count was accepted. The receipt above is still shown; the dated build snapshot and proof are unchanged.')
+  const eligible=()=>Boolean(floor&&(home||numbers))
+  const poll=async()=>{
+    const now=clock()
+    if(!eligible()||doc.visibilityState!=='visible'||busy||now-last<60000)return false
+    last=now;busy=true
+    try{
+      const n=project(await readCount(fetcher,location.origin+route),{floor,now:clock()})
+      if(!n||doc.visibilityState!=='visible'){unchanged();return false}
+      if(!(home?paint(doc,n):pace?.(n))){unchanged();return false}
+      floor=n;report('A newer validated receipt is shown above. The dated build snapshot and reproducible proof are unchanged.');return true
+    }catch{unchanged();return false}finally{busy=false}
+  }
+  return {eligible,poll,receipt:()=>floor}
+}
+
+export function boot(win,doc,fetcher){
+  const state=controller({doc,location:win.location,fetcher,pace:n=>{
+    const panel=doc.querySelector('[data-pace-panel]')
+    if(!panel)return false
+    const detail={receipt:n,accepted:false}
+    panel.dispatchEvent(new win.CustomEvent('spool:latest-count',{detail}))
+    return detail.accepted
+  }})
+  if(!state.eligible())return null
+  const poll=()=>void state.poll()
+  doc.addEventListener('visibilitychange',poll)
+  win.addEventListener('focus',poll)
+  win.addEventListener('pageshow',poll)
+  win.setInterval(poll,60000)
+  poll()
+  return state
+}
+if(typeof document!=='undefined'&&typeof window!=='undefined')boot(window,document,fetch)
