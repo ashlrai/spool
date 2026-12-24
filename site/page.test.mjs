@@ -360,6 +360,52 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await marks(), away, 'offscreen animation stops')
   }))
 
+  test('The footer wordmark reveals and closes a small note by keyboard without changing its links', () => withPage({viewport: {width: 1280, height: 800}}, async page => {
+    const footer = page.locator('footer'), egg = footer.locator('.footer-egg'), summary = egg.locator('summary'), note = egg.locator('.footer-terminal')
+    const destinations = () => footer.locator('nav a').evaluateAll(links => links.map(link => link.getAttribute('href')))
+    const before = await destinations()
+    assert.ok(before.includes('/docs') && before.includes('https://github.com/ashlrai/spool') && before.includes('https://discord.gg/rtBcPuDJxG'))
+    await expect(summary).toHaveAccessibleName('Discover a hidden note from Spool')
+    await expect(summary.locator('.huge')).toHaveText('spool')
+    await expect(note).toBeHidden()
+    await summary.focus()
+    await expect(summary).toBeFocused()
+    await summary.press('Enter')
+    await expect(egg).toHaveAttribute('open', '')
+    await expect(note).toBeVisible()
+    await expect(note).toContainText('SOFTWARE FACTORY')
+    await expect(note).toContainText('San Francisco')
+    await expect(note.locator('pre')).toHaveAttribute('aria-hidden', 'true')
+    await summary.press('Space')
+    await expect(note).toBeHidden()
+    await expect(summary).toBeFocused()
+    assert.deepEqual(await destinations(), before)
+  }))
+
+  test('The footer note works by touch without scripts or motion at narrow phone width', () => withPage({
+    viewport: {width: 320, height: 640}, hasTouch: true, javaScriptEnabled: false, reducedMotion: 'reduce', colorScheme: 'dark',
+  }, async page => {
+    const egg = page.locator('.footer-egg'), summary = egg.locator('summary'), note = egg.locator('.footer-terminal')
+    await expect(note).toBeHidden()
+    await summary.scrollIntoViewIfNeeded()
+    const click = await summary.boundingBox()
+    assert.ok(click && click.width >= 44 && click.height >= 44 && click.x >= 0 && click.x + click.width <= 320)
+    await summary.tap()
+    await expect(note).toBeVisible()
+    await note.scrollIntoViewIfNeeded()
+    await expect(note).toBeInViewport({ratio: 0.5})
+    await expect(note).toHaveCSS('animation-name', 'none')
+    const fits = await note.evaluate(el => {
+      const {left, right} = el.getBoundingClientRect()
+      const art = el.querySelector('pre').getBoundingClientRect()
+      return left >= 0 && right <= innerWidth && art.left >= left && art.right <= right && el.scrollWidth <= el.clientWidth + 1
+    })
+    assert.ok(fits, 'the entire terminal note and ASCII art fit the narrow viewport')
+    await summary.scrollIntoViewIfNeeded()
+    await summary.tap()
+    await expect(note).toBeHidden()
+  }))
+
   for (const options of [{...phone, reducedMotion: 'reduce'}, {...phone, javaScriptEnabled: false}, {viewport: {width: 320, height: 780}, colorScheme: 'dark', reducedMotion: 'reduce'}]) test(`The factory keeps its static marks and accessible resource rings with ${JSON.stringify(options)}`, () => withPage(options, async page => {
     const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
     await figure.scrollIntoViewIfNeeded()
