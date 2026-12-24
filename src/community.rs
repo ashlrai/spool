@@ -434,7 +434,8 @@ fn prepare(
 ) -> Result<Prepared> {
     fresh(dir)?;
     ensure!(
-        resources.iter().all(|k| !k.is_empty()),
+        resources.iter().all(|k| !k.is_empty())
+            && resources.iter().collect::<BTreeSet<_>>().len() == resources.len(),
         "select distinct, enabled resources from --pool"
     );
     let exe = std::env::current_exe()?;
@@ -454,10 +455,7 @@ fn prepare(
     pool.validate()?;
     let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        keys.len() == resources.len()
-            && keys
-                .iter()
-                .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        keys.iter().all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
         "select distinct, enabled resources from --pool"
     );
     ensure!(
