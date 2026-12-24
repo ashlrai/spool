@@ -341,9 +341,10 @@ def convert(args):
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",
                                                "message", "heading", "lines")}
     checksum = digest(encode(["spool-context-v1", digest(raw), selection, packet]))
+    encoded = text.encode()
     result = dict(version=1, status="preview", preview_sha256=checksum,
-                  memories=[dict(id=key, source=source, author=args.author, bytes=len(text.encode()),
-                                 sha256=digest(text.encode()))])
+                  memories=[dict(id=key, source=source, author=args.author, bytes=len(encoded),
+                                 sha256=digest(encoded))])
     if args.expect is not None:
         require(args.expect == checksum, "changed")
         write_packet(Path(args.out), packet)

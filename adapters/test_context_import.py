@@ -309,6 +309,29 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_preview_entry_encodes_the_selected_note_once(self):
+        class Text(str):
+            encodings = 0
+
+            def encode(self, encoding="utf-8", errors="strict"):
+                Text.encodings += 1
+                return str.encode(self, encoding, errors)
+
+        real = converter.safe_text
+        text = Text(ANS)
+
+        def checked(value):
+            result = real(value)
+            if value is text:
+                Text.encodings = 0
+            return result
+
+        with mock.patch.object(converter, "selected_text", return_value=("markdown", text)), \
+                mock.patch.object(converter, "safe_text", side_effect=checked):
+            result = self.convert(*self.args("markdown", self.note))
+        self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertEqual(Text.encodings, 1)
+
     def test_whole_note_is_not_split_into_lines(self):
         class Text(str):
             splits = 0
