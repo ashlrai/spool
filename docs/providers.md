@@ -192,9 +192,22 @@ starts Devin Cloud. [Another one](hosted.md#devin) can.
 
 ### Grok Build
 
-The worker uses the installed CLI. What is left of the week comes from
+The worker uses the installed Grok Build terminal CLI. What is left of the week comes from
 [its own screen](usage.md#grok-and-devin-max). While that cannot be read, Grok still gets
 work until it says that the week is used up.
+
+[Cursor was renamed Grok Build](https://forum.cursor.com/t/cursor-is-now-grok-build/179623) on
+November 30, 2026. The desktop app and its companion terminal UI are different products under
+that name. Spool's `grok` worker uses the terminal CLI. The compatibility entry named `cursor`
+in the table below still uses `cursor-agent` through ACP; the row retains the catalog's legacy
+name for compatibility. Those names identify different connection paths, not separate brands
+or evidence of separate accounts and quotas.
+
+Keep existing settings and sign-ins. The vendor confirms that the desktop still reads
+[`.cursor/`, while the terminal uses `.grok/`](https://forum.cursor.com/t/grok-build-cursor-folder/179689).
+It also confirms that [legacy Linux paths are live data](https://forum.cursor.com/t/grok-build-3-33-38-install-directory-and-config-paths-still-shared-with-cursor-blocking-cleanup-and-causing-confusion/180404),
+not files left over after the rename. Do not remove or rename them merely because of the new
+branding. Existing `agent` command-line automations remain compatible.
 
 ### Muse Code
 

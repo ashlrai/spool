@@ -38,7 +38,8 @@ shell is a terminal: add --json.
 
    spool init spool-home --all-in --track claude-cli,codex --connect claude,codex
 
-   Any other agent, such as Muse Code, Cursor, GitHub Copilot, Gemini CLI or OpenCode,
+   Any other agent, such as Muse Code, the Grok Build compatibility CLI (former Cursor agent),
+   GitHub Copilot, Gemini CLI or OpenCode,
    needs no --track, but the project it works in. `spool docs providers` has the names:
 
    spool pool --pool spool-home/pool.json --connect muse --project /absolute/path/to/project

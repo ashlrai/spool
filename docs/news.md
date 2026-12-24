@@ -17,13 +17,15 @@ it knows:
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Gemini CLI, Antigravity, Grok Build, Devin, Cursor, OpenCode, Qwen Code, Kimi Code, GitHub Copilot CLI, Goose, Aider |
+| Agents | Claude Code, Codex, Gemini CLI, Antigravity, Grok Build (including former Cursor), Devin, OpenCode, Qwen Code, Kimi Code, GitHub Copilot CLI, Goose, Aider |
 | APIs | Claude, OpenAI, Gemini, Grok, GLM |
 | Models of your own | Ollama, LM Studio, vLLM, MLX, MLX LM |
 | What Spool itself is built on | Agent Client Protocol, MCP, Tailscale, Slack, Discord, Tauri |
 
 `spool news status` lists their IDs and, after a check, links to each page and its newest
-entry. `check --source lm-studio,codex` reads exactly those, this once. Name the program
+entry. Grok Build and former Cursor are one product brand; the `grok-build` and `cursor`
+source IDs are retained for their separate change log feeds. See [their connection paths](providers.md#grok-build).
+`check --source lm-studio,codex` reads exactly those, this once. Name the program
 behind a `local` worker that way, because the pool does not say which one it is.
 
 It also looks, at most once a day, whether the pages of the [offers](offers.md) that fit your
