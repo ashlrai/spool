@@ -988,10 +988,7 @@ fn a_foreign_menu_title_is_not_shown() {
 #[test]
 fn plain_ascii_is_quoted_without_checking_each_character() {
     team::proposal::CHECKS.with(|n| n.set(0));
-    assert_eq!(
-        view::quote("plain ASCII text", 80),
-        "\"plain ASCII text\""
-    );
+    assert_eq!(view::quote("plain ASCII text", 80), "\"plain ASCII text\"");
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
