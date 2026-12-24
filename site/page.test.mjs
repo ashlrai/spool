@@ -148,6 +148,49 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  test('Provider beads use a raster sheet and rebuild their marks when a phone restores the page', () => withPage({ ...phone, reducedMotion: 'reduce' }, async page => {
+    const ready = async () => {
+      await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(0)
+      assert.equal(await page.evaluate(() => window.beadTrace.crops), 0, 'do not crop a vector image into a bead')
+      assert.ok(await page.evaluate(() => window.beadTrace.whole > 0))
+    }
+    await ready()
+    // A synthetic damaged detached atlas: retain the bead circles but erase their marks.
+    const before = await page.evaluate(() => {
+      const trace = window.beadTrace, atlas = trace.atlas, context = atlas.getContext('2d')
+      trace.before = atlas.toDataURL()
+      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bead')
+      for (let y = 0; y < atlas.height; y += 128) for (let x = 0; x < atlas.width; x += 128) context.fillRect(x + 26, y + 26, 76, 76)
+      if (trace.before === atlas.toDataURL()) throw new Error('test did not damage the marks')
+      const previous = trace.last
+      const restored = new Event('pageshow')
+      Object.defineProperty(restored, 'persisted', { value: true })
+      dispatchEvent(restored)
+      return previous
+    })
+    await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(before)
+    await expect.poll(() => page.evaluate(() => window.beadTrace.atlas.toDataURL() === window.beadTrace.before)).toBe(true)
+    await page.goto('/docs')
+    await page.goBack()
+    await ready()
+    await page.reload()
+    await ready()
+  }, `const draw = CanvasRenderingContext2D.prototype.drawImage
+    window.beadTrace = { whole: 0, crops: 0, last: 0 }
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      const trace = window.beadTrace
+      if (source instanceof HTMLImageElement && new URL(source.src).pathname === '/logos.svg') {
+        if (args.length === 8) trace.crops++
+        else trace.whole++
+      }
+      if (source instanceof HTMLCanvasElement && source.width === 128 && source.height === 128 && this.canvas.width === 1024 && args.length === 2) {
+        trace.atlas = this.canvas
+        const last = document.querySelectorAll('[data-mark]').length - 1
+        if (args[0] === last % 8 * 128 && args[1] === Math.floor(last / 8) * 128) trace.last++
+      }
+      return draw.call(this, source, ...args)
+    }`))
+
   test('With very large letters the name keeps clear of the button', () => withPage({ viewport: { width: 250, height: 440 } }, async page => {
     const name = await page.locator('.top .name').evaluate(el => {
       const words = document.createRange()
