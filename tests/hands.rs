@@ -986,10 +986,20 @@ fn a_foreign_menu_title_is_not_shown() {
 }
 
 #[test]
+fn plain_ascii_is_quoted_without_checking_each_character() {
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert_eq!(
+        view::quote("plain ASCII text", 80),
+        "\"plain ASCII text\""
+    );
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+}
+
+#[test]
 fn menu_titles_are_quoted_only_when_shown() {
     let menu = view::Part {
         role: "MenuBarItem".into(),
-        name: "File".into(),
+        name: "Café".into(),
         ..Default::default()
     };
     let look = view::Look {
@@ -999,8 +1009,8 @@ fn menu_titles_are_quoted_only_when_shown() {
     team::proposal::CHECKS.with(|n| n.set(0));
     let view = view::View::new(look, 200);
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
-    assert!(view.show(None).contains("menus: \"File\"\n"));
-    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 4);
+    assert!(view.show(None).contains("menus: \"Café\"\n"));
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 1);
 }
 
 #[test]

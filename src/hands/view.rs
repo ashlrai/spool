@@ -329,10 +329,11 @@ fn entry(kids: &[Part], at: usize) -> String {
 /// another line of an answer. Two characters break a line without being a line
 /// break for a program.
 pub fn quote(text: &str, longest: usize) -> String {
+    let plain = |c: &char| c.is_ascii() && !c.is_ascii_control();
     let shown: Vec<char> = text
         .replace(['\u{2028}', '\u{2029}'], "\n")
         .chars()
-        .filter(|c| visible(c.encode_utf8(&mut [0; 4])))
+        .filter(|c| plain(c) || visible(c.encode_utf8(&mut [0; 4])))
         .collect();
     let end = shown.len().min(longest);
     let quoted = json!(shown[..end].iter().collect::<String>()).to_string();
