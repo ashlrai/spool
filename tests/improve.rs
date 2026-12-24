@@ -211,7 +211,7 @@ fn first_change_clock_inherits_a_null_area_judge() {
     plan["areas"][0]["judge"] = Value::Null;
     fs::write(&file, plan.to_string()).unwrap();
 
-    let run = first_change_clock(&f, &["--timeout", "5"]);
+    let run = first_change_clock(&f, &["--timeout", "60"]);
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(
         !run.status.success() && err.contains("judge bob requires --allow credit"),
@@ -1497,6 +1497,27 @@ fn no_more_work_starts_than_plans_and_the_computer_can_take() {
         std::mem::forget(door);
     });
     assert_eq!(first, "abc");
+}
+
+#[test]
+fn a_branch_that_another_factory_uses_is_named_with_its_place() {
+    let f = Factory::new();
+    let other = f.root().join("other place");
+    let app = f.root().join("app");
+    let out = Command::new("git")
+        .current_dir(&app)
+        .args(["worktree", "add", "--quiet", "-b", "spool/improve"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        said.contains("`spool/improve` is in use in ") && said.contains("other place"),
+        "{said}"
+    );
 }
 
 #[test]

@@ -344,7 +344,8 @@ fn list(state: &Path) -> Result<Value> {
         rows.push(json!({"service":service, "name":settings.name, "link":settings.link,
             "state":status, "problem":live["problem"].as_str().filter(|_| serving), "linked":linked}));
     }
-    Ok(json!({"version":1, "serving":serving, "services":rows}))
+    let more = rows.is_empty().then_some("spool remote chat add telegram");
+    Ok(json!({"version":1, "serving":serving, "services":rows, "more":more}))
 }
 
 pub(super) fn run(action: Action, state: &Path) -> Result<Value> {
