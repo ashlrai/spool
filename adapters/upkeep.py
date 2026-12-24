@@ -316,10 +316,14 @@ def downloaded(install):
         if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
             apps.append((app, order, order.parent))
     ready = []
+    roots = {}
+    for root in dict.fromkeys(root for _, _, root in apps):
+        with suppress(Exception):
+            roots[root] = root.resolve(strict=True)
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root.resolve(strict=True)))
+            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
             _, new = bundle_info(app, install.tool)
             if number(new) > number(install.current):
                 ready.append((number(new), new, int(mark.stat().st_mtime)))

@@ -583,6 +583,24 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    def test_downloaded_resolves_a_shared_cache_root_once(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        for index in range(30):
+            self.bundle(sparkle / f"{index}/x/Aibo.app", "claude-duet", f"1.{261215 + index}")
+        install = u.mac_app("claude-duet")
+        calls = []
+        resolve = Path.resolve
+
+        def counted(path, *args, **kwargs):
+            if path == sparkle:
+                calls.append(path)
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", counted):
+            self.assertEqual(u.downloaded(install)[0], "1.261244")
+        self.assertEqual(calls, [sparkle])
+
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
