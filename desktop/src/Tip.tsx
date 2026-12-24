@@ -109,13 +109,15 @@ export function Tips(){
     const over=(e:PointerEvent)=>{
       if(e.pointerType==='touch')return
       const target=e.target as Element
-      if(box.current?.contains(target))return clearTimeout(timer)
+      if(box.current?.contains(target)){
+        clearTimeout(timer);pointed=now.current?.at??null;return
+      }
       for(const old of away)if(!old.contains(target))back(old)
       for(let t:Element|null=target.closest?.('[title]')??null;t;t=t.parentElement?.closest('[title]')??null)put(t)
       // The page changed under a pointer that rests, as after a press. That asks for nothing yet.
       if(stays=was===e.clientX+','+e.clientY){if(!target.contains(pointed)&&!pointed?.contains(target))hide();return}
       const at=find(target,e.clientX,e.clientY)
-      if(at&&at===pointed){if(now.current)clearTimeout(timer)}
+      if(at&&at===pointed){if(now.current?.at===at)clearTimeout(timer)}
       // A short wait, so that a way across others to the tip itself does not change it.
       else if(at)show(at,soon()?60:REST,e.clientX)
       else if(pointed){pointed=null;clearTimeout(timer);if(now.current)timer=window.setTimeout(hide,LEAVE)}

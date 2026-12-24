@@ -127,3 +127,40 @@ test('in a window of 200 pixels a tip stays inside',async({page})=>{
   const r=(await page.locator('.tip').boundingBox())!
   expect(Math.min(r.x,r.y,200-r.x-r.width,200-r.y-r.height)).toBeGreaterThanOrEqual(7.5)
 })
+
+test('neighboring resource rows switch even as the pointer crosses their children',async({page})=>{
+  await page.setViewportSize({width:1280,height:1000})
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await demo(page)
+  const a=page.locator('.pool [data-account="claude"]'),b=page.locator('.pool [data-account="openai"]')
+  const name=()=>tip(page).locator('.accountTip header b')
+  await a.hover()
+  await expect(name()).toHaveText('Claude subscription')
+  // Two native pointerover-shaped events within the same row, before the short
+  // switch delay has run, independent of the test runner's mouse event pacing.
+  async function across(ids:string[]){
+    await page.evaluate(ids=>{
+      for(const id of ids){
+        const row=document.querySelector<HTMLElement>('.pool [data-account="'+id+'"]')!,r=row.getBoundingClientRect()
+        for(const [i,child] of [row,row.querySelector('b')!].entries())child.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:r.left+4+i,clientY:r.top+5}))
+      }
+    },ids)
+  }
+  await across(['openai'])
+  await expect(name()).toHaveText('Codex subscription')
+  await expect(a).not.toHaveAttribute('aria-describedby',await tip(page).getAttribute('id')??'')
+  await expect(b).toHaveAttribute('aria-describedby',await tip(page).getAttribute('id')??'')
+  // Reversing before the delay has run must keep the latest row, not a stale
+  // queued target; a real mouse move afterwards should still work.
+  await across(['claude','openai'])
+  await page.waitForTimeout(150)
+  await expect(name()).toHaveText('Codex subscription')
+  await page.mouse.move(700,500)
+  await expect(tip(page)).toHaveCount(0)
+  await b.hover()
+  await expect(name()).toHaveText('Codex subscription')
+  await a.hover()
+  await expect(name()).toHaveText('Claude subscription')
+  await page.keyboard.press('Escape')
+  await expect(tip(page)).toHaveCount(0)
+})
