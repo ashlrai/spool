@@ -263,9 +263,10 @@ class GlmTests(unittest.TestCase):
         """Its times start with the first use, so there is no end to read before."""
         row = dict(SHORT, percentage=0)
         del row["nextResetTime"]
-        full = {"remaining_bps": 10000, "reset_at": NOW + 900}
+        full = {"remaining_bps": 10000, "reset_at": None}
         self.invoke(envelope(row), expected={"5h": full})
         self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
+        self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 

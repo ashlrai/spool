@@ -232,9 +232,6 @@ def readings(rows, now, *, summary=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
-        if remaining == 10000 and row.get("nextResetTime") is None and not summary:
-            # Its time starts with the first use. This stands in until the next reading.
-            reset = now + 900
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(row, used, reset, now, period)
