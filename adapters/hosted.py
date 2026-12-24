@@ -53,6 +53,10 @@ def codex_log(job):
     return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
+def codex_mark(path):
+    return path.with_name(path.name + ".seen")
+
+
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
     for line in lines:
@@ -83,6 +87,7 @@ def codex_start(args, job):
         raise
     with log:
         try:
+            codex_mark(path).unlink(missing_ok=True)
             run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
                                    stdin=subprocess.PIPE, stdout=log, stderr=log)
         except OSError as failed:
@@ -129,11 +134,41 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
-    # How a turn ended is said last, so a long log need not be read again at every look.
-    with codex_log(job).open("rb") as log:
-        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
-        said = {event.get("type") for event in codex_events(log.read().splitlines(), "turn.completed", "turn.failed")}
-    return dict(state="ended" if said else "working")
+    # The log is only added to, so only lines not looked at yet are read.
+    path = codex_log(job)
+    mark = codex_mark(path)
+    try:
+        old = json.loads(mark.read_text())
+        at, ended = old["at"], old["end"]
+        if type(at) is not int or at < 0 or type(ended) is not bool:
+            raise ValueError
+        valid = True
+    except (OSError, ValueError, KeyError, TypeError):
+        at, ended, valid = None, False, False
+    if ended:
+        return dict(state="ended")
+    size = path.stat().st_size
+    was = at
+    if at is None or at > size or size - at > (1 << 16):
+        at = max(0, size - (1 << 16))
+    if at < size:
+        with path.open("rb") as log:
+            log.seek(at)
+            data = log.read()
+    else:
+        data = b""
+    lines = data.splitlines(True)
+    said = {event.get("type") for event in codex_events(lines, "turn.completed", "turn.failed")}
+    ended = bool(said)
+    if lines and not lines[-1].endswith((b"\n", b"\r")):
+        data = data[:-len(lines[-1])]
+    offset = at + len(data)
+    if not valid or ended or offset != was:
+        try:
+            mark.write_text(json.dumps(dict(at=offset, end=ended)))
+        except OSError:
+            pass
+    return dict(state="ended" if ended else "working")
 
 
 def identity(text):
