@@ -447,7 +447,9 @@ class Integrations(unittest.TestCase):
         for raw in [
             b'[{"id":"github","id":"canva"}]',
             b'[{"id":"github","enabled":1}]',
+            b'[{"id":"github","enabled":null}]',
             b'[{"id":"github","enabled":NaN}]',
+            b'[{"id":"github"}]',
             b"{}",
             b"\xff",
             json.dumps([{"id": "github"}] * (scan.MAX_ROWS + 1)).encode(),
