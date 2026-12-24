@@ -138,6 +138,13 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_duplicate_path_entries_are_searched_once(self):
+        os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])
+        with patch("grok.shutil.which", return_value=None) as which:
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, 1)
+
     def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         exe = self.root / name

@@ -230,7 +230,7 @@ def inventory(usage):
     try:
         entries = [
             entry
-            for entry in os.environ.get("PATH", "").split(os.pathsep)
+            for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
             if os.path.isabs(entry)
         ]
         name = "grok.exe" if WINDOWS else "grok"
