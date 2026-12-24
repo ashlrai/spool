@@ -292,10 +292,11 @@ def proposal_view(row, actor, proposal, fields):
             and row.get("agent") == actor and row.get("id") == proposal
             and matches(row.get("request_sha256"), DIGEST) and len(encode(row)) <= PROPOSAL_LIMIT)
     if fields:
+        body = encode(dict(version=1, **fields))
         require(row.keys() == common | {"status", "submission_sha256", "replayed"}
                 and row["request_sha256"] == fields["request_sha256"]
                 and row["status"] == "submitted" and type(row["replayed"]) is bool
-                and matches(row["submission_sha256"], DIGEST))
+                and row["submission_sha256"] == hashlib.sha256(body).hexdigest())
     else:
         require(row.keys() == common | {"role", "goal", "files", "writable"} and row["role"] == "writer"
                 and visible(row["goal"]) and row["goal"].strip() and len(row["goal"].encode()) <= 65536)

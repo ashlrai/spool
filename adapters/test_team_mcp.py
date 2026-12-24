@@ -172,14 +172,17 @@ class Wire(unittest.TestCase):
         base = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE)
         source = dict(base, role="writer", goal="Fix the bug.", files={"src/a":"initial", "b":""},
                       writable=["src/a"])
-        receipt = dict(base, submission_sha256="b"*64, status="submitted", replayed=False)
         fields = dict(request_sha256=SCOPE, edits={"src/a":"new"})
+        body = m.encode(dict(version=1, **fields))
+        receipt = dict(base, submission_sha256=hashlib.sha256(body).hexdigest(),
+                       status="submitted", replayed=False)
         for row, args, invalid in [
             (source, {}, [dict(role="reader"), dict(goal=""), dict(writable=[]), dict(writable=["a"]),
                           dict(files={"src/a":2}), dict(writable=["b","b"]), dict(files={"src/a":"x"*m.PROPOSAL_LIMIT}),
                           dict(files={"/PRIVATE":"oops"}), dict(root="/PRIVATE"), dict(verify=["PRIVATE"])]),
             (receipt, fields, [dict(request_sha256="d"*64), dict(replayed=0), dict(status="verified"),
-                               dict(submission_sha256="bad"), dict(edits=fields["edits"])])
+                               dict(submission_sha256="bad"), dict(submission_sha256="c"*64),
+                               dict(edits=fields["edits"])])
         ]:
             self.assertEqual(m.proposal_view(row, "alice", "repair", args), row)
             for change in invalid + [dict(id="other"), dict(agent="other"), dict(version=True),
@@ -252,8 +255,10 @@ print(json.dumps(packet))
         self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=True,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
         fields = dict(request_sha256=SCOPE, edits={"src/a": "new"})
+        body = m.encode(dict(version=1, **fields))
         receipt = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE,
-                       submission_sha256="b" * 64, status="submitted", replayed=False)
+                       submission_sha256=hashlib.sha256(body).hexdigest(), status="submitted",
+                       replayed=False)
         with patch.object(subprocess, "Popen") as run, patch.object(m, "source_map", wraps=m.source_map) as scan:
             child = run.return_value
             child.stdout.read.return_value = m.encode(receipt)
