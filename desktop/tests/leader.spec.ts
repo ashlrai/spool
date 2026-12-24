@@ -15,12 +15,23 @@ const box=(page:Page)=>page.getByLabel('Message the leader')
 async function composerDiagnostics(page:Page){
   const key='__leaderFixtureDiagnostic'
   await page.addInitScript(key=>{
-    const counts={lead:0,keydown:0,beforeinput:0,input:0,lastInputLength:null as number|null}
+    const counts={lead:0,keydown:0,beforeinput:0,input:0,lastInputLength:null as number|null,printable:[] as (number|null)[][]}
     Object.defineProperty(window,key,{value:counts})
     for(const event of ['keydown','beforeinput','input'] as const)document.addEventListener(event,e=>{
       if(!(e.target instanceof HTMLTextAreaElement)||e.target.id!=='leader-message')return
       counts[event]++
       if(event==='input')counts.lastInputLength=e.target.value.length
+      // Bounded event facts only. Keep no key values or draft text. A timer reads
+      // cancellation after all handlers, not just the capture phase.
+      if(event==='keydown'&&e instanceof KeyboardEvent&&e.key.length===1){
+        const dialogs=[...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].filter(d=>!d.hidden&&d.getClientRects().length>0)
+        const mods=Number(e.ctrlKey)+2*Number(e.altKey)+4*Number(e.metaKey)+8*Number(e.shiftKey)
+        const row=[counts.keydown,mods,Number(document.activeElement===e.target),Number(e.target.readOnly),Number(e.target.disabled),
+          Number(dialogs.some(d=>d.classList.contains('picker'))),Number(dialogs.length>0),Number(e.isComposing),Number(e.defaultPrevented),null]
+        counts.printable.push(row)
+        if(counts.printable.length>12)counts.printable.shift()
+        setTimeout(()=>{row[9]=Number(e.defaultPrevented)},0)
+      }
     },true)
   },key)
   let stage='setup'
@@ -42,17 +53,18 @@ async function composerDiagnostics(page:Page){
     let timer:ReturnType<typeof setTimeout>|undefined
     let state:unknown
     try{
-      state=await Promise.race([page.evaluate(key=>{
-        const counts=(window as unknown as Record<string,unknown>)[key]
+      state=await Promise.race([page.evaluate(([key,stage])=>{
+        const {printable,...counts}=(window as unknown as Record<string,unknown>)[key] as {printable:(number|null)[][];[name:string]:unknown}
         const draft=document.getElementById('leader-message') as HTMLTextAreaElement|null
         const active=document.activeElement
         const selected=document.getElementById('leader-model')?.getAttribute('aria-label')
         const pending=document.querySelector('.composer button.send') as HTMLButtonElement|null
         const focus=active===draft&&draft?'draft':active?.id==='leader-model'?'model':active?.getAttribute('aria-label')==='Work'||active?.textContent?.trim()==='Work'?'work':active?.tagName??null
         return {documentCounts:counts,focus,
+          ...(stage==='second-insertion'?{printable:{columns:'n,mods(C1 A2 M4 S8),active,ro,disabled,picker,dialog,ime,preventedStart,preventedEnd',events:printable}}:{}),
           editable:draft?!(draft.disabled||draft.readOnly):null,readOnly:draft?.readOnly??null,disabled:draft?.disabled??null,
           length:draft?.value.length??null,selected:selected?.slice(0,80)??null,sendDisabled:pending?.disabled??null}
-      },key),new Promise(resolve=>{timer=setTimeout(()=>resolve('unavailable after failure'),750)})])
+      },[key,stage] as const),new Promise(resolve=>{timer=setTimeout(()=>resolve('unavailable after failure'),750)})])
     }catch{state='page unavailable'}finally{clearTimeout(timer)}
     const details='Leader fixture '+JSON.stringify({stage,state})
     console.error(details) // bounded; the short checker may retain this before the assertion report.
@@ -631,4 +643,45 @@ test('an answer that arrives later does not take focus from the person reading a
     await expect(panel(page).locator('.question')).toHaveText(['What can wait?','What is next?'])
     expect(calls,'two deliberate sends, no duplicate call').toBe(2)
   }catch(error){await diag.failed(error)}finally{release()}
+})
+
+
+test('closing the leader returns focus and its late composer receives only the requested focus',async({page,native})=>{
+  withModels(native.root)
+  neighbour(native,'second-factory')
+  await native.trust(true)
+  let gate:Promise<void>|undefined,release=()=>{}
+  const pause=()=>{gate=new Promise<void>(done=>{release=done})}
+  const resume=()=>{gate=undefined;release()}
+  // Freeze the synthetic snapshot receipt while the factory itself changes.
+  await native.load(page,async(op,said)=>{if(op.op==='snapshot'&&gate)await gate;return said})
+  const message=box(page),work=page.getByRole('button',{name:'Work',exact:true})
+  const rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
+  const switchTo=async(name:string)=>{
+    await rail.click()
+    await page.getByRole('dialog',{name:'Switch factory'}).getByRole('button',{name:new RegExp('^'+name)}).click()
+    await expect(rail).toContainText(name)
+  }
+  try{
+    await expect(message).toBeEditable()
+    await page.getByRole('button',{name:'Close leader'}).click()
+    const open=page.getByRole('button',{name:'Show leader',exact:true})
+    await expect(open,'the committed closed panel leaves focus on its opener').toBeFocused()
+    await expect(message).toHaveCount(0)
+    await open.click()
+    await expect(message).toBeFocused()
+    for(const stays of [true,false]){
+      await switchTo('second-factory')
+      pause()
+      await switchTo('Atlas')
+      await page.keyboard.press('ControlOrMeta+l')
+      await expect(panel(page),'a deliberate open before the reading gives the panel focus').toBeFocused()
+      await expect(message).toHaveCount(0)
+      if(!stays){await work.focus();await expect(work).toBeFocused()}
+      resume()
+      await expect(message).toBeEditable()
+      if(stays)await expect(message,'the late composer receives the requested panel focus').toBeFocused()
+      else await expect(work,'the late composer does not take back focus').toBeFocused()
+    }
+  }finally{resume()}
 })

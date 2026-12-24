@@ -171,7 +171,7 @@ function Desktop(){
   const focusOrb=()=>document.getElementById('leader-orb')?.focus()
   const hideLeader=()=>{
     if(orb){flushSync(()=>app.setPanel(false));focusOrb()}
-    else{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
+    else{flushSync(()=>app.setPanel(false));document.querySelector<HTMLButtonElement>('.topbar button[aria-label="Show leader"]')?.focus()}
   }
   const dockLeader=()=>{
     flushSync(()=>{
