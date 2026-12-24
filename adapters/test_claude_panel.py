@@ -262,6 +262,17 @@ let retryChrome = ChromeUsage(site: .claude, allowOpen: true, alive: { true }) {
 precondition((try? retryChrome.selected()) == nil && retryCompiles == 1 && retryRuns == 0)
 precondition((try? retryChrome.selected()) == tab && retryCompiles == 2 && retryRuns == 1)
 precondition((try? retryChrome.selected()) == nil && retryCompiles == 2 && retryRuns == 2)
+var openLookups = 0, openReads = 0
+let recoveredOpen = try? opened(target:tab, lookup:{
+    openLookups += 1
+    if openLookups == 2 { throw PanelError.unavailable }
+    return tab
+}, read:{ url in
+    precondition(url == route)
+    openReads += 1
+    return fresh
+}, pause:{})
+precondition(recoveredOpen == fresh.data && openLookups == 6 && openReads == 3)
 print("ok")
 """
 

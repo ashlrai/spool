@@ -714,11 +714,16 @@ func opened<Element: Equatable>(
         guard let current = try lookup() else { last = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         let next = current.loading ? nil : read(current.url)
+        var verified = true
         if let usage = next {
-            try check(try lookup() == current)
-            if usage == last { return usage.data }
+            if let confirmation = try? lookup() {
+                try check(confirmation == current)
+                if usage == last { return usage.data }
+            } else {
+                verified = false
+            }
         }
-        last = next
+        last = verified ? next : nil
     }
     throw PanelError.unavailable
 }
