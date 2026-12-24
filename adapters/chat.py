@@ -221,12 +221,18 @@ class Telegram:
         yield from found
 
     def send(self, chat, text, _reply):
+        chat = int(chat)
+        if chat <= 0:
+            raise ValueError("bad recipient")
         post_pieces(text, 4000, lambda part: self.api(
-            "sendMessage", chat_id=int(chat), text=part,
+            "sendMessage", chat_id=chat, text=part,
             link_preview_options={"is_disabled": True}))
 
     def typing(self, chat):
-        self.api("sendChatAction", chat_id=int(chat), action="typing")
+        chat = int(chat)
+        if chat <= 0:
+            raise ValueError("bad recipient")
+        self.api("sendChatAction", chat_id=chat, action="typing")
 
 
 class Discord:
@@ -291,12 +297,17 @@ class Discord:
 
     def send(self, chat, text, _reply):
         room = self.channel(chat)
+        if room != self.room:
+            raise ValueError("bad recipient")
         post_pieces(text, 1900, lambda part: self.api(
             "POST", f"/channels/{room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        self.api("POST", f"/channels/{self.channel(chat)}/typing", {})
+        room = self.channel(chat)
+        if room != self.room:
+            raise ValueError("bad recipient")
+        self.api("POST", f"/channels/{room}/typing", {})
 
 
 class Slack:
@@ -369,6 +380,8 @@ class Slack:
             yield dict(event="cursor", cursor=self.after)
 
     def send(self, chat, text, _reply):
+        if chat != self.room:
+            raise ValueError("bad recipient")
         def post(part):
             part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,

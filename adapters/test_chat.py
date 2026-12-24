@@ -431,7 +431,10 @@ class ChatTests(unittest.TestCase):
             fine = (200, dict(ok=True, result={}))
             wire, on = through(fine, (429, {}, {"Retry-After": "1"}), *[fine] * (len(parts) * 2))
             with on:
-                chat.deliver(kind(setup), dict(chat="70", text=text), Never())
+                bot = kind(setup)
+                if kind is not chat.Telegram:
+                    bot.room = "70"
+                chat.deliver(bot, dict(chat="70", text=text), Never())
             # Only the refused part is asked for twice.
             self.assertEqual([row[3][key] for row in wire.sent], parts[:2] + parts[1:])
 
@@ -1063,6 +1066,34 @@ class ChatTests(unittest.TestCase):
         with on:
             self.assertEqual(list(bot.read()),
                              [dict(event="cursor", cursor=f"{now}.000200")])
+
+    def test_replies_cannot_be_sent_to_a_group_or_another_room(self):
+        wire, on = through((200, dict(ok=True, result={})))
+        bot = chat.Telegram(TELEGRAM)
+        with on:
+            with self.assertRaises(ValueError):
+                bot.send("-70", "hi", "")
+            with self.assertRaises(ValueError):
+                bot.typing("-70")
+        self.assertEqual(wire.sent, [])
+
+        wire, on = through((200, {}))
+        bot = chat.Discord(DISCORD)
+        bot.room = "55"
+        with on:
+            with self.assertRaises(ValueError):
+                bot.send("66", "hi", "")
+            with self.assertRaises(ValueError):
+                bot.typing("66")
+        self.assertEqual(wire.sent, [])
+
+        wire, on = through((200, dict(ok=True)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on:
+            with self.assertRaises(ValueError):
+                bot.send("D2", "hi", "")
+        self.assertEqual(wire.sent, [])
 
 
 if __name__ == "__main__":
