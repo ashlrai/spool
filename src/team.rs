@@ -191,11 +191,11 @@ fn plain_instructions(root: &Path) -> Result<()> {
 fn no_grok_bot_imports(path: &Path) -> Result<()> {
     let data: Value = serde_json::from_slice(&fs::read(path)?)?;
     ensure!(
-        data["agents"].as_array().into_iter().flatten().all(|agent| {
-            agent["id"]
-                .as_str()
-                .is_none_or(|id| !id.starts_with("gb-"))
-        }),
+        data["agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|agent| { agent["id"].as_str().is_none_or(|id| !id.starts_with("gb-")) }),
         "team exports cannot create Grok Bot members"
     );
     Ok(())
