@@ -3,8 +3,9 @@
 use crate::{
     fleet::{self, LOCAL, Scope, Snapshot},
     meter,
+    models::name::{self, Listed, Offer, Use},
     spec::{Map, Pool, hash, unique_map},
-    store::now,
+    store::{Ledger, change, now},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -79,6 +80,62 @@ impl Devin {
                     })
             })
     }
+
+    /// Its models as a list like those of other tools. What is free comes first, and
+    /// what moves from one model to another by itself is none.
+    fn models(&self) -> Map<Offer> {
+        let prices = ["free", "low", "medium", "high", "unknown"].into_iter();
+        let all = prices.flat_map(|price| {
+            let of = self.families.iter().filter_map(move |f| f.tiers.get(price));
+            of.flatten().map(move |id| (id, price))
+        });
+        let all = all.filter(|(id, _)| pinned(id)).take(MOST).zip(0..);
+        let row = |((id, price), place): ((&String, &str), u32)| {
+            let usual = Use {
+                model: Some(id.clone()),
+                ..Use::default()
+            };
+            let price = Some(price.to_owned());
+            (
+                id.clone(),
+                Offer {
+                    usual,
+                    price,
+                    place,
+                    ..Offer::default()
+                },
+            )
+        };
+        all.map(row).collect()
+    }
+
+    /// Let everybody who asks for models know them, if a worker here uses Devin.
+    fn keep(&self, pool: &Pool, state: &Path) -> Result<()> {
+        let mut workers = pool.resources.values();
+        if !workers.any(|r| name::tool(r) == Some("devin")) {
+            return Ok(());
+        }
+        let (at, models) = (self.observed_at, self.models());
+        let known = Ledger::load(state)?.listed;
+        if known.get("devin").is_some_and(|old| old.models == models) {
+            return Ok(());
+        }
+        change(state, |ledger| {
+            ledger.listed.insert("devin".into(), Listed { at, models });
+            Ok(())
+        })
+    }
+}
+
+/// More models than anybody looks through.
+const MOST: usize = 256;
+
+/// Whether a name stays on one model. The provider decides what an alias means.
+pub(crate) fn pinned(name: &str) -> bool {
+    !name
+        .to_ascii_lowercase()
+        .split(['-', '_', '.'])
+        .any(|part| matches!(part, "auto" | "latest" | "default"))
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,7 +330,9 @@ fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Va
     };
     let mut data = json!(row);
     // The answers are still good when only saving them failed.
-    if row.store(state, pool, host).is_err() {
+    let devin = row.devin.as_ref().filter(|_| host == LOCAL);
+    let keep = |()| devin.map_or(Ok(()), |devin| devin.keep(pool, state));
+    if row.store(state, pool, host).and_then(keep).is_err() {
         data["cache_error"] = json!(
             "account catalog could not be saved; check free space and permissions of the state directory, then refresh again"
         );

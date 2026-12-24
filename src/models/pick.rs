@@ -3,13 +3,18 @@
 //! takes only what it offers here, so a choice always counts on the right limit.
 use super::{
     clean_id,
-    name::{self, EFFORTS, Use, bare, level, read},
+    name::{self, EFFORTS, Offer, Use, bare, level, read},
 };
-use crate::{holdings::pretty, show, spec::Pool, store::Ledger};
+use crate::{
+    holdings::pretty,
+    show,
+    spec::{Pool, Resource},
+    store::Ledger,
+};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The choice for one call, in place of what the worker's command says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +65,35 @@ pub(crate) struct Way<'a> {
     fast: bool,
     /// What the pool or the tool does when nobody says more than the model.
     usual: bool,
+    price: Option<String>,
+}
+
+/// Whether a worker may be asked for this model of its tool's list. One of Devin that
+/// uses only what is included takes no other, and beyond SWE only what it was told to.
+fn takes(r: &Resource, id: &str, offer: &Offer) -> bool {
+    let told = |flag: &str| r.own().iter().any(|a| a == flag);
+    if name::tool(r) != Some("devin") || !told("--devin-included") {
+        return true;
+    }
+    if offer.price.as_deref() != Some("free") {
+        return false;
+    }
+    let one = r.argument(|a| a == "--devin-preview");
+    let mut parts = id.split(['-', '_', '.']);
+    if parts.next() != Some("swe") {
+        return one.map_or_else(|| told("--devin-free"), |one| one == id);
+    }
+    // Some of them have a word more, such as `priority`, and are something else.
+    let number = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let plain = |part: &str| number(part) || part == "flash" || EFFORTS.contains(&part);
+    one.is_none() && parts.all(plain)
+}
+
+/// Whether somebody of this pool may be asked for it without using the plan.
+pub(crate) fn gives(pool: &Pool, tool: &str, id: &str, offer: &Offer) -> bool {
+    let all = &mut pool.resources.values();
+    offer.price.as_deref() == Some("free")
+        && all.any(|r| !r.disabled && name::tool(r) == Some(tool) && takes(r, id, offer))
 }
 
 fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
@@ -102,14 +136,17 @@ fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
                 effort: row["effort"].as_str().map(str::to_owned),
                 fast: row["fast"] == true,
                 usual: true,
+                price: None,
             });
         }
         for (key, offer, id) in offers {
-            let own = workers.iter().find(|w| model(w) == Some(id));
+            let takes = |w: &&&String| takes(&pool.resources[**w], key, offer);
+            let own = workers.iter().filter(takes).find(|w| model(w) == Some(id));
             // A worker with a limit of its own would count each call on that.
             let plain = || {
                 workers
                     .iter()
+                    .filter(takes)
                     .find(|w| pool.resources[**w].windows.is_empty())
             };
             let window = id.starts_with("claude-fable-").then_some("fable");
@@ -161,6 +198,7 @@ fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
                         usual: effort == usual
                             && fast == quick
                             && (name.effort.is_none() || own.is_some()),
+                        price: offer.price.clone(),
                         pick: Some(Pick {
                             uses,
                             exact,
@@ -178,14 +216,19 @@ fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
 /// The ways that workers leave open and that have room now. One that names no model
 /// takes any of its tool, and one that names a family, such as `opus`, any of that. One
 /// with an exact model stays as it is. So does whether it hurries, which can use more
-/// of the plan.
+/// of the plan. One of Devin with `--devin-free` is open to all that costs nothing.
 pub(crate) fn open<'a>(pool: &'a Pool, ledger: &Ledger, at: u64) -> Vec<Way<'a>> {
     let (mut found, fleet) = (ways(pool, ledger), name::fleet(pool, ledger));
     found.retain(|way| {
         let Some(pick) = &way.pick else { return false };
-        let asked = name::asked(&pool.resources[way.worker]);
+        let r = &pool.resources[way.worker];
+        let asked = name::asked(r);
+        let free = way.price.is_some() && r.own().iter().any(|a| a == "--devin-free");
         let family = asked.model.as_deref().is_none_or(|id| {
             let family = read(id);
+            if free {
+                return !family.exact;
+            }
             let mut words = family.text.split([' ', '-']);
             clean_id(id)
                 && family.mark.is_some()
@@ -254,26 +297,88 @@ impl Way<'_> {
     }
 }
 
-/// The models that the tool of each account lists now, a row for each.
-pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
-    let ways = ways(pool, ledger);
-    let mut rows: Vec<(&str, &str, Vec<&str>)> = vec![];
-    for way in &ways {
-        let (account, effort) = (&pool.resources[way.worker].group, way.effort.as_deref());
-        let same = |(of, name, _): &&mut (&str, &str, _)| *of == account && *name == way.name;
-        if rows.iter_mut().find(same).is_none() {
-            rows.push((account, &way.name, vec![]));
-        }
-        let efforts = rows.iter_mut().find(same).map(|(.., efforts)| efforts);
-        if let (Some(efforts), Some(effort)) = (efforts, effort.map(level))
-            && !efforts.contains(&effort)
+/// A model of an account's list, and how hard it can think.
+#[derive(Serialize)]
+struct Row<'a> {
+    account: &'a str,
+    model: String,
+    efforts: Vec<String>,
+    /// What it costs of the plan, and whether the account's workers may be asked for it.
+    #[serde(flatten)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    price: Option<Price>,
+}
+
+#[derive(PartialEq, Serialize)]
+struct Price {
+    price: String,
+    allowed: bool,
+}
+
+impl<'a> Row<'a> {
+    fn add(rows: &mut Vec<Self>, new: Self, effort: Option<&str>) {
+        let own =
+            |r: &Self| (r.account, &r.model, &r.price) == (new.account, &new.model, &new.price);
+        let at = rows.iter().position(own);
+        let row = match at {
+            Some(at) => &mut rows[at],
+            None => {
+                rows.push(new);
+                rows.last_mut().unwrap()
+            }
+        };
+        if let Some(effort) = effort
+            .map(level)
+            .filter(|e| !row.efforts.iter().any(|o| o == e))
         {
-            efforts.push(effort);
+            row.efforts.push(effort.to_owned());
         }
     }
-    let row =
-        |(account, name, efforts)| json!({"account":account, "model":name, "efforts":efforts});
-    rows.into_iter().map(row).collect()
+}
+
+/// The models that the tool of each account lists now, a row for each. Where the tool
+/// says what one costs, those that no worker may be asked for are there too.
+pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
+    let mut rows = vec![];
+    let price = |price: &Option<String>, allowed| {
+        let price = price.clone()?;
+        Some(Price { price, allowed })
+    };
+    for way in ways(pool, ledger) {
+        let row = Row {
+            account: &pool.resources[way.worker].group,
+            model: way.name,
+            efforts: vec![],
+            price: price(&way.price, true),
+        };
+        Row::add(&mut rows, row, way.effort.as_deref());
+    }
+    let on = pool.resources.values().filter(|r| !r.disabled);
+    let accounts: BTreeSet<_> = on
+        .filter_map(|r| Some((&r.group, name::tool(r)?)))
+        .collect();
+    for (account, tool) in accounts {
+        let list = ledger.listed.get(tool).into_iter();
+        let mut list: Vec<_> = list.flat_map(|list| &list.models).collect();
+        list.sort_by_key(|(_, offer)| offer.place);
+        for (id, offer) in list {
+            let mut team = pool.resources.values().filter(|r| r.group == *account);
+            let priced = price(&offer.price, false);
+            if priced.is_none() || team.any(|r| name::tool(r) == Some(tool) && takes(r, id, offer))
+            {
+                continue;
+            }
+            let name = read(id);
+            let row = Row {
+                account,
+                model: name.text,
+                efforts: vec![],
+                price: priced,
+            };
+            Row::add(&mut rows, row, name.effort.as_deref());
+        }
+    }
+    rows.into_iter().map(|row| json!(row)).collect()
 }
 
 /// Put beside each account what it offers: a row for each model, with every way to
@@ -352,7 +457,7 @@ pub fn choose(pool: &Pool, ledger: &Ledger, worker: &str, uses: &Use) -> Result<
     }
     ensure!(
         !picks.is_empty(),
-        "Spool offers no choice of models for {worker}. The lists of Claude Code, Codex, Grok and Antigravity on this computer come with spool status --all-in --live --refresh"
+        "Spool offers no choice of models for {worker}. The lists of Claude Code, Codex, Grok and Antigravity on this computer come with spool status --all-in --live --refresh, that of Devin with spool providers --refresh"
     );
     let words = |all: Vec<Option<&String>>| {
         let mut all: Vec<_> = all.into_iter().flatten().map(String::as_str).collect();
@@ -492,6 +597,50 @@ mod tests {
                 "Studio grok: *- studio-grok -",
             ]
         );
+    }
+
+    #[test]
+    fn a_worker_of_devin_is_asked_only_for_what_it_may_use() {
+        let model = |id: &str, price: &str| json!({"model":id,"price":price});
+        let listed = json!({"devin":{
+            "swe-2-1-high":model("swe-2-1-high", "free"),"swe-2-1-max":model("swe-2-1-max", "free"),
+            "swe-2-2-high":model("swe-2-2-high", "low"),"swe-2-3-priority-high":model("swe-2-3-priority-high", "free"),
+            "glm-5.3":model("glm-5.3", "free"),"glm-5.4":model("glm-5.4", "free"),
+            "gpt-6.2-sol-high":model("gpt-6.2-sol-high", "unknown"),"grok-4.7":model("grok-4.7", "high")}});
+        let ids = |options: &str| -> Vec<String> {
+            let command = format!("worker.py devin {options}");
+            let (pool, ledger) = given(json!({"w":command}), listed.clone());
+            let ways = ways(&pool, &ledger);
+            let picks = ways.iter().filter_map(|way| way.pick.as_ref());
+            let mut ids: Vec<_> = picks.filter_map(|pick| pick.uses.model.clone()).collect();
+            ids.sort();
+            ids
+        };
+        let swe = ["swe-2-1-high", "swe-2-1-max"];
+        assert_eq!(ids("--model swe-high --devin-included"), swe);
+        assert_eq!(
+            ids("--model swe-high --devin-included --devin-free"),
+            [&["glm-5.3", "glm-5.4"][..], &swe].concat()
+        );
+        let one = "--model glm-5.3 --devin-included --devin-preview glm-5.3";
+        assert_eq!(ids(one), ["glm-5.3"]);
+        // One that uses the plan has a reading of it, and all of them count there.
+        assert_eq!(ids("--model grok-4.7").len(), 8);
+        // Jobs try what is free by themselves, and what costs something only if asked.
+        let new = |options: &str| new_for(&format!("worker.py devin {options}"), &listed, None);
+        assert_eq!(
+            new("--model swe-high --devin-included --devin-free"),
+            ["glm-5.3", "glm-5.4", "swe-2-1-high high"]
+        );
+        assert_eq!(
+            new("--model swe-high --devin-included"),
+            ["swe-2-1-high high"]
+        );
+        assert_eq!(
+            new("--model swe-2-1-high --devin-included --devin-free"),
+            [""; 0]
+        );
+        assert_eq!(new("--model grok-4.7"), [""; 0]);
     }
 
     /// What a job may try of a worker with this command. With a pick it works that way.
