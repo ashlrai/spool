@@ -419,6 +419,10 @@ def scan(cli, binary, keys, deadline):
             or os.path.expanduser("~")
             or (os.environ.get("USERPROFILE") if WINDOWS else None)
         )
+        if home and not os.path.isabs(home):
+            home = None
+        if not home and WINDOWS:
+            home = os.environ.get("USERPROFILE")
         if not home and not WINDOWS:
             import pwd
 
