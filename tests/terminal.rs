@@ -1484,3 +1484,65 @@ fn a_lexicon_symlink_is_not_read() {
     let list = words();
     assert!(list["names"].get("Secret.Name").is_none(), "{list}");
 }
+
+#[test]
+fn the_project_name_is_read_without_starting_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let demo = dir.path().join("demo");
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "config",
+            "remote.origin.url",
+            "https://example.com/org/my-project",
+        ],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&demo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let calls = dir.path().join("calls");
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho git >> '{}'\necho 'https://example.com/org/my-project'\n",
+            calls.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    for _ in 0..10 {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args([
+                "--pool",
+                "demo/pool.json",
+                "words",
+                "fix",
+                "open my project",
+            ])
+            .env("PATH", &bin)
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("TERM", "dumb")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{error}");
+        let fixed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(fixed["text"], "open my-project");
+    }
+    let calls = fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(calls, 0);
+}

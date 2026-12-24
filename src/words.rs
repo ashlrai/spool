@@ -104,6 +104,51 @@ fn uncommented(line: &str) -> &str {
     line
 }
 
+/// A clone's origin when its config uses the simple form Git writes.
+fn configured_origin(dir: &Path) -> Option<String> {
+    for dir in dir.ancestors() {
+        let git = dir.join(".git");
+        if git.symlink_metadata().is_err() {
+            continue;
+        }
+        if !git.is_dir() {
+            return None;
+        }
+        let config = fs::read_to_string(git.join("config")).ok()?;
+        let (mut remote, mut url) = (false, None);
+        for raw in config.lines() {
+            let line = uncommented(raw).trim();
+            if line.starts_with('[') {
+                if line
+                    .get(..8)
+                    .is_some_and(|start| start.eq_ignore_ascii_case("[include"))
+                {
+                    return None;
+                }
+                remote = line == "[remote \"origin\"]";
+            } else if remote {
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                if key.trim() != "url" {
+                    continue;
+                }
+                let value = value.trim();
+                let complex = value.is_empty()
+                    || value.chars().any(|c| {
+                        c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '#' | ';')
+                    });
+                if complex {
+                    return None;
+                }
+                url = Some(value.to_owned());
+            }
+        }
+        return url;
+    }
+    None
+}
+
 /// The operator's own names, their Lexicon, and what this project is called.
 fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = home()
@@ -138,9 +183,12 @@ fn known(mut book: Book, state: &Path) -> Book {
         listing = line == "aliases:";
     }
     let dir = state.parent().unwrap_or(state);
-    let origin = transport::project_command(dir, &["config", "--get", "remote.origin.url"])
-        .and_then(|git| transport::run(git, &[], 5_000, 4_096))
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let origin = configured_origin(dir).or_else(|| {
+        transport::project_command(dir, &["config", "--get", "remote.origin.url"])
+            .and_then(|git| transport::run(git, &[], 5_000, 4_096))
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .ok()
+    });
     let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let origin = origin.as_deref().map_or("", |url| {
         url.trim_end_matches('/')
