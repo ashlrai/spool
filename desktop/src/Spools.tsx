@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import { brandKey } from './brands'
+import { creditDollars } from './accounts'
 import { isCredit, readAt, unread } from './inventory'
 import { about, absolute, duration, lastUsed, meterName, meterParts, percent, readingValid, until } from './model'
 import type { Reading, Snapshot } from './types'
@@ -65,6 +66,21 @@ function pace(r:Reading,length:number,used:number,now:number){
   return {past,gone:gone<r.reset_at!?gone:Infinity}
 }
 
+/** Amount and percentage must describe the same uniquely identified limit in this snapshot. */
+function rackDollars(s:Snapshot,id:string,r:Reading,left:number,now:number){
+  const limits=(s.accounts??[]).flatMap(a=>a.limits.filter(l=>l.id===id))
+  const target=id==='anthropic-grant'||id==='duet-week'||id==='duet-day'
+  if(!target&&!limits.some(l=>l.dollars_left!=null))return null
+  const l=limits.length===1?limits[0]:undefined
+  const amount=l&&creditDollars(l,false)
+  if(!l||!amount||!['current','old','used_up'].includes(l.state)||
+    typeof l.percent_left!=='number'||!Number.isFinite(l.percent_left)||l.percent_left<0||l.percent_left>100||!Number.isFinite(left)||Math.abs(l.percent_left-left)>1e-6||
+    typeof l.read_at!=='number'||!Number.isFinite(l.read_at)||l.read_at<=0||l.read_at>now||
+    r.observed_at!=null&&r.observed_at!==l.read_at||
+    (r.reset_at??r.expires_at??Infinity)<=now)return 'Dollar amount unconfirmed'
+  return (!readingValid(r,now)||l.state==='old'?(l.estimated?'Last estimate ':'Last known '):l.estimated?'About ':'')+amount+' left'
+}
+
 export function SpoolRack({s,now}:{s:Snapshot;now:number}){
   // The order of the pool, so that nothing moves while limits start over.
   const shelves=new Map<string,Row[]>(),blank=new Map<string,Row[]>()
@@ -80,10 +96,11 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
         <ul>{rows.map(([id,r])=>{
           const used=lastUsed(r,now)!,left=100-used,old=!readingValid(r,now),end=r.reset_at??r.expires_at
           const {owner,window}=label(id),credit=isCredit(id,r),length=credit?0:lengthOf(id,r,s,now),run=length&&!old?pace(r,length,used,now):null
-          const name=id==='codex-primary'&&length?length===5*hour?'5 hours':'Weekly':window||owner
+          const name=id==='duet-day'?'24-hour credit':id==='duet-week'?'Weekly credit':id==='codex-primary'&&length?length===5*hour?'5 hours':'Weekly':window||owner
+          const amount=rackDollars(s,id,r,left,now)
           return <li key={id} className={old?'old':undefined} title={percent(left)+' left. '+readAt(r,now)+'.'}>
             <SpoolGauge left={left} old={old}/>
-            <strong className={left<=10?'warn':''}>{about(left)}<span> left</span></strong>
+            <strong className={left<=10?'warn':''}>{about(left)}<span> left</span>{amount&&<small className="rackDollars">{amount}</small>}</strong>
             {name!==maker&&<b>{name}</b>}
             <small title={absolute(end)}>{end==null?'No reset date':end<=now?'It has reset since':(credit?'Ends in ':'Resets in ')+until(end,now)}</small>
             {old?<small className={r.error?.startsWith('collector')?'warn':''}>{r.error&&!/^(?:stale|grant check)/.test(r.error)?unread(r):readAt(r,now)}</small>:run&&<small className={run.gone<Infinity?'warn':''} title={percent(used)+' used in the first '+duration(run.past)}>
