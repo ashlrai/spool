@@ -534,6 +534,25 @@ fn a_future_reading_says_how_far_ahead_it_is_and_how_to_recover() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn the_reset_marker_does_not_write_through_a_symlink() {
+    let d = tempfile::tempdir().unwrap();
+    let victim = d.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, d.path().join(OWN)).unwrap();
+    touch(d.path()).unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(
+        !d.path()
+            .join(OWN)
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
 #[test]
 fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
     let (p, mut l, mut view) = fixture();

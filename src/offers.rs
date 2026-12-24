@@ -119,6 +119,13 @@ impl Panel {
     }
 }
 
+fn touch(state: &Path) -> Result<()> {
+    tempfile::NamedTempFile::new_in(state)?
+        .persist(state.join(OWN))
+        .map_err(|err| err.error)?;
+    Ok(())
+}
+
 /// Whether Spool takes free resets by itself: a check that may was here within a day.
 pub(crate) fn by_itself(state: &Path) -> bool {
     let seen = fs::metadata(state.join(OWN)).and_then(|file| file.modified());
@@ -493,7 +500,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         fs::create_dir_all(state)?;
         let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
         if options.redeem_free {
-            fs::write(state.join(OWN), "")?;
+            touch(state)?;
         }
         let mut updated = false;
         let p = if options.capture {
