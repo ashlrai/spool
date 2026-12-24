@@ -461,6 +461,7 @@ spool analytics --days 30
 spool remote serve --start --leader codex,claude --all-in --live
 spool remote pair
 spool remote chat add telegram
+spool remote chat add slack --person U01ABC2DEF
 spool remote connect
 spool remote chat link telegram
 spool remote chat list

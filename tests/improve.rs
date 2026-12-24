@@ -5332,3 +5332,24 @@ fn an_agent_cannot_take_a_leader_step() {
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("an agent cannot answer for a person"), "{err}");
 }
+
+#[test]
+fn a_branch_that_another_factory_uses_is_named_with_its_place() {
+    let f = Factory::new();
+    let other = f.root().join("other place");
+    let app = f.root().join("app");
+    let out = Command::new("git")
+        .current_dir(&app)
+        .args(["worktree", "add", "--quiet", "-b", "spool/improve"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        said.contains("`spool/improve` is in use in ") && said.contains("other place"),
+        "{said}"
+    );
+}

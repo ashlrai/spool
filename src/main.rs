@@ -1229,6 +1229,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
         Some(Command::Numbers(_)) if person => Some(numbers::text),
         Some(Command::Offers(_)) if person => Some(offers::text),
+        Some(Command::Remote { .. }) if person => Some(remote::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {
