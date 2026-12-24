@@ -562,6 +562,19 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         self.assertTrue(os.path.isabs(cli.call_args[0][2]["HOME"]))
 
+    @unittest.skipIf(os.name == "nt", "pwd is Unix only")
+    def test_refresh_with_relative_home_uses_the_account_home(self):
+        home = os.path.abspath(os.sep)
+        with (
+            patch.dict(os.environ, {"HOME": "relative"}),
+            patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=home)),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(cli.call_args[0][2]["HOME"], home)
+
     def test_refresh_without_path_uses_the_system_default(self):
         with (
             patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)}),
