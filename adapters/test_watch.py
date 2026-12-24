@@ -676,6 +676,49 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_idle_ticks_do_not_resolve_pinned_paths(self):
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        ticks = iter(range(1, 101))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(Path, "resolve", count):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 8 startup resolves. Every tick used to add 5: spool, pool, mission, guard and root.
+        self.assertEqual(resolves, 8)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_replaced_source_root_is_followed_and_retargeted_one_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        ticks = iter(range(2))
+
+        def edit(_):
+            count = next(ticks)
+            self.source.parent.rename(self.root / f"moved-{count}")
+            if count:
+                self.source.parent.symlink_to(outside)
+            else:
+                self.source.parent.mkdir()
+                self.source.write_text("PRIVATE text")
+
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertFalse(self.calls.exists())
+
     def test_sampling_many_sources_avoids_per_file_resolve(self):
         pkg = self.source.parent / "pkg"
         pkg.mkdir()
@@ -697,8 +740,8 @@ class WatchTests(unittest.TestCase):
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
             with patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        # 8 startup resolves + 5 per Pins.check() (tick, after inspect, after add); none per source.
-        self.assertEqual(resolves, 23)
+        # 8 startup resolves; no Pins.check() (tick, after inspect, after add) or source resolves.
+        self.assertEqual(resolves, 8)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
