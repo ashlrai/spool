@@ -224,11 +224,15 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
 
 /** A job that a session does on its maker's computers. What Spool knows of it is on GitHub. */
 function SessionSheet({app,job:j,issue}:{app:App;job:Job;issue:Issue}){
-  const {calling:c}=j,[copied,setCopied]=useState('')
+  const {calling:c}=j,[copied,setCopied]=useState(''),at=c?.at??j.updated_at
+  const knownTime=Number.isSafeInteger(at)&&at>0&&at<=app.now
   return <Modal app={app} own title={jobTitle(j.id)}>
     <div className="body">
-      <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{c?'writing, '+duration(app.now-c.at):elapsed(j.updated_at,app.now)}</span></div>
-      <p className="hint">{issue.status}</p>
+      <div className="jobMeta"><span>Recorded status</span><Status state={j.status}/><WorkerLabel id={j.writer}/></div>
+      <Detail label={c?'Request recorded':'Ledger time'}>{knownTime?<span title={absolute(at)}>{elapsed(at,app.now)}</span>:'Not recorded'}</Detail>
+      <Detail label="Last recorded status">{issue.status}</Detail>
+      <p className="hint">Current provider activity is not confirmed by this receipt. A job can stay recorded here whether or not its cloud session is still running.</p>
+      {!issue.session&&<p className="hint">No session link is recorded. This does not establish whether the session began.</p>}
       <Detail label={'Issue '+issue.id}>{issue.title}</Detail>
     </div>
     <div className="modalActions">{([['session',issue.session],['pull request',issue.pull]] as const).map(([what,url])=>url&&
