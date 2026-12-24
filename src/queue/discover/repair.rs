@@ -159,6 +159,10 @@ impl Options {
                 "duplicate repair hint {id:?}"
             );
         }
+        ensure!(
+            self.failure_line.is_none() || hints.len() <= 1,
+            "with --failure-line, supply at most one --hint"
+        );
         if hints.is_empty() && self.failure_line.is_some() {
             hints.insert(
                 "check".into(),

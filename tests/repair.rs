@@ -964,3 +964,25 @@ fn blank_repair_goal_or_family_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn extra_repair_hints_with_a_failure_line_are_refused_before_checking() {
+    let r = Repo::new();
+    r.write("count", "");
+    let refused = r.repair(
+        &[
+            "--hint",
+            "tuple-assert=Separate the assertion message.",
+            "--hint",
+            "other=Another diagnostic.",
+        ],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--failure-line") && error.contains("--hint"),
+        "{error}"
+    );
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
