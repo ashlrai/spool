@@ -147,15 +147,15 @@ class SourceBuild:
         # Missing cross-platform optional dependencies are fine. npm ci and
         # cargo metadata must resolve the actual host with networking disabled.
         try:
-            info = source.lstat()
-        except FileNotFoundError:
+            info = os.stat(source, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
             return
         cls.check(source.parent.resolve() / source.name == source and stat.S_ISREG(info.st_mode)
                   and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             shutil.copyfile(source, dest)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return
         if checksum:
             digest = hashlib.new(algorithm)

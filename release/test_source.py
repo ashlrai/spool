@@ -210,6 +210,20 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    def test_a_cache_path_below_a_regular_file_is_skipped(self):
+        home = self.root / "operator"
+        home.mkdir()
+        (home / ".cargo").write_bytes(b"file")
+        blocked = home / ".cargo/config.toml"
+        Builder.copy_cache(blocked, self.output / "config.toml")
+        cached = home / "cached.tar"
+        cached.write_bytes(b"cache")
+        error = NotADirectoryError("not a directory")
+        with patch("shutil.copyfile", side_effect=error):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+        self.assertFalse((self.output / "config.toml").exists())
+        self.assertFalse((self.output / "cached.tar").exists())
+
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
         home.mkdir()
