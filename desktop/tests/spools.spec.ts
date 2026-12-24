@@ -141,6 +141,50 @@ test('limits that a person set stand below, the tightest first, and not beside o
   await expect(page.locator('.rsName')).toHaveText(['Devin Air','Devin Mini'])
 })
 
+
+test('the rack shows independently evidenced dollar amounts beside the two Duet windows and organization credit',async({page})=>{
+  const {rack,errors}=await usage(page,'light',row=>{
+    const windows={'anthropic-grant':row(8200,48),'duet-day':row(2500,6),'duet-week':row(7000,92)}
+    const limit=(id:keyof typeof windows,name:string,dollars_left:number,dollars:number):Limit=>({
+      id,name,state:'current',percent_left:windows[id].observed_remaining_bps!/100,
+      read_at:windows[id].observed_at!,dollars_left,dollars,
+    })
+    const accounts:Account[]=[
+      {id:'anthropic',name:'Anthropic organization',kind:'Organization',state:'ready',groups:[],workers:[],limits:[limit('anthropic-grant','Credit',82,100)]},
+      {id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',state:'ready',groups:[],workers:[],limits:[
+        limit('duet-day','24-hour credit',20,80),limit('duet-week','Weekly credit',140,200)]},
+    ]
+    return {windows,accounts}
+  })
+  const line=(name:string)=>rack.locator('.shelf>ul>li',{hasText:name})
+  await expect(rack.locator('.shelf[data-thread=anthropic]')).toContainText('82% left')
+  await expect(rack.locator('.shelf[data-thread=anthropic]')).toContainText('$82 left')
+  await expect(line('24-hour credit')).toContainText('25% left')
+  await expect(line('24-hour credit')).toContainText('$20 left')
+  await expect(line('Weekly credit')).toContainText('70% left')
+  await expect(line('Weekly credit')).toContainText('$140 left')
+  expect(errors).toEqual([])
+})
+
+test('dollar evidence is unknown when limits are missing, mismatched or duplicated',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const windows={'anthropic-grant':row(8200,48),'duet-day':row(2500,6),'duet-week':row(7000,92)}
+    const limit=(id:keyof typeof windows,more:Partial<Limit>):Limit=>({id,name:id,state:'current',percent_left:windows[id].observed_remaining_bps!/100,read_at:windows[id].observed_at!,...more})
+    const accounts:Account[]=[
+      {id:'anthropic',name:'Anthropic organization',kind:'Organization',state:'ready',groups:[],workers:[],limits:[limit('anthropic-grant',{percent_left:32,dollars_left:32,dollars:100})]},
+      {id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',state:'ready',groups:[],workers:[],limits:[
+        limit('duet-week',{dollars_left:140,dollars:200}),limit('duet-week',{dollars_left:140,dollars:200})]},
+    ]
+    return {windows,accounts}
+  })
+  await expect(rack.getByText('Dollar amount unconfirmed',{exact:true})).toHaveCount(3)
+  await expect(rack).not.toContainText('$32')
+  await expect(rack).not.toContainText('$140')
+  await expect(rack).toContainText('82% left')
+  await expect(rack).toContainText('25% left')
+  await expect(rack).toContainText('70% left')
+})
+
 test('without a plan, a credit or a limit the page says so and nothing else',async({page})=>{
   await usage(page,'light',()=>({windows:{}}))
   await expect(page.getByRole('main').getByRole('button')).toHaveText(['Connect an account'])

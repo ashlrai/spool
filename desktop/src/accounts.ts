@@ -73,6 +73,15 @@ export const share=(l:Limit,used:boolean)=>{
   }
   return l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
 }
+/** Exact dollar evidence from this limit. A percentage alone is never money. */
+export function creditDollars(l:Limit,used:boolean):string|null{
+  const {dollars_left:left,dollars:total}=l
+  if(typeof left!=='number'||!Number.isFinite(left)||left<0||
+    total!=null&&(typeof total!=='number'||!Number.isFinite(total)||total<=0||left>total)||
+    used&&total==null)return null
+  const n=used?total!-left:left
+  return n>0&&n<.01?'<$0.01':'$'+n.toFixed(Number.isInteger(n)?0:2)
+}
 /** Cents say nothing about hundreds of dollars. */
 const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
 const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'not connected',no_limit:'no limit for conversations'}
@@ -179,14 +188,21 @@ export function gist(rows:Account[],now:number,used:boolean):{a:Account;says:str
   const out=first((l,a)=>!resting(a)&&l.runs_out_at)
   if(out)return {a:out.a,says:'out in '+roughly(out.n-now),warn:true}
   const least=first((l,a)=>!resting(a)&&l.percent_left)
-  if(least)return {a:least.a,says:said(least.l,used)}
+  if(least)return {a:least.a,says:said(least.l,used,true)}
   const back=first(l=>l.state==='used_up'&&l.resets_at)
   return back&&{a:back.a,says:'back in '+roughly(back.n-now)}
 }
 /** Whether nothing can be had from it now. */
 export const resting=(a:Account)=>a.teammate?a.teammate.state==='unseen':['used_up','blocked','paused','ended','signed_out','too_new','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
-export const said=(l:Limit,used:boolean)=>inWords(l)??(l.estimated?'about ':'')+share(l,used)+(used?' used':' left')
+export const said=(l:Limit,used:boolean,compact=false)=>{
+  const word=inWords(l)
+  if(word)return word
+  const amount=creditDollars(l,used)
+  const p=l.percent_left,pct=typeof p==='number'&&Number.isFinite(p)&&p>=0&&p<=100?about(used?100-p:p):null
+  const number=amount&&pct&&!compact?amount+' ('+pct+')':compact&&amount?share(l,used):amount??pct
+  return number?(l.estimated?'about ':'')+number+(used?' used':' left'):'not read'
+}
 /** "used up, back in 3h", where anything says when. */
 export const usedUp=(until:number|null|undefined,now:number)=>'used up'+(until&&until>now?', back in '+roughly(until-now):'')
 /** What is left of an account and for how long: "54% left, resets in 3d". */
@@ -196,7 +212,7 @@ export function standing(a:Account,now:number,used:boolean){
   if(l.state==='used_up')return l.next_at?said(l,used):usedUp(l.resets_at,now)
   if(l.state==='blocked')return 'blocked'+(l.resets_at?' for '+roughly(l.resets_at-now):'')
   const end=l.state==='current'?l.resets_at??l.ends_at:null
-  return said(l,used)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
+  return said(l,used,true)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
 }
 /** An account in one line, for who cannot see the row. */
 export function spoken(a:Account,now:number,used:boolean,allowance?:MateAllowance){
