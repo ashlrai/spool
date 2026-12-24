@@ -794,3 +794,25 @@ fn what_needs_a_person_waits_in_the_inbox_until_they_have_seen_it() {
     assert_eq!(lab.one(&all)["stage"], "closed");
     assert!(lab.waiting().is_empty());
 }
+
+#[test]
+fn two_at_once_ask_nobody_twice() {
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    fs::create_dir_all(lab.dir().join(".spool")).unwrap();
+    let other = fs::File::create(lab.dir().join(".spool/receive.lock")).unwrap();
+    other.lock().unwrap();
+    fs::write(lab.dir().join("scenario"), green(1).to_string()).unwrap();
+    let out = lab.spool(&["receive", "owner/project"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && said.contains("busy"), "{said}");
+    assert!(lab.lines("calls").is_empty());
+    // To look at the list needs nobody to wait.
+    assert!(
+        lab.spool(&["receive", "owner/project", "--list"])
+            .status
+            .success()
+    );
+    drop(other);
+    assert_eq!(lab.one(&green(1))["stage"], "lands");
+}

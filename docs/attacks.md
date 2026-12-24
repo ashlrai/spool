@@ -30,6 +30,10 @@ What is safe now:
 - Anybody can open a pull request here. The runs that it starts get no key, and
   only one job may write: it says in a comment which check failed. GitHub lets
   even that job only read when the request comes from a fork.
+- A change from a stranger [lands without a person](strangers.md) only in files that
+  the project opened, and only if a program finds nothing in it that reaches
+  further. Nothing of it is written or run on the computer that decides, and a
+  commit that comes meanwhile is judged anew. `tests/receive.rs` tries that.
 - Two writers of the same vault or check memory take a lock. A lock that is a
   link is refused.
 - A fleet command talks only to `local` or an enabled alias. A forged probe

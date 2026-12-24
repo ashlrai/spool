@@ -245,8 +245,6 @@ enum Command {
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
     /// Let safe changes from strangers land in your project.
-    // Not all of it is there yet, so nobody finds it in the help.
-    #[command(hide = true)]
     Receive(contribute::receive::Options),
     /// Count what a project on GitHub has proven, and who wrote it.
     Numbers(numbers::Options),
