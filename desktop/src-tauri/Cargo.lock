@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "spool-desktop"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "anyhow",
  "block2",
