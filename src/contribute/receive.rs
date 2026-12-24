@@ -14,7 +14,7 @@ use crate::{
         improve::{self, code, line, unlinked},
     },
     spec::{self, Map, Pool, Request},
-    store::{Ledger, now, save},
+    store::{Ledger, lock, now, save},
 };
 use anyhow::{Context, Result, ensure};
 use rule::Part;
@@ -148,6 +148,8 @@ pub fn run(options: &Options, pool: &Pool, state: &Path) -> Result<Value> {
         return Ok(shown(&load(state)?, &options.repo));
     }
     fs::create_dir_all(state)?;
+    // Two at once would ask agents twice and forget what the other one wrote.
+    let _alone = lock(&state.join("receive.lock"))?;
     let desk = Desk::new(&options.repo, pool, state)?;
     loop {
         let began = Instant::now();

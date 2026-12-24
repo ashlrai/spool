@@ -31,7 +31,7 @@ const GROUPS: [(&str, &str); 9] = [
     ),
     (
         "Improve",
-        "improve check prove news upkeep changelog experiment cycle community contribute",
+        "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -593,6 +593,8 @@ spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
+spool receive OWNER/REPO
+spool receive OWNER/REPO --list
 spool numbers
 spool numbers --publish
 spool numbers --check "build and test"
