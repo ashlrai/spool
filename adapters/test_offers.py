@@ -352,6 +352,19 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](dict(labels(), timezone="America\\New_York"), START)
 
+    def test_time_zone_rejects_empty_leading_and_trailing_parts(self):
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["ZoneInfo"]
+
+        def opened(name):
+            raise AssertionError("time zone opened")
+
+        parse_globals["ZoneInfo"] = opened
+        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
+        for alias in ("/America/New_York", "America/New_York/"):
+            with self.subTest(timezone=alias), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=alias), START)
+
     def test_time_zone_cannot_alias_a_zone_under_another_name(self):
         for alias in ("./America/New_York", "America//New_York", "America/./New_York",
                       "America/New_York.", "America/New_York/."):
