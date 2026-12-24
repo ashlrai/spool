@@ -135,9 +135,9 @@ fn configured_origin(dir: &Path) -> Option<String> {
                 }
                 let value = value.trim();
                 let complex = value.is_empty()
-                    || value.chars().any(|c| {
-                        c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '#' | ';')
-                    });
+                    || value
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '#' | ';'));
                 if complex {
                     return None;
                 }
