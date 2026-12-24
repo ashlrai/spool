@@ -526,7 +526,9 @@ test("missing site access explains how to re-enable it and recovers on the next 
 
   const unreadable = worker({ read: ({ result }) => { result.result = null; } });
   await unreadable.click();
-  assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable$/);
+  assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable\. It retries automatically\./);
+  assert.match(unreadable.titles.at(-1), /check the account text and time zone in browser\.json/);
+  assert.match(unreadable.titles.at(-1), /page is in English with US dollars\./);
 });
 
 test("loading tab updates that keep ownership do not burn read attempts", async () => {
