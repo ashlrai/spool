@@ -515,9 +515,11 @@ fn worker_file_linked_to_a_pin_is_refused_before_checking() {
     let r = Repo::new();
     symlink("expected.txt", r.root().join("notes.txt")).unwrap();
     symlink(".", r.root().join("alias")).unwrap();
+    fs::hard_link(r.root().join("expected.txt"), r.root().join("linked.txt")).unwrap();
     for extra in [
         ["--context", "notes.txt"],
         ["--write", "alias/expected.txt"],
+        ["--context", "linked.txt"],
     ] {
         let refused = r.repair(&extra, 2);
         let error = refused["error"].as_str().unwrap();

@@ -48,6 +48,24 @@ pub struct Options {
     verify: Vec<String>,
 }
 
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) else {
+        return true;
+    };
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    };
+    #[cfg(not(unix))]
+    let same = (a.len(), a.created().ok(), a.modified().ok())
+        == (b.len(), b.created().ok(), b.modified().ok());
+    same
+}
+
 impl Options {
     fn mission(mut self, pool: &Pool, state: Option<&Path>) -> Result<Mission> {
         fn resolve(root: &PathBuf, state: Option<&Path>, name: &str) -> Result<String> {
@@ -196,7 +214,7 @@ impl Options {
             ensure!(
                 !files
                     .iter()
-                    .any(|p| root.join(p).canonicalize().is_ok_and(|p| p == file)),
+                    .any(|p| root.join(p).canonicalize().is_ok_and(|p| same_file(&p, &file))),
                 "keep checker pins separate from worker files: {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
