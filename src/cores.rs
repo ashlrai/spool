@@ -315,6 +315,14 @@ fn used() -> usize {
     (0..all()).filter(|n| taken(&n.to_string())).count()
 }
 
+/// How many cores the checks and builds of all Spool programs here leave for one more.
+pub(crate) fn left() -> usize {
+    match OWN.load(Ordering::Relaxed) {
+        0 => allowed().saturating_sub(used()),
+        own => own,
+    }
+}
+
 /// What checks and builds of all Spool programs here take now, and what they leave.
 pub(crate) fn report() -> Value {
     let allowed = allowed();

@@ -7,7 +7,7 @@
 use crate::{
     cores,
     spec::{Map, command_ok, hash, read, source_path},
-    store::{cache, lock, now, save, wait},
+    store::{cache, held, lock, now, save, wait},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -650,12 +650,22 @@ pub(crate) fn follow<'a>(start: &'a str, links: &Links<'a>) -> BTreeSet<&'a str>
 }
 
 /// What earlier runs taught about one check.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Habit {
     seconds: f64,
     /// It uses files that nothing it names leads to.
     #[serde(default)]
     wide: bool,
+}
+
+/// Keep what this run learned beside what others learned at the same time.
+fn learn(memory: &Path, new: Map<Habit>) -> Result<()> {
+    let _guard = wait(&memory.join("habits.lock"))?;
+    let at = memory.join("habits.json");
+    // They only save time. Damaged ones are learned again.
+    let mut all: Map<Habit> = read(&at).unwrap_or_default();
+    all.extend(new);
+    save(&at, &all)
 }
 
 struct Check<'a> {
@@ -1271,6 +1281,13 @@ impl Kept {
         unreachable!()
     }
 
+    /// Whether the next one to take a folder finds a build in it.
+    fn ready(memory: &Path, name: &str) -> bool {
+        let base = memory.join("built").join(name);
+        let next = (0..32).find(|n| !held(&base.join(format!("{n}.lock"))));
+        next.is_some_and(|n| base.join(format!("{n}.json")).exists())
+    }
+
     /// The folders nobody laid out for two days. All but the first of a group are from a
     /// time when several were in use at once, and go after two hours, as in
     /// adapters/storage.py.
@@ -1613,9 +1630,7 @@ fn run_on(
         memory,
         tools,
     };
-    let habits_at = memory.join("habits.json");
-    // They only save time. Damaged ones are learned again.
-    let habits: Map<Habit> = read(&habits_at).unwrap_or_default();
+    let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
     let mut checks = plan_checks(&room, &plan, &chosen, files, &habits)?;
     for id in only.iter().chain(except).filter(|id| id.contains('/')) {
         let known = quick || allow_missing || checks.iter().any(|c| c.id == *id);
@@ -1698,7 +1713,7 @@ fn run_on(
         ..Board::default()
     });
     let changed = Condvar::new();
-    let habits = Mutex::new(habits);
+    let (before, habits) = (habits.clone(), Mutex::new(habits));
     let builds = Mutex::new(vec![]);
     // Whether it passes, and if not, whether only its time was up.
     let run = |check: &Check, files: &Files, kept: Option<&Kept>, limit: u64| {
@@ -1920,7 +1935,9 @@ fn run_on(
     if !elsewhere.is_empty() {
         out["elsewhere"] = json!(elsewhere);
     }
-    save(&habits_at, &habits.into_inner().expect("habits"))?;
+    let mut habits = habits.into_inner().expect("habits");
+    habits.retain(|id, habit| before.get(id) != Some(habit));
+    learn(memory, habits)?;
     for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
         let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
         if age.as_secs() > 30 * DAY {
