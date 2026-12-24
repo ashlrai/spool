@@ -71,7 +71,8 @@ export function observation(report, options, now) {
       session.total_lines_removed === 0 &&
       empty(session.model_usage),
   );
-  if (!rates) throw told(NO_PLAN);
+  if (rates === null) throw told(NO_PLAN);
+  check(rates);
   if (rates.extra_usage?.is_enabled === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +

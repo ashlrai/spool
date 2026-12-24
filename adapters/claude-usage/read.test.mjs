@@ -727,6 +727,15 @@ test("limits that could not be fetched are late too, a paid or missing plan is n
   }), undefined);
 });
 
+test("a report without rate limits is no evidence of a missing plan", async () => {
+  const data = events();
+  delete data[1].usage_report.rate_limits;
+  await assert.rejects(
+    collect(mock([builtin], data, {}), {}, {}),
+    (err) => err.constructor === Error,
+  );
+});
+
 test("a person reads why their plan has no reading and what to do", async () => {
   const why = async (edit, options = {}, commands = [builtin]) => {
     const data = events();
