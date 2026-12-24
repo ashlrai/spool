@@ -79,6 +79,23 @@ def stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def unchanged(path, before):
+    """True when path is still the regular file that carried the stamp before."""
+    try:
+        return stamp(path) == before
+    except (OSError, ValueError):
+        return False
+
+
+def directory(path):
+    """Device and inode of the folder at path, or None when it is gone or not a folder."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
+
+
 def open_flags():
     return (
         os.O_RDONLY
@@ -126,18 +143,22 @@ class Pins:
         return target
 
     def check(self):
-        for path, root in self.roots.items():
+        for path, (root, inode) in self.roots.items():
             try:
-                require(path.resolve(strict=True) == root and root.is_dir())
+                # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
+                if (found := directory(path)) != inode:
+                    require(path.resolve(strict=True) == root and found is not None)
+                    self.roots[path] = root, found
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", "source_root") from None
         for path, (target, before, digest, kind) in self.files.items():
             try:
-                require(path.resolve(strict=True) == target)
-                if stamp(target) != before:
-                    now, current = fingerprint(target)
-                    require(digest == current)
-                    self.files[path] = (target, now, digest, kind)
+                if not unchanged(path, before):
+                    require(path.resolve(strict=True) == target)
+                    if stamp(target) != before:
+                        now, current = fingerprint(target)
+                        require(digest == current)
+                        self.files[path] = (target, now, digest, kind)
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", kind) from None
             if kind == "spool" and not os.access(target, os.X_OK):
@@ -164,9 +185,9 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root")
-        pins.roots[root] = self.root
-        if not self.root.is_dir():
+        if (inode := directory(self.root)) is None:
             raise Refused("missing", "source_root")
+        pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
             pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
