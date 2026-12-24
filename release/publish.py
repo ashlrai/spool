@@ -43,6 +43,9 @@ SENT = {"PREVIOUS": "adapters/worker.py", "PREVIOUS_FENCES": "adapters/fence.py"
 WORKERS = "src/peer.rs"
 # A release waits so many minutes for an agent to write what is new.
 PATIENCE = 8
+# So many hours a change from outside is on main before it goes to anybody. Whoever looks
+# at main meanwhile can still take it back.
+OUTSIDE = 6
 SYSTEMS = {
     "aarch64-apple-darwin": ("Mac, Apple chip", "Spool.app"),
     "x86_64-apple-darwin": ("Mac, Intel", "Spool.app"),
@@ -267,6 +270,37 @@ def website(release):
                   lambda: (ROOT / SITE).write_text(text, encoding="utf-8"))
 
 
+def outside(before, head):
+    """What people who cannot write here sent, and what landed of it since that version. The newest is first.
+    Without an answer from GitHub nothing goes out, because nobody could say whether something has to wait."""
+    if not before:
+        return []
+    inside = set(run("git", "log", "--format=%H", f"{before}..{head}").split())
+    began = datetime.fromisoformat(run("git", "log", "-1", "--format=%cI", before))
+    found = {}
+    for page in range(1, 51):
+        rows = api(f"/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}")
+        for row in rows:
+            # A fork that is gone has no name any more.
+            home = (row["head"]["repo"] or {}).get("full_name", "")
+            if row["merged_at"] and row["merge_commit_sha"] in inside and home.lower() != REPO.lower():
+                found[row["number"]] = row
+        if len(rows) < 100 or datetime.fromisoformat(rows[-1]["updated_at"]) < began:
+            return sorted(found.values(), key=lambda row: row["merged_at"], reverse=True)
+    raise ReleaseError(f"Too much changed on GitHub since {before} to find what came from outside.")
+
+
+def held(tag, before, head):
+    """Why no version begins here yet, or None."""
+    if not (rows := outside(before, head)):
+        return None
+    free = datetime.fromisoformat(rows[0]["merged_at"]) + timedelta(hours=OUTSIDE)
+    if datetime.now(timezone.utc) >= free:
+        return None
+    return (f"#{rows[0]['number']} came from outside and landed less than {OUTSIDE} hours ago, "
+            f"so {tag} waits until {free:%H:%M} UTC.")
+
+
 def merged(since):
     """What came to main since then, with commits named Spool listed individually."""
     try:
@@ -408,7 +442,19 @@ def state(tag, text):
         path.write_text(changelog.add(old, tag, date, changelog.finished(text, tag)), encoding="utf-8")
 
 
-def notes(tag, before, release):
+def thanks(rows):
+    """Who sent something from outside, for the page of a release. Their own titles are not in it: they can
+    still change them, and nobody would read that again."""
+    if not rows:
+        return ""
+    def one(row):
+        login = (row["user"] or {}).get("login", "")
+        who = f" by [{login}](https://github.com/{login})" if re.fullmatch("[A-Za-z0-9-]+", login) else ""
+        return f"- [#{row['number']}](https://github.com/{REPO}/pull/{row['number']}){who}"
+    return "\n\n## Sent from outside\n\n" + "\n".join(map(one, rows))
+
+
+def notes(tag, before, release, sent=()):
     """The page of a release: where to get it, and what the changelog says about it."""
     text = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     # Without an entry somebody tagged it by hand.
@@ -435,7 +481,7 @@ On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`.
 
 To update the app, put the new one in the place of the old one, or [let Spool do it]({docs}/releases.md#keep-spool-up-to-date). Your pool, limits and jobs stay. Your system may ask before it opens the app: [what to do then]({docs}/releases.md#open-the-app-for-the-first-time).
 
-{rest.replace("### ", "## ")}
+{rest.replace("### ", "## ")}{thanks(sent)}
 
 [Read the docs](https://github.com/{REPO}/tree/{tag}/docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
@@ -444,7 +490,7 @@ To update the app, put the new one in the place of the old one, or [let Spool do
 {release["body"] or ""}"""
 
 
-def publish(given, every=0):
+def publish(given, every=0, at_once=False):
     require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
     head = newest_main()
     rows = releases()
@@ -492,11 +538,16 @@ def publish(given, every=0):
     seen = os.environ.get("SPOOL_COMMIT")
     if starting and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
         return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
+    if starting and not at_once and (why := held(tag, before, head)):
+        return say(why)
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)
-        newest_main()
+        newest = newest_main()
+        # Something from outside can land while an agent writes.
+        if newest != head and not at_once and (why := held(tag, before, newest)):
+            return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
@@ -504,7 +555,7 @@ def publish(given, every=0):
         run("git", "fetch", "--quiet", "origin", "main", timeout=300)
         if run("git", "rev-parse", "origin/main") != head:
             # GitHub builds the newest commit there. Take along what came in.
-            return publish(given, every)
+            return publish(given, every, at_once)
     if not at and run("git", "tag", "--list", tag):
         # An old publisher may have stopped before pushing. Its local ref would
         # prevent the next fetch from receiving the public tag, even for a resumed draft.
@@ -544,10 +595,10 @@ def publish(given, every=0):
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest",
                     "--target", head, "--notes-file", "-"],
-                   input=notes(tag, before, release).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
+                   input=notes(tag, before, release, outside(before, head)).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
     if older:
-        return publish(given, every)
+        return publish(given, every, at_once)
     # Main moved on while the packages were built.
     newest_main()
     published = drafted(tag)
@@ -559,9 +610,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--notes", metavar="FILE", type=Path, help="What is new, in your own words")
     parser.add_argument("--every", metavar="HOURS", type=int, default=0, help="Do nothing if the last one is younger")
+    parser.add_argument("--at-once", action="store_true",
+                        help=f"Do not wait {OUTSIDE} hours after a change from outside, because you have read it")
     options = parser.parse_args()
     try:
-        publish(options.notes and options.notes.read_text(encoding="utf-8").strip(), options.every)
+        publish(options.notes and options.notes.read_text(encoding="utf-8").strip(), options.every, options.at_once)
     except ReleaseError as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
