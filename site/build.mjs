@@ -220,7 +220,7 @@ const works = [
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
   ['Apps for many agents', 'Come as you are. Spool goes on from the workspaces you have there.',
     JSON.parse(read('adapters/workbenches.json')).map(({ name, mark, folder }) => ({ name, mark, how: `Connect an agent with one of its workspaces as the project. They are in \`${folder}\`.`, page: 'docs/providers.md#go-on-from-another-app' }))],
-  ['Models', 'With a key, with a plan, or at home without either.', others.models],
+  ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Ask how it goes, give a job a hint, start or stop work.', others.chat],
   ['Where it runs', 'On what you have, and it lands on GitHub.', others.places],
 ]
