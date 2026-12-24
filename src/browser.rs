@@ -346,6 +346,13 @@ fn valid_id(id: &str) -> bool {
 }
 
 #[cfg(unix)]
+fn already_registered(browser: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "a {browser} host is already registered; run `spool browser status --browser {browser}` to inspect or unregister it first"
+    )
+}
+
+#[cfg(unix)]
 fn manifest(host: &Path, origin: &str) -> Value {
     json!({"name":NAME,"description":"Spool local quota observations",
         "type":"stdio","path":host,"allowed_origins":[origin]})
@@ -404,11 +411,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let expected = manifest(&host, &origin);
     if register {
         if path.symlink_metadata().is_ok() {
-            anyhow::bail!(
-                "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
-                opts.browser,
-                opts.browser
-            );
+            return Err(already_registered(&opts.browser));
         }
         let binding = load_binding(&dir)?;
         // A changed pool or reader is refused before starting Python.
@@ -441,11 +444,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
                 let _ = fs::remove_file(&host);
             }
             if path.symlink_metadata().is_ok() {
-                anyhow::bail!(
-                    "a {} host is already registered; run `spool browser status --browser {}` to inspect or unregister it first",
-                    opts.browser,
-                    opts.browser
-                );
+                return Err(already_registered(&opts.browser));
             }
             return Err(e);
         }
