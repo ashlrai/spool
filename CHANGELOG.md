@@ -3,6 +3,47 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.19 (2026-12-24)
+
+What changed since v0.1.18, in the words of those who did it.
+
+### Changed
+
+- `Show inherited subscription reading freshness independently of agent activity`
+- `Verify Name field text editing over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Verify Size popup selection over UI Automation in Windows WPF Shop (#349 part 3)`
+- `Customize leader identity and collapse leader into a floating orb`
+- `Auto-trust safe pool.json updates when opted in`
+- `Verify Size popup selection over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Stat each source file once in Builder.copy_cache`
+- `Tag a release only after its exact commit passes checks`
+- `Verify scrolling list selection over UI Automation in Windows WPF Shop (#349 part 3)`
+- `Show Duet credit, parent subscription share, and unlimited mark for persistent agents`
+- `Verify scrolling list selection over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Verify Order menu reset over UI Automation in Windows WPF Shop (#349 part 3)`
+- `Settle full-disk holds without telemetry, and wait for peer disk readings`
+- `Verify Order menu reset over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Smooth the Home loop, show account rings with dollar credits, and include persistent agents`
+- `Keep the improvement loop unstuck when its pull request stays red`
+- `Admit queue work on a quick disk reading, not a full telemetry sample`
+- `Verify confirmation dialog over UI Automation in Windows WPF Shop (#349 part 3)`
+- `Show an account's own brand mark on inbox entries`
+- `Verify confirmation dialog over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Signal the benchmark worker's pid before it connects`
+- `Verify Order details window updates over UI Automation in Windows WPF Shop (#349 part 3)`
+- `Verify Order details window updates over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Let the unchanged and changed proof run side by side`
+- `Verify delayed preview activation over UI Automation in Windows WPF Shop (#349 part 3)`
+- `Add delayed-preview job to Hands Shop benchmark workload (#349 part 3)`
+- `Verify delayed preview activation over AT-SPI in Linux GTK Shop (#349 part 3)`
+- `Add Order menu reset action to Linux GTK Shop fixture (#349 part 3)`
+- `Add Order menu reset action to Windows WPF Shop fixture (#349 part 3)`
+- `Add row context-menu job to Hands Shop benchmark workload (#349 part 3)`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.18...v0.1.19)
+
+Spool made 776 of the changes since v0.1.18 by itself.
+
 ## v0.1.18 (2026-12-23)
 
 Spool asks less and says more. Each question on Home tells what every answer does and what happens without one, and one choice decides how much of each plan your agents may use.
