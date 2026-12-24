@@ -196,7 +196,8 @@ function readDashboard(source, account, labels, offers) {
       if (!rendered(table) || table.tHead?.rows.length !== 1) return false;
       const cells = [...table.tHead.rows[0].cells];
       return cells.length === headers.length && cells.every((cell, i) =>
-        rendered(cell) && !cell.querySelector(unsafe) && (headers[i] === null ?
+        rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
+        !cell.querySelector(unsafe) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]));
     });
     if (tables.length !== 1) return null;
