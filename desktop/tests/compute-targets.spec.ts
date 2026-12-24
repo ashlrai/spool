@@ -20,6 +20,7 @@ test('execution declarations are kept apart from machine readings and only exact
   await expect(row('vm')).toContainText('Launch host: studio')
   await expect(row('vm')).toContainText('Billing class: Credit')
   await expect(row('vm')).toContainText('Hardware request: gpu-example')
+  await expect(row('vm').locator('small').first()).toHaveCSS('margin-top','4px')
   for(const name of ['serverless','computer','hosted'])await expect(row(name)).toContainText('Target unconfirmed')
   await expect(row('off')).toContainText('Off')
   await expect(section.getByText(/No CPU, memory, GPU allocation, price or remaining budget is inferred/)).toBeVisible()
