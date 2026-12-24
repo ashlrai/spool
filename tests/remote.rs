@@ -609,6 +609,15 @@ fn other_sites_unknown_hosts_and_public_tunnels_are_refused() {
 }
 
 #[test]
+fn the_usual_https_port_is_the_same_as_no_port() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["remote", "pair", "--url", "https://phone.example.test:443"]);
+    let host = "Host: phone.example.test\r\n";
+    assert_eq!(factory.send("/api/state", &token, None, host).0, 200);
+}
+
+#[test]
 fn the_page_loads_nothing_from_elsewhere_and_odd_requests_do_no_harm() {
     let factory = Factory::new(&[]);
     let host = format!("Host: 127.0.0.1:{}\r\n", factory.port);

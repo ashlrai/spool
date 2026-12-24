@@ -229,6 +229,7 @@ fn outside(url: &str) -> Result<String> {
         .context("the phone address must start with https://")?
         .trim_end_matches('/')
         .to_ascii_lowercase();
+    let host = host.strip_suffix(":443").unwrap_or(host.as_str()).to_owned();
     ensure!(
         !host.is_empty()
             && host.len() <= 253
