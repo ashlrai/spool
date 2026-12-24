@@ -335,7 +335,8 @@ def downloaded(install):
 QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
 function run([id, now]) {
   const all = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id)
-  if (Number(all.count) !== 1) return 'not_open_once'
+  if (Number(all.count) === 0) return 'open_app_before_retry'
+  if (Number(all.count) !== 1) return 'close_extra_instances_before_retry'
   const front = $.NSWorkspace.sharedWorkspace.frontmostApplication, app = all.objectAtIndex(0)
   if (!now) {
     if ($.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF) < 300) return 'person_at_work'
@@ -394,7 +395,12 @@ def restart(install, target, now):
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
             said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
-            if said in {"not_open_once", "person_at_work", "app_in_front"}:
+            if said in {
+                "open_app_before_retry",
+                "close_extra_instances_before_retry",
+                "person_at_work",
+                "app_in_front",
+            }:
                 asked = False
                 raise Refusal(said)
             require(said.isdecimal(), "restart_failed")

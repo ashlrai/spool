@@ -675,7 +675,12 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
             table = rests
-            for said in ("person_at_work", "app_in_front", "not_open_once"):
+            for said in (
+                "person_at_work",
+                "app_in_front",
+                "open_app_before_retry",
+                "close_extra_instances_before_retry",
+            ):
                 self.assertEqual(go(), ("available", said))
                 self.assertEqual(calls, [words])
             said = "PRIVATE"
@@ -699,6 +704,12 @@ class UpkeepTests(unittest.TestCase):
             version("1.14.0")
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
+
+    def test_restart_script_names_the_way_to_retry(self):
+        self.assertIn("if (Number(all.count) === 0) return 'open_app_before_retry'", u.QUIT)
+        self.assertIn(
+            "if (Number(all.count) !== 1) return 'close_extra_instances_before_retry'", u.QUIT
+        )
 
     def test_restart_script_invokes_terminate(self):
         self.assertIn("app.terminate()", u.QUIT)
