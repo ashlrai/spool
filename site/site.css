@@ -278,6 +278,18 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere}
 code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
 
+/* An inquiry stays on the page until the visitor opens an email draft. */
+.contact {margin: 100px var(--edge) 0; padding-top: 40px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(30px, 6vw, 92px)}
+.contact .lede {margin: 16px 0 20px}
+.contact a {overflow-wrap: anywhere}
+.contact form:not([hidden]) {display: grid; gap: 10px; align-content: start; min-width: 0; max-width: 36em}
+.contact label {font-weight: 600; font-size: 16px}
+.contact input, .contact textarea {width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; color: var(--ink); background: var(--paper)}
+.contact textarea {resize: vertical}
+.contact .button {justify-self: start; min-height: 44px; margin-top: 6px}
+.contact [role=status]:empty {display: none}
+@media (max-width: 900px) {.contact {margin-top: 72px; grid-template-columns: minmax(0, 1fr)}}
+
 footer {margin-top: 130px; padding: 0 var(--edge); overflow: hidden}
 footer nav {display: flex; flex-wrap: wrap; gap: 12px 30px; font-weight: 600; font-size: 17px}
 footer nav a {text-decoration: none}

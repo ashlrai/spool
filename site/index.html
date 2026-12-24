@@ -365,6 +365,22 @@
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
       <p>Every week, allowance that somebody paid for runs out unused. With Spool it goes into your own projects and, if you say so, into <a href="/docs/contribute">an open one</a>. Send your agent this sentence, and it takes <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
     </section>
+    <section class="contact" id="contact" aria-labelledby="contact-title">
+      <div>
+        <h2 id="contact-title">Spool for your team</h2>
+        <p class="lede">Considering Spool for your organization? Tell us what you need from your engineering workflow.</p>
+        <p>Prefer to email us directly? <a href="mailto:support@ashlr.ai">support@ashlr.ai</a></p>
+      </div>
+      <form id="enterprise-form" autocomplete="off" hidden>
+        <label for="enterprise-team">Team or organization <span class="small">(optional)</span></label>
+        <input id="enterprise-team" type="text" maxlength="100">
+        <label for="enterprise-message">What would you like to discuss? <span class="small">(required)</span></label>
+        <textarea id="enterprise-message" required maxlength="600" rows="5" aria-describedby="enterprise-note"></textarea>
+        <p class="small" id="enterprise-note">Up to 600 characters. Leave out secrets and private account details. The form opens a draft in your email app; this website does not store or send what you write.</p>
+        <button class="button" type="submit">Open email draft</button>
+        <p class="small" id="enterprise-status" role="status"></p>
+      </form>
+    </section>
     <!-- Last of all, because the page is whole without it. -->
     <script src="{{story}}" defer fetchpriority="low"></script>
   </main>
@@ -375,6 +391,7 @@
       <a href="/changelog">Changelog</a>
       <a href="/agents">For agents</a>
       <a href="/docs/about">About</a>
+      <a href="/#contact">Enterprise contact</a>
       <a href="https://github.com/ashlrai/spool">GitHub</a>
       <a href="https://discord.gg/rtBcPuDJxG">Discord</a>
     </nav>

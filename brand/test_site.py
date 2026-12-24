@@ -204,6 +204,8 @@ LISTED = {address: page for address, page in PAGES.items() if address not in ("/
 
 class Site(unittest.TestCase):
     def leads_somewhere(self, link, page):
+        if link == "mailto:support@ashlr.ai":
+            return  # The only direct email link; it opens a visitor-reviewed draft.
         path, _, part = link.replace(OURS, "", 1).partition("#")
         if not path and link.startswith(OURS):
             path = "/"
@@ -229,6 +231,19 @@ class Site(unittest.TestCase):
                         self.leads_somewhere(attrs[name], page)
                 if attrs.get("property") == "og:image":
                     self.leads_somewhere(attrs["content"], page)
+
+    def test_enterprise_contact_requires_the_visitor_to_open_email(self):
+        self.assertIn("contact", HOME.ids)
+        form = next(a for a in HOME.all("form") if a.get("id") == "enterprise-form")
+        self.assertIn("hidden", form)
+        self.assertNotIn("action", form)
+        fields = [a for a in HOME.all("input") + HOME.all("textarea") if a.get("id", "").startswith("enterprise-")]
+        self.assertEqual({a["id"] for a in fields}, {"enterprise-team", "enterprise-message"})
+        self.assertTrue(all("name" not in a for a in fields))
+        self.assertIn("required", next(a for a in fields if a["id"] == "enterprise-message"))
+        self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', HOME.source)
+        self.assertIn('<a href="/#contact">Enterprise contact</a>', HOME.source)
+        self.assertIn("form-action 'none'", json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"])
 
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
