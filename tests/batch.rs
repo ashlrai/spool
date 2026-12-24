@@ -1358,3 +1358,25 @@ fn preflight_names_the_job_when_a_mission_input_cannot_be_read() {
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
 }
+
+#[test]
+fn batch_invocations_share_one_collector_refresh_cooldown() {
+    let batch = Batch::with_passive_window(&[("denied", "credit")]);
+    batch.run(&["--refresh", "--allow", "credit"], 1);
+    batch.observe("other", now() + 3600);
+    for _ in 0..9 {
+        let mut ledger = batch.ledger();
+        let reading = &mut ledger["usage"]["other"]["observation"]["observed_at"];
+        *reading = json!(reading.as_u64().unwrap() - 10);
+        fs::write(
+            batch.root().join(".spool/capacity.json"),
+            ledger.to_string(),
+        )
+        .unwrap();
+        batch.run(&["--resume", "--refresh", "--allow", "credit"], 1);
+    }
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+}

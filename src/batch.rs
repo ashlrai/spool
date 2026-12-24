@@ -267,6 +267,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         !all_in || (options.policy.is_none() && batch.jobs.iter().all(|job| job.action.is_none())),
         "--all-in requires automatic routing without --policy or job action pins"
     );
+    let pool_sha256 = hash(pool)?;
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
         ensure!(
@@ -275,7 +276,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             p.version
         );
         ensure!(
-            p.pool_sha256 == hash(pool)?,
+            p.pool_sha256 == pool_sha256,
             "batch policy does not match the current pool"
         );
         for (family, action) in &p.routes {
@@ -366,7 +367,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut binding = hash(&(
         &options.id,
         &batch,
-        hash(pool)?,
+        &pool_sha256,
         &policy,
         options.permissions.live,
         inputs,
@@ -443,7 +444,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         save(&path, &manifest)?;
     }
     let refresh = !options.plan && (options.refresh || all_in);
-    let mut refreshed: Option<Instant> = None;
+    let refresh_path = state.join("refresh.json");
+    let mut refreshed = read::<(u64, String)>(&refresh_path)
+        .ok()
+        .and_then(|(at, digest)| (digest == pool_sha256).then_some(at));
     let mut projection = initial;
     let preview_time = now();
     let mut wave = 0;
@@ -477,7 +481,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
-        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let due = refresh
+            && refreshed.is_none_or(|last| {
+                now().saturating_sub(last) >= REFRESH_INTERVAL.as_secs()
+            });
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
@@ -566,7 +573,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         {
             projection = before;
             crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
+            let at = now();
+            save(&refresh_path, &(at, &pool_sha256))?;
+            refreshed = Some(at);
             resuming = std::mem::take(&mut paused);
             continue;
         }
@@ -591,9 +600,12 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             let interval = if just_reset || (siblings_finished && !paused.is_empty()) {
                 Duration::ZERO
             } else if let Some(last) = refreshed {
-                REFRESH_INTERVAL
-                    .saturating_sub(last.elapsed())
-                    .max(CAPACITY_INTERVAL)
+                Duration::from_secs(
+                    REFRESH_INTERVAL
+                        .as_secs()
+                        .saturating_sub(now().saturating_sub(last)),
+                )
+                .max(CAPACITY_INTERVAL)
             } else {
                 REFRESH_INTERVAL
             };
