@@ -4,6 +4,7 @@ Input comes from the scoped Usage dialog. This process never changes an
 account or reads a browser profile. Meter arithmetic lives in dashboard.py.
 """
 import json
+import os
 import re
 import runpy
 import sys
@@ -144,11 +145,18 @@ if __name__ == "__main__":
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
         print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
+        sys.stdout.flush()
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit("Claude offer output could not be written because the output reader closed. "
+                 "Run the command again.")
     except Exception as exc:
         if exc.args == ("date not within 100 days",):
             sys.exit("A Claude offer date is not within the next 100 days in this time zone. "
