@@ -2,25 +2,25 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "8368d53be09d07c20f4d6f5ba49e33523a608480",
- "read_at": "2026-12-24T05:10:50Z",
+ "commit": "b2bca177855071b686762dcd0f0b640c64c8c9ef",
+ "read_at": "2026-12-24T06:46:38Z",
  "started_at": "2026-12-21T06:02:03Z",
- "days": 2,
- "changes": 3382,
- "verified": 3255,
+ "days": 3,
+ "changes": 3405,
+ "verified": 3278,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 2072,
  "last_7_days": {
-  "changes": 3382,
-  "verified": 3255
+  "changes": 3405,
+  "verified": 3278
  },
- "merges": 499,
- "verified_merges": 484,
+ "merges": 512,
+ "verified_merges": 497,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 61,
- "releases": 8,
+ "releases": 9,
  "stars": 1,
  "agents": [
   {
@@ -519,9 +519,15 @@
     1
    ],
    [
-    "2026-12-24T05:10:50Z",
-    3382,
-    3255,
+    "2026-12-24T06:00:00Z",
+    3397,
+    3270,
+    1
+   ],
+   [
+    "2026-12-24T06:46:38Z",
+    3405,
+    3278,
     1
    ]
   ]
@@ -1368,6 +1374,31 @@
     1798088400,
     1,
     1
+   ],
+   [
+    1798089300,
+    5,
+    5
+   ],
+   [
+    1798090200,
+    6,
+    6
+   ],
+   [
+    1798091100,
+    4,
+    4
+   ],
+   [
+    1798092000,
+    4,
+    4
+   ],
+   [
+    1798092900,
+    4,
+    4
    ]
   ]
  },
