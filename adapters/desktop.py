@@ -186,8 +186,7 @@ def normalize(data, plan, now):
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]
         require(type(remaining) is int and 0 <= remaining <= 10_000)
-        require(type(reset) is int)
-        require(observed <= reset <= observed + MAX_PERIOD[period])
+        require(type(reset) is int and observed <= reset <= observed + MAX_PERIOD[period])
         ended = ended or reset <= now
         windows[name] = {"remaining_bps": remaining, "reset_at": reset}
     if ended:
