@@ -39,10 +39,10 @@ type Report = {
 type Props = {app:App}
 type Data = {report:Report; now:number}
 const names:Record<string,string>={
-  agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok CLI',devin:'Devin CLI',
-  gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Cursor CLI',
+  agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok Build TUI',devin:'Devin CLI',
+  gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Grok Build CLI (former Cursor CLI)',
   'claude-desktop':'Claude Desktop','claude-duet':'Claude Duet',chatgpt:'ChatGPT','codex-app':'Codex',
-  'devin-desktop':'Devin Desktop','grok-bot':'Grokbot',chrome:'Google Chrome','lm-studio':'LM Studio',cursor:'Cursor',
+  'devin-desktop':'Devin Desktop','grok-bot':'Grokbot',chrome:'Google Chrome','lm-studio':'LM Studio',cursor:'Grok Build Desktop (former Cursor)',
 }
 const managers:Record<string,string>={
   'homebrew-formula':'Homebrew','homebrew-cask':'Homebrew Cask',npm:'npm',app:'Desktop app',
