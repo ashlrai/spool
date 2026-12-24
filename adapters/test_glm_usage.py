@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 import ssl
 import subprocess
 import sys
@@ -43,7 +44,9 @@ class GlmTests(unittest.TestCase):
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
         self.stdin.isatty.return_value = False
-        self.stdin.fileno.return_value = -1  # Not a file.
+        stdin_fd = os.open(os.devnull, os.O_RDONLY)  # Not a file.
+        self.addCleanup(os.close, stdin_fd)
+        self.stdin.fileno.return_value = stdin_fd
         self.tls = self.mock("glm_usage.ssl.SSLContext")
         self.https = self.mock("glm_usage.http.client.HTTPSConnection")
         self.connection = self.https.return_value
@@ -619,6 +622,12 @@ class GlmTests(unittest.TestCase):
                 with self.subTest(args=args):
                     self.invoke(envelope(SHORT, WEEK), *args, reason="saved file")
         self.stdin.buffer.read.assert_not_called()
+
+    def test_saved_file_detection_does_not_stat_the_descriptor_as_a_path(self):
+        with tempfile.TemporaryFile() as saved:
+            self.stdin.fileno.return_value = saved.fileno()
+            with patch.object(glm_usage.os, "stat", side_effect=OSError(PRIVATE)):
+                self.invoke(envelope(SHORT, WEEK), reason="saved file")
 
     def test_oversize_response_says_it_is_too_large(self):
         oversize = b" " * (glm_usage.MAX_BYTES + 1)

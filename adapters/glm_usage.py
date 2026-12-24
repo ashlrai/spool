@@ -22,6 +22,7 @@ import json
 import os
 import re
 import signal
+import stat
 import sys
 import time
 
@@ -306,7 +307,7 @@ def observe(argv):
         try:
             if sys.stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
-            elif os.path.isfile(sys.stdin.fileno()):
+            elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
                 problem = "Standard input is a saved file, not a fresh quota response."
             else:
                 try:
