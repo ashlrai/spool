@@ -319,14 +319,34 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
     })
 }
 
+/// Only known child exit categories are safe to report. No child output is
+/// included; compiler, transport and future categories stay unclassified.
+fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
+    match (code, signal) {
+        (Some(41), None) => "Claude reader reported missing Accessibility for its launcher.",
+        (Some(42), None) => "Claude reader reported missing Chrome Automation for its launcher.",
+        (Some(43), None) => "Claude reader reported Chrome was not running.",
+        (Some(44), None) => "Claude reader skipped the background read: Chrome was active.",
+        (Some(45), None) => "Claude reader reported no matching usage page.",
+        (Some(46), None) => "Claude reader could not confirm one complete usage panel.",
+        _ => "No reliable Claude usage reading. The reader did not identify the cause.",
+    }
+}
+
 fn swift(args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         cfg!(target_os = "macos"),
         "Use the browser reader on this platform"
     );
+    let read_only = args == ["--reload"]
+        || args == ["--open", "--reload"]
+        || args == ["--behind", "--reload"];
     let dir = tempfile::tempdir()?;
     let args = [&["-"], args].concat();
     let result = transport::swift(&args, dir.path(), PANEL.as_bytes(), 35_000, 8192)?;
+    if !result.success && read_only {
+        anyhow::bail!("{}", claude_read_failure(result.code, result.signal));
+    }
     ensure!(
         result.success,
         "Open the Claude Usage dialog in Chrome and check Accessibility access"

@@ -1,6 +1,30 @@
 use super::*;
 use crate::store::Reservation;
 
+#[test]
+fn claude_read_failure_reports_only_fixed_child_exit_categories() {
+    for (code, message) in [
+        (41, "Claude reader reported missing Accessibility for its launcher."),
+        (42, "Claude reader reported missing Chrome Automation for its launcher."),
+        (43, "Claude reader reported Chrome was not running."),
+        (44, "Claude reader skipped the background read: Chrome was active."),
+        (45, "Claude reader reported no matching usage page."),
+        (46, "Claude reader could not confirm one complete usage panel."),
+    ] {
+        assert_eq!(claude_read_failure(Some(code), None), message);
+        assert_eq!(
+            claude_read_failure(Some(code), Some(9)),
+            "No reliable Claude usage reading. The reader did not identify the cause."
+        );
+    }
+    for code in [None, Some(0), Some(1), Some(40), Some(47), Some(255), Some(-1)] {
+        assert_eq!(
+            claude_read_failure(code, None),
+            "No reliable Claude usage reading. The reader did not identify the cause."
+        );
+    }
+}
+
 fn fixture() -> (Pool, Ledger, Panel) {
     let p:Pool=serde_json::from_value(json!({
         "version":1,"default":"solo",
