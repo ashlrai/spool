@@ -3,6 +3,24 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.22 (2026-12-24)
+
+Spool makes recorded work and resource limits easier to read on the desktop and phone, without turning old evidence into current activity.
+
+### New
+
+- **Home on the phone.** Observed provider marks travel around the loop. Pause the illustration without pausing work; old readings and reduced motion keep a static view.
+- **Resource balances.** Show evidenced dollar credit balances alongside allowance percentages when the account, reading and limit agree. Old balances remain historical and unknown amounts stay unknown.
+- **Game development.** The guide explains how to bring the engine, commands, checks and computers a team already has. The homepage groups audience workflows; the game examples are not verified native integrations.
+
+### Repaired
+
+- Hosted job sheets distinguish a recorded start or session link from current provider activity. A missing link is not proof that a session never started.
+- Updates distinguishes the queue update hold from its last completed maintenance receipt. The recorded deadline is not a completion estimate.
+- Persistent agents show reported or unconfirmed evidence separately from observed queue work in the live loop.
+- The avatar chat title and controls stay reachable when its contents overflow, while existing docking and placement remain.
+- Grok Build labels explain the distinct desktop and terminal interfaces and retain existing connection paths and identifiers.
+
 ## v0.1.21 (2026-12-24)
 
 Spool makes current work easier to find on the desktop and phone, and separates what was actually read from what is no longer current.
