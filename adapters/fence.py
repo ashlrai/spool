@@ -181,8 +181,8 @@ def on_linux(folders, program, local=False):
     # By its name, a folder could be another one by the next call of a server.
     # Bubblewrap closes what is open here before the program starts.
     for folder, held in folders.items():
-        os.set_inheritable(held, local)
-        binds += ("--bind-fd", str(held), folder) if local else ("--bind", folder, folder)
+        os.set_inheritable(held, True)
+        binds += ("--bind-fd", str(held), folder)
     if not local and os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [

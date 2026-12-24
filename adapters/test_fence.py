@@ -121,7 +121,7 @@ class CommandTests(unittest.TestCase):
         os.close(status)
         os.close(ours)
         argv = execv.call_args[0][1]
-        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [folder])
+        self.assertEqual([argv[at + 2] for at, word in enumerate(argv) if word == "--bind-fd"], [folder])
 
     def test_what_is_left_ends_even_when_ps_fails_at_first(self):
         listings = [BlockingIOError(), Mock(stdout=b""), Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
@@ -162,7 +162,7 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/docker.sock", "--bind /tmp/a /tmp/a --bind /b /b"),
+            (False, "/run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
@@ -176,7 +176,18 @@ class CommandTests(unittest.TestCase):
                     f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
                     f" {binds}"
                     f" --unshare-ipc --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
-                self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
+                self.assertEqual([os.get_inheritable(one) for one in held], [True, True])
+
+    def test_a_folder_is_held_open_when_the_network_is_allowed(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("fence.aside") as aside:
+            argv = fence.on_linux({"/tmp/a": held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+        at = argv.index("--bind-fd")
+        self.assertEqual(argv[at + 1:at + 3], [str(held), "/tmp/a"])
 
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
