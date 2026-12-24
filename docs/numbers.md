@@ -15,7 +15,7 @@ It needs Git, Python 3.9 or newer and GitHub's [`gh`](https://cli.github.com), s
 It reads the clone and what GitHub shows to everybody. It writes nothing, and nothing goes
 to us. In a pipe you get JSON.
 
-[Spool's own numbers](https://spool.ashlr.ai/numbers) are made this way.
+[Spool's own numbers](https://spoolsf.com/numbers) are made this way.
 
 ## What counts as verified
 
@@ -55,7 +55,7 @@ does not say that every change is good.
 | `history` | How many changes, verified changes and stars there were at the end of each hour, day or week | |
 | `pace` | Sparse UTC quarter-hours of changes landing on main and their recorded verification | |
 
-The landing pace on [Spool's numbers page](https://spool.ashlr.ai/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
+The landing pace on [Spool's numbers page](https://spoolsf.com/numbers) can show 15-minute, half-hour, hourly, daily or weekly intervals over a day, seven days, thirty days or the life of the project. Wide periods need wider intervals to keep the chart readable. Empty intervals have zero landings, and the edges may be partial. The totals come from the same public commits and saved checks, not a count of private agent jobs or failed attempts.
 
 Spool schedules a fresh public count every 30 minutes. GitHub may delay a run; the README uses the newest published picture while the website shows the count at its last deployment. Each view says when its count was made. A missing check record is not proof that a change failed.
 

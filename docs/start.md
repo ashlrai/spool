@@ -18,7 +18,7 @@ curl -fsSL https://spool.ashlr.ai/install.sh | sh
 
 On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. The script says where it
 put `spool`, and what to do if that folder is not on your path. End the line with
-`| sh -s -- --app` to get the app, too, or [download it](https://spool.ashlr.ai/#get).
+`| sh -s -- --app` to get the app, too, or [download it](https://spoolsf.com/#get).
 [Take the files by hand](releases.md) if you want to check who built them, or build Spool
 yourself with Rust 1.89 or newer:
 

@@ -12,10 +12,10 @@ into one. It hands out the work to the agents, models and computers you already 
 keeps what a test proves, and asks only what you alone can decide. It is free and open
 source, for macOS, Linux and Windows.
 
-You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
+You can [install it](#install), [get the app](https://spoolsf.com/#get),
 [read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
-<a href="https://spool.ashlr.ai/numbers">
+<a href="https://spoolsf.com/numbers">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
   <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
@@ -50,7 +50,7 @@ On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. On macOS and Lin
 the installer needs curl, trusted CA certificates and a SHA-256 checksum tool.
 Spool also needs Git and Python 3.9 or newer, and GitHub's [`gh`](https://cli.github.com)
 for its updates. End the line with `| sh -s -- --app` to get the
-[app](https://spool.ashlr.ai/#get), too, [on Windows a little differently](docs/releases.md).
+[app](https://spoolsf.com/#get), too, [on Windows a little differently](docs/releases.md).
 To build it yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
 
@@ -75,7 +75,7 @@ your agents.
 
 An agent can also do all of it for you. Tell yours:
 
-> Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt
+> Set up Spool for this project. Follow https://spoolsf.com/llms.txt
 
 ## Connect what you have
 
