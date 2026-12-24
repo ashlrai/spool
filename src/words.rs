@@ -161,11 +161,11 @@ fn known(mut book: Book, state: &Path) -> Book {
     let (mut aliases, mut listing) = (None, false);
     for raw in lexicon.iter().flat_map(|text| text.lines()) {
         let line = uncommented(raw).trim().trim_start_matches("- ").trim();
-        if line.is_empty() || line == "-" || line.starts_with('#') {
-            continue;
-        }
         if raw.starts_with('-') {
             aliases = None;
+        }
+        if line.is_empty() || line == "-" || line.starts_with('#') {
+            continue;
         }
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {
