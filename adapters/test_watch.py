@@ -568,6 +568,36 @@ class WatchTests(unittest.TestCase):
             ["inspect_failed", "add_failed", "queued"],
         )
 
+    def test_process_limit_is_retried_without_ex_tempfail(self):
+        real = subprocess.run
+        real_os = watch.os
+
+        class MissingTempfail:
+            def __getattr__(self, name):
+                if name == "EX_TEMPFAIL":
+                    raise AttributeError(name)
+                return getattr(real_os, name)
+
+        blocked = iter([True, False, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with patch.object(watch, "os", MissingTempfail()):
+                    with self.assertRaises(StopIteration):
+                        watch.main()
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["inspect_failed", "queued"],
+        )
+
     def test_memory_and_descriptor_limits_are_retried(self):
         real = subprocess.run
         for number, stop, expected in (
