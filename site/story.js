@@ -33,7 +33,16 @@ function story(canvas) {
     color = Object.fromEntries(['paper', 'ink', 'soft', 'line', 'dye', 'behind', 'bead'].map(n => [n, style.getPropertyValue('--' + n).trim()]))
     beads.width = ROW * CELL
     beads.height = Math.ceil(marks.length / ROW) * CELL
-    const c = beads.getContext('2d'), cell = document.createElement('canvas'), m = cell.getContext('2d'), s = sprite.width / ROW
+    const c = beads.getContext('2d'), cell = document.createElement('canvas'), m = cell.getContext('2d')
+    const raster = document.createElement('canvas'), s = sprite.naturalWidth / ROW
+    // Decode the whole vector sheet once. Crop the resulting bitmap, not regions of the SVG.
+    // A browser restoring an offscreen canvas can then rebuild every mark from the same image.
+    const loaded = sprite.complete && s > 0 && sprite.naturalHeight >= Math.ceil(marks.length / ROW) * s
+    if (loaded) {
+      raster.width = sprite.naturalWidth
+      raster.height = sprite.naturalHeight
+      raster.getContext('2d').drawImage(sprite, 0, 0)
+    }
     cell.width = cell.height = CELL
     const place = i => [i % ROW, floor(i / ROW)]
     marks.forEach((_, i) => {
@@ -46,11 +55,11 @@ function story(canvas) {
       c.strokeStyle = color.line
       c.stroke()
     })
-    for (let i = 0; sprite.naturalWidth && i < marks.length; i++) {
+    for (let i = 0; loaded && i < marks.length; i++) {
       const [x, y] = place(i)
       m.globalCompositeOperation = 'source-over'
       m.clearRect(0, 0, CELL, CELL)
-      m.drawImage(sprite, x * s, y * s, s, s, 30, 30, CELL - 60, CELL - 60)
+      m.drawImage(raster, x * s, y * s, s, s, 30, 30, CELL - 60, CELL - 60)
       if (!marks[i].dataset.thread) { // A mark without a color of its own takes the ink.
         m.globalCompositeOperation = 'source-in'
         m.fillStyle = color.ink
@@ -536,6 +545,9 @@ function story(canvas) {
     watch.observe(canvas)
     addEventListener('scroll', () => { moved = performance.now(); wind(); ask() }, {passive: true})
     root.addEventListener('pointermove', point)
+    // After a history-cache restore, detached bitmaps may no longer contain what was painted.
+    // Start a new round; any painting that was suspended in the previous round stops.
+    addEventListener('pageshow', event => { if (event.persisted) paint() })
     dark.addEventListener('change', paint)
     still.addEventListener('change', () => { calm = still.matches; root.classList.toggle('calm', calm); wind(); paint() })
     await files // The marks come onto the beads when they are here.
