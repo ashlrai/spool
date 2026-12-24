@@ -6,7 +6,7 @@ import errno
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import subprocess
@@ -198,7 +198,9 @@ class Mission:
         self.dirs = []
         seen_dirs = {self.root}
         for name in files:
-            if not all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")):
+            if PureWindowsPath(name).is_absolute() or not all(
+                p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
+            ):
                 raise Refused("invalid", "mission")
             path = self.root / name
             self.sources.append(path)

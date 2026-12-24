@@ -873,7 +873,14 @@ class WatchTests(unittest.TestCase):
 
     def test_invalid_mission_file_path_is_named(self):
         spec = json.loads(self.mission.read_text())
-        for name in ("../guard.py", ".git/index", str(self.guard), "./a b", "a//b"):
+        for name in (
+            "../guard.py",
+            ".git/index",
+            str(self.guard),
+            "C:/project/src/file.py",
+            "./a b",
+            "a//b",
+        ):
             with self.subTest(name=name):
                 self.mission.write_text(json.dumps(dict(spec, files=[name])))
                 (refusal,) = self.once(code=2)
