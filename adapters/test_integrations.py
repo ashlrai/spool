@@ -610,6 +610,25 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
             self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
 
+    def test_inventory_filters_the_path_once_for_all_tool_lookups(self):
+        fixed = os.path.abspath(os.sep)
+        entries = [fixed, ".", "bin", ""]
+        is_absolute = os.path.isabs
+        checked = []
+
+        def count(entry):
+            checked.append(entry)
+            return is_absolute(entry)
+
+        with (
+            patch.dict(os.environ, {"PATH": os.pathsep.join(entries)}),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.shutil.which", return_value=None),
+            patch("integrations.os.path.isabs", side_effect=count),
+        ):
+            scan.inventory(False)
+        self.assertEqual(len(checked), len(entries))
+
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
 

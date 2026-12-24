@@ -262,8 +262,8 @@ def search_path():
     return path or os.defpath
 
 
-def executable(name):
-    path = shutil.which(name + (".exe" if WINDOWS else ""), path=search_path())
+def executable(name, path=None):
+    path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
     if path and os.path.isabs(path):
         if WINDOWS:
             path = os.path.realpath(path)
@@ -273,8 +273,8 @@ def executable(name):
     return None
 
 
-def node_sdks():
-    binary = executable("node")
+def node_sdks(path=None):
+    binary = executable("node", path)
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
@@ -411,7 +411,7 @@ def run_cli(command, cwd, env, deadline, found=None):
         wait([job], timeout=0.25)
 
 
-def scan(cli, binary, keys, deadline):
+def scan(cli, binary, keys, deadline, path=None):
     rpc = cli == "codex"
     found, fallback = {}, "failed"
     try:
@@ -431,7 +431,7 @@ def scan(cli, binary, keys, deadline):
             home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
         # Relative or empty entries resolve against the scratch directory below.
-        env = {"HOME": home, "PATH": search_path()}
+        env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
@@ -466,18 +466,19 @@ def scan(cli, binary, keys, deadline):
 
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
+    path = search_path()
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
-        ("node_sdks",): background(lambda: {"node_sdks": node_sdks()}),
+        ("node_sdks",): background(lambda: {"node_sdks": node_sdks(path)}),
     }
     for cli, keys in (
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli)
+        binary = executable(cli, path)
         if refresh and binary:
-            jobs[keys] = background(scan, cli, binary, keys, deadline)
+            jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
             for key in keys:
                 sources[key] = source("offline" if binary else "missing")
