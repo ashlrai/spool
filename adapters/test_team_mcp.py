@@ -160,6 +160,14 @@ class Wire(unittest.TestCase):
         m.source_map({path: "edited"})
         self.assertEqual(path.scans, 1)
 
+    def test_unconfirmed_proposal_submission_says_to_retry_unchanged(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        self.native.call.side_effect = ValueError()
+        [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+        self.assertTrue(submit["result"]["isError"])
+        text = submit["result"]["content"][0]["text"]
+        self.assertEqual(text, "Proposal unconfirmed. Submit exactly the same edits again.")
+
     def test_proposal_projection_rejects_malformed_or_unrelated_native_evidence(self):
         base = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE)
         source = dict(base, role="writer", goal="Fix the bug.", files={"src/a":"initial", "b":""},

@@ -434,7 +434,7 @@ class Server:
                         value["structuredContent"] = view
             except Exception as problem:
                 # Never auto-retry a killed write or leak CLI diagnostics.
-                message = ("Proposal unconfirmed. Check the assigned request and its local receipt."
+                message = ("Proposal unconfirmed. Submit exactly the same edits again."
                            if self.proposal is not None else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
