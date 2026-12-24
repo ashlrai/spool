@@ -92,6 +92,42 @@ def script(words):
     return f"{name} has no {unknown[0]}" if unknown else None
 
 
+def persistent_row(row, page):
+    """The roster/setup must match the catalog. A contribution can be recorded
+    separately from a tried integration, but only as an explicit Spool receipt."""
+    name = f"| [{row['name']}]("
+    lines = [line for line in page.splitlines() if line.startswith(name)]
+    prefix = f"{name}{row['docs']}) | {row['needs']} | "
+    if len(lines) != 1 or not lines[0].startswith(prefix) or not lines[0].endswith(" |"):
+        return False
+    receipt = lines[0][len(prefix):-2]
+    tried = row.get("tried", "")
+    if tried:
+        return receipt == f"[{tried}](https://github.com/ashlrai/spool/pull/{tried[1:]})"
+    # An empty cell is valid when no receipt is recorded. The two explicit
+    # forms preserve the attribution rather than claiming an integration ran.
+    return not receipt or bool(re.fullmatch(
+        r"\[#([1-9]\d*)\]\(https://github\.com/ashlrai/spool/pull/\1\)|"
+        r"\[Attributed merge ([0-9a-f]{7})\]\(https://github\.com/ashlrai/spool/commit/\2[0-9a-f]{33}\)", receipt))
+
+
+def check_persistent_rows():
+    row = {"name": "Agent", "docs": "https://example.com/", "needs": "Connect it"}
+    prefix = "| [Agent](https://example.com/) | Connect it | "
+    link = "[#42](https://github.com/ashlrai/spool/pull/42)"
+    merge = "[Attributed merge abcdef0](https://github.com/ashlrai/spool/commit/abcdef0" + "1" * 33 + ")"
+    line = lambda receipt: prefix + receipt + " |"
+    assert all(persistent_row(row, line(receipt)) for receipt in ("", link, merge))
+    tried = row | {"tried": "#42"}
+    assert persistent_row(tried, line(link))
+    assert all(not persistent_row(tried, line(receipt)) for receipt in ("", merge, link.replace("42", "43")))
+    for bad in (line(link.replace("ashlrai/spool", "someone/else")), line(link.replace("#42", "#43")),
+                line(merge.replace("abcdef0]", "1234567]")), line(merge.replace("1" * 33, "1" * 32)),
+                line("text " + link), line(link + " " + merge), line(link).replace("Connect it", "Changed setup"),
+                line(link).replace("https://example.com/", "https://example.net/"), line(link) + "\n" + line(""), ""):
+        assert not persistent_row(row, bad), bad
+
+
 def main(room):
     pages = [p for depth in ("*.md", "*/*.md", "*/*/*.md", "site/llms.txt") for p in sorted(ROOT.glob(depth))]
     wrong, count = [], 0
@@ -124,9 +160,11 @@ def main(room):
         tried, page = row.get("tried", ""), "docs/providers.md"
         line = f"| [{row['name']}]({row.get('docs')}) | `{row['id']}` | {tried and 'Yes, ' + tried} |"
         if row.get("kind") == "persistent":
-            page, tried = "docs/persistent-agents.md", tried and f"[{tried}](https://github.com/ashlrai/spool/pull/{tried[1:]})"
-            line = f"| [{row['name']}]({row['docs']}) | {row['needs']} | {tried} |"
-        if "docs" in row and line not in told[page]:
+            page = "docs/persistent-agents.md"
+            line = f"| [{row['name']}]({row['docs']}) | {row['needs']} |"
+            if not persistent_row(row, told[page]):
+                wrong.append(f"{page}: expected one exact agent/setup row and an eligible contribution receipt: {line}")
+        elif "docs" in row and line not in told[page]:
             wrong.append(f"{page}: add this to the table of agents: {line}")
     for row in json.loads((ROOT / "adapters/workbenches.json").read_text(encoding="utf-8")):
         line = f"| [{row['name']}]({row['docs']}) | `{row['folder']}` |"
@@ -137,5 +175,6 @@ def main(room):
 
 
 if __name__ == "__main__":
+    check_persistent_rows()
     with tempfile.TemporaryDirectory() as room:
         sys.exit(main(room))

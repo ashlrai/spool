@@ -151,6 +151,52 @@ class Page(HTMLParser):
         self.open = None
 
 
+class WorkRows(HTMLParser):
+    """Read the actual links, names, optional status and tooltips in a tool list."""
+    def __init__(self, source):
+        super().__init__()
+        self.rows, self.row, self.field = [], None, None
+        self.feed(source)
+        assert self.row is None, "unterminated tool link"
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a":
+            assert self.row is None, "nested tool link"
+            self.row = {"href": attrs["href"], "name": "", "status": "", "how": "", "src": None,
+                        "persistent": attrs.get("class") == "persistent-agent"}
+            self.field = "name"
+        elif self.row is not None:
+            if tag == "img":
+                assert self.row["src"] is None and attrs.get("alt") == "", "unexpected tool mark"
+                self.row["src"] = attrs["src"]
+            elif tag == "span" and attrs.get("class") == "work-tip":
+                self.field = "how"
+            elif tag == "small":
+                self.field = "status"
+            elif tag == "code" and self.field == "how":
+                self.row["how"] += "`"
+
+    def handle_data(self, data):
+        if self.row is not None and self.field:
+            self.row[self.field] += data
+
+    def handle_endtag(self, tag):
+        if self.row is None:
+            return
+        if tag == "code" and self.field == "how":
+            self.row["how"] += "`"
+        elif tag == "small":
+            self.field = "name"
+        elif tag == "span":
+            self.field = None
+        elif tag == "a":
+            for field in ("name", "status", "how"):
+                self.row[field] = self.row[field].strip()
+            self.rows.append(self.row)
+            self.row, self.field = None, None
+
+
 PAGES = {page.address: page for page in map(Page, sorted(OUT.rglob("*.html")))}
 HOME = PAGES["/"]
 LISTED = {address: page for address, page in PAGES.items() if address not in ("/404", "/look")}
@@ -518,26 +564,60 @@ class Site(unittest.TestCase):
         page, text = (OUT / "index.html").read_text(), (OUT / "llms.txt").read_text()
         read = lambda name: json.loads((REPO / f"adapters/{name}.json").read_text())
         table, others = read("agents"), read("works")
-        programs = {row["program"]: row["name"] for row in reversed(table) if row.get("program")}
+        programs = {row["program"]: row for row in reversed(table) if row.get("program")}
         # A persistent agent that is a coding agent, too, is shown once, there.
-        alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in programs.values()]
+        alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in {one["name"] for one in programs.values()}]
         wanted = [list(programs.values()), alone, read("workbenches"), others["models"], others["chat"], others["places"]]
         parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
         self.assertEqual(len(parts), len(wanted))
-        for (title, about, rows), names in zip(parts, wanted):
-            found = re.findall(r'src="/marks/([^"]+)"[^>]*>([^<]+)<span>(.+?)</span>', rows)
-            self.assertEqual(sorted(name for _, name, _ in found), sorted(row if isinstance(row, str) else row["name"] for row in names))
+        # Independent read of the contribution column, not the runner's tried flag.
+        guide = (REPO / "docs/persistent-agents.md").read_text()
+        recorded = set(re.findall(r"^\| \[([^]]+)\]\([^)]+\) \| [^|]+ \| \[[^]]+\]\(https://github\.com/ashlrai/spool/(?:pull/\d+|commit/[a-f0-9]{40})\) \|$", guide, re.M))
+        self.assertTrue(recorded <= {one["name"] for one in table if one.get("kind") == "persistent"})
+        for group, ((title, about, rows), names) in enumerate(zip(parts, wanted)):
+            found = WorkRows(rows).rows
+            self.assertEqual(len(found), rows.count("<li>"), title)
+            self.assertEqual(sorted(row["name"] for row in found), sorted(row["name"] for row in names))
+            expected = {row["name"]: row for row in names}
             said = text.partition(f"### {title}\n\n{about}\n\n")[2].partition("\n\n")[0]
-            plain = [f"- {name}: {re.sub('</?code>', '`', how)}" for _, name, how in found]
-            self.assertEqual(said, html.unescape("\n".join(plain)))
-            for mark, name, how in found:
-                self.assertTrue((OUT / "marks" / mark).is_file(), name)
-        self.assertEqual(len(set(re.findall('/marks/([^"]+)', parts[0][2]))), len(programs), "two agents have the same mark")
+            plain = [f'- {row["name"]}: {row["status"] + ". " if row["status"] else ""}{row["how"]}' for row in found]
+            self.assertEqual(said, "\n".join(plain))
+            for row in found:
+                one = expected[row["name"]]
+                path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
+                self.assertEqual(row["src"], path, row["name"])
+                self.assertTrue((OUT / path[1:]).is_file(), row["name"])
+                status = ""
+                if group == 0:
+                    if one.get("kind"):
+                        how = ("Has finished jobs here." if one.get("tried") else "Starts the way its maker documents. Not tried here yet.") + f' `--connect {one["id"]} --project FOLDER`'
+                        target = "docs/providers.md#use-any-other-agent"
+                    else:
+                        how = f'Has finished jobs here. Spool reads what is left of its plan. `--connect {one["id"]}`'
+                        target = "docs/providers.md#choose-the-accounts"
+                elif group == 1:
+                    status = "Contribution recorded" if one["name"] in recorded else "Contribution not yet recorded"
+                    how, target = one["needs"] + ".", "docs/persistent-agents.md#what-each-one-needs"
+                elif group == 2:
+                    how = f'Connect an agent with one of its workspaces as the project. They are in `{one["folder"]}`.'
+                    target = "docs/providers.md#go-on-from-another-app"
+                else:
+                    how, target = one["how"], one["page"]
+                self.assertEqual(row["status"], status, row["name"])
+                self.assertEqual(row["persistent"], group == 1, row["name"])
+                self.assertEqual(row["how"], how, row["name"])
+                self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
+        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows}), len(programs), "two agents have the same mark")
         self.assertIn("Meta Muse", parts[1][2])
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
-        for part, count in zip(parts, (len(known), sum("tried" in row for row in alone))):
-            self.assertIn(f" {count} of these have ", part[1])
-            self.assertEqual(part[2].count("Has finished jobs here."), count)
+        self.assertIn(f" {len(known)} of these have ", parts[0][1])
+        self.assertEqual(parts[0][2].count("Has finished jobs here."), len(known))
+        count = sum(one["name"] in recorded for one in alone)
+        self.assertEqual(parts[1][1], f"{len(alone)} persistent agents listed. {count} have a contribution recorded here.")
+        self.assertEqual(parts[1][2].count("Contribution recorded</small>"), count)
+        self.assertEqual(parts[1][2].count("Contribution not yet recorded</small>"), len(alone) - count)
+        self.assertTrue((OUT / "marks/instinct.svg").is_file(), "the previous mark URL still works")
+        self.assertEqual((OUT / "images/instinct.webp").read_bytes(), (SITE / "images/instinct.webp").read_bytes())
 
     def test_the_night_says_the_times_it_draws(self):
         times = HOME.times
