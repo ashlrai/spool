@@ -185,6 +185,19 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_disabling_updates_still_allows_read_only_checks(self):
+        with (
+            patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "release", return_value="2.1.346"),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+        ):
+            row = self.cli("--check", "--tool", "claude")["claude"]
+        self.assertEqual(
+            (row["state"], row["available"], row["detail"]),
+            ("available", "2.1.346", "newer_release"),
+        )
+
     def test_claude_release_version_is_read_to_end(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

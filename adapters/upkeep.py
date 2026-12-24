@@ -1357,7 +1357,6 @@ def validate_pair(install, target):
     if tool in {"claude", "grok", "codex", "gemini"}:
         major = {"claude": 2, "grok": 1, "codex": 0, "gemini": 0}[tool]
         require(number(install.current)[0] == number(target)[0] == major, "unsupported_major")
-    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     if number(target) < number(install.current):
         raise Refusal("installed_newer")
     require(target == install.current or number(target) > number(install.current), "ambiguous_version")
@@ -1366,6 +1365,7 @@ def validate_pair(install, target):
 def prepare(install, target, cwd):
     require(supported(install), "unsupported_manager")
     validate_pair(install, target)
+    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     require(number(target) > number(install.current), "plan_changed")
     if install.manager == "npm":
         return npm_command(install, target, cwd)
