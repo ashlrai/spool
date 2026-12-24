@@ -1062,6 +1062,20 @@ fn demo_checks_the_catalog_before_an_explicit_challenge() {
 }
 
 #[test]
+fn patch_generation_renders_the_growing_catalog_once() {
+    let source = include_str!("../src/community.rs");
+    let diff = source
+        .split_once("fn diff(&self) -> Result<Vec<u8>> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    fn emit")
+        .unwrap()
+        .0;
+    let renders = diff.matches("render(&data)").count();
+    assert_eq!(renders, 1, "rendered the catalog {renders} times");
+}
+
+#[test]
 fn changed_file_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
