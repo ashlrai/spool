@@ -42,8 +42,9 @@ pool. Then Spool gives it only work on public repositories.
 | [Gemini in other coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/) | Google | Google AI Ultra, personal | Gemini 4 in **OpenCode**, Pi, Amp and others, beside the usual limits | Not stated | 2026-12-23 | 2027-01-09 |
 | [Contributor mode of Muse Code](https://dev.meta.ai/help/subscriptions/what-is-a-muse-code-subscription) | Meta | Every plan of Muse Code | More usage of the same plan with **Contributor** mode | **Your prompts, code and files, for training.** On by default, but off in calls that Spool makes | 2026-12-23 | |
 
-What you do not use of the first two expires with the billing cycle. [Tell Spool how much there is
-and when it ends](usage.md#credits-that-expire), and it is spent evenly up to that day:
+What you do not use of the first two expires with the billing cycle. [Connect the
+organization](providers.md#api-credits) that has the credit. Then [tell Spool how much there is and
+when it ends](usage.md#credits-that-expire), and it is spent evenly up to that day:
 
 ```sh
 spool credit anthropic --left 200 --of 200 --ends 2030-01-20 --monthly

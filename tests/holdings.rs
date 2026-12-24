@@ -235,6 +235,15 @@ fn offers_are_named_only_to_those_who_have_an_account_there() {
         json!({page:look}).to_string(),
     )
     .unwrap();
+    // `spool init` also writes down accounts that nobody has connected.
+    let mut wider = pool();
+    let any = wider["resources"].as_object().unwrap().values();
+    let mut other = any.clone().next().unwrap().clone();
+    other["group"] = json!("codex");
+    other["disabled"] = json!(true);
+    wider["resources"]["codex"] = other;
+    wider["groups"]["codex"] = json!({"billing":"subscription","slots":1});
+    fs::write(root.join("pool.json"), wider.to_string()).unwrap();
     let mut after = more();
     assert_eq!(after[0]["gone"], json!(["$100"]));
     assert_eq!(
