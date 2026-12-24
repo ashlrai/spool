@@ -464,8 +464,18 @@ impl View {
                 ..Part::default()
             };
             self.note(depth, text, String::new(), theirs);
-            if let Some(mut cancel) = part.cancel() {
-                cancel.foreign = false;
+            if let Some(cancel) = part
+                .cancel()
+                .filter(|part| part.role == "Button" && part.can("Press"))
+            {
+                let cancel = Part {
+                    at: cancel.at,
+                    role: "Button".into(),
+                    name: "Cancel".into(),
+                    disabled: cancel.disabled,
+                    does: vec!["Press".into()],
+                    ..Part::default()
+                };
                 self.add(cancel, depth + 1, place, &[]);
             }
             return;

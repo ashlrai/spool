@@ -946,6 +946,44 @@ fn foreign_static_text_is_not_copied_into_an_unnamed_parent() {
 }
 
 #[test]
+fn a_foreign_cancel_button_shows_no_text_from_the_panel() {
+    let secret = view::Part {
+        role: "StaticText".into(),
+        value: Some("secret.txt".into()),
+        ..Default::default()
+    };
+    let cancel = view::Part {
+        role: "Button".into(),
+        name: "Cancel".into(),
+        value: Some("vault.key".into()),
+        id: "CancelButton".into(),
+        does: vec!["Press".into()],
+        kids: vec![secret],
+        ..Default::default()
+    };
+    let panel = view::Part {
+        role: "Sheet".into(),
+        foreign: true,
+        kids: vec![cancel],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![panel],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(!shown.contains("secret.txt"), "{shown}");
+    assert!(!shown.contains("vault.key"), "{shown}");
+    assert!(shown.contains("button \"Cancel\" @"), "{shown}");
+}
+
+#[test]
 fn a_row_in_a_group_keeps_its_lists_context_menu() {
     let row = view::Part {
         at: 4,
