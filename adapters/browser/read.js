@@ -145,7 +145,7 @@ function readDashboard(source, account, labels, offers) {
       /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
-  function matchesAccount(tableButtons) {
+  function matchesAccount(checkPages) {
     if (typeof account !== "string" || !valid(clean(account)) || clean(account).length > 128) return false;
     const wanted = clean(account);
     const controls = document.querySelectorAll('button,[role="button"]');
@@ -154,12 +154,7 @@ function readDashboard(source, account, labels, offers) {
     for (const b of controls) {
       if (!rendered(b)) continue;
       const container = b.closest("form,table");
-      if (tableButtons) {
-        const table = container && (container.matches("table") ? container : container.closest("table"));
-        if (table) {
-          if (b !== table) tableButtons.push([table, b]);
-          continue;
-        }
+      if (checkPages) {
         const label = text(b);
         if (turnsPage(b, label)) return false;
         if (!container && !b.querySelector(unsafe) && label === wanted) count++;
@@ -191,8 +186,7 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function grants() {
-    const tableButtons = [];
-    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(tableButtons)) return null;
+    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(true)) return null;
     const openai = source === "openai";
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
@@ -207,8 +201,6 @@ function readDashboard(source, account, labels, offers) {
     const table = tables[0];
     if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]')].some(rendered)) return null;
-    // The account check already collected rendered table buttons. Check footer pagination here.
-    if (tableButtons.some(([owner, b]) => owner === table && !b.closest("tbody") && turnsPage(b))) return null;
     const rows = [];
     const deadlines = new Set();
     let positive = false;

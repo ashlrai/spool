@@ -378,6 +378,13 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
   foot.parentElement = t;
   t.children.push(foot);
   assert.equal(run("openai", [button(), t]), null);
+
+  const rowTable = table();
+  const cell = rowTable.tBodies[0].rows[0].cells[0];
+  const more = element("button", { "aria-label": " Load more " }, [], "");
+  more.parentElement = cell;
+  cell.children.push(more);
+  assert.equal(run("openai", [button(), rowTable]), null);
 });
 
 test("Claude usage counts meters once instead of rescanning the dialog per meter", () => {
