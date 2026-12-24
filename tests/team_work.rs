@@ -1718,3 +1718,17 @@ fn stale_remember_expectation_rejects_unchanged_text_and_reports_current_digest(
         "Keep changes small."
     );
 }
+
+#[test]
+fn a_command_before_team_setup_names_the_init_command() {
+    let f = Fixture::new();
+    f.write("pool.json", &f.pool.to_string());
+    let out = f
+        .child(&["inbox", "--agent", "a"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("initialize the team first"), "{message}");
+    assert!(message.contains("spool team init"), "{message}");
+}

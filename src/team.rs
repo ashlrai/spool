@@ -189,7 +189,7 @@ fn plain_instructions(root: &Path) -> Result<()> {
     Ok(())
 }
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
-    load(pool, state)?.context("initialize the team first")
+    load(pool, state)?.context("initialize the team first with `spool team init`")
 }
 /// Inside an edit the revision is already advanced, so compare the one before it.
 fn reviewed(team: &Team, revision: u64) -> Result<()> {
