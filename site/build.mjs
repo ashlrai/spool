@@ -232,12 +232,17 @@ const logo = mark => {
   write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
   return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt="" width="28" height="28" loading="lazy">`
 }
-const worksRow = ({ name, mark, how, page, status }) => {
+const worksRow = ({ name, mark, how, page }, persistent) => {
   const [file, part] = page.split('#')
-  const label = status ? `<span class="work-label">${safe(name)} <small>${safe(status)}</small></span>` : safe(name)
-  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${status ? ' class="persistent-agent"' : ''}>${logo(mark)}${label}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}"${persistent ? ' class="persistent-agent"' : ''}>${logo(mark)}${safe(name)}<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
 }
-facts['works with'] = works.map(([name, about, rows]) => `<section><div><h3>${name}</h3><p>${about}</p></div><ul>${rows.map(worksRow).join('')}</ul></section>`).join('\n      ')
+// The homepage groups persistent agents by what they are. The guide and llms.txt keep
+// the separate evidence of which agents contributed; a place here is not that claim.
+const persistentHome = 'One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.'
+facts['works with'] = works.map(([name, about, rows]) => {
+  const persistent = name === 'Persistent agents'
+  return `<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}</p></div><ul>${rows.map(row => worksRow(row, persistent)).join('')}</ul></section>`
+}).join('\n      ')
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */

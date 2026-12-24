@@ -211,10 +211,8 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
 .works a:hover .work-tip, .works a:focus-visible .work-tip {opacity: 1}
 .works ul:hover a:focus-visible:not(:hover) .work-tip {opacity: 0}
-.works a.persistent-agent {align-items: flex-start; min-height: 44px; white-space: normal}
+.works a.persistent-agent {min-height: 44px; white-space: normal}
 .works a.persistent-agent img {flex: none}
-.works .work-label {display: grid; min-width: 0; gap: 2px; line-height: 1.3}
-.works .work-label small {color: var(--soft); font-size: 12px; font-weight: 500; line-height: 1.4}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
