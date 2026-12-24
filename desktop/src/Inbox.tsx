@@ -85,6 +85,8 @@ function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;s
   const [typing,setTyping]=useState<boolean|'now'>(!!e.text&&e.answers.length<2||!!draft[e.id]),[text,setText]=useState(draft[e.id]??'')
   const [question,rest]=parts(app,e),[mark,name]=about(app,e,20,profile),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
+  const duetRead=e.kind==='page'&&e.account==='claude-duet',duetAt=duetRead?s?.windows['duet-week']?.observed_at:null
+  const failure=duetRead&&failed==='Open the Claude Usage dialog in Chrome and check Accessibility access'?'Could not confirm a Claude Duet usage reading. Check access and the Claude Usage page in Chrome.':failed
   const first=e.answers.find(a=>!a.open),own=s?.inbox?.always.find(k=>k.kind===e.kind&&!k.on),label=(text:string)=>s&&e.kind!=='question'?named(text,s):text
   const best=small?'btn':'btn primary',send=()=>{if(text.trim()&&!busy)give([e],{text:text.trim()})}
   return <>
@@ -96,7 +98,8 @@ function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;s
       {e.waiting>(e.job?1:0)&&<span>{count(e.waiting,'job')+(e.waiting===1?' waits':' wait')}</span>}
       {e.since&&app.now-e.since>59&&<span title={absolute(e.since)}>for {brief(app.now-e.since)}</span>}
       {e.due&&<b className="warn">{e.due>app.now?'due in '+brief(e.due-app.now):'due now'}</b>}</p>}
-    {failed&&<p className="bad" role="alert">That did not work: {failed}</p>}
+    {failure&&<p className="bad" role="alert">That did not work: {failure}</p>}
+    {duetRead&&<p>{typeof duetAt==='number'&&Number.isSafeInteger(duetAt)&&duetAt>0&&s&&duetAt<=s.as_of?<span title={absolute(duetAt)}>Last recorded Duet weekly reading: {elapsed(duetAt,app.now)}. This is not a new reading.</span>:'No recorded Duet weekly reading is available in this ledger.'}</p>}
     {doing?<p className="ibDoing" role="status"><LoaderCircle size={16} className="spin"/>{doing}</p>:<>
       {typing&&<textarea aria-label={e.text!.label} placeholder={e.text!.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
         onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(x.key==='Enter'&&!x.shiftKey&&!x.nativeEvent.isComposing){x.preventDefault();send()}}}/>}

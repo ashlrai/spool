@@ -1,6 +1,6 @@
 import { type Locator, type Page } from '@playwright/test'
 import { test as base, expect, soon, visit } from './app'
-import type { Job, Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
+import type { Activity, Job, Maintenance, News, Operation, Snapshot, Workspace } from '../src/types'
 import type { ComputeSample } from '../src/Compute'
 import type { Renewal } from '../src/Renewal'
 
@@ -55,7 +55,7 @@ function factory(){
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,maintenanceBusy:false,lost:false,last:null as unknown,
+  const state={workspace,snapshot,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,maintenanceBusy:false,lost:false,readLost:false,last:null as unknown,
     halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
@@ -70,8 +70,10 @@ function factory(){
       case 'menuBar':return true
       case 'companion':return false
       case 'history':return {turns:[],unreadable:0}
+      case 'activity':return {as_of:snapshot.as_of,since:snapshot.as_of-req.minutes*60,runs:[],unreadable:0,truncated:false,hands_stopped:false} satisfies Activity
       case 'snapshot':
         if(state.lost&&req.refresh)throw Error('Connection lost')
+        if(state.readLost&&!req.refresh)throw Error('Private synthetic read failure')
         return snapshot
       case 'models':return {...header,offered:[],work:[]}
       case 'upkeep':{
@@ -147,7 +149,7 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       // Spool itself needs no factory, so it takes any token.
       if(request.op!=='updateItself'&&token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
-        if(!state.lost&&!state.halfDone&&!state.foreign)violations.push(String(e))
+        if(!state.lost&&!state.halfDone&&!state.foreign&&!(state.readLost&&request.op==='snapshot'&&!request.refresh))violations.push(String(e))
         throw e
       }
     })
@@ -720,6 +722,48 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await page.setViewportSize({width:480,height:800})
   await expect(row('old').locator('td:visible')).toHaveText(['old','Verified',/ago|now/])
   expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+})
+
+test('a failed passive ledger read labels cached work as not current until a successful read',async({page,fixture})=>{
+  const {snapshot:s,snapshot:{queue}}=fixture
+  queue.consumer_active=true
+  queue.counts={running:1}
+  queue.all_counts={running:1}
+  queue.jobs=[{id:'still-here',run:'q-still-here',priority:0,status:'running',action:null,writer:'codex',handoffs:0,units:0,
+    submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool}]
+  await page.clock.install()
+  await page.goto('/')
+  await expect.poll(()=>fixture.calls.some(c=>c.op==='activity'&&c.minutes===1)).toBe(true)
+  await visit(page,'Work queue')
+  const status=page.locator('.systemState')
+  const job=page.getByRole('table',{name:'Working now',exact:true}).getByRole('button',{name:'still-here',exact:true})
+  await expect(status).toHaveText('Working')
+  await expect(status.locator('.dot')).toHaveClass('dot good')
+  await expect(job).toBeVisible()
+  fixture.readLost=true
+  await soon(page,expect=>expect(status).toContainText('Ledger read unavailable, last read'))
+  await expect(status.locator('.dot')).toHaveClass('dot warn')
+  await expect(status).not.toContainText('Working')
+  await expect(status).not.toContainText('Private synthetic read failure')
+  await expect(status).toHaveAttribute('title',/^Last successful ledger read /)
+  await expect(job).toBeVisible()
+  const reads=()=>fixture.calls.filter(c=>c.op==='snapshot'&&!c.refresh).length
+  const before=reads()
+  await soon(page,async expect=>{expect(reads()).toBeGreaterThan(before)})
+  await expect(status).toContainText('Ledger read unavailable, last read')
+  fixture.readLost=false
+  s.as_of=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  await soon(page,expect=>expect(status).toHaveText('Working'))
+  await expect(status.locator('.dot')).toHaveClass('dot good')
+  await expect(job).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='restart'||c.op==='work'||c.op==='updateItself')).toEqual([])
+})
+
+test('an unreadable first ledger has no cached work status',async({page,fixture})=>{
+  fixture.readLost=true
+  await page.goto('/')
+  await expect(page.getByRole('heading',{name:'Open a working pool',exact:true})).toBeVisible()
+  await expect(page.locator('.systemState')).toHaveCount(0)
 })
 
 test('the queue can go on until somebody stops it',async({page,fixture})=>{
