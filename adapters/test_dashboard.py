@@ -477,6 +477,32 @@ class Dashboard(unittest.TestCase):
         self.assertIn("correct the LABEL in --map", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_stdout_write_failure_is_reported_before_success(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        class Closing:
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                raise BrokenPipeError()
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", Closing()), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("could not be written to standard output", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_command_says_when_the_page_reader_cannot_be_loaded(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))

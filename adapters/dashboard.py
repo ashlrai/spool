@@ -170,6 +170,10 @@ class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
 
+class ObservationUnwritten(ValueError):
+    """The completed observation could not be written to standard output."""
+
+
 def grants(source, rows, zone, now, grant, *, evidence=None):
     """Choose one independently attributable grant from a complete table."""
     require(source in ("anthropic", "openai"))
@@ -372,11 +376,13 @@ def main():
     now = int(time.time())
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         rows = capture(args.browser, args.source, args.account)
-    print(
-        json.dumps(
-            normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
-        )
+    observation = json.dumps(
+        normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
     )
+    try:
+        print(observation, flush=True)
+    except (OSError, ValueError):
+        raise ObservationUnwritten()
 
 
 if __name__ == "__main__":
@@ -406,6 +412,11 @@ if __name__ == "__main__":
     except NoEligibleGrant:
         sys.exit(
             "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
+        )
+    except ObservationUnwritten:
+        sys.exit(
+            "No observation. The page was read, but the completed observation "
+            "could not be written to standard output."
         )
     except Exception:
         sys.exit(
