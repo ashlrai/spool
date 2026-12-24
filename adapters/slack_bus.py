@@ -34,6 +34,10 @@ NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 class Hold(Exception):
     """An operator-facing state from a closed vocabulary."""
 
+    def __init__(self, state, **details):
+        super().__init__(state)
+        self.details = details
+
 
 class ReconcileRequired(Hold):
     def __init__(self, pending):
@@ -76,6 +80,13 @@ def _context():
     return _CONTEXT
 
 
+def _retry_details(response):
+    retry = response.getheader("Retry-After")
+    if isinstance(retry, str) and re.fullmatch(r"[0-9]{1,10}", retry):
+        return {"retry_after_seconds": int(retry)}
+    return {}
+
+
 def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
@@ -92,7 +103,8 @@ def api(token, method, params):
         else:
             conn.request("GET", path + "?" + urlencode(params), headers=headers)
         response = conn.getresponse()
-        check(response.status != 429, "rate_limited")
+        if response.status == 429:
+            raise Hold("rate_limited", **_retry_details(response))
         check(response.status == 200, "service_unavailable")
         data = decode(response.read(LIMIT + 1))
         if data.get("ok") is not True:
@@ -102,7 +114,7 @@ def api(token, method, params):
                 code = "invalid_auth"
             elif code == "ratelimited":
                 # The same state as an HTTP 429.
-                code = "rate_limited"
+                raise Hold("rate_limited", **_retry_details(response))
             elif code in ("internal_error", "fatal_error", "request_timeout"):
                 # The same state as an HTTP 5xx: Slack failed, it did not refuse.
                 code = "service_unavailable"
@@ -422,9 +434,11 @@ def main():
         return 2
     except Hold as err:
         state = str(err)
+        details = err.details
     except Exception:
         state = "unavailable"
-    print(json.dumps({"state": state, "check_local_receipt": True}))
+        details = {}
+    print(json.dumps({"state": state, "check_local_receipt": True, **details}))
     return 2
 
 

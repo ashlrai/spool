@@ -1,8 +1,10 @@
 """Offline delivery proofs through the official API boundary and real local CLI."""
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -280,6 +282,23 @@ class SlackTests(unittest.TestCase):
             for _ in range(20):
                 bus.api(TOKEN, "auth.test", {})
             self.assertEqual(trust.call_count, 1)
+
+    def test_rate_limit_output_carries_the_retry_after_second_count(self):
+        stdout = io.StringIO()
+        argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
+                "--expect-pool", "0" * 64, "--id", "issue", "check"]
+        with patch.object(bus, "Local") as factory, \
+                patch.object(bus.os, "getenv", return_value=TOKEN), \
+                patch.object(bus.http.client, "HTTPSConnection") as http, \
+                patch.object(sys, "argv", argv), \
+                patch.object(sys, "stdout", stdout):
+            factory.return_value.call.return_value = dict(ROUTE)
+            response = http.return_value.getresponse.return_value
+            response.status = 429
+            response.getheader.return_value = "17"
+            self.assertEqual(bus.main(), 2)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "state": "rate_limited", "check_local_receipt": True, "retry_after_seconds": 17})
 
     def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
         for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
