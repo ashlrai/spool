@@ -271,7 +271,7 @@ def inventory(usage):
                 if not local_scan(binary, args, cwd, env, deadline, scan()):
                     info["usage"] = "unsupported"
                     return info
-            homes = (os.environ.get("HOME"), os.environ.get("USERPROFILE") if WINDOWS else None)
+            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
             home = next((path for path in homes if path and os.path.isabs(path)), None)
             require(home)
             env["HOME"] = home

@@ -520,6 +520,25 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory", "--usage"])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
 
+    def test_userprofile_outranks_home_on_windows(self):
+        shadow = self.root / "shadow"
+        shadow.mkdir()
+        os.environ["HOME"] = str(shadow)
+        os.environ["USERPROFILE"] = str(self.root)
+        os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{}"]) as run,
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual(result["usage"], "unrecognized")
+        env = run.call_args.args[3]
+        self.assertEqual(
+            (env["HOME"], env["USERPROFILE"]), (str(self.root), str(self.root))
+        )
+
     def test_relative_home_on_windows_falls_back_to_userprofile(self):
         os.environ["HOME"] = "relative"
         os.environ["USERPROFILE"] = str(self.root)
