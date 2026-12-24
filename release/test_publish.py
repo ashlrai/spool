@@ -52,6 +52,7 @@ class PublishTests(unittest.TestCase):
         self.release_checks = None
         self.unread = ""
         self.pulls, self.landed = [], [NEW]
+        self.pull_reads = 0
         self.since = "src/main.rs"
         # The website and Homebrew know the last release, unless a test says something else.
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
@@ -166,6 +167,7 @@ class PublishTests(unittest.TestCase):
             if route.startswith("/releases"):
                 return self.rows
             if route.startswith("/pulls"):
+                self.pull_reads += 1
                 if isinstance(self.pulls, Exception):
                     raise self.pulls
                 page = int(route.rsplit("=", 1)[1])
@@ -285,6 +287,14 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(publish.ReleaseError, "does not answer"):
             self.run_all()
         self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
+
+    def test_who_came_from_outside_is_looked_up_once_for_a_release(self):
+        last = f"v{self.now}"
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.pulls = [self.pull(9, 7)]
+        self.run_all()
+        self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
+        self.assertEqual(self.pull_reads, 1)
 
     def test_what_lands_from_outside_while_an_agent_writes_waits_too(self):
         last, late = f"v{self.now}", "d" * 40

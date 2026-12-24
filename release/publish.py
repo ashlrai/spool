@@ -291,9 +291,9 @@ def outside(before, head):
     raise ReleaseError(f"Too much changed on GitHub since {before} to find what came from outside.")
 
 
-def held(tag, before, head):
+def held(tag, rows):
     """Why no version begins here yet, or None."""
-    if not (rows := outside(before, head)):
+    if not rows:
         return None
     free = datetime.fromisoformat(rows[0]["merged_at"]) + timedelta(hours=OUTSIDE)
     if datetime.now(timezone.utc) >= free:
@@ -539,7 +539,8 @@ def publish(given, every=0, at_once=False):
     seen = os.environ.get("SPOOL_COMMIT")
     if starting and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
         return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
-    if starting and not at_once and (why := held(tag, before, head)):
+    sent = outside(before, head) if starting and not at_once else None
+    if starting and not at_once and (why := held(tag, sent)):
         return say(why)
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
@@ -547,8 +548,10 @@ def publish(given, every=0, at_once=False):
         text = "" if found else given or entry(tag, before)
         newest = newest_main()
         # Something from outside can land while an agent writes.
-        if newest != head and not at_once and (why := held(tag, before, newest)):
-            return say(why)
+        if newest != head and not at_once:
+            sent = outside(before, newest)
+            if (why := held(tag, sent)):
+                return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
@@ -594,9 +597,11 @@ def publish(given, every=0, at_once=False):
     require(remote or release.get("target_commitish") == head, f"The draft of {tag} must target {head}.")
     require(len(release["assets"]) == ASSETS,
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
+    if sent is None:
+        sent = outside(before, head)
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest",
                     "--target", head, "--notes-file", "-"],
-                   input=notes(tag, before, release, outside(before, head)).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
+                   input=notes(tag, before, release, sent).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
     if older:
         return publish(given, every, at_once)
