@@ -52,6 +52,9 @@ Never ask for a password or a key. People sign in with the command of each tool,
 [These instructions](llms.txt) go from nothing to a first change that a test and a second
 agent have checked, one command after the other.
 
+For a game project, read [game development](../docs/game-development.md). It explains
+how to choose a project-owned test or build command before giving agents a job.
+
 ## Learn to use it
 
 The [Spool skill](../skills/spool/SKILL.md) says how to look, plan, run and report. The open

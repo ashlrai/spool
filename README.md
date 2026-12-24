@@ -152,6 +152,9 @@ times there was nothing worth changing. They are in this repository, by the auth
 | Mac apps | [The ones you list](docs/hands.md). An agent reads their windows as text and uses them in the background |
 | Anything else | A program that [reads a job and answers](docs/protocol.md) in JSON |
 
+For games, bring the engine and checks you already use. [Game development](docs/game-development.md)
+shows how to start with one gameplay, tool or build change that a test can prove.
+
 ## What you stay in charge of
 
 - **Your code.** Results wait as patches or on a branch of their own. Nothing is

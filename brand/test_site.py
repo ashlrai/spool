@@ -248,6 +248,22 @@ class Site(unittest.TestCase):
         self.assertIn('<a href="/#contact">Enterprise contact</a>', HOME.source)
         self.assertTrue(all("form-action 'none'" in h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"))
 
+    def test_game_development_is_a_guide_not_an_engine_integration(self):
+        address = "/docs/game-development"
+        guide = LISTED[address]
+        self.assertIn("game-development", HOME.ids)
+        self.assertIn('<a class="button" href="/docs/game-development">Read the game development guide</a>', HOME.source)
+        self.assertTrue(any(a.get("href") == address for a in PAGES["/docs"].all("a")))
+        self.assertTrue(any(a.get("href") == address for a in PAGES["/agents"].all("a")))
+        self.assertIn("does not include a game engine or an engine-specific adapter", "".join(guide.text))
+        for engine in ("Godot", "Unity", "Unreal Engine", "LÖVE"):
+            self.assertIn(engine, "".join(guide.text))
+        self.assertIn(f"]({OURS}{address}.md)", (OUT / "llms.txt").read_text())
+        self.assertIn(f"]({OURS}{address}.md)", (OUT / "index.md").read_text())
+        self.assertIn(f"<!-- {OURS}{address} -->", (OUT / "llms-full.txt").read_text())
+        rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
+        self.assertEqual(sum(row[0].text == OURS + address for row in rows), 1)
+
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
