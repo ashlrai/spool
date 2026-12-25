@@ -855,10 +855,7 @@ fn a_worker_name_with_control_characters_is_refused_before_logging() {
         "{why}"
     );
     let without_end = why.strip_suffix('\n').unwrap_or(why.as_str());
-    assert!(
-        !without_end.chars().any(char::is_control),
-        "{why:?}"
-    );
+    assert!(!without_end.chars().any(char::is_control), "{why:?}");
     assert!(!project.path().join(".spool/hands.jsonl").exists());
 }
 
