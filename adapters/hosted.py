@@ -381,7 +381,13 @@ def answer(args):
             return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
-    job = json.load(sys.stdin)
+    try:
+        job = json.load(sys.stdin)
+    except ValueError as failed:
+        why = f"The job is not valid JSON: {failed}."
+        if args.action == "start":
+            return dict(state="refused", why=why)
+        return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
