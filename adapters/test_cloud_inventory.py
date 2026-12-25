@@ -152,27 +152,25 @@ class InventoryTests(unittest.TestCase):
     def test_claude_active_count_ignores_network_home(self):
         home = Path("//evil/share")
         touched = []
-        real = Path.is_dir
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+            ACTIVE: "[]",
+        }
 
-        def is_dir(path):
+        def lstat(path):
             touched.append(path)
-            return path == home / ".claude" or real(path)
+            raise OSError()
 
-        def is_symlink(path):
-            touched.append(path)
-            return False
-
-        with patch.object(Path, "home", return_value=home), \
-                patch.object(Path, "is_symlink", is_symlink), \
-                patch.object(Path, "is_dir", is_dir), \
-                patch.object(cloud, "WINDOWS", True):
-            row = self.inspect("claude", "Commands:\n  agents [options]", {
-                ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
-                ACTIVE: "[]",
-            })
-        self.assertIsNone(row["active_local"])
-        self.assertNotIn(ACTIVE, self.calls)
-        self.assertNotIn(home / ".claude", touched)
+        for windows in (True, False):
+            touched.clear()
+            with patch.object(Path, "home", return_value=home), \
+                    patch.object(Path, "lstat", lstat), \
+                    patch.object(cloud, "WINDOWS", windows):
+                row = self.inspect("claude", "Commands:\n  agents [options]",
+                                   additional)
+            self.assertIsNone(row["active_local"])
+            self.assertNotIn(ACTIVE, self.calls)
+            self.assertNotIn(home / ".claude", touched)
 
     def test_each_claude_scan_reads_the_profile_once(self):
         reads = []

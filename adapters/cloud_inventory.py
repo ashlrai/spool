@@ -325,7 +325,7 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = Path.home() / ".claude"
-                network = WINDOWS and str(profile).startswith(("\\\\", "//"))
+                network = str(profile).startswith(("\\\\", "//"))
                 if usable_profile(profile, network):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
