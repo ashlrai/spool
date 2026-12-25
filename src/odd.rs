@@ -275,16 +275,19 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     idle = Instant::now();
                 } else if idle.elapsed() >= patience {
                     stop.store(true, Ordering::Release);
+                    let limit = if patience.subsec_nanos() == 0 {
+                        format!("{} seconds", patience.as_secs())
+                    } else {
+                        format!("{patience:?}")
+                    };
                     if now.2 {
                         panic!(
-                            "reader did not finish cleaning up within {} seconds after {}; make reader cleanup return",
-                            patience.as_secs(),
+                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return",
                             last()
                         );
                     }
                     panic!(
-                        "no answer within {} seconds to {}; make the reader return for every input",
-                        patience.as_secs(),
+                        "no answer within {limit} to {}; make the reader return for every input",
                         last()
                     );
                 }
