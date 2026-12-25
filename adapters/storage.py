@@ -303,7 +303,7 @@ class Models:
                 self.refused["~/" + folder] = "keeps its models in a way that Spool does not know"
 
     def full(self, path):
-        return os.path.join(self.home, path[2:]) if path.startswith("~/") else path
+        return self.home + path[1:] if path == "~" or path.startswith("~/") else path
 
     def add(self, path, name, keeper, size, server=None, **more):
         """One row, unless it is as small as the note of a model that runs elsewhere."""

@@ -87,6 +87,23 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 2:30 AM", ZONE, int(pending.timestamp()))
 
+    def test_english_labels_do_not_use_locale_dependent_parsing(self):
+        class NoLocaleParse(datetime.datetime):
+            @classmethod
+            def strptime(cls, *args):
+                raise AssertionError("locale-dependent parse")
+
+        stamped = int(
+            datetime.datetime(2030, 2, 4, 19, 23, tzinfo=ZoneInfo("UTC")).timestamp()
+        )
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": NoLocaleParse}):
+            self.assertEqual(
+                D["next_reset"]("Resets Tuesday 12:00 PM", ZONE, NOW - 1), NOW
+            )
+            self.assertEqual(
+                D["date_time"]("Feb 4, 2030, 2:23 PM EST", ZONE), stamped
+            )
+
     def test_meter_numbers_do_not_build_fraction_objects(self):
         calls = []
 
@@ -671,6 +688,21 @@ class Dashboard(unittest.TestCase):
                 with self.assertRaises(ValueError) as raised:
                     D["grants"]("openai", table, ZONE, NOW, None)
                 self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
+
+    def test_empty_meter_page_names_the_missing_meter(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: []}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("no meter labeled 'This week' is visible", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_command_names_a_mapped_meter_missing_from_the_page(self):
         rows = [["Unmapped meter", "0% used", "Resets Thursday 6:00 PM"]]

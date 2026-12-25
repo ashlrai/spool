@@ -1239,3 +1239,36 @@ fn invalid_peer_port_names_the_peer_and_valid_range() {
         assert!(!root.join("kit").exists());
     }
 }
+
+#[test]
+fn model_names_and_paths_cannot_traverse_parent_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for args in [
+        &["init", "kit", "--model", "org/../secret"][..],
+        &[
+            "init",
+            "kit",
+            "--port",
+            "8000",
+            "--model",
+            "/models/../../etc/passwd",
+        ],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar@8000=/models/../secret",
+        ],
+    ] {
+        let err = invoke(root, args, 2);
+        let text = err.as_str().unwrap();
+        assert!(
+            text.contains("model ID or path cannot contain .. segments"),
+            "{args:?}: {text}"
+        );
+        assert!(!root.join("kit").exists());
+    }
+}

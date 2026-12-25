@@ -332,6 +332,8 @@ class Door(BaseHTTPRequestHandler):
     def through(self):
         # A web page must not reach this by pointing its own name here.
         port = self.server.server_address[1]
+        if self.command == "CONNECT":
+            raise Refused(501, f"CONNECT is not supported; call http://127.0.0.1:{port}/api.example.com/v1/x with the stand-in instead")
         hosts = self.headers.get_all("Host", ())
         if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
@@ -491,7 +493,7 @@ class Door(BaseHTTPRequestHandler):
         if stream:
             self.wfile.write(b"0\r\n\r\n")
 
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = forward
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_CONNECT = forward
 
 
 # HTTPServer would first look this computer's name up, for seconds on some Macs.

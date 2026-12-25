@@ -601,6 +601,15 @@ class VaultTests(unittest.TestCase):
             thread.join()
         self.assertEqual(seen, [200] * 100)
 
+    def test_a_program_that_tries_connect_is_told_how_to_use_the_door(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            conn.sendall(f"CONNECT {self.host} HTTP/1.1\r\nHost: {self.host}\r\n\r\n".encode())
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual(reply.status, 501)
+            error = json.loads(reply.read())["error"]
+        self.assertIn(f"http://127.0.0.1:{self.door.server_address[1]}/api.example.com/v1/x", error)
+
     def test_a_refusal_is_heard_and_git_learns_to_send_its_password(self):
         reply = self.ask(method="POST", body=b"x" * 5_000_000, Authorization="wrong")
         self.assertEqual((reply.status, b"stand-in" in reply.read()), (401, True))

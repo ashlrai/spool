@@ -374,7 +374,9 @@ class CodexTests(unittest.TestCase):
         self.job["job"] = "../outside"
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "look"), dict(state="unknown"))
         self.job["job"] = "../new"
-        self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "unclear")
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("not a safe file name", said["why"])
         self.assertFalse((self.root / "new.jsonl").exists())
         self.assertEqual(self.called(), [])
 

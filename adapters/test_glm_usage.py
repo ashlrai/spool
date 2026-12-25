@@ -740,6 +740,21 @@ class GlmTests(unittest.TestCase):
             )
         self.assertEqual(make_parser.call_count, 0)
 
+    def test_repeated_observations_parse_identical_arguments_once(self):
+        if hasattr(glm_usage, "parse_arguments"):
+            glm_usage.parse_arguments.cache_clear()
+        data = envelope(SHORT, WEEK)
+        expected = {
+            "short": {"remaining_bps": 8765, "reset_at": NOW + 600},
+            "week": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+        }
+        with patch.object(
+            glm_usage.PARSER, "parse_args", wraps=glm_usage.PARSER.parse_args
+        ) as parse_args:
+            for _ in range(10):
+                self.invoke(data, *MAPS, expected=expected)
+        self.assertEqual(parse_args.call_count, 1)
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):

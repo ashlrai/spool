@@ -344,18 +344,22 @@ impl Machine {
     }
 }
 
+fn owned(path: &Path, dir: bool, label: &str) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(if dir { meta.is_dir() } else { meta.is_file() }, "{label}");
+            Ok(Some(meta))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn owned_dir(file: &Path, label: &str) -> Result<bool> {
     let Some(dir) = file.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(true);
     };
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            ensure!(meta.is_dir(), "{label}");
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
+    Ok(owned(dir, true, label)?.is_some())
 }
 
 fn load_cache<T: Default + serde::de::DeserializeOwned>(
@@ -367,12 +371,10 @@ fn load_cache<T: Default + serde::de::DeserializeOwned>(
     if !owned_dir(file, label)? {
         return Ok(T::default());
     }
-    let meta = match fs::symlink_metadata(file) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(error) => return Err(error.into()),
+    let Some(meta) = owned(file, false, label)? else {
+        return Ok(T::default());
     };
-    ensure!(meta.is_file() && meta.len() <= limit, "{label}");
+    ensure!(meta.len() <= limit, "{label}");
     // The parser quotes what it rejects, and that may be private.
     read(file).map_err(|_| anyhow!("{parse}"))
 }
@@ -416,17 +418,8 @@ impl Routing {
             })
             .collect();
         let routing = Self { machines };
-        let exists = match fs::symlink_metadata(file) {
-            Ok(meta) => {
-                ensure!(meta.is_file(), "invalid routing cache");
-                true
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error.into()),
-        };
-        let current = exists
-            .then(|| Self::load(file).ok())
-            .flatten()
+        let current = owned(file, false, "invalid routing cache")?
+            .and_then(|_| Self::load(file).ok())
             .and_then(|saved| serde_json::to_vec(&saved).ok());
         if Some(serde_json::to_vec(&routing)?) != current {
             save(file, &routing)?;
@@ -584,9 +577,7 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
             fs::create_dir_all(file.parent().unwrap())?;
         }
         let guard = file.with_extension("lock");
-        if let Ok(meta) = fs::symlink_metadata(&guard) {
-            ensure!(meta.is_file(), "invalid machine history");
-        }
+        owned(&guard, false, "invalid machine history")?;
         lock(&guard)
     });
     let mut h = History::load(file).unwrap_or_default();
@@ -598,9 +589,7 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
         .unwrap_or_else(now);
     h.receive(readings);
     let saved = locked.and_then(|_guard| {
-        if let Ok(meta) = fs::symlink_metadata(file) {
-            ensure!(meta.is_file(), "invalid machine history");
-        }
+        owned(file, false, "invalid machine history")?;
         ensure!(h.machines.len() <= 65, "too many hosts for one report");
         // A computer that stays away changes nothing after its first failure.
         if serde_json::to_vec(&h).ok() != before {

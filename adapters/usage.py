@@ -682,7 +682,11 @@ def main():
     if args.fetch:
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
-        data, models = decode(sys.stdin.buffer.read(MAX_BYTES + 1)), {}
+        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        if not raw.strip():
+            raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
+                         "into this command.")
+        data, models = decode(raw), {}
     now = int(time.time())
     if args.inventory:
         result = codex_inventory(data, now) if args.provider == "codex" else agy_inventory(data, now)

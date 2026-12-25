@@ -279,8 +279,15 @@ def _parser():
 PARSER = _parser()
 
 
+def parse_arguments(argv):
+    return PARSER.parse_args(argv)
+
+
+parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+
+
 def observe(argv):
-    args = PARSER.parse_args(argv)
+    args = parse_arguments(tuple(argv))
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")

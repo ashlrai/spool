@@ -438,6 +438,10 @@ def restart(install, target, now):
                 time.sleep(0.5)
             # What is there now has to be by the same maker, even if it reads as before.
             # If not, it stays closed.
+            require(
+                observed != install or mac_app(install.tool) == install,
+                "restart_brought_nothing",
+            )
             verify(observed, cwd)
             require(observed == install or observed.current == target, "update_unconfirmed")
             command(["/usr/bin/open", "-g", install.path], cwd)

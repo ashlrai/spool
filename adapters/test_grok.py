@@ -439,6 +439,21 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.end())
         self.assertLess(steps[0] * 10, len(padding))
 
+    def test_help_wide_indentation_is_jumped_not_walked(self):
+        steps = [0]
+
+        class Counted(bytes):
+            def __getitem__(self, at):
+                steps[0] += 1
+                return super().__getitem__(at)
+
+        padding = b" " * 4096
+        scan = grok.UsageScan()
+        scan.feed(Counted(padding))
+        scan.feed(Counted(b"usage    Show the plan\n"))
+        self.assertTrue(scan.end())
+        self.assertLess(steps[0] * 10, len(padding))
+
     def test_help_short_words_are_matched_without_walking_each_byte(self):
         description = (b"p " * 1024) + b"plan"
         line = b"  usage    " + description + b"\n"

@@ -170,6 +170,7 @@ def archive_entries(stream):
     stream.seek(size - width)
     tail = stream.read(width)
     start, span = 0, size
+    located = False
     end = len(tail)
     while end:
         pos = tail.rfind(b"PK\x05\x06", 0, end)
@@ -182,8 +183,14 @@ def archive_entries(stream):
             if (pos + 22 + comment == len(tail)
                     and offset + directory == size - width + pos):
                 start, span = offset, directory
+                located = True
                 break
         end = pos
+    base = size - width
+    if located and start >= base:
+        seen = tail.count(b"PK\x01\x02", start - base, pos)
+        require(seen <= 4096, "archive_size")
+        return
     seen, carry = 0, b""
     stream.seek(start)
     while span:
@@ -426,7 +433,7 @@ def convert(args):
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
         safe_text(args.author)
     if args.out is not None:
-        require(args.expect is not None, "review_required")
+        require(args.expect is not None, "review_required_preview_without_out")
         check_output(Path(args.out))
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")

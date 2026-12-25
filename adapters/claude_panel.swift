@@ -852,7 +852,7 @@ func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
               AXValueGetValue(raw as! AXValue,.cfRange,&range), range.length == 1
         else { return "invalid" }
         return String(range.location)
-    case "AXTitle","AXDescription","AXRole","AXSubrole","AXValue": return raw as? String
+    case "AXTitle","AXDescription","AXRole","AXSubrole","AXValue","AXValueDescription": return raw as? String
     default: return (raw as? NSNumber)?.stringValue ?? raw as? String ?? "invalid"
     }
 }

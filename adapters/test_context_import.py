@@ -189,10 +189,19 @@ class Import(unittest.TestCase):
             opened.append(counted)
             return counted
 
+        real_zip = converter.zipfile.ZipFile
+        before = []
+
+        def opening(stream, *args, **kwargs):
+            before.append(opened[0].bytes)
+            return real_zip(stream, *args, **kwargs)
+
         with mock.patch.object(converter.os, "fdopen", side_effect=counting):
-            note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
+            with mock.patch.object(converter.zipfile, "ZipFile", side_effect=opening):
+                note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
         self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
         self.assertTrue(opened)
+        self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
@@ -670,6 +679,13 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "^changed_since_preview_review_again$"):
             self.convert(*save)
         self.assertEqual(self.run_adapter(save, ok=False)["reason"], "changed_since_preview_review_again")
+        self.assertFalse(self.output.exists())
+
+    def test_write_without_expect_reason_says_to_preview_without_out(self):
+        save = self.args("markdown", self.note, "--lines", "2-2", "--out", str(self.output))
+        with self.assertRaisesRegex(converter.Refused, "^review_required_preview_without_out$"):
+            self.convert(*save)
+        self.assertEqual(self.run_adapter(save, ok=False)["reason"], "review_required_preview_without_out")
         self.assertFalse(self.output.exists())
 
     def test_rejects_nonregular_sources_and_unknown_or_ambiguous_sections(self):
