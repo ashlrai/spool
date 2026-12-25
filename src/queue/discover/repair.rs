@@ -106,6 +106,12 @@ impl Options {
             !self.family.trim().is_empty(),
             "repair --family cannot be blank"
         );
+        ensure!(
+            self.verify
+                .first()
+                .is_some_and(|exe| !exe.trim().is_empty()),
+            "repair verifier executable cannot be blank"
+        );
         if let Some(line) = self.failure_line.as_deref() {
             ensure!(
                 !line.trim().is_empty(),

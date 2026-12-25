@@ -1073,3 +1073,37 @@ fn multiline_repair_failure_line_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn blank_repair_verifier_executable_is_refused_before_checking() {
+    let r = Repo::new();
+    let refused = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            "",
+        ],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("verifier executable") && error.contains("blank"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
