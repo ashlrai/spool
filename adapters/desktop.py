@@ -105,20 +105,23 @@ def require(ok):
 def regular_file(path):
     # lstat so a symlink, writable helper, or writable folder cannot run beside this adapter.
     try:
-        mode = path.lstat().st_mode
+        info = path.lstat()
     except OSError:
         return None
     try:
-        folder = path.parent.lstat().st_mode
+        folder = path.parent.lstat()
     except OSError:
         return False
     writable = stat.S_IWGRP | stat.S_IWOTH
+    owners = (0, os.geteuid())
     return (
-        stat.S_ISREG(mode)
-        and stat.S_ISDIR(folder)
+        stat.S_ISREG(info.st_mode)
+        and stat.S_ISDIR(folder.st_mode)
         and os.access(path, os.R_OK)
-        and not (mode & writable)
-        and not (folder & writable)
+        and info.st_uid in owners
+        and folder.st_uid in owners
+        and not (info.st_mode & writable)
+        and not (folder.st_mode & writable)
     )
 
 

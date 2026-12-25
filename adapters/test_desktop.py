@@ -430,6 +430,32 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_other_user_helper_or_folder_is_refused(self):
+        real_lstat = Path.lstat
+        other_uid = os.geteuid() + 1
+
+        class Stat:
+            def __init__(self, mode, uid):
+                self.st_mode = mode
+                self.st_uid = uid
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            for target in (helper, folder):
+                def fake_lstat(path, *args, target=target, **kwargs):
+                    st = real_lstat(path, *args, **kwargs)
+                    uid = other_uid if os.fspath(path) == os.fspath(target) else st.st_uid
+                    return Stat(st.st_mode, uid)
+
+                with patch("desktop.HELPER", helper), patch.object(Path, "lstat", fake_lstat):
+                    self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_unreadable_helper_is_refused_and_named(self):
         with tempfile.TemporaryDirectory() as tmp:
             helper = Path(tmp) / "desktop.swift"
