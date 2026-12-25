@@ -3266,8 +3266,5 @@ fn compute_rejects_duplicate_model_server_names() {
     let peer = &report["machines"][PEER];
     assert_eq!(peer["scan_failed"], false);
     assert_eq!(peer["fresh"], true);
-    assert_eq!(
-        peer["sample"]["model_servers"].as_array().unwrap().len(),
-        2
-    );
+    assert_eq!(peer["sample"]["model_servers"].as_array().unwrap().len(), 2);
 }
