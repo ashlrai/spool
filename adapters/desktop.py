@@ -95,12 +95,19 @@ def require(ok):
 
 
 def regular_file(path):
-    # lstat so a symlink or group- or world-writable file cannot run beside this adapter.
+    # lstat so a symlink, writable helper, or writable folder cannot run beside this adapter.
     try:
         mode = path.lstat().st_mode
+        folder = path.parent.lstat().st_mode
     except OSError:
         return False
-    return stat.S_ISREG(mode) and not (mode & (stat.S_IWGRP | stat.S_IWOTH))
+    writable = stat.S_IWGRP | stat.S_IWOTH
+    return (
+        stat.S_ISREG(mode)
+        and stat.S_ISDIR(folder)
+        and not (mode & writable)
+        and not (folder & writable)
+    )
 
 
 def read_rows():
@@ -270,7 +277,8 @@ def main(argv):
                 if os.path.lexists(HELPER):
                     message = (
                         "No display reading. desktop.swift beside this adapter is a link, or others "
-                        "can write it. Restore the original file and run chmod go-w on it."
+                        "can write or replace it. Restore the original file and run chmod go-w "
+                        "on it and its folder."
                     )
                 else:
                     message = (

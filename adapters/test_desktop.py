@@ -404,6 +404,22 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_writable_helper_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            folder.chmod(0o777)
+            try:
+                with patch("desktop.HELPER", helper):
+                    self.display([WEEK])
+            finally:
+                folder.chmod(0o700)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_refused_helper_file_is_named(self):
         def failure(path):
             out, err = io.StringIO(), io.StringIO()
@@ -414,7 +430,8 @@ class DesktopTests(unittest.TestCase):
 
         refused = (
             "No display reading. desktop.swift beside this adapter is a link, or others "
-            "can write it. Restore the original file and run chmod go-w on it.\n"
+            "can write or replace it. Restore the original file and run chmod go-w "
+            "on it and its folder.\n"
         )
         missing = (
             "No display reading. desktop.swift is missing beside this adapter. "
