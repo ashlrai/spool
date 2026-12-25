@@ -550,6 +550,26 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.Email.fresh(text), "status")
         self.assertLess(Counted.copies, len(text) // 10)
 
+    def test_only_the_words_the_engine_can_send_are_copied(self):
+        class Counted(str):
+            copies = 0
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if not isinstance(key, slice):
+                    return part
+                Counted.copies += len(part)
+                return Counted(part)
+
+            def replace(self, old, new, count=-1):
+                Counted.copies += len(self)
+                return Counted(super().replace(old, new, count))
+
+        text = Counted(("word " * 20 + "\n") * 1000)
+        Counted.copies = 0
+        self.assertEqual(chat.Email.fresh(text), str(text).strip()[:chat.TEXT])
+        self.assertLess(Counted.copies, len(text) // 10)
+
     def test_long_replies_split_where_a_reader_would(self):
         text = "\n".join(f"line {n} " + "word " * 12 for n in range(80))
         for size in (300, 1900):

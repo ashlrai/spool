@@ -675,11 +675,23 @@ class Email:
     def fresh(text):
         """Only what was just written, without the quoted thread or signature."""
         kept, start, end = [], 0, len(text)
-        while start < end:
+        left = TEXT + 1
+        while start < end and left > 0:
             cut = text.find("\n", start)
             if cut < 0:
                 cut = end
-            line = text[start:cut].replace("\r", "")
+            if cut - start > left:
+                head = text[start:min(cut, start + 16)]
+                if ("\r" not in head
+                        and not head.startswith((">", "Sent from my ", "On ", "-"))
+                        and not head[:1].isspace()):
+                    piece = text[start:start + left]
+                    if "\r" not in piece:
+                        kept.append(piece)
+                        break
+            line = text[start:cut]
+            if "\r" in line:
+                line = line.replace("\r", "")
             # Mail apps wrap a long "On ... wrote:" onto a second line.
             intro = line.startswith("On ")
             if intro:
@@ -693,9 +705,18 @@ class Email:
             copied = re.fullmatch(r"-{2,} ?original message ?-{2,}", line.strip().lower())
             if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
                 break
+            if not kept:
+                line = line.lstrip()
+                if not line:
+                    start = cut + 1
+                    continue
+            if len(line) >= left:
+                kept.append(line[:left])
+                break
             kept.append(line)
+            left -= len(line) + 1
             start = cut + 1
-        return "\n".join(kept).strip()
+        return "\n".join(kept).strip()[:TEXT]
 
     def outgoing(self):
         if self.out is not None:
