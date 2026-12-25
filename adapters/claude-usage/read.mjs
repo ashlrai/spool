@@ -344,7 +344,9 @@ export async function collect(query, options, config) {
   };
   try {
     const timeout = new Promise((_, reject) => {
-      const why = "Claude Code did not answer in 30 seconds. The computer or the network may be busy.";
+      const why =
+        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. Run " +
+        "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
       timer = setTimeout(() => reject(late(why)), 30000);
     });
     return await Promise.race([run(), timeout]);

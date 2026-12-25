@@ -873,7 +873,13 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   const silent = new Promise(() => {});
   const reading = collect(mock(silent, events(), state), {}, {});
   t.mock.timers.tick(30000);
-  await assert.rejects(reading, { exitCode: 75 });
+  const end = await reading.catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "Claude Code did not answer in 30 seconds. The computer or the network may be busy. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+  );
   assert.deepEqual(state, { closed: true });
 });
 
