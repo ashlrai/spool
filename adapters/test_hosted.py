@@ -84,6 +84,52 @@ class CodexTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(state, "ended")
 
+    def test_a_second_codex_start_reads_no_log_bytes(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        noise = (b"x" * 1023 + b"\n") * 1024
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(noise)
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start):
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+        read, real = [], Path.open
+
+        class Counted:
+            def __init__(self, file):
+                self.file = file
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.file.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                line = next(self.file)
+                read.append(len(line))
+                return line
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            mode = open_args[0] if open_args else "r"
+            return Counted(file) if target == path and "r" in mode else file
+
+        with patch.object(Path, "open", opened):
+            self.assertEqual(hosted.codex_start(args, self.job)["id"], "0199-synthetic")
+        self.assertEqual(sum(read), 0)
+
     def test_a_look_at_codex_reads_only_the_end_of_a_long_log(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
