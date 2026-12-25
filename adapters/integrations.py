@@ -293,7 +293,7 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = lower[:-10].rpartition("-")
+                name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
                 name = name.replace("-", "_")
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
