@@ -693,6 +693,16 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(outside.exists())
 
     @unittest.skipUnless(POSIX, "links")
+    def test_a_lock_in_a_linked_base_is_not_opened(self):
+        outside = self.file(self.precious.parent / "lock", b"")
+        link = self.root / "linked"
+        link.symlink_to(self.precious.parent, target_is_directory=True)
+        with patch.object(storage.os, "open", wraps=os.open) as opened, self.assertRaises(OSError):
+            storage.hold(str(link / "lock"), str(link))
+        self.assertEqual(opened.call_count, 0)
+        self.assertTrue(outside.exists())
+
+    @unittest.skipUnless(POSIX, "links")
     def test_hold_opens_a_lock_under_a_linked_folder(self):
         folder = self.target()
         link = self.root / "linked"
