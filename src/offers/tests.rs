@@ -953,3 +953,32 @@ fn browser_capture_requires_a_pool_pin_and_never_runs_as_native_refresh() {
     );
     assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
 }
+
+#[test]
+fn repeated_missed_duet_reads_reuse_the_saved_reason_until_it_ages() {
+    let dir = tempfile::tempdir().unwrap();
+    MISSED_WRITES.with(|count| count.set(0));
+    for i in 0..20 {
+        record_missed(dir.path(), 1_000 + i * 30, "Chrome was not running".into()).unwrap();
+    }
+    assert_eq!(MISSED_WRITES.with(|count| count.get()), 1);
+    let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+    assert_eq!(saved.at, 1_000);
+    assert_eq!(saved.why, "Chrome was not running");
+
+    record_missed(dir.path(), 1_600, "No usage page".into()).unwrap();
+    assert_eq!(MISSED_WRITES.with(|count| count.get()), 2);
+    let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+    assert_eq!(saved.at, 1_600);
+    assert_eq!(saved.why, "No usage page");
+
+    record_missed(dir.path(), 1_600 + VALID, "No usage page".into()).unwrap();
+    assert_eq!(MISSED_WRITES.with(|count| count.get()), 3);
+    let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+    assert_eq!(saved.at, 1_600 + VALID);
+
+    record_missed(dir.path(), 1_500, "No usage page".into()).unwrap();
+    assert_eq!(MISSED_WRITES.with(|count| count.get()), 4);
+    let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+    assert_eq!(saved.at, 1_500);
+}
