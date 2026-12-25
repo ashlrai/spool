@@ -75,7 +75,9 @@ fn the_saved_duet_failure_comes_from_the_reader_not_a_different_probe() {
         let expected = claude_read_failure(code, None);
         let error = swift_error(&["--open", "--reload"], code, None);
         assert_eq!(error.to_string(), expected);
-        let why = missed_reason(&error, || panic!("a second probe cannot identify this failure"));
+        let why = missed_reason(&error, || {
+            panic!("a second probe cannot identify this failure")
+        });
         record_missed(dir.path(), 1_000 + i as u64 * VALID, why).unwrap();
         let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
         assert_eq!(saved.why, expected);
