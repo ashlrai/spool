@@ -666,6 +666,13 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(u.downloaded(install)[0], "1.261244")
         self.assertEqual(calls, [install.current])
 
+    def test_downloaded_ignores_an_unreadable_installed_version(self):
+        install = u.Install("claude-duet", None, "app", u.MAC_APPS / "Claude Duet.app")
+        self.assertIsNone(u.downloaded(install))
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
+        self.assertIsNone(u.downloaded(install))
+
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
