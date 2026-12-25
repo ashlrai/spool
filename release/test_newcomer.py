@@ -609,6 +609,12 @@ class PersonTests(unittest.TestCase):
         self.assertIn(newcomer.STEPS["result"], issue)
         self.assertIn("Is a directory", issue)
 
+    def test_a_computer_without_room_for_a_working_directory_says_why(self):
+        with patch.object(tempfile, "mkdtemp", side_effect=OSError("No space left on device")):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("No space left on device", failed["result"])
+
     def test_a_missing_command_is_reported_instead_of_crashing(self):
         with patch.object(newcomer.subprocess, "run",
                           side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
