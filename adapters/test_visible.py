@@ -952,14 +952,31 @@ class VisibleTests(unittest.TestCase):
                     b'[["This week","100.5%","Resets later"]]\n',
                     b'[["This week","05% used","Resets later"]]\n'):
             self.read.return_value = raw
-            with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
+            with self.assertRaisesRegex(
+                    ValueError,
+                    "^No matching visible usage dashboard\\. Open the usage dashboard "
+                    "in the front tab, check the account, wait for it to finish loading, "
+                    "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
 
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
                 ["This week", "39% used", "Resets Tuesday 3:30 PM"]]
         self.read.return_value = (json.dumps(rows) + "\n").encode()
-        with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
+        with self.assertRaisesRegex(
+                ValueError,
+                "^No matching visible usage dashboard\\. Open the usage dashboard "
+                "in the front tab, check the account, wait for it to finish loading, "
+                "and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+
+    def test_dashboard_without_a_match_says_how_to_retry(self):
+        self.read.return_value = b"\n"
+        with self.assertRaisesRegex(
+                ValueError,
+                "^No matching visible usage dashboard\\. Open the usage dashboard "
+                "in the front tab, check the account, wait for it to finish loading, "
+                "and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
     def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):

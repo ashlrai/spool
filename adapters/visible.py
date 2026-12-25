@@ -411,7 +411,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(len({row[0] for row in rows}) == len(rows))
         return rows
     except Exception as error:
-        message = _problem(error, "usage dashboard", "No matching visible usage dashboard.")
+        message = _problem(error, "usage dashboard",
+                           "No matching visible usage dashboard. Open the usage dashboard in the "
+                           "front tab, check the account, wait for it to finish loading, and retry.")
         raise ValueError(message) from None
 
 
