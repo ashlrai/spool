@@ -255,7 +255,11 @@ fn starter_pool(
     let mut groups = Map::new();
     for (billing, limit, names) in [
         ("local", 100, &["here", "mini", "studio"][..]),
-        ("subscription", 5, &["codex", "claude", "grok", "agy", "devin", "glm"][..]),
+        (
+            "subscription",
+            5,
+            &["codex", "claude", "grok", "agy", "devin", "glm"][..],
+        ),
         ("credit", 5, &["openai", "anthropic"][..]),
     ] {
         for name in names {
