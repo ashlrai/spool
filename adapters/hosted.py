@@ -227,7 +227,7 @@ def api(host, name, method, path, body=None, headers=None):
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
-    return json.loads(raw or b"{}")
+    return json.loads(raw.strip() or b"{}")
 
 
 def pull_request(items, field, remote):

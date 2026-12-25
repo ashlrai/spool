@@ -504,7 +504,7 @@ class ServiceTests(unittest.TestCase):
                 return self
 
             def read(self, most):
-                return json.dumps(self.body).encode()
+                return self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
 
             def close(self):
                 pass
@@ -690,6 +690,10 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(200, dict(latestRunId="run-1")),
                         (200, dict(status="FINISHED", git=dict(branches=123)))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+
+    def test_stop_accepts_a_whitespace_only_reply(self):
+        self.replies = [(204, b" \n")]
+        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
 
 
 if __name__ == "__main__":
