@@ -272,7 +272,11 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 /* A job's model is part of its evidence, not a truncated worker preference. */
 .jobWorkers{max-width:100%}
 .jobWorkers .inlineName>span:last-child{flex:1;min-width:0}
+.jobWorkers .jobWorkerIdentity{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
+.jobWorkerIdentity b{overflow:hidden;min-width:0;text-overflow:ellipsis}
+.jobWorkerIdentity small{flex:none}
 .jobWorkers .modelLine>span:last-child{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+@container(min-width:561px){:is(.jobs,.results):has(.jobWorkers .modelLine) td{height:58px}}
 .jobs td:nth-child(2){width:128px}
 .jobs td:nth-child(3){width:192px}
 .jobs td:nth-child(4){width:80px}

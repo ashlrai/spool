@@ -73,6 +73,19 @@ const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message
   actions:{...solo,team:{writer:'opus',readers:['grok','agy']}},eligible_actions:{opus:funding,grok:funding,qwen:funding,team:funding},mix:{calls:{opus:310,grok:120,devin:64,agy:90,qwen:210}},
   queue:{counts:{running:7,queued:9,held:1,verified:64,failed:7},all_counts:{},units:140,consumer_active:true,stopping:false,paused:false,kept:{error:null},other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:now-90,jobs,away}}
 
+/** Brand checks use explicit synthetic call and job receipts, alongside the older unknown jobs. */
+const receiptModel=(name:string,model:string,mark:string,effort:string):Omit<Uses,'from'>=>({
+  name,model,mark,effort,words:name+' '+effort,exact:true,fast:false
+})
+const geminiReceipt=receiptModel('Gemini 4 Neon','gemini-4-neon-medium','gemini','medium')
+const opusReceipt=receiptModel('Opus 5.6','opus-5.6','claude','medium')
+export const recordedModels:Snapshot={...snapshot,queue:{...snapshot.queue,jobs:jobs.map(j=>{
+  if(j.id===running[3].id&&j.calling)return {...j,calling:{...j.calling,uses:{agy:geminiReceipt}}}
+  if(j.id===over[8].id)return {...j,uses:opusReceipt}
+  if(j.id===over[11].id)return {...j,uses:geminiReceipt}
+  return j
+})}}
+
 /** A model with every effort that its tool has, and each of them again in fast mode where it has that. */
 const model=(worker:string,name:string,mark:string,usual?:string,quick=false):Model=>({name,mark,ways:(quick?[undefined,true]:[undefined]).flatMap(fast=>
   (usual?['low','medium','high','extra high','max']:[undefined]).map(effort=>({worker,pick:{model:name.toLowerCase(),effort,fast},effort,fast,usual:!fast&&effort===usual})))})
