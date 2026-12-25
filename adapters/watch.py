@@ -246,11 +246,10 @@ class Mission:
             self.sources.append(path)
             chain = []
             for parent in path.parents:
-                if parent == self.root:
+                if parent in seen_dirs:
                     break
-                if parent not in seen_dirs:
-                    chain.append(parent)
-                    seen_dirs.add(parent)
+                chain.append(parent)
+                seen_dirs.add(parent)
             self.dirs.extend(reversed(chain))
         self.definition = self.last_error = self.settled = self.pending = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
