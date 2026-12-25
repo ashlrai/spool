@@ -166,6 +166,7 @@ mod fleet {
     pub static READS: AtomicUsize = AtomicUsize::new(0);
     pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static CHECK_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static CHECK_DIR_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
     pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
@@ -184,6 +185,9 @@ mod fleet {
 
     pub fn check_dir(_: &Path) -> Result<bool> {
         CHECK_DIR_CALLS.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = *CHECK_DIR_ERROR.lock().unwrap_or_else(|e| e.into_inner()) {
+            bail!("{error}");
+        }
         Ok(true)
     }
 
@@ -986,6 +990,32 @@ fn a_sign_in_scan_checks_the_inventory_directory_once_for_the_fleet() {
         fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+}
+
+#[test]
+fn a_sign_in_scan_propagates_the_inventory_directory_error_across_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    *fleet::CHECK_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some("inventory metadata unreadable");
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    *fleet::CHECK_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    for host in &hosts {
+        let row = &view[host];
+        assert_eq!(row["scan_failed"], true);
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(error.contains("inventory metadata unreadable"), "{error}");
+        assert!(!error.contains("invalid inventory directory"), "{error}");
+    }
 }
 
 #[test]
