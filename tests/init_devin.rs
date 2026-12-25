@@ -1122,3 +1122,37 @@ fn starter_check_rejects_a_non_regular_slots_file_without_blocking() {
     };
     assert_eq!(status.code(), Some(1));
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_devin_workspace_names_the_flag_and_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let unreadable = root.join("unreadable");
+    fs::create_dir(&unreadable).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            unreadable.to_str().unwrap(),
+        ],
+        2,
+    );
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("--devin-workspace") && text.contains("cannot be read"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}

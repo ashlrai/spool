@@ -920,9 +920,29 @@ pub fn init(options: Options) -> Result<Value> {
             path.is_dir(),
             "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
         );
-        let real = path.canonicalize()?;
+        let real = path.canonicalize().with_context(|| {
+            format!(
+                "--devin-workspace {} cannot be accessed; check its permissions",
+                path.display()
+            )
+        })?;
+        let mut entries = fs::read_dir(&real).with_context(|| {
+            format!(
+                "--devin-workspace {} cannot be read; check its permissions",
+                path.display()
+            )
+        })?;
         ensure!(
-            fs::read_dir(&real)?.next().is_none(),
+            entries
+                .next()
+                .transpose()
+                .with_context(|| {
+                    format!(
+                        "--devin-workspace {} cannot be read; check its permissions",
+                        path.display()
+                    )
+                })?
+                .is_none(),
             "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
         );
         ensure!(
