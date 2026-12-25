@@ -605,15 +605,16 @@ class Windows:
         self.kernel.OpenProcess.restype = handle
         if not self.kernel.K32EnumProcesses(ids, UINT(c.sizeof(ids)), c.byref(size)):
             return
+        path, length, memory = c.create_unicode_buffer(1024), UINT(), ProcessMemory()
+        memory.cb = c.sizeof(memory)
+        made, ended, kernel, user = U64(), U64(), U64(), U64()
         for pid in ids[:size.value // c.sizeof(UINT)]:
             # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
             if not program:
                 continue
             try:
-                path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
-                memory.cb = c.sizeof(memory)
-                made, ended, kernel, user = U64(), U64(), U64(), U64()
+                length.value = 1024
                 if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
                     folder, _, name = path.value.rpartition("\\")
                     command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name

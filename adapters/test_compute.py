@@ -849,6 +849,56 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(calls, {"memory": 1, "times": 1})
         self.assertEqual(still_open, [])
 
+    def test_windows_running_reuses_buffers_across_processes(self):
+        paths = {1: "C:\\Program Files\\Ollama\\ollama.exe"}
+        paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(2, 22)})
+        buffers = []
+        real_buffer = c.create_unicode_buffer
+
+        def counted_buffer(size):
+            buffers.append(size)
+            return real_buffer(size)
+
+        class Kernel:
+            @staticmethod
+            def K32EnumProcesses(ids, _size, used):
+                ids[:len(paths)] = list(paths)
+                used._obj.value = 4 * len(paths)
+                return 1
+
+            @staticmethod
+            def OpenProcess(_rights, _inherit, pid):
+                return pid.value
+
+            @staticmethod
+            def QueryFullProcessImageNameW(program, _flags, path, length):
+                if length._obj.value != 1024:
+                    raise AssertionError("buffer length was not reset")
+                path.value = paths[program.value]
+                length._obj.value = len(path.value)
+                return 1
+
+            @staticmethod
+            def K32GetProcessMemoryInfo(_program, memory, _size):
+                memory._obj.used = 2 * m.GIB
+                return 1
+
+            @staticmethod
+            def GetProcessTimes(_program, _made, _ended, kernel, user):
+                kernel._obj.value, user._obj.value = 10_000_000, 5_000_000
+                return 1
+
+            @staticmethod
+            def CloseHandle(_program):
+                pass
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        with patch.object(m.c, "create_unicode_buffer", counted_buffer):
+            self.assertEqual(m.model_servers(host.running()), [
+                dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=1500)])
+        self.assertEqual(buffers, [1024])
+
     def test_windows_running_closes_process_handle_on_early_exit_or_error(self):
         still_open = []
         fail = [False]
