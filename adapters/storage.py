@@ -326,9 +326,13 @@ class Models:
                     for part in (host, "library/"):
                         name = name[len(part):] if name.startswith(part) else name
                     name = ":".join(name.rsplit("/", 1))
-                    layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
-                    more = sum(layers[digest] for digest in layers.keys() - owner.keys())
-                    row = owner.get(max(layers, key=layers.get))
+                    try:
+                        layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
+                        more = sum(layers[digest] for digest in layers.keys() - owner.keys())
+                        row = owner.get(max(layers, key=layers.get))
+                    except (OSError, KeyError, TypeError, ValueError):
+                        self.refused["~/.ollama"] = "keeps its models in a way that Spool does not know"
+                        continue
                     if not row:
                         row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)
                     elif ("Ollama", name) not in row["ids"]:  # Another name for the same weights.

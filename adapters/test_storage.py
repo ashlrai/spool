@@ -1029,6 +1029,13 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
         self.assertEqual(report["refused"], {"~/.ollama": "keeps its models in a way that Spool does not know"})
 
+    def test_a_half_written_manifest_hides_no_other_model(self):
+        self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/broken/latest", b"")
+        self.pulled(self.home / ".ollama/models", "plain:latest", ("e", 40_000))
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["plain:latest"])
+        self.assertEqual(report["refused"], {"~/.ollama": "keeps its models in a way that Spool does not know"})
+
     @unittest.skipUnless(POSIX, "links")
     def test_a_settings_file_behind_a_link_is_not_read(self):
         self.file(self.root / "elsewhere/maker/Chat-4bit/model.safetensors")
