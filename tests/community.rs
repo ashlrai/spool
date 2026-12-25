@@ -1333,3 +1333,23 @@ fn prepare_through_a_missing_parent_traversal_refuses_before_creating_folders() 
     assert!(!root.join("PRIVATE missing").exists());
     assert!(!root.join("work").exists());
 }
+
+#[test]
+fn fresh_checks_dangling_links_before_missing_parent_traversals() {
+    let source = include_str!("../src/community.rs");
+    let fresh = source
+        .split_once("fn fresh(dir: &Path) -> Result<()> {")
+        .unwrap()
+        .1
+        .split_once("\nfn prepare(")
+        .unwrap()
+        .0;
+    let dangling = fresh.find("p.is_symlink() && p.metadata().is_err()").unwrap();
+    let traversal = fresh.find("std::path::Component::ParentDir").unwrap();
+    assert!(dangling < traversal);
+    assert_eq!(
+        fresh.matches(".ancestors()").count(),
+        2,
+        "the two checks must keep separate filesystem passes"
+    );
+}
