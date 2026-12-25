@@ -452,6 +452,25 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_writable_helper_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            folder = shared / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            folder.chmod(0o700)
+            shared.chmod(0o777)
+            try:
+                with patch("desktop.HELPER", helper):
+                    self.display([WEEK])
+            finally:
+                shared.chmod(0o700)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_other_user_helper_or_folder_is_refused(self):
         real_lstat = Path.lstat
         other_uid = os.geteuid() + 1
