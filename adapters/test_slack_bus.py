@@ -356,6 +356,18 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue()), {
             "state": "rate_limited", "check_local_receipt": True, "retry_after_seconds": 17})
 
+    def test_reconcile_required_output_keeps_the_pending_id_before_the_check_flag(self):
+        stdout = io.StringIO()
+        argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
+                "--expect-pool", "0" * 64, "--id", "issue", "replies"]
+        with patch.object(bus, "Local"), \
+                patch.object(bus, "receive", side_effect=bus.Hold("reconcile_required", id="pending")), \
+                patch.object(sys, "argv", argv), \
+                patch.object(sys, "stdout", stdout):
+            self.assertEqual(bus.main(), 2)
+        self.assertEqual(stdout.getvalue(),
+                         '{"state": "reconcile_required", "id": "pending", "check_local_receipt": true}\n')
+
     def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
         for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
             with self.subTest(token=token), patch.object(bus.http.client, "HTTPSConnection") as http:
