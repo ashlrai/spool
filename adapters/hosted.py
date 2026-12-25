@@ -199,9 +199,9 @@ def codex_look(args, job):
                 log.seek(at)
                 data = log.read(seen - at) + fresh
         lines = data.splitlines(True)
-        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         if lines and not lines[-1].endswith((b"\n", b"\r")):
-            data = data[:-len(lines[-1])]
+            data = data[:-len(lines.pop())]
+        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         at += len(data)
     try:
         mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
