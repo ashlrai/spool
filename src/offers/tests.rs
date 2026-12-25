@@ -448,7 +448,10 @@ fn an_unreadable_browser_reading_says_it_could_not_be_read() {
     struct Broken;
     impl std::io::Read for Broken {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "closed",
+            ))
         }
     }
     assert_eq!(
