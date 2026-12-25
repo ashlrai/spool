@@ -119,7 +119,21 @@ impl Panel {
     }
 }
 
+fn marker_age(state: &Path) -> Option<u64> {
+    let marker = fs::symlink_metadata(state.join(OWN)).ok()?;
+    // The clock can have been set back since.
+    if !marker.file_type().is_file() {
+        return None;
+    }
+    Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
+}
+
 fn touch(state: &Path) -> Result<()> {
+    if marker_age(state).is_some_and(|ago| ago < 3_600) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    MARKER_WRITES.with(|count| count.set(count.get() + 1));
     tempfile::NamedTempFile::new_in(state)?
         .persist(state.join(OWN))
         .map_err(|err| err.error)?;
@@ -128,14 +142,7 @@ fn touch(state: &Path) -> Result<()> {
 
 /// Whether Spool takes free resets by itself: a check that may was here within a day.
 pub(crate) fn by_itself(state: &Path) -> bool {
-    let Ok(marker) = fs::symlink_metadata(state.join(OWN)) else {
-        return false;
-    };
-    // The clock can have been set back since.
-    marker.file_type().is_file()
-        && marker
-            .modified()
-            .is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago.as_secs() < 86_400))
+    marker_age(state).is_some_and(|ago| ago < 86_400)
 }
 
 /// What was in the way of the last reading of Duet's credit, and what helps.
@@ -251,6 +258,7 @@ fn account(pool: &Pool) -> bool {
 #[cfg(test)]
 thread_local! {
     static POOL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MARKER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn pool_hash(pool: &Pool) -> Result<String> {

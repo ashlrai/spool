@@ -680,3 +680,38 @@ fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     );
 }
+
+#[test]
+fn touching_a_fresh_reset_marker_reuses_it_until_it_ages() {
+    let d = tempfile::tempdir().unwrap();
+    MARKER_WRITES.with(|count| count.set(0));
+    for _ in 0..20 {
+        touch(d.path()).unwrap();
+    }
+    assert_eq!(MARKER_WRITES.with(|count| count.get()), 1);
+    assert!(by_itself(d.path()));
+
+    let path = d.path().join(OWN);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_605);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    touch(d.path()).unwrap();
+    assert_eq!(MARKER_WRITES.with(|count| count.get()), 2);
+    assert!(by_itself(d.path()));
+
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+    assert!(!by_itself(d.path()));
+    touch(d.path()).unwrap();
+    assert_eq!(MARKER_WRITES.with(|count| count.get()), 3);
+    assert!(by_itself(d.path()));
+}
