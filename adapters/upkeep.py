@@ -359,11 +359,15 @@ def alive(pid):
         return False
 
 
+def macos_key(value):
+    return value.lower() if value.isascii() else unicodedata.normalize("NFD", value).casefold()
+
+
 def path_key(value):
     value = os.path.normcase(os.path.normpath(value))
     if PLATFORM != "macos":
         return value
-    return value.lower() if value.isascii() else unicodedata.normalize("NFD", value).casefold()
+    return macos_key(value)
 
 
 def quiet(install, cwd, now):
@@ -1122,7 +1126,7 @@ def validate_zip(archive, expected):
         for item in z.infolist():
             name = item.filename.rstrip("/")
             # macOS volumes usually ignore case and Unicode composition in names.
-            key = name.lower() if name.isascii() else unicodedata.normalize("NFD", name).casefold()
+            key = macos_key(name)
             parts = name.split("/")
             total += item.file_size
             require(

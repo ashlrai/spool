@@ -524,6 +524,12 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.quiet(install, self.root, False)
 
+    def test_macos_path_key_ignores_case_and_unicode_composition(self):
+        install = self.bin / "cl\u00e9"
+        for variant in (self.bin / "CL\u00c9", self.bin / "cle\u0301"):
+            with self.subTest(variant=variant):
+                self.assertEqual(u.macos_key(str(variant)), u.macos_key(str(install)))
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"
