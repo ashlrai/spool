@@ -3377,3 +3377,34 @@ fn compute_rejects_malformed_spool_versions() {
     let local = &p.ok(&["compute"])["machines"]["local"];
     assert_eq!(local["sample"]["spool"], "1.2.3");
 }
+
+#[test]
+fn invalid_machine_history_path_names_the_path_type_and_fix() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    let name = format!("compute-{}.json", p.revision);
+    fs::create_dir_all(&path).unwrap();
+    p.reject(
+        &["compute"],
+        &format!("{name} is a directory, expected a regular file; remove or replace it"),
+    );
+    fs::remove_dir(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let target = p.root().join("outside.json");
+        write(&target, "{}");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        p.reject(
+            &["compute"],
+            &format!("{name} is a symlink, expected a regular file; remove or replace it"),
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    let dir = p.state().join("inventory");
+    fs::remove_dir(&dir).unwrap();
+    write(&dir, "not a directory");
+    p.reject(
+        &["compute"],
+        "inventory is a regular file, expected a directory; remove or replace it",
+    );
+}
