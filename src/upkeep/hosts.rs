@@ -262,11 +262,14 @@ fn host_row(name: &str, host: Option<&Host>) -> Value {
     let places: Vec<_> = host.places.iter().collect();
     let mut row = keep::row(name, &has.join(", "), &places, host.reason.as_deref());
     // An unavailable or unsafe worker is not an empty computer, nor a confirmed
-    // current one. Preserve an explicit installer failure if one was observed.
+    // current one. Keep the place-specific update report as well.
     if let Some(waits) = unresolved {
         row["state"] = json!("waiting");
         if host.reason.is_none() {
-            row["waits"] = json!(waits);
+            let detail = row["waits"]
+                .as_str()
+                .map_or_else(|| waits.to_owned(), |place| format!("{place}. {waits}"));
+            row["waits"] = json!(detail);
         }
     }
     row["at"] = json!(host.at);
@@ -338,6 +341,42 @@ mod tests {
         assert_eq!(row["has"], "Not looked at yet");
         assert_eq!(row["state"], "waiting");
         assert!(row.get("at").is_none());
+    }
+
+    #[test]
+    fn unconfirmed_worker_preserves_the_app_update_explanations() {
+        for (worker, note) in [
+            ("unsafe", "Inspect the worker path before updating"),
+            ("changed", "Wait for another inspection to confirm the worker"),
+            ("", "No usable worker inspection receipt yet"),
+        ] {
+            let mut host = observed(worker);
+            for (state, reason, explanation) in [
+                (
+                    "failed",
+                    Some("setup_failed"),
+                    "0.1.23 did not start as the app. 0.1.22 stays until the next version. The setup program did not finish",
+                ),
+                ("manual", None, "The app needs you for 0.1.23"),
+                (
+                    "held",
+                    None,
+                    "You went back from 0.1.23. The app waits for the next version",
+                ),
+            ] {
+                host.places = vec![Place {
+                    kind: "desktop".into(),
+                    version: "0.1.22".into(),
+                    state: state.into(),
+                    reason: reason.map(str::to_owned),
+                    to: Some("0.1.23".into()),
+                    ..Place::default()
+                }];
+                let row = host_row("peer", Some(&host));
+                assert_eq!(row["state"], "waiting", "{worker}: {state}");
+                assert_eq!(row["waits"], format!("{explanation}. {note}"));
+            }
+        }
     }
 
     #[test]
