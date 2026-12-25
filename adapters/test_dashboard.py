@@ -153,6 +153,14 @@ class Dashboard(unittest.TestCase):
                 read("24-hour limit", label)
             self.assertEqual(read("This week", label)["remaining_bps"], 10000)
 
+    def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
+        start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
+        end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())
+        self.assertGreater(end - start, 86400)
+        rows = [["24-hour limit", "0% used", "Resets at 9:08 AM"]]
+        result = D["normalize"]("claude", rows, ZONE, start, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], end)
+
     def test_grok_included_plan_reset_is_distinct_from_api_credit(self):
         def read(value, reset="Resets Jan 7, 2030 (UTC)"):
             return D["normalize"](
