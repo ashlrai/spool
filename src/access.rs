@@ -19,6 +19,12 @@ use std::{
 
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
+#[cfg(target_os = "linux")]
+const NO_FOLLOW: i32 = 0x20000;
+#[cfg(target_os = "macos")]
+const NO_FOLLOW: i32 = 0x100;
+#[cfg(target_os = "windows")]
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -164,6 +170,39 @@ pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Opti
     said.providers.get(tool)?.ends_at
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn no_follow(options: &mut fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.custom_flags(NO_FOLLOW);
+}
+
+#[cfg(target_os = "windows")]
+fn no_follow(options: &mut fs::OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+    options.custom_flags(OPEN_REPARSE_POINT);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) fn read_marker(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    no_follow(&mut options);
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > 64 {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(65).read_to_string(&mut text).ok()?;
+    (text.len() <= 64).then_some(text)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub(crate) fn read_marker(_: &Path) -> Option<String> {
+    None
+}
+
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
     let meta = fs::symlink_metadata(path).ok()?;
     meta.file_type().is_file().then_some(meta)?.modified().ok()
@@ -223,8 +262,10 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     };
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
-                    let started = (meta.file_type().is_file() && meta.len() <= 64)
-                        .then(|| fs::read_to_string(&failed).ok())
+                    let started = meta
+                        .file_type()
+                        .is_file()
+                        .then(|| read_marker(&failed))
                         .flatten()
                         .and_then(|text| {
                             let text = text.trim();

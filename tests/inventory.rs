@@ -2504,6 +2504,22 @@ fn sign_in_failure_marker_never_follows_a_symlink() {
 
 #[cfg(unix)]
 #[test]
+fn reading_a_replaced_failure_marker_never_opens_a_symlink() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let marker = path.with_extension("failed");
+    let body = json!(p.now).to_string();
+    write(&marker, &body);
+    assert_eq!(access::read_marker(&marker), Some(body));
+    fs::remove_file(&marker).unwrap();
+    let target = p.root().join("outside.txt");
+    write(&target, "0");
+    std::os::unix::fs::symlink(&target, &marker).unwrap();
+    assert_eq!(access::read_marker(&marker), None);
+}
+
+#[cfg(unix)]
+#[test]
 fn machine_history_never_follows_a_symlink_to_another_file() {
     let p = Pool::new();
     let target = p.root().join("outside.json");
