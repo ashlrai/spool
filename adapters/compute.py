@@ -186,7 +186,10 @@ def label(text, limit=80):
     # A name a person knows. Anything that looks private is dropped whole.
     if text is None:
         return None
-    text = " ".join(str(text).split())
+    text = str(text).strip()
+    if len(text.splitlines()) > 1:
+        return None
+    text = " ".join(text.split())
     if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
         return None
     if not text.isprintable():

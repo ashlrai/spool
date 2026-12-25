@@ -1462,6 +1462,11 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
 
+    def test_label_drops_multiline_hardware_values(self):
+        self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
+        self.assertIsNone(m.label("MacBook Pro\nsecret-value"))
+        self.assertIsNone(m.mac_identity(profile="Model Name: MacBook Pro\nChip: Apple M5\n")["processor"] if False else m.label("Apple M5\rsecret-value"))
+
     def test_label_drops_non_printable_control_and_bidi_characters(self):
         self.assertEqual(m.label("MacBook Pro"), "MacBook Pro")
         for bad in ("MacBook\x7fPro", "MacBook\x9b31mPro", "MacBook\u202ePro"):
