@@ -800,6 +800,52 @@ class PeerSetupTests(unittest.TestCase):
             self.assertFalse(self.works())
         self.assertEqual(run.call_args.kwargs["env"], {})
 
+    def test_ps_only_scans_processes_of_this_account(self):
+        empty = subprocess.CompletedProcess([], 0, b"")
+        with patch.object(peer.sys, "platform", "darwin"):
+            with patch.object(peer.subprocess, "run", return_value=empty) as run:
+                self.assertFalse(self.works())
+        self.assertEqual(run.call_args.args[0][1], "-xww")
+
+    def test_linux_process_entries_of_other_accounts_are_not_read(self):
+        worker = b"spool-home/worker.py"
+        opened = {}
+
+        class Cmdline:
+            def __init__(self, path):
+                self.path = path
+                self.reads = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def fileno(self):
+                return int(self.path.split("/")[2])
+
+            def read(self):
+                self.reads += 1
+                return worker
+
+        def cmdline(path, *args, **kwargs):
+            opened[path] = Cmdline(path)
+            return opened[path]
+
+        def owner(fd):
+            uid = os.geteuid() + (2 if fd == 1 else 0)
+            return os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+
+        with patch.object(peer.sys, "platform", "linux"):
+            with patch.object(peer.os, "listdir", return_value=["1", "2"]):
+                with patch.object(os, "fstat", side_effect=owner):
+                    with patch("builtins.open", side_effect=cmdline):
+                        self.assertTrue(self.works())
+        foreign = opened["/proc/1/cmdline"]
+        own = opened["/proc/2/cmdline"]
+        self.assertEqual((foreign.reads, own.reads), (0, 1))
+
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
 
