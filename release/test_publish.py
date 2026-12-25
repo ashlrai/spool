@@ -837,6 +837,15 @@ class PublishTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(str(missing), done.stderr)
         self.assertIn("FileNotFoundError", done.stderr)
+        self.assertIn("Create or fix the file, or run without --notes", done.stderr)
+        self.assertNotIn("Run it again to carry on", done.stderr)
+        empty = self.root / "empty-notes.md"
+        empty.write_text("\n", encoding="utf-8")
+        done = subprocess.run([sys.executable, "-B", str(publish.ROOT / "release/publish.py"),
+                               "--notes", str(empty)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"notes file {empty} is empty", done.stderr)
+        self.assertIn("run without --notes", done.stderr)
 
     def test_homebrew_gets_the_version_and_four_checksums_after_the_release(self):
         before = self.brew()

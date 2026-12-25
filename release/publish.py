@@ -627,7 +627,16 @@ if __name__ == "__main__":
                         help=f"Do not wait {OUTSIDE} hours after a change from outside, because you have read it")
     options = parser.parse_args()
     try:
-        publish(options.notes and options.notes.read_text(encoding="utf-8").strip(), options.every, options.at_once)
+        notes = options.notes and options.notes.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as error:
+        detail = getattr(error, "strerror", None) or error
+        sys.exit(f"Release stopped ({type(error).__name__}): cannot read notes file {options.notes}: "
+                 f"{detail}. Create or fix the file, or run without --notes.")
+    if options.notes and not notes:
+        sys.exit(f"Release stopped: notes file {options.notes} is empty. "
+                 "Write what is new in it or run without --notes.")
+    try:
+        publish(notes, options.every, options.at_once)
     except ReleaseError as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
