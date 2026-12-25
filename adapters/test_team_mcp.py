@@ -386,6 +386,15 @@ print(json.dumps(packet))
         self.assertTrue(all(packet["result"]["isError"] for packet in replies))
         self.native.call.assert_not_called()
 
+    def test_a_program_that_cannot_start_does_not_mean_a_missing_page(self):
+        self.native.call.side_effect = FileNotFoundError()
+        replies = self.exchange(
+            request(1, "tools/call", name="spool_docs", arguments={"page": "queue"}),
+            request(2, "tools/call", name="spool_changelog", arguments={"version": "0.1.10"}),
+        )
+        self.assertEqual([packet["result"]["content"][0]["text"] for packet in replies],
+                         ["Nothing read or changed. Check access and pool."] * 2)
+
     def test_docs_reject_oversized_find_and_page_before_calling_native(self):
         replies = self.exchange(
             request(1, "tools/call", name="spool_docs", arguments={"find": "a" * 257}),

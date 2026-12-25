@@ -441,9 +441,9 @@ class Server:
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
-                if "page" in fields and not isinstance(problem, Slow):
+                if "page" in fields and not isinstance(problem, (Slow, OSError)):
                     message = "There is no such page. Leave out `page` to list them all."
-                if "version" in fields and not isinstance(problem, Slow):
+                if "version" in fields and not isinstance(problem, (Slow, OSError)):
                     message = "There is no such version. Leave out `version` to read the changelog."
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
