@@ -315,7 +315,7 @@ def setup(worker_sha256, expected, payload_hex):
             prune()
             return "upgraded", old, old
         if previous:
-            if saved is None or saved[0][2] & 0o077:
+            if saved is None or stat.S_IMODE(saved[0][2]) != 0o600:
                 # Other accounts must not read the old worker through a loose copy.
                 backup = publish(folder, backup_name, previous[1], saved, guard)
             else:
