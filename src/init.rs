@@ -943,7 +943,7 @@ pub fn init(options: Options) -> Result<Value> {
         Some(
             real.to_str()
                 .context("expected a UTF-8 Devin workspace")?
-                .to_owned()
+                .to_owned(),
         )
     } else {
         None
