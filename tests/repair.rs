@@ -604,6 +604,21 @@ fn low_repair_budget_names_the_minimum_required_budget() {
 }
 
 #[test]
+fn unpinned_verifier_file_argument_is_refused_before_checking() {
+    let r = Repo::new();
+    r.write("two words", "loose\n");
+    r.write("count", "");
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--pin") && error.contains("two words"),
+        "{error}"
+    );
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn conflicting_repair_pin_is_named_before_checking() {
     let r = Repo::new();
     // One is already a worker file, the other is already pinned.
