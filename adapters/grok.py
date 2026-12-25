@@ -98,12 +98,14 @@ class UsageScan:
                 pos = chunk.find(10, pos)
                 if pos < 0:
                     return
-            if fast and self.state == 4 and self.plan == 6:
-                finish = TOKEN_END(chunk, pos)
-                if finish is None:
-                    return
-                self.plan = 0
-                start = TOKEN_START(chunk, finish.start())
+            if fast and self.state == 4 and self.plan in (0, 6):
+                if self.plan == 6:
+                    finish = TOKEN_END(chunk, pos)
+                    if finish is None:
+                        return
+                    self.plan = 0
+                    pos = finish.start()
+                start = TOKEN_START(chunk, pos)
                 if start is None:
                     return
                 pos = start.start()
