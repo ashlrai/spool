@@ -2374,6 +2374,27 @@ fn machine_history_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
+fn machine_scans_reject_model_server_names_that_are_not_plain_labels() {
+    let p = Pool::new();
+    for name in ["PRIVATE_username", "line\nbreak"] {
+        let mut row = sample(p.now);
+        row["model_servers"] = json!([{"name":name,"memory_bytes":0,"cpu_ms":0}]);
+        p.stub("ssh", &row);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert!(peer["sample"].is_null());
+        assert!(
+            peer["scan_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid machine sample")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_machine_scan_says_how_to_recover() {
     let p = Pool::new();
     let offline = ["compute", "--host", PEER];

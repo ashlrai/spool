@@ -63,8 +63,8 @@ pub(crate) enum Pressure {
     Unknown,
 }
 
-fn plain_label(value: &Option<String>) -> bool {
-    value.as_deref().is_none_or(|text| {
+fn plain_label(value: Option<&str>) -> bool {
+    value.is_none_or(|text| {
         let lower = text.to_ascii_lowercase();
         !text.is_empty()
             && text.len() <= 80
@@ -182,9 +182,11 @@ impl Sample {
                 .as_deref()
                 .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             && self.model_servers.len() <= 16
-            && self.model_servers.iter().all(|s| s.name.len() <= 64)
-            && plain_label(&self.model)
-            && plain_label(&self.processor)
+            && self.model_servers.iter().all(|s| {
+                s.name.len() <= 64 && plain_label(Some(s.name.as_str()))
+            })
+            && plain_label(self.model.as_deref())
+            && plain_label(self.processor.as_deref())
     }
     pub(crate) fn live_metrics(&self, at: u64) -> Option<serde_json::Map<String, Value>> {
         if !self.fresh(at) {
