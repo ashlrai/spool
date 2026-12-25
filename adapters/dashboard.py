@@ -110,7 +110,7 @@ def date_time(value, zone):
     return timestamp(local, zone)
 
 
-def next_reset(line, zone, now):
+def next_reset(line, zone, now, *, today=None):
     match = re.fullmatch(
         r"Resets (?:(?:at)|([A-Za-z]{3,9})) (\d{1,2}:\d\d [AP]M)", line
     )
@@ -122,7 +122,8 @@ def next_reset(line, zone, now):
     clock = datetime(
         2000, 1, 1, hour % 12 + (12 if label.endswith("PM") else 0), int(minute)
     ).time()
-    today = datetime.fromtimestamp(now, zone).date()
+    if today is None:
+        today = datetime.fromtimestamp(now, zone).date()
     for offset in range(8):
         date = today + timedelta(days=offset)
         name = WEEKDAYS[date.weekday()]
@@ -363,6 +364,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         by_label = {}
         resets = {}
         readings = {}
+        today = None
         require(isinstance(rows, (list, tuple)))
         for row in rows:
             label = meter_row(row)[0]
@@ -384,7 +386,9 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                     bps = readings[value] = claude_meter(value)
                 end = resets.get(reset)
                 if end is None:
-                    end = resets[reset] = next_reset(reset, zone, now)
+                    if today is None:
+                        today = datetime.fromtimestamp(now, zone).date()
+                    end = resets[reset] = next_reset(reset, zone, now, today=today)
                 if key == "24-hour limit":
                     require(end <= now + 86400)
             else:
