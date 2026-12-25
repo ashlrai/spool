@@ -160,6 +160,7 @@ impl Sample {
         let pair = |used: Option<u64>, total: Option<u64>| {
             used.is_none_or(|n| total.is_some_and(|t| n <= t))
         };
+        let mut servers = BTreeSet::new();
         self.version == 1
             && matches!(self.platform.as_str(), "macos" | "linux" | "windows")
             && self.observed_at > 0
@@ -185,6 +186,7 @@ impl Sample {
             && self.model_servers.iter().all(|s| {
                 s.name.len() <= 64
                     && plain_label(Some(s.name.as_str()))
+                    && servers.insert(s.name.as_str())
                     && s.idle_since
                         .is_none_or(|since| (1..=self.observed_at).contains(&since))
             })
