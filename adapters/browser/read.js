@@ -113,26 +113,27 @@ function readDashboard(source, account, labels, offers) {
     if (meters.length > 32) return null;
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
     const counts = new Map();
+    const deep = [];
     for (const bar of meters) {
-      let p = bar;
-      for (let depth = 0; depth < 5; depth++) {
+      const own = counts.get(bar);
+      if (own !== null) counts.set(bar, own ? null : bar);
+      let p = bar, depth = 0;
+      for (; depth < 5; depth++) {
         p = p.parentElement;
         if (!p || p === panel) break;
-        const n = counts.get(p) || 0;
-        if (n > 1) break;
-        counts.set(p, n + 1);
+        const seen = counts.get(p);
+        if (seen === null) break;
+        counts.set(p, seen ? null : bar);
       }
+      if (depth === 5) deep.push(bar);
     }
-    // The cap can miss a deep meter, so count a reached wrapper exactly before use.
+    // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
     const exact = new Map();
     const count = p => {
-      const n = counts.get(p) || 0;
-      if (n > 1 || meters.length === 1) return n;
-      if (!exact.has(p)) {
-        let total = 0;
-        for (const bar of meters) if (p.contains(bar) && ++total > 1) break;
-        exact.set(p, total);
-      }
+      const seen = counts.get(p);
+      if (!seen) return seen === null ? 2 : 0;
+      if (!deep.length) return 1;
+      if (!exact.has(p)) exact.set(p, deep.some(bar => bar !== seen && p.contains(bar)) ? 2 : 1);
       return exact.get(p);
     };
     const found = new Map();
