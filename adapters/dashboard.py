@@ -396,7 +396,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 if key == "24-hour limit":
                     end_local = datetime.fromtimestamp(end, zone).replace(tzinfo=None)
                     now_local = datetime.fromtimestamp(now, zone).replace(tzinfo=None)
-                    require(end_local <= now_local + timedelta(days=1))
+                    require(end <= now + 86400 or end_local <= now_local + timedelta(days=1))
             else:
                 require(value.endswith("% used"))
                 match = re.fullmatch(

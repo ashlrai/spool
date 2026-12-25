@@ -161,6 +161,14 @@ class Dashboard(unittest.TestCase):
         result = D["normalize"]("claude", rows, ZONE, start, ["24-hour limit=day"])
         self.assertEqual(result["windows"]["day"]["reset_at"], end)
 
+    def test_claude_daily_reset_crossing_spring_forward_is_not_rejected(self):
+        start = int(datetime.datetime(2030, 3, 9, 9, 8, tzinfo=ZONE).timestamp())
+        end = int(datetime.datetime(2030, 3, 10, 10, 8, tzinfo=ZONE).timestamp())
+        self.assertEqual(end - start, 86400)
+        rows = [["24-hour limit", "0% used", "Resets Sunday 10:08 AM"]]
+        result = D["normalize"]("claude", rows, ZONE, start, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], end)
+
     def test_grok_included_plan_reset_is_distinct_from_api_credit(self):
         def read(value, reset="Resets Jan 7, 2030 (UTC)"):
             return D["normalize"](
