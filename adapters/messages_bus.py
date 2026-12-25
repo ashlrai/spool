@@ -207,7 +207,12 @@ def main(argv=None):
         }
         result["next"] = guidance[str(reason)]
     except (Exception, KeyboardInterrupt):
-        code, result = 2, {"state": "unavailable", "check_local_receipt": True}
+        code, result = 2, {
+            "state": "unavailable", "check_local_receipt": True,
+            "next": ("The bridge was interrupted or hit an unexpected local error. "
+                     "Check the local receipt before retrying; if no claim was written, "
+                     "run the command again, otherwise do not retry the same message."),
+        }
     try:
         print(json.dumps(result), flush=True)
     except OSError:

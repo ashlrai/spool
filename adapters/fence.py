@@ -346,7 +346,8 @@ def serve(folders, room):
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
-                    by_id.setdefault(frozen(call.request), set()).add(call)
+                    call.key = key = frozen(call.request)
+                    by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}"
@@ -375,7 +376,7 @@ def serve(folders, room):
                 if call != 0 and not call.read():
                     calls.remove(call)
                     request = call.request
-                    if group := by_id.get(key := frozen(request)):
+                    if group := by_id.get(key := call.key):
                         group.discard(call)
                         if not group:
                             del by_id[key]

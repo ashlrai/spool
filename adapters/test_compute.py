@@ -964,6 +964,30 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(memory["swap_total_bytes"])
         self.assertIsNone(memory["swap_used_bytes"])
 
+    def test_windows_memory_failure_reports_missing_total_memory_on_stderr(self):
+        class Broken:
+            @staticmethod
+            def K32GetPerformanceInfo(_stats, _size):
+                return 0
+
+            @staticmethod
+            def GlobalMemoryStatusEx(_value):
+                return 0
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel, host.threads = Broken(), 4
+        host.snapshot = lambda: ((100, 100), None, None)
+        err = io.StringIO()
+        with patch.object(m.os, "sysconf", side_effect=OSError, create=True), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(ValueError):
+                sample(host)
+        self.assertEqual(
+            err.getvalue(),
+            "Compute sampling could not read total memory. "
+            "Check that system counters are readable (such as /proc on Linux) and try again.\n",
+        )
+
     def test_windows_disk_counts_only_what_the_quota_of_the_user_allows(self):
         usage = m.shutil.disk_usage("/")._replace(total=10 * m.GIB, free=500 * m.GIB)
 

@@ -589,8 +589,9 @@ class Windows:
             return windows_memory(stats, optional(self.pagefiles))
         fallback = MemoryStatus()
         fallback.length = c.sizeof(fallback)
-        if not self.kernel.GlobalMemoryStatusEx(c.byref(fallback)):
-            raise OSError
+        if not optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback)):
+            return dict(ram_total_bytes=None, ram_available_bytes=None,
+                        swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
         return dict(ram_total_bytes=fallback.physical, ram_available_bytes=fallback.available,
                     swap_total_bytes=None, swap_used_bytes=None,
                     memory_pressure=memory_signal(fallback.physical, fallback.available))

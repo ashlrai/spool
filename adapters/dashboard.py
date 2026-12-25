@@ -11,6 +11,7 @@ import contextlib
 from datetime import datetime, timedelta
 import fcntl
 from fractions import Fraction
+from functools import cache
 import hashlib
 import io
 import json
@@ -262,29 +263,19 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     matched = False
     active = {}
     issued = {}
-    times = {}
-    amounts = {}
-    scope_lists = {}
-
+    @cache
     def when(value):
-        instant = times.get(value)
-        if instant is None:
-            instant = times[value] = date_time(value, zone)
-        return instant
+        return date_time(value, zone)
 
-    def cents(text, separator):
-        pair = amounts.get(text)
-        if pair is None:
-            pair = amounts[text] = cents_pair(text, separator)
-        return pair
+    @cache
+    def cents(text):
+        return cents_pair(text, " of " if source == "anthropic" else " / ")
 
+    @cache
     def grant_scopes(text):
-        parsed = scope_lists.get(text)
-        if parsed is None:
-            parts = [part.strip() for part in text.split(",")]
-            require(all(parts) and len(set(parts)) == len(parts))
-            parsed = scope_lists[text] = sorted(parts)
-        return parsed
+        parts = [part.strip() for part in text.split(",")]
+        require(all(parts) and len(set(parts)) == len(parts))
+        return sorted(parts)
 
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
@@ -295,7 +286,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
-            left, total = cents(balance, " of ")
+            left, total = cents(balance)
             if name != grant:
                 continue
             scopes = grant_scopes(scope)
@@ -303,7 +294,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 continue
         else:
             received, state, balance, expires = row
-            left, total = cents(balance, " / ")
+            left, total = cents(balance)
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
                 start = when(received)

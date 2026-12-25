@@ -141,8 +141,11 @@ def gone(path, name):
         while not os.path.lexists(above) and os.path.dirname(above) != above:
             above = os.path.dirname(above)
         top = os.path.dirname(above) == above or above in ("/Volumes", "/mnt", "/media")
-        with os.scandir(above) as items:
-            return not top and next(items, None) is not None
+        try:
+            with os.scandir(above) as items:
+                return not top and next(items, None) is not None
+        except NotADirectoryError:
+            return not top
     except (OSError, ValueError):
         return False
 

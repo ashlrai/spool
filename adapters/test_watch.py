@@ -728,6 +728,23 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_spool_exit_codes_124_and_tempfail_are_reported_as_spool_exit(self):
+        for code in (124, watch.EX_TEMPFAIL):
+            with self.subTest(code=code):
+                self.mock_spool(before=f"if action == 'inspect': sys.exit({code})")
+                (failure,) = self.once(code=code)
+                self.assertEqual(
+                    failure,
+                    dict(
+                        version=1,
+                        event="inspect_failed",
+                        mission=1,
+                        code=code,
+                        reason="spool_exit",
+                        action="run watch again",
+                    ),
+                )
+
     def test_process_limit_is_retried_without_ex_tempfail(self):
         real = subprocess.run
         real_os = watch.os

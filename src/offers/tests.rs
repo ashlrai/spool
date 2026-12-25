@@ -1412,3 +1412,65 @@ fn refresh_only_and_conflicting_offer_options_are_rejected() {
     assert!(!dir.path().join("offers.lock").exists());
     assert!(!by_itself(dir.path()));
 }
+
+#[test]
+fn checking_offers_without_a_claude_subscription_does_not_load_the_ledger() {
+    let (p, _, mut view) = fixture();
+    let mut unsupported = p.clone();
+    unsupported
+        .groups
+        .get_mut("claude")
+        .unwrap()
+        .windows
+        .retain(|id| id != WEEK);
+    unsupported.validate().unwrap();
+    assert!(!account(&unsupported));
+
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(hash(&p).unwrap()),
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap();
+
+    let read_only = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: false,
+        pool_sha256: None,
+        all_in: false,
+    };
+
+    LEDGER_LOADS.with(|count| count.set(0));
+    for _ in 0..5 {
+        let report = run(&unsupported, dir.path(), read_only()).unwrap();
+        assert_eq!(report["supported"], false);
+        assert_eq!(report["state"], "unknown");
+        assert!(report["offer"].is_null());
+    }
+    assert_eq!(LEDGER_LOADS.with(|count| count.get()), 0);
+
+    let report = run(&p, dir.path(), read_only()).unwrap();
+    assert_eq!(report["supported"], true);
+    assert_eq!(report["offer"]["observed_at"], at);
+    assert_eq!(LEDGER_LOADS.with(|count| count.get()), 1);
+}

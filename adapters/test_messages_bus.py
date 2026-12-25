@@ -743,6 +743,20 @@ class PacketTests(unittest.TestCase):
         self.assertIn("Invalid arguments", stderr.getvalue())
         runner.assert_not_called()
 
+    def test_interrupted_or_unexpected_bridge_error_explains_recovery(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        for err in [KeyboardInterrupt(), RuntimeError("PRIVATE")]:
+            stdout = io.StringIO()
+            with patch.object(bus, "bridge", side_effect=err), redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["state"], "unavailable")
+            self.assertTrue(result["check_local_receipt"])
+            self.assertIn("Check the local receipt", result["next"])
+            self.assertIn("do not retry the same message", result["next"])
+            self.assertNotIn("PRIVATE", stdout.getvalue())
+
 
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
 class BridgeTests(unittest.TestCase):

@@ -418,6 +418,26 @@ class CommandTests(unittest.TestCase):
         running.stop.assert_called_once_with()
         self.assertEqual(said.getvalue(), "")
 
+    def test_a_request_id_is_frozen_once_for_a_call(self):
+        scans = 0
+
+        class Counted(dict):
+            def items(self):
+                nonlocal scans
+                scans += 1
+                return super().items()
+
+        request = Counted(id=1)
+        scans = 0
+        frame = dict(id=request, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        running = Mock(request=request, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        with patch("json.loads", return_value=frame), patch("json.dumps", return_value="{}"), \
+                patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[b"request\n", b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(scans, 1)
+
     def test_finishing_calls_does_not_scan_all_running_calls(self):
         checks = 0
 

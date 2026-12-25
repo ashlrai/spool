@@ -264,8 +264,14 @@ impl Kept {
         }
         lines.push(self.command());
         if self.status(alive) == "failed" {
+            let pool = match self.order.pool.strip_prefix(&self.order.folder) {
+                Ok(rel) if rel == Path::new("pool.json") => String::new(),
+                Ok(rel) => format!("--pool {} ", rel.display()),
+                Err(_) if self.order.pool.as_os_str().is_empty() => String::new(),
+                Err(_) => format!("--pool {} ", self.order.pool.display()),
+            };
             lines.push(format!(
-                "To try now: spool service start --name {name} {}",
+                "To try now: spool {pool}service start --name {name} {}",
                 with_time(&self.order.args, self.order.seconds).join(" ")
             ));
         }

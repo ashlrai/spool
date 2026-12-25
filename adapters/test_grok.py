@@ -140,6 +140,23 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_cli_temporary_files_stay_in_the_private_directory(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        env = run.call_args.args[3]
+        self.assertEqual(result["cli"], "ok")
+        self.assertEqual(env["TMPDIR"], run.call_args.args[2])
+        if grok.WINDOWS:
+            self.assertEqual(
+                (env["TEMP"], env["TMP"]), (env["TMPDIR"], env["TMPDIR"])
+            )
+
     def test_duplicate_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])
         with patch("grok.shutil.which", return_value=None) as which:

@@ -179,34 +179,26 @@ def codex_look(args, job):
     size = path.stat().st_size
     if size == seen:
         return dict(state="working")
-    if at is None or at > size or seen is None or seen > size or size - at > (1 << 16):
-        at = max(0, size - (1 << 16))
-        seen = at
-    last = seen
+    if seen is None or seen > size or size - at > (1 << 16):
+        at = seen = max(0, size - (1 << 16))
     fresh = b""
-    if last < size:
+    if seen < size:
         with path.open("rb") as log:
-            log.seek(last)
+            log.seek(seen)
             fresh = log.read()
-    if not fresh or fresh.splitlines() == [fresh]:
-        seen = last + len(fresh)
-        try:
-            mark.write_text(json.dumps(dict(at=at, end=False, seen=seen)))
-        except OSError:
-            pass
-        return dict(state="working")
-    data = fresh
-    if at < last:
-        with path.open("rb") as log:
-            log.seek(at)
-            data = log.read(last - at) + fresh
-    seen = last + len(fresh)
-    lines = data.splitlines(True)
-    ended = any(codex_events(lines, "turn.completed", "turn.failed"))
-    if lines and not lines[-1].endswith((b"\n", b"\r")):
-        data = data[:-len(lines[-1])]
+    if fresh and fresh.splitlines() != [fresh]:
+        data = fresh
+        if at < seen:
+            with path.open("rb") as log:
+                log.seek(at)
+                data = log.read(seen - at) + fresh
+        lines = data.splitlines(True)
+        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
+        if lines and not lines[-1].endswith((b"\n", b"\r")):
+            data = data[:-len(lines[-1])]
+        at += len(data)
     try:
-        mark.write_text(json.dumps(dict(at=at + len(data), end=ended, seen=seen)))
+        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
     except OSError:
         pass
     return dict(state="ended" if ended else "working")
@@ -314,6 +306,9 @@ def grok(method, path, body=None):
 
 
 def grok_start(args, job):
+    commit = job["commit"]
+    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+        raise Refused("The commit is not a full hash.")
     remote = "https://github.com/" + repository(job["remote"])
     # The same job always has the same identity, so it cannot begin twice.
     own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{job['commit']}/{job['job']}"))

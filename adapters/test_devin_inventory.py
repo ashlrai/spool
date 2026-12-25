@@ -173,6 +173,26 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
         self.assertEqual(calls, 2)
 
+    def test_plan_skips_regex_for_unrelated_status_and_profile_lines(self):
+        lines = (
+            ["Status: checking"] * 30
+            + ["Session: active"] * 30
+            + ["Profile: default"] * 30
+            + ["Location: us"] * 30
+            + ["Logged in", "Plan: Max"]
+        )
+        calls = 0
+        real = devin.re.match
+
+        def match(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real(*args, **kwargs)
+
+        with patch.object(devin.re, "match", side_effect=match):
+            self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
+        self.assertEqual(calls, 2)
+
     def test_plan_stops_scanning_once_status_cannot_succeed(self):
         tail = ["Status: checking"] * 50
         matches, searches = 0, 0

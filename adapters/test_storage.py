@@ -191,6 +191,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0, hours=1), set())
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_a_file_in_the_place_of_a_repository_proves_it_is_gone(self):
+        objects = self.root / "clones/app/.git/objects"
+        objects.mkdir(parents=True)
+        cache = self.cache(objects)
+        shutil.rmtree(self.root / "clones")
+        self.file(self.root / "clones", b"not a folder")
+        self.assertTrue(storage.gone(str(cache), cache.name))
+        self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
+        self.assertFalse(cache.exists())
+
     def test_what_else_lies_beside_the_check_caches_stays(self):
         names = ("notes.txt", "backup/built/unit/0/spool", "0123456789abcdeg/built/unit/0/spool")
         kept = [self.file(self.checks / name) for name in names]

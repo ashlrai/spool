@@ -1696,3 +1696,27 @@ fn a_supervisor_does_not_reread_the_record_between_rounds() {
     assert!(reads <= 3, "reads={reads}: {finished}");
     place.end();
 }
+
+#[test]
+fn a_failed_command_of_another_pool_names_that_pool_in_its_hint() {
+    let place = Place::new();
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let out = place.run(&[
+        "--pool",
+        "other.json",
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "70",
+        "missing.json",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hint = "To try now: spool --pool other.json service start --name improve improve run missing.json --for-seconds 70";
+    assert!(says(&row, "summary", hint), "{row}");
+    let status = place.status();
+    assert!(says(&status, "summary", hint), "{status}");
+    place.end();
+}
