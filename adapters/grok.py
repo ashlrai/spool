@@ -31,6 +31,7 @@ WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
 TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
 TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
+PLAN_WORD = re.compile(rb"\bplan\b", re.IGNORECASE).search
 
 
 class Problem(Exception):
@@ -99,6 +100,19 @@ class UsageScan:
                 if pos < 0:
                     return
             if fast and self.state == 4 and self.plan in (0, 6):
+                newline = chunk.find(10, pos)
+                if newline >= 0:
+                    at = pos
+                    while True:
+                        match = PLAN_WORD(chunk, at, newline)
+                        if match is None:
+                            self.plan = 0
+                            pos = newline
+                            break
+                        if match.start() != 0 or self.plan == 0:
+                            self.found = True
+                            return
+                        at = match.end()
                 if self.plan == 6:
                     finish = TOKEN_END(chunk, pos)
                     if finish is None:

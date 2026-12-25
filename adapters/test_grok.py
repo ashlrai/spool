@@ -422,6 +422,15 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.end())
         self.assertLess(step.call_count * 10, len(description))
 
+    def test_help_short_words_are_matched_without_walking_each_byte(self):
+        description = (b"p " * 1024) + b"plan"
+        line = b"  usage    " + description + b"\n"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(line)
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+
     def test_help_fast_path_resets_at_newline_without_extra_token_scan(self):
         scan = grok.UsageScan()
         with patch("grok.TOKEN_START", wraps=grok.TOKEN_START) as start:
