@@ -273,7 +273,8 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     if path is not None:
-        path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
+        unique = dict.fromkeys(path.split(os.pathsep))
+        path = os.pathsep.join(p for p in unique if os.path.isabs(p))
     return path or os.defpath
 
 
