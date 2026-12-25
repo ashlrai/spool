@@ -37,7 +37,7 @@ COMMANDS = {
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
-SEARCH = tuple({os.path.realpath(p): p for p in SEARCH}.values())
+SEARCH = tuple(dict.fromkeys(Path(os.path.realpath(p)) for p in SEARCH))
 
 
 class Unavailable(Exception):

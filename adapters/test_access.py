@@ -489,6 +489,24 @@ class Readiness(unittest.TestCase):
                          [str(real), str(other)])
 
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_a_retargeted_path_link_cannot_choose_another_command(self):
+        real, other = self.root / "real", self.root / "other"
+        link = self.root / "link"
+        real.mkdir()
+        other.mkdir()
+        link.symlink_to(real)
+        spec = importlib.util.spec_from_file_location("stable_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=str(link)):
+            spec.loader.exec_module(fresh)
+        link.unlink()
+        exe = other / "codex"
+        exe.touch()
+        exe.chmod(0o700)
+        link.symlink_to(other)
+        self.assertIsNone(fresh.executable("codex"))
+
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_macos_status_protects_the_target_of_a_symlinked_home(self):
         real, link = self.root / "real", self.root / "link"
         real.mkdir()
