@@ -1194,3 +1194,25 @@ fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn a_browser_reading_cannot_clear_a_submitted_reset_hold() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    view.observed_at = 140;
+    view.remaining_bps = 10000;
+    view.weekly_expires_at = None;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
+
+    let browser = decide(&p, &mut l, &view, 140, false).unwrap();
+    assert_eq!(browser.state(140), "submitted");
+    assert_eq!(browser.hold("claude", 140), Some(221));
+    l.claude_offer = Some(browser);
+
+    view.observed_at = 145;
+    l.usage.observe(&p, WEEK, 10000, 12000, 145, 145).unwrap();
+    let native = decide(&p, &mut l, &view, 145, true).unwrap();
+    assert_eq!(native.state(145), "observed");
+    assert_eq!(native.hold("claude", 145), None);
+}
