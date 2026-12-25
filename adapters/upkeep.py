@@ -616,7 +616,7 @@ def release(install, channel, cwd):
         return None
     if tool == "claude" and install.manager == "native":
         value = public("downloads.claude.ai", "/claude-code-releases/" + channel)
-        return version(tool, value.decode("ascii").strip())
+        return version(tool, value.decode("ascii", "replace").strip())
     if tool == "grok" and install.manager == "native":
         raw = command([install.path, "--no-auto-update", "update", "--check", "--json"], cwd, timeout=12)
         info = decode(raw, allow_empty_error=True)
