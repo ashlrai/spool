@@ -1600,3 +1600,65 @@ exec "$here/real" "$@"
     assert!(says(&last, "error", "cannot reach release"), "{last}");
     place.end();
 }
+
+#[test]
+fn started_commands_are_recorded_even_when_a_later_begin_fails() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let vanish = place.tools().join("vanish");
+    executable(
+        &vanish,
+        "#!/bin/sh\nmv \"$TMPDIR\" \"$TMPDIR.gone\" 2>/dev/null\n",
+    );
+    let mut commands = serde_json::Map::new();
+    for i in 0..100 {
+        commands.insert(
+            format!("u{i:02}"),
+            json!({
+                "args": ["usage", "--watch", "60"],
+                "folder": place.pool(),
+                "pool": place.at("pool.json"),
+                "path": std::env::var("PATH").unwrap(),
+                "turn": 1,
+            }),
+        );
+    }
+    let record = json!({
+        "version": 1,
+        "program": vanish,
+        "commands": commands,
+    });
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let tmp = place.0.path().join("vanish-tmp");
+    fs::create_dir(&tmp).unwrap();
+    let out = place
+        .command(&place.program(), &["service", "run"])
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let started = place.events("started");
+    assert!(!started.is_empty());
+    let commands = place.record()["commands"].take();
+    for row in started {
+        let name = row["name"].as_str().unwrap();
+        assert_eq!(
+            commands[name]["starts"],
+            json!(1),
+            "{name}: {}",
+            commands[name]
+        );
+        assert!(
+            commands[name]["since"].is_u64(),
+            "{name}: {}",
+            commands[name]
+        );
+    }
+}
