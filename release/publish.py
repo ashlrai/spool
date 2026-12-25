@@ -594,7 +594,8 @@ def publish(given, every=0, at_once=False):
     require(release, f"Expected a draft of {tag}.")
     remote = tagged(tag)
     require(not remote or remote == head, f"{tag} does not point to {head}. Run this again.")
-    require(remote or release.get("target_commitish") == head, f"The draft of {tag} must target {head}.")
+    require(remote or release.get("target_commitish") == head,
+            f"The draft of {tag} targets {release.get('target_commitish') or 'nothing'} instead of {head}. Delete the draft and run this again.")
     require(len(release["assets"]) == ASSETS,
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
     if sent is None:

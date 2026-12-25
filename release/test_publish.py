@@ -842,6 +842,16 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_draft_targeting_the_wrong_commit_says_to_delete_it_and_run_again(self):
+        tag = f"v{self.now}"
+        self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
+                          status="completed", conclusion="success")]
+        with patch.object(publish, "drafted", return_value=dict(self.draft(tag), target_commitish=OLD)):
+            with self.assertRaisesRegex(publish.ReleaseError,
+                                        f"targets {OLD} instead of {NEW}. Delete the draft and run this again"):
+                self.run_all()
+        self.assertEqual(self.out, [])
+
     def test_a_checksum_listed_twice_is_rejected(self):
         first, second = "a" * 64, "b" * 64
         text = f"{first}  spool\n{second}  spool\n"
