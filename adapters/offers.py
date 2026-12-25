@@ -148,7 +148,11 @@ if __name__ == "__main__":
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
-        print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
+        offer = json.loads(raw)
+        if not isinstance(offer, dict):
+            sys.exit("Claude offer labels were not a JSON object. "
+                     "Pipe the Usage dialog object itself to standard input.")
+        print(json.dumps(parse(offer, int(time.time())), separators=(",", ":")))
         sys.stdout.flush()
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")

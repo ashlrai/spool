@@ -386,6 +386,15 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"America/New_York", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_non_object_input_says_to_pipe_the_usage_dialog_object(self):
+        payload = json.dumps([labels()]).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"not a JSON object", bad.stderr)
+        self.assertIn(b"Usage dialog object itself", bad.stderr)
+
     def test_interrupted_input_is_distinct_from_unconfirmed_labels(self):
         whole = json.dumps(dict(labels(), extra="PRIVATE")).encode()
         for payload, message in (
