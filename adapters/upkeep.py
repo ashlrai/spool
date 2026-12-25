@@ -136,10 +136,6 @@ def bounded(path):
     return data
 
 
-def read_bounded(stream):
-    return read_upto(stream, LIMIT)
-
-
 def online(step, *args, **options):
     # A refused, slow or dropped line is one fixed reason, never its text.
     try:
@@ -159,7 +155,7 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
-        raw = online(read_bounded, response)
+        raw = online(read_upto, response, LIMIT)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
         return raw
@@ -206,7 +202,7 @@ def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=Fals
 
     try:
         deadline = time.monotonic() + timeout
-        data = b"" if mutate else background(read_bounded, child.stdout).result(timeout=timeout)
+        data = b"" if mutate else background(read_upto, child.stdout, LIMIT).result(timeout=timeout)
         require(
             len(data) <= LIMIT and child.wait(timeout=max(0, deadline - time.monotonic())) == 0,
             "command_failed",
