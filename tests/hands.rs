@@ -763,6 +763,37 @@ fn an_interrupted_write_hides_no_other_action() {
 }
 
 #[test]
+fn an_interrupted_write_never_becomes_an_action_that_happened() {
+    let project = Project::new();
+    project.run("maker");
+    let record = project.path().join(".spool/runs/maker/hands.jsonl");
+    let fake = json!({"at":1,"event":"hands",
+        "detail":{"worker":"maker","did":"press","app":"Demo"}});
+    let mut log = fs::File::options().append(true).open(&record).unwrap();
+    log.write_all(fake.to_string().as_bytes()).unwrap();
+    drop(log);
+
+    let did = || {
+        let (_, trace, _) = project.spool(&["trace", "maker"]);
+        trace
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e["event"] == "hands")
+            .map(|e| e["detail"]["did"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = did();
+    assert_eq!(before, ["open"], "{before:?}");
+    let see = [
+        "hands", "--worker", "maker", "--run", "maker", "see", "Mail",
+    ];
+    let (_, _, why) = project.spool(&see);
+    assert!(why.contains("is not one of your apps"), "{why}");
+    let after = did();
+    assert_eq!(after, ["open", "see"], "{after:?}");
+}
+
+#[test]
 fn a_refusal_on_the_command_line_is_plain_text() {
     let project = Project::new();
     let see = |worker: &str| project.spool(&["hands", "--worker", worker, "see", "Mail"]);

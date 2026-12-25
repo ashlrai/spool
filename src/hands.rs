@@ -529,7 +529,7 @@ impl Hands {
         if file.seek(SeekFrom::End(-1)).is_ok() {
             file.read_exact(&mut last)?;
         }
-        let start = if last == *b"\n" { "" } else { "\n" };
+        let start = if last == *b"\n" { "" } else { "torn\n" };
         Ok(file.write_all(format!("{start}{line}\n").as_bytes())?)
     }
 
@@ -1019,7 +1019,8 @@ pub fn playback(run: &Path, outcomes: bool) -> Vec<Value> {
     let text = fs::read(run.join("hands.jsonl")).unwrap_or_default();
     // Half a character in a torn line must not hide the other lines.
     let text = String::from_utf8_lossy(&text);
-    text.lines()
+    text.split_inclusive('\n')
+        .filter(|l| l.ends_with('\n'))
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|event| outcomes || event["event"] != "hands_result")
         .collect()
