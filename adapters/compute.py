@@ -161,10 +161,8 @@ def named(model, chip):
 
 
 def read_label(path):
-    try:
-        return label(Path(path).read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        return None
+    text = optional(Path(path).read_text, "utf-8", "replace")
+    return label(text)
 
 
 def linux_processor(raw):
