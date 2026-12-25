@@ -240,7 +240,7 @@ class PeerSetupTests(unittest.TestCase):
         self.assertFalse(self.folder.exists())
 
     def test_malformed_requests_never_create_directories(self):
-        for expected, payload in (("absent", None), (None, PAYLOAD), ("absent", OLD.hex()),
+        for expected, payload in (("absent", None), (BEFORE, None), (None, PAYLOAD), ("absent", OLD.hex()),
                                   ("absent", "00 11"), ("absent", "xyz"), ("absent", ""),
                                   ("absent", "ff" * (peer.LIMIT + 1)), ("../", PAYLOAD),
                                   (1, PAYLOAD), (BEFORE, 1), (BEFORE.upper(), PAYLOAD)):

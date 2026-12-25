@@ -191,7 +191,7 @@ def setup(worker_sha256, expected, payload_hex):
             and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
-        require(payload_hex is not None or expected != "absent")
+        require(payload_hex is not None or expected == worker_sha256)
         payload = unhex(payload_hex, worker_sha256) if payload_hex is not None else None
         fence_data = unhex(fence_hex, sha256) if sha256 else None
 
@@ -283,7 +283,6 @@ def setup(worker_sha256, expected, payload_hex):
             return status, old, None
 
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
-        require(payload is not None or old == worker_sha256)
         if works():
             return "busy", None, None
         backup_name = None
