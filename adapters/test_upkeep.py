@@ -1438,6 +1438,16 @@ class UpkeepTests(unittest.TestCase):
                     response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
 
+    def test_fetch_rejects_non_ascii_publisher_checksum(self):
+        source = ("downloads.cursor.com", "/lab/1.0/darwin/arm64/agent-cli-package.tar.gz", "d" * 64)
+        with (
+            patch.object(u, "public", return_value=b"\xff"),
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            self.assertRaisesRegex(u.Refusal, "checksum_mismatch"),
+        ):
+            u.fetch_package(source, self.root / "cursor.tar.gz", u.time.monotonic() + 10)
+        http.assert_not_called()
+
     def test_fetch_rejects_malformed_content_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
         for i, header in enumerate(["invalid", "", "-5", "10, 10", None]):

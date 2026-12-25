@@ -1027,7 +1027,10 @@ def package_source(install, target, meta):
 def fetch_package(source, output, deadline):
     host, path, expected = source
     if path.endswith(".tar.gz"):
-        publisher = public(host, path + ".sha256").decode("ascii").strip()
+        try:
+            publisher = public(host, path + ".sha256").decode("ascii").strip()
+        except UnicodeDecodeError as exc:
+            raise Refusal("checksum_mismatch") from exc
         require(publisher == f"{expected}  agent-cli-package.tar.gz", "checksum_mismatch")
     with closing(http.client.HTTPSConnection(host, timeout=15, context=trust())) as conn:
         response = get(conn, path)
