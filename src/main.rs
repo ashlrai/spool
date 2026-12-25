@@ -203,6 +203,8 @@ enum Command {
         #[command(subcommand)]
         action: news::Action,
     },
+    /// Ask DeepWiki how a public project on GitHub works.
+    Wiki(news::Wiki),
     /// Run only the checks and tests a change needs, and none twice.
     Check(checks::Options),
     /// Keep improving a project on a branch of its own.
@@ -514,6 +516,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Numbers(options) => return numbers::run(&options),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
+        Command::Wiki(options) => return options.ask(),
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
         } => return news::advisories(&lockfile, fixes),
