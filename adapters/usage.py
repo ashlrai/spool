@@ -229,10 +229,7 @@ def codex_inventory(data, now):
     return report
 
 
-_ALL = object()
-
-
-def agy_groups(data, wanted=_ALL):
+def agy_groups(data, wanted=None):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
@@ -241,7 +238,7 @@ def agy_groups(data, wanted=_ALL):
     require(isinstance(groups, list))
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
-    matches = []
+    selected = None
     for group in groups:
         name = group["name"]
         require(isinstance(name, str))
@@ -249,17 +246,16 @@ def agy_groups(data, wanted=_ALL):
         require(folded not in names)
         names.add(folded)
         if name == wanted:
-            matches.append(group)
-    return groups if wanted is _ALL else matches
+            selected = group
+    return groups if wanted is None else selected
 
 
 def agy_limits(data, group):
     require(group is not None)
-    matches = agy_groups(data, group)
-    if not matches:
+    selected = agy_groups(data, group)
+    if selected is None:
         raise Reason("The configured agy group is not in the usage report. List the exact "
                      "group names with --inventory.")
-    (selected,) = matches
     require(selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
