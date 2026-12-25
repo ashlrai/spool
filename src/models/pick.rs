@@ -385,16 +385,19 @@ pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
 /// ask for it.
 pub fn offer(pool: &Pool, ledger: &Ledger, accounts: &mut Value) {
     let ways = ways(pool, ledger);
+    let mut of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (n, way) in ways.iter().enumerate() {
+        let group = &pool.resources[way.worker].group;
+        of.entry(group).or_default().push(n);
+    }
     for account in accounts.as_array_mut().into_iter().flatten() {
-        let groups = account["groups"].as_array().cloned().unwrap_or_default();
+        let groups = account["groups"].as_array().into_iter().flatten();
+        let groups = groups.filter_map(|group| of.get(group.as_str()?));
+        let own: BTreeSet<_> = groups.flatten().copied().collect();
         // One model on two computers is two rows.
         let mut rows: Vec<(&str, Option<&String>, Vec<&Way>)> = vec![];
-        for way in &ways {
-            let r = &pool.resources[way.worker];
-            if !groups.contains(&json!(r.group)) {
-                continue;
-            }
-            let host = r.host.as_ref();
+        for way in own.into_iter().map(|n| &ways[n]) {
+            let host = pool.resources[way.worker].host.as_ref();
             match rows
                 .iter_mut()
                 .find(|(name, on, _)| *name == way.name && *on == host)
