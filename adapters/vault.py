@@ -478,7 +478,7 @@ class Door(BaseHTTPRequestHandler):
             kept.append((name, value))
         raw = [
             (answer.reason or "").encode("latin-1", "replace"),
-            *(value.encode("latin-1", "replace") for _, value in kept),
+            *(part.encode("latin-1", "replace") for pair in kept for part in pair),
         ]
         if len(raw) < 2:
             cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
@@ -495,7 +495,7 @@ class Door(BaseHTTPRequestHandler):
                 cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
         self.started = True
         self.send_response_only(answer.status, cleaned[0])
-        for (name, _), value in zip(kept, cleaned[1:]):
+        for _, name, value in zip(kept, cleaned[1::2], cleaned[2::2]):
             self.send_header(name, value)
         if stream:
             self.send_header("Transfer-Encoding", "chunked")
