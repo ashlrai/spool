@@ -762,6 +762,30 @@ class DevinCommandTests(unittest.TestCase):
             self.over(*self.receipt())
             self.assertEqual(sum("--print" in args for args in self.args), 1)
 
+    def test_inventory_commands_do_not_inherit_an_interactive_terminal(self):
+        seen = []
+        real = self.command
+
+        def capture(argv, **options):
+            seen.append(
+                {
+                    key: options[key]
+                    for key in ("creationflags", "start_new_session")
+                    if key in options
+                }
+            )
+            return real(argv, **options)
+
+        with patch("subprocess.run", side_effect=capture):
+            devin.inventory()
+        detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        wanted = (
+            {"creationflags": detached}
+            if os.name == "nt"
+            else {"start_new_session": True}
+        )
+        self.assertEqual(seen, [wanted] * 3)
+
     def test_inventory_only_uses_documented_status_and_structured_models(self):
         for self.modern in (True, False):
             self.args.clear()
