@@ -444,6 +444,20 @@ fn an_expired_value_in_a_reading_asks_for_a_new_one() {
 }
 
 #[test]
+fn an_unreadable_browser_reading_says_it_could_not_be_read() {
+    struct Broken;
+    impl std::io::Read for Broken {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
+        }
+    }
+    assert_eq!(
+        capture(Broken).unwrap_err().to_string(),
+        "browser reader output could not be read; run it again"
+    );
+}
+
+#[test]
 fn an_oversized_browser_reading_says_it_exceeded_the_size_limit() {
     let oversized = vec![b'x'; 8193];
     assert_eq!(

@@ -439,7 +439,10 @@ fn panel(options: &Options) -> Result<Panel> {
 }
 fn capture(input: impl Read) -> Result<Panel> {
     let mut bytes = vec![];
-    input.take(8193).read_to_end(&mut bytes)?;
+    input
+        .take(8193)
+        .read_to_end(&mut bytes)
+        .context("browser reader output could not be read; run it again")?;
     ensure!(
         !bytes.trim_ascii().is_empty(),
         "browser reader closed without a reading; run it again"
