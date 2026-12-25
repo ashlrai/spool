@@ -605,6 +605,10 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(dict(brief, agent="other", enabled=True, share_all=True),
                       "send", "alice", SCOPE, 0)
+        without_agent = dict(brief, enabled=True, share_all=True)
+        del without_agent["agent"]
+        with self.assertRaises(ValueError):
+            m.project(without_agent, "send", "alice", SCOPE, 0)
 
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
