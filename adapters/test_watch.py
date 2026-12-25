@@ -1418,6 +1418,19 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_mission_inside_git_cannot_use_its_source_root(self):
+        git = self.root / ".git"
+        (git / "src").mkdir(parents=True)
+        (git / "src" / "a b").write_text("ok")
+        (git / "guard.py").write_bytes(self.guard.read_bytes())
+        mission = git / "mission.json"
+        mission.write_bytes(self.mission.read_bytes())
+        self.mission = mission
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "invalid")
+        self.assertEqual(refusal["component"], "mission")
+        self.assertFalse(self.calls.exists())
+
     def test_source_root_cannot_reach_git_metadata(self):
         spec = json.loads(self.mission.read_text())
         git = self.root / ".git"

@@ -58,7 +58,7 @@ def contained(parent, name, kind, cache):
     if cache.get(key) == resolved:
         return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
-    if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
+    if any(part.lower() == ".git" for part in found.parts):
         raise Refused("invalid", "mission")
     cache[key] = found
     return candidate, found
