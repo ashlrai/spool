@@ -124,7 +124,13 @@ def project(raw, plan):
         require(isinstance(value, kind))
         return value
 
-    families = field(json.loads(raw, object_pairs_hook=unique), "families", list)
+    keys = ("families", "slug", "variants", "model_uid", "cost_tier")
+
+    def project_object(pairs):
+        obj = unique(pairs)
+        return {key: obj[key] for key in keys if key in obj}
+
+    families = field(json.loads(raw, object_pairs_hook=project_object), "families", list)
     require(0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     free = {}

@@ -307,6 +307,24 @@ class DevinCatalogTests(unittest.TestCase):
             {"free": ["swe-2-high"], "low": ["gpt-6.2"], "unknown": ["named-model"]},
         )
 
+    def test_project_drops_private_fields_as_each_object_is_parsed(self):
+        kept = 0
+        keys = {"families", "slug", "variants", "model_uid", "cost_tier"}
+        loads = devin.json.loads
+
+        def count(raw, object_pairs_hook):
+            def counted(pairs):
+                nonlocal kept
+                obj = object_pairs_hook(pairs)
+                kept += sum(1 for key in obj if key not in keys)
+                return obj
+
+            return loads(raw, object_pairs_hook=counted)
+
+        with patch.object(devin.json, "loads", side_effect=count):
+            devin.project(CATALOG, "max")
+        self.assertEqual(kept, 0)
+
     def test_unknown_cost_is_never_interpreted_as_free(self):
         for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New", [], {}):
             report = devin.project(payload(family("swe", model(HIGH, tier))), "max")
