@@ -1028,3 +1028,28 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("weekly=WINDOWforgrok", "".join(output.getvalue().split()))
+
+    def test_grok_validation_order_rejects_duplicates_and_bad_resets_first(self):
+        weekly = ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]
+        seen = []
+        real_meter_row = D["meter_row"]
+
+        def counted_row(row):
+            seen.append(row)
+            return real_meter_row(row)
+
+        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": counted_row}):
+            with self.assertRaises(ValueError):
+                D["normalize"]("grok", [weekly, weekly, None], ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(len(seen), 2)
+
+        meter_calls = []
+
+        def counted_meter(value):
+            meter_calls.append(value)
+            return D["claude_meter"](value)
+
+        with mock.patch.dict(D["normalize"].__globals__, {"claude_meter": counted_meter}):
+            with self.assertRaises(ValueError):
+                D["normalize"]("grok", [["weekly", "bad% used", "soon"]], ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(meter_calls, [])

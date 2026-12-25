@@ -306,6 +306,8 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         for row in rows:
             label = meter_row(row)[0]
             if label in mapped:
+                if source == "grok":
+                    require(label not in by_label)
                 by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
@@ -315,21 +317,22 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             row = by_label[key]
             require(row is not None)
             _, value, reset = row
-            require(source == "claude" or value.endswith("% used"))
-            bps = claude_meter(value)
             if source == "claude":
+                bps = claude_meter(value)
                 end = resets.get(reset)
                 if end is None:
                     end = resets[reset] = next_reset(reset, zone, now)
                 if key == "24-hour limit":
                     require(end <= now + 86400)
             else:
+                require(value.endswith("% used"))
                 match = re.fullmatch(
                     r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
                 )
                 require(match)
                 end = date_time(match[1], ZoneInfo("UTC"))
                 require(now < end <= now + 7 * 86400)
+                bps = claude_meter(value)
         else:
             if account is not None:
                 require_text(account, compact=True)

@@ -235,7 +235,7 @@ fn a_null_claim_in_the_evidence_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let check = ["community", "check", "input"];
-    for (id, claim) in [("alias-1", "counts"), ("pause-1", "shared_units")] {
+    for (id, claim) in [("checks-2", "shared_units"), ("pause-1", "shared_units")] {
         let mut record = cli(root, &["community", "demo", id]);
         assert!(record["evidence"].get(claim).is_none());
         fs::write(root.join("input"), record.to_string()).unwrap();
@@ -244,6 +244,17 @@ fn a_null_claim_in_the_evidence_is_refused() {
         fs::write(root.join("input"), record.to_string()).unwrap();
         invoke(root, &check, 2);
     }
+}
+
+#[test]
+fn hourly_evidence_names_the_calls_of_each_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    assert_eq!(
+        record["evidence"]["counts"],
+        json!(["Calls of A", "Calls of B"])
+    );
 }
 
 #[test]
