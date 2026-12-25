@@ -1198,6 +1198,23 @@ assert sys.stdin.read() == ""
         )
         self.assertTrue((home / "finished").is_file())
 
+    def test_only_an_exact_spool_models_opt_in_fetches_model_lists(self):
+        data = agy()
+        home = self.fake_cli(
+            "agy",
+            """
+if sys.argv[1:] == ["models"]:
+    (home / "models").touch()
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"] and sys.stdin.read() == ""
+print(json.dumps(%r))
+"""
+            % data,
+        )
+        self.env["SPOOL_MODELS"] = "0"
+        self.check(PRIVATE, *AGY, "--fetch", "--timeout", "3", short=9876)
+        self.assertFalse((home / "models").exists())
+
     def test_agy_inventory_independent_partial_and_exhausted_windows(self):
         data = agy()
         groups = data["command"]["data"]["groups"]
