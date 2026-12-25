@@ -82,8 +82,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
                              : namePattern.test(line.replace(/:$/, ''));
-        // With no label waiting, other text changes nothing and needs no layout read.
-        if (!usable && !previous) continue;
+        const skip = !usable || node.length > 160 ||
+            !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]');
+        // With no label waiting, skipped text changes nothing and needs no layout read.
+        if (skip && !previous) continue;
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;
@@ -91,9 +93,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         // is wrapped, covered or faded and cannot be read itself.
         const prior = previous;
         previous = null;
-        if (!usable) continue;
-        if (rects.length > 1 || node.length > 160 ||
-            el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) continue;
+        if (skip || rects.length > 1) continue;
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
