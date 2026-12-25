@@ -93,16 +93,6 @@ def unchanged(path, before):
         return False
 
 
-def failure_reason(name, code):
-    if name == "unstable":
-        return "input_unstable"
-    if code == 124:
-        return "spool_timeout"
-    if code == EX_TEMPFAIL:
-        return "resource_limit"
-    return "spool_exit"
-
-
 def directory(path):
     """Device and inode of the folder at path, or None when it is gone or not a folder."""
     try:
@@ -287,13 +277,13 @@ class Mission:
         current = self.sample(seen)
         previous, self.previous = self.previous, current
         if current is None or (app.once and current != previous):
-            return "unstable", 1
+            return "unstable", 1, "input_unstable"
         if current != previous or current == self.settled:
-            return None, 0
+            return None, 0, None
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
         if contents in self.sent:
             self.settled = current
-            return None, 0
+            return None, 0, None
 
         def queue(action, *args):
             try:
@@ -312,7 +302,7 @@ class Mission:
                     timeout=10,
                 )
             except subprocess.TimeoutExpired:
-                return None, 124
+                return None, 124, "spool_timeout"
             except OSError as error:
                 if error.errno in (errno.ENOEXEC, errno.ENOENT):
                     raise Refused("not_executable", "spool") from None
@@ -320,24 +310,28 @@ class Mission:
                 limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
                 if not isinstance(error, BlockingIOError) and error.errno not in limits:
                     raise
-                return None, EX_TEMPFAIL
+                return None, EX_TEMPFAIL, "resource_limit"
             finally:
                 seen.clear()
                 pins.check(self.pin_keys, self.root_keys)
             if result.returncode:
-                return None, result.returncode if result.returncode > 0 else 128 - result.returncode
+                return (
+                    None,
+                    result.returncode if result.returncode > 0 else 128 - result.returncode,
+                    "spool_exit",
+                )
             try:
                 require(len(result.stdout) <= 65536)
                 data = decode(result.stdout)
                 require(all(re.fullmatch("[0-9a-f]{64}", data[k]) for k in FIELDS))
             except (ValueError, KeyError, TypeError):
                 raise Refused("invalid_reply", "spool") from None
-            return data, 0
+            return data, 0, None
 
         cached = self.pending and self.pending[0] == contents
-        data, code = (self.pending[1], 0) if cached else queue("inspect")
+        data, code, reason = (self.pending[1], 0, None) if cached else queue("inspect")
         if code:
-            return "inspect_failed", code
+            return "inspect_failed", code, reason
         source, pool, definition = [data[k] for k in FIELDS]
         if pins.pool_hash not in (None, pool):
             raise Refused("trusted_input_changed", "pool")
@@ -348,13 +342,13 @@ class Mission:
         after = current if cached else self.sample({})
         if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
-            return "unstable", 1
+            return "unstable", 1, "input_unstable"
         self.previous = after
         self.pending = (contents, data)
         # Rust owns the content hashes and checks all three again at publication.
         identity = json.dumps([str(self.path), source, pool, definition]).encode()
         job = "watch-" + hashlib.sha256(identity).hexdigest()
-        receipt, code = queue(
+        receipt, code, reason = queue(
             "add",
             "--id",
             job,
@@ -366,10 +360,10 @@ class Mission:
             definition,
         )
         if code:
-            if code not in (124, EX_TEMPFAIL):
+            if reason == "spool_exit":
                 # Spool refused the reply it gave. Hash again instead of resending it.
                 self.pending = None
-            return "add_failed", code
+            return "add_failed", code, reason
         try:
             require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
             require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
@@ -378,7 +372,7 @@ class Mission:
         self.sent.add(contents)
         self.settled = after
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
-        return None, 0
+        return None, 0, None
 
 
 class Parser(argparse.ArgumentParser):
@@ -417,16 +411,16 @@ def main():
         failure = 0
         seen = {}
         for index, mission in enumerate(missions, 1):
-            name, code = mission.poll(app, pins, index, seen)
-            if code and mission.last_error != (name, code):
+            name, code, reason = mission.poll(app, pins, index, seen)
+            if code and mission.last_error != (name, code, reason):
                 event(
                     name,
                     mission=index,
                     code=code,
-                    reason=failure_reason(name, code),
+                    reason=reason,
                     action="run watch again" if app.once else "watch retries on the next tick",
                 )
-            mission.last_error = (name, code)
+            mission.last_error = (name, code, reason)
             failure = failure or code
         if app.once:
             return failure
