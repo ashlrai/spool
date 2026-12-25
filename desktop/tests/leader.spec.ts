@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type Locator, type Page } from '@playwright/test'
 import { expect } from './app'
-import { answer, createFleet, test } from './native'
+import { answer, createFleet, neighbour, test } from './native'
 import type { Snapshot, Turn } from '../src/types'
 
 const panel=(page:Page)=>page.getByRole('complementary',{name:'Leader'})
@@ -447,4 +447,78 @@ test('the next preference and recorded answers are separate facts',async({page,n
   await expect(line).toContainText('Selected: Opus 5.6.')
   await expect(shown('receipt-actual').locator('.speaker')).toContainText('Fable 5.2 archived')
   await expect(shown('receipt-older').locator('.speaker')).toContainText('Worker codex, model not recorded')
+})
+
+test('a same-factory leader draft survives closing without leaking into another factory',async({page,native})=>{
+  withModels(native.root)
+  neighbour(native,'second-factory')
+  await native.trust(true)
+  await native.load(page)
+  const message=box(page)
+  const text='Review the build. 変更を確認。\nKeep the existing checks.'
+  await message.fill(text)
+  await page.getByRole('button',{name:'Close leader'}).click()
+  const open=page.getByRole('button',{name:'Show leader',exact:true})
+  await expect(open).toBeFocused()
+  await expect(message).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue(text)
+  await expect(panel(page).locator('.question')).toHaveCount(0)
+  await page.getByRole('button',{name:'Close leader'}).click()
+  await open.click()
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue(text)
+  const rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
+  const switchTo=async(name:string)=>{
+    await rail.click()
+    await page.getByRole('dialog',{name:'Switch factory'}).getByRole('button',{name:new RegExp('^'+name)}).click()
+    await expect(rail).toContainText(name)
+  }
+  await switchTo('second-factory')
+  await switchTo('Atlas')
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('')
+  await expect(panel(page).locator('.question')).toHaveCount(0)
+})
+
+test('closing the leader returns focus and its late composer receives only the requested focus',async({page,native})=>{
+  withModels(native.root)
+  neighbour(native,'second-factory')
+  await native.trust(true)
+  let gate:Promise<void>|undefined,release=()=>{}
+  const pause=()=>{gate=new Promise<void>(done=>{release=done})}
+  const resume=()=>{gate=undefined;release()}
+  // Freeze the synthetic snapshot receipt while the factory itself changes.
+  await native.load(page,async(op,said)=>{if(op.op==='snapshot'&&gate)await gate;return said})
+  const message=box(page),work=page.getByRole('button',{name:'Work',exact:true})
+  const rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
+  const switchTo=async(name:string)=>{
+    await rail.click()
+    await page.getByRole('dialog',{name:'Switch factory'}).getByRole('button',{name:new RegExp('^'+name)}).click()
+    await expect(rail).toContainText(name)
+  }
+  try{
+    await expect(message).toBeEditable()
+    await page.getByRole('button',{name:'Close leader'}).click()
+    const open=page.getByRole('button',{name:'Show leader',exact:true})
+    await expect(open,'the committed closed panel leaves focus on its opener').toBeFocused()
+    await expect(message).toHaveCount(0)
+    await open.click()
+    await expect(message).toBeFocused()
+    for(const stays of [true,false]){
+      await switchTo('second-factory')
+      pause()
+      await switchTo('Atlas')
+      await page.keyboard.press('ControlOrMeta+l')
+      await expect(panel(page),'a deliberate open before the reading gives the panel focus').toBeFocused()
+      await expect(message).toHaveCount(0)
+      if(!stays){await work.focus();await expect(work).toBeFocused()}
+      resume()
+      await expect(message).toBeEditable()
+      if(stays)await expect(message,'the late composer receives the requested panel focus').toBeFocused()
+      else await expect(work,'the late composer does not take back focus').toBeFocused()
+    }
+  }finally{resume()}
 })
