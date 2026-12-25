@@ -370,7 +370,14 @@ def server(child, found):
     params = dict(detail="toolsAndAuthOnly", limit=160)
     known, other, total, seen = {}, 0, 0, set()
     for _ in range(MAX_PAGES):
-        page = request("mcpServerStatus/list", params)
+        try:
+            page = request("mcpServerStatus/list", params)
+        except Unsupported:
+            found["codex_mcp"] = source("unsupported")
+            return
+        except MethodFailed:
+            found["codex_mcp"] = source("failed")
+            return
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])
         require(total <= MAX_ROWS)
