@@ -614,6 +614,12 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status=bad))]
                 self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
 
+    def test_a_malformed_devin_status_is_not_called_working(self):
+        for bad in (None, 123):
+            with self.subTest(bad):
+                self.replies = [(200, dict(status=bad))]
+                self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+
     def test_look_handles_malformed_optional_fields(self):
         self.replies = [(200, dict(status="running", status_detail=123, pull_requests=456))]
         self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="working", pull_request=None))
