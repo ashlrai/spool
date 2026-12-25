@@ -200,7 +200,10 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let valid: Vec<Vec<u8>> = valid.into_iter().map(|text| text.as_ref().to_vec()).collect();
+    let valid: Vec<Vec<u8>> = valid
+        .into_iter()
+        .map(|text| text.as_ref().to_vec())
+        .collect();
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
