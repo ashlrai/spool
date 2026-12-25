@@ -404,6 +404,15 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
 
+    def test_checks_that_need_action_or_could_not_start_make_main_red(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        for conclusion in ("action_required", "startup_failure"):
+            with self.subTest(conclusion=conclusion):
+                self.did, self.release_checks = [], "success"
+                with self.assertRaisesRegex(publish.ReleaseError, "main is red: u"):
+                    self.run_all(conclusion)
+                self.assertFalse([d for d in self.did if "gh workflow run" in d])
+
     def test_the_list_of_releases_is_read_once_when_nothing_is_new(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}
         with patch.object(publish, "releases", wraps=publish.releases) as read:
