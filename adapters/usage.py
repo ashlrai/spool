@@ -40,6 +40,10 @@ class Reason(Exception):
     it never holds anything that a provider sent."""
 
 
+class Arguments(ValueError):
+    """The command line is invalid. Never repeat it: it may hold private data."""
+
+
 def emit(text, code=1):
     """Write the one line of output. A reader that stopped waiting, as Spool
     may after a late CLI, gets neither shutdown noise nor another exit code."""
@@ -62,6 +66,11 @@ def refuse(reason, code=1):
 def require(condition):
     if not condition:
         raise ValueError()
+
+
+def require_args(condition):
+    if not condition:
+        raise Arguments()
 
 
 def unique(pairs):
@@ -311,12 +320,12 @@ def mappings_for(provider, mappings):
     targets = set()
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
-        require(source and source.isprintable() and source not in result)
-        require(_TARGET.fullmatch(target) and target not in targets)
-        require(allowed is None or source in allowed)
+        require_args(source and source.isprintable() and source not in result)
+        require_args(_TARGET.fullmatch(target) and target not in targets)
+        require_args(allowed is None or source in allowed)
         result[source] = target
         targets.add(target)
-    require(result)
+    require_args(result)
     return result
 
 
@@ -612,7 +621,7 @@ def fetch(provider, timeout, *, want_models=True):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # Never echo unrecognized arguments, which may contain private data.
-        raise ValueError()
+        raise Arguments()
 
 
 def main():
@@ -631,18 +640,18 @@ def main():
     if args.fetch and args.provider not in ("codex", "agy", "muse"):
         raise Reason("--fetch works only with codex, agy or muse. Feed this provider's "
                      "snapshot on standard input without --fetch.")
-    require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
-    require(not args.inventory or args.provider in ("codex", "agy"))
-    require(not args.inventory or args.limit_id in (None, ["codex"]))
-    require((args.group is not None) == (args.provider == "agy" and not args.inventory))
-    require(not args.group or len(args.group) == 1)
-    require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
+    require_args(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
+    require_args(not args.inventory or args.provider in ("codex", "agy"))
+    require_args(not args.inventory or args.limit_id in (None, ["codex"]))
+    require_args((args.group is not None) == (args.provider == "agy" and not args.inventory))
+    require_args(not args.group or len(args.group) == 1)
+    require_args(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
     selected = args.limit_id[0] if args.limit_id else None
     group = args.group[0] if args.group else None
-    require(all(name and name.isprintable() for name in (selected, group) if name is not None))
+    require_args(all(name and name.isprintable() for name in (selected, group) if name is not None))
     mappings = None if args.inventory else mappings_for(args.provider, args.map)
     if args.require_complete:
-        require(args.provider == "codex" and mappings and "primary" in mappings)
+        require_args(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
@@ -668,6 +677,8 @@ if __name__ == "__main__":
         main()
     except Reason as why:
         sys.exit(refuse(why))
+    except Arguments:
+        sys.exit("No observation. The command line is invalid. Check it with --help.")
     except TimeoutError:
         # With 75 Spool goes on with the last reading until that is too old.
         sys.exit(refuse("The CLI did not answer before the deadline. Check that it is "

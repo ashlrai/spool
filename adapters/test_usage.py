@@ -37,6 +37,7 @@ ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with code
 # usage.py prints this and exits when main() raises. Kept here so a direct call
 # still produces the same stderr the process would.
 OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
+ARGUMENTS = "No observation. The command line is invalid. Check it with --help."
 _DIRECT = threading.Lock()
 
 
@@ -97,6 +98,9 @@ class UsageTests(unittest.TestCase):
                     usage.main()
                 except usage.Reason as why:
                     code = usage.refuse(why)
+                except usage.Arguments:
+                    print(ARGUMENTS, file=sys.stderr)
+                    code = 1
                 except Exception:
                     print(OBSERVATION, file=sys.stderr)
                     code = 1
@@ -404,6 +408,21 @@ print(json.dumps(%r))
         self.reject({}, "codex", "--map", "secondary=week", "--require-complete", "--fetch")
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
+
+    def test_invalid_arguments_say_what_happened_and_what_to_do(self):
+        cases = (
+            (*CLAUDE, "--timeout", "soon"),
+            (*CLAUDE, "--limit-id", PRIVATE),
+            (*CLAUDE, "--map", "seven_day=../" + PRIVATE),
+            (*CODEX_INVENTORY, "--require-complete"),
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                result = self.invoke(PRIVATE, *args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(PRIVATE.encode(), result.stderr)
+                self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
