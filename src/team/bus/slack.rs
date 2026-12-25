@@ -395,12 +395,9 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Ok(hold("invalid_paths"));
     }
-    let token = env::var(TOKEN)
-        .ok()
-        .map(|v| v.trim().to_owned());
+    let token = env::var(TOKEN).ok().map(|v| v.trim().to_owned());
     let malformed = token.as_deref().is_some_and(|v| {
-        !v.is_empty()
-            && (v.len() >= 2048 || v.bytes().any(|b| !b.is_ascii_graphic()))
+        !v.is_empty() && (v.len() >= 2048 || v.bytes().any(|b| !b.is_ascii_graphic()))
     });
     let token = token.filter(|v| !v.is_empty() && !malformed);
     let unclaimed_only = matches!(
