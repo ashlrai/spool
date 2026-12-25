@@ -299,6 +299,7 @@ class ComputeTests(unittest.TestCase):
     def test_malformed_program_rows_are_skipped_without_hiding_the_rest(self):
         text = (b"bad 0:01.00 omlx-server\n"
                 b"-5 0:01.00 omlx-server\n"
+                b"1024 -0:01.00 omlx-server\n"
                 b"1024 0:nan omlx-server\n"
                 b"1024 1e999:01 omlx-server\n"
                 b"1024 0:01.00 omlx-server\n")

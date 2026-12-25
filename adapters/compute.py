@@ -281,11 +281,12 @@ def running():
                     continue
                 try:
                     memory_bytes = int(memory) * 1024
-                    days, _, clock = clock.rpartition("-")
+                    days, sep, clock = clock.rpartition("-")
                     seconds = 0
                     for part in clock.split(":"):
                         seconds = seconds * 60 + float(part)
-                    seconds += int(days or 0) * 86400
+                    if sep:
+                        seconds += int(days) * 86400
                 except (ValueError, OverflowError):
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
