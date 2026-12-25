@@ -905,6 +905,25 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex"]))
 
+    def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            target = root / "libexec" / "node"
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.os.path.realpath", return_value=str(target)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.real_file", wraps=scan.real_file) as check,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+                self.assertEqual(check.call_count, 0)
+                package = root / "lib" / "node_modules" / "openai"
+                package.mkdir(parents=True)
+                (package / "package.json").write_text(PRIVATE)
+                self.assertEqual(scan.node_sdks(), scan.sdks(["openai"]))
+                self.assertEqual(check.call_count, len(scan.NODE))
+
 
 FAKE = (
     "#!"

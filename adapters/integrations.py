@@ -302,13 +302,13 @@ def node_sdks(path=None):
         if appdata and os.path.isabs(appdata):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
+    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
     return sdks(
         label
-        for root in roots
+        for directory in dirs
+        if os.path.isdir(directory)
         for package, label in NODE.items()
-        if real_file(
-            (root if WINDOWS else root.parent) / prefix / package / "package.json"
-        )
+        if real_file(directory / package / "package.json")
     )
 
 
