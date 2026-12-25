@@ -254,6 +254,28 @@ def section(lines, title):
     return lines[start:end]
 
 
+def line_bounds(spec):
+    bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", spec)
+    require(bounds, "invalid_lines")
+    start, end = int(bounds[1]), int(bounds[2])
+    require(start <= end, "invalid_lines")
+    return start, end
+
+
+def check_selection(args):
+    if args.source == "chatgpt":
+        require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
+                "select_conversation_and_message")
+        require(args.project is None or (isinstance(args.project, str) and REFERENCE.fullmatch(args.project)),
+                "project_mismatch")
+    else:
+        require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
+    if args.lines is not None:
+        line_bounds(args.lines)
+    elif args.heading is not None:
+        require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading")
+
+
 def selected_text(args, raw):
     if args.source == "chatgpt":
         source, text = chatgpt(raw, args)
@@ -272,10 +294,7 @@ def selected_text(args, raw):
         # Only a line or heading selector needs each line.
         note = text.strip(" \t\r\n")
     elif args.lines is not None:
-        bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
-        require(bounds, "invalid_lines")
-        start, end = int(bounds[1]), int(bounds[2])
-        require(start <= end, "invalid_lines")
+        start, end = line_bounds(args.lines)
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
         require(end <= len(lines), "invalid_lines")
@@ -326,6 +345,7 @@ def convert(args):
         check_output(Path(args.out))
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
+    check_selection(args)
     raw = read_source(args)
     source, text = selected_text(args, raw)
     # The contributor supplies a stable public topic. Re-importing a changed

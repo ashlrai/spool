@@ -602,6 +602,24 @@ class Import(unittest.TestCase):
                 self.assertFalse(os.path.lexists(out))
         self.assertEqual(read.call_count, 0)
 
+    def test_invalid_selector_is_refused_without_reading_source(self):
+        cases = [
+            self.args("chatgpt", self.chat),
+            self.args("chatgpt", self.chat, "--conversation", "bad/id", "--message", MESSAGE),
+            self.args("chatgpt", self.chat, "--conversation", CONVERSATION, "--project", "bad/id",
+                      "--message", MESSAGE),
+            self.args("markdown", self.note, "--conversation", CONVERSATION),
+            self.args("markdown", self.note, "--lines", "4-1"),
+            self.args("markdown", self.note, "--lines", "0-2"),
+            self.args("markdown", self.note, "--heading", ""),
+            self.args("markdown", self.note, "--heading", "x" * 129),
+        ]
+        with mock.patch.object(converter, "source_file", wraps=converter.source_file) as read:
+            for args in cases:
+                with self.subTest(args=args), self.assertRaises(converter.Refused):
+                    self.convert(*args)
+        self.assertEqual(read.call_count, 0)
+
     def test_missing_or_file_output_parent_reports_output_path(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
