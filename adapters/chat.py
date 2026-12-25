@@ -871,7 +871,7 @@ def main():
             setup = json.loads(sys.stdin.readline())
         except ValueError:
             return
-        if not isinstance(setup, dict):
+        if not isinstance(setup, dict) or not isinstance(setup.get("service"), str) or setup["service"] not in SERVICES:
             return
         serve(setup)
     except Trouble as e:

@@ -1255,6 +1255,13 @@ class ChatTests(unittest.TestCase):
                 chat.main()
             said.assert_not_called()
 
+    def test_unknown_or_missing_service_in_setup_exits_cleanly(self):
+        for raw in (b"{}\n", b'{"service": "unknown"}\n', b'{"service": []}\n'):
+            with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \
+                 patch.object(chat, "say") as said:
+                chat.main()
+            said.assert_not_called()
+
     def test_duplicate_automatic_mail_headers_are_still_ignored(self):
         box = chat.Email(EMAIL)
         for headers in ((("Auto-Submitted", "no"), ("Auto-Submitted", "auto-replied")),
