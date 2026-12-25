@@ -215,7 +215,7 @@ _METERS = r"""
             if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
                 p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
             if (!visible(p)) continue;
-            const lines = p.innerText.split(/\r?\n/).map(clean);
+            const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
             if (names.length === 1 && resets.length === 1) {

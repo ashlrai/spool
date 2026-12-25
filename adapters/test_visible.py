@@ -950,6 +950,35 @@ for (const tag of ["form", "iframe"]) {
 """
         self.node(harness, visible._METERS)
 
+    def test_meter_ancestor_without_inner_text_does_not_crash(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest:s => s.includes("busy") ? null : panel,
+        querySelector:() => null,
+        get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+let panel;
+function project() {
+    const meter = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+    const wrapper = node("", meter);
+    delete wrapper.innerText;
+    const card = node("", node("This week"), wrapper, node("Resets Monday 3:30 PM"));
+    panel = node("", card);
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
+"""
+        self.node(harness, visible._METERS)
+
     def test_claude_usage_is_read_at_each_of_its_addresses(self):
         harness = r"""
 const ObjC = {import() {}, unwrap:x => x};
