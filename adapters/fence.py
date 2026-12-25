@@ -76,6 +76,8 @@ VERSIONS = "2025-11-25", "2025-06-18"
 KEPT = 8000
 # Claude Code waits half an hour for a server that says nothing.
 LONGEST = 1200
+# A line without an end is not kept without end either.
+LONGEST_LINE = 1 << 20
 RUN = {
     "name": "run",
     "description": (
@@ -275,6 +277,7 @@ def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
     calls, by_id, rest, cancelled = set(), {}, b"", object()
     deadlines = []
+    overlong = False
 
     def not_json(value):
         raise ValueError(value)
@@ -370,12 +373,23 @@ def serve(folders, room):
                 said = os.read(0, 1 << 16)
                 if not said:
                     break
+                if overlong:
+                    at = said.find(b"\n")
+                    if at < 0:
+                        continue
+                    said, overlong = said[at + 1:], False
                 *lines, rest = (rest + said).split(b"\n")
                 for line in lines:
+                    if len(line) > LONGEST_LINE:
+                        say(None, error={"code": -32700, "message": "Parse error"})
+                        continue
                     try:
                         take(json.loads(line, parse_constant=not_json, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
+                if len(rest) > LONGEST_LINE:
+                    say(None, error={"code": -32700, "message": "Parse error"})
+                    rest, overlong = b"", True
     for call in calls:
         call.stop()
     for call in calls:
