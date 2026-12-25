@@ -217,8 +217,10 @@ function readDashboard(source, account, labels, offers) {
     });
     if (tables.length !== 1) return null;
     const table = tables[0];
+    const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
     if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
-        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]')].some(rendered)) return null;
+        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
+          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el)))) return null;
     if (tableButtons.some(([owner, b, label]) => owner === table && turnsPage(b, label))) return null;
     const rows = [];
     const deadlines = new Set();
