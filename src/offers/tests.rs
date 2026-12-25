@@ -1786,3 +1786,14 @@ fn a_future_or_overflowing_ready_since_does_not_panic_or_confirm_a_reset() {
     assert_eq!(next.ready_since, Some(131));
     assert_eq!(next.state(131), "confirming");
 }
+
+#[test]
+fn due_handles_timestamps_near_u64_max_without_overflowing() {
+    let (_, _, mut view) = fixture();
+    view.weekly_expires_at = Some(u64::MAX);
+    view.reset_at = u64::MAX;
+    assert!(view.due(u64::MAX - 200));
+    assert!(!view.due(u64::MAX - 10));
+    view.reset_at = u64::MAX - 1;
+    assert!(!view.due(u64::MAX - 200));
+}
