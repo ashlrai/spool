@@ -287,11 +287,7 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
     };
     #[cfg(unix)]
     {
-        fs::hard_link(
-            r.root().join("check.py"),
-            r.root().join("linked-check.py"),
-        )
-        .unwrap();
+        fs::hard_link(r.root().join("check.py"), r.root().join("linked-check.py")).unwrap();
     }
     let plain = preview("check.py", "check.py");
     assert_eq!(plain["state"], "finding");
