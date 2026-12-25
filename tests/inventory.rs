@@ -2950,3 +2950,49 @@ fn saved_machine_history_never_keeps_momentary_idle_seconds() {
     );
     assert_eq!(p.ok(&offline)["machines"][PEER]["could_take"], "3 cores");
 }
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_drops_stale_overloaded_machines() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let mut quiet = sample(p.now);
+    quiet["cpu_busy_bps"] = json!(500);
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend":[quiet.clone()],"scan_failed":false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend":[sample(p.now - 300)],"scan_failed":false}),
+        );
+    }
+    machines.insert(
+        "future.invalid".to_owned(),
+        json!({"trend":[sample(p.now + 3600)],"scan_failed":false}),
+    );
+    write(&path, json!({"machines":machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &quiet);
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 0);
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 100 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    p.stub("ssh", &sample(p.now));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 1);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
+}

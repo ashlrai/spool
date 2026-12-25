@@ -403,7 +403,7 @@ impl Routing {
         );
         Ok(data)
     }
-    fn save(file: &Path, history: &History) -> Result<()> {
+    fn save(file: &Path, history: &History, at: u64) -> Result<()> {
         let machines = history
             .machines
             .iter()
@@ -411,7 +411,7 @@ impl Routing {
                 machine
                     .trend
                     .last()
-                    .filter(|sample| sample.overloaded())
+                    .filter(|sample| sample.crowded(at))
                     .map(|sample| (host.clone(), sample.clone()))
             })
             .collect();
@@ -579,6 +579,11 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
     });
     let mut h = History::load(file).unwrap_or_default();
     let before = serde_json::to_vec(&h).ok();
+    let at = readings
+        .values()
+        .map(|(_, at)| *at)
+        .max()
+        .unwrap_or_else(now);
     h.receive(readings);
     let saved = locked.and_then(|_guard| {
         ensure!(h.machines.len() <= 65, "too many hosts for one report");
@@ -587,7 +592,7 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
             save(file, &h)?;
         }
         if let Some(routing) = Routing::file_for(file) {
-            let _ = Routing::save(&routing, &h);
+            let _ = Routing::save(&routing, &h, at);
         }
         Ok(())
     });
