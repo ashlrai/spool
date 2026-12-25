@@ -1383,7 +1383,10 @@ fn prepare_refuses_a_current_dir_leaf_without_creating_missing_directories() {
     let root = tmp.path();
     for dir in ["PRIVATE missing/sub/.", "PRIVATE missing/sub/./"] {
         assert_eq!(
-            refusal(root, &["community", "prepare", "alias-1", dir, "--practice"]),
+            refusal(
+                root,
+                &["community", "prepare", "alias-1", dir, "--practice"]
+            ),
             "choose a new directory for this challenge"
         );
     }
