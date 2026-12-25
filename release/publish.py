@@ -371,6 +371,22 @@ def entries(path, count):
     return "".join(parts)
 
 
+def entry_for(path, tag):
+    """One entry of the changelog, without reading what follows it."""
+    parts, found = [], False
+    prefix = f"## {tag} "
+    with path.open(encoding="utf-8") as text:
+        while line := text.readline():
+            if line.startswith(prefix) or line.rstrip() == f"## {tag}":
+                found = True
+                parts.append(line)
+            elif found:
+                if line.startswith("## "):
+                    break
+                parts.append(line)
+    return changelog.find("".join(parts), tag) if found else None
+
+
 def heading(path):
     """The title of a docs page, without the rest of it."""
     with path.open(encoding="utf-8") as text:
@@ -487,7 +503,7 @@ def thanks(rows):
 
 def notes(tag, before, release, sent=()):
     """The page of a release: where to get it, and what the changelog says about it."""
-    text = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
+    text = entry_for(ROOT / CHANGELOG, tag)
     # Without an entry somebody tagged it by hand.
     first, _, rest = (text or f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})").partition("\n\n")
     files = f"https://github.com/{REPO}/releases/download/{tag}"
@@ -574,7 +590,7 @@ def publish(given, every=0, at_once=False):
     sent = outside(before, head) if starting and not at_once else None
     if starting and not at_once and (why := held(tag, sent)):
         return say(why)
-    found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
+    found = entry_for(ROOT / CHANGELOG, tag)
     if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The source says what is new before its packages are built.
         text = "" if found else given or entry(tag, before)

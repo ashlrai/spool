@@ -1131,6 +1131,45 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([c["title"] for c in sent], ["Second PR", "First PR", *(f"Change {i}" for i in range(17, -1, -1))])
         self.assertEqual([c["title"] for c in own], ["Loop Second PR", "Loop First PR"])
 
+    def test_release_notes_do_not_read_the_whole_changelog(self):
+        history = "# Changelog\n\n" + "".join(
+            f"## v0.1.{number} (2026-01-01)\n\nEntry {number} {'x' * 90}.\n\n" for number in range(50, 0, -1))
+        path = self.root / publish.CHANGELOG
+        path.write_text(history, encoding="utf-8")
+        consumed = 0
+        real_open = Path.open
+
+        def opening(target, *args, **kwargs):
+            file = real_open(target, *args, **kwargs)
+            if target != path:
+                return file
+
+            class Counted:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return file.__exit__(*args)
+
+                def read(self, *args, **kwargs):
+                    nonlocal consumed
+                    text = file.read(*args, **kwargs)
+                    consumed += len(text)
+                    return text
+
+                def readline(self, *args, **kwargs):
+                    nonlocal consumed
+                    text = file.readline(*args, **kwargs)
+                    consumed += len(text)
+                    return text
+
+            return Counted()
+
+        with patch.object(publish, "ROOT", self.root), patch.object(Path, "open", opening):
+            page = publish.notes("v0.1.50", "v0.1.49", self.draft("v0.1.50"))
+        self.assertIn("Entry 50", page)
+        self.assertLess(consumed * 10, len(history))
+
 
 if __name__ == "__main__":
     unittest.main()
