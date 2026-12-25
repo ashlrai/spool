@@ -5,6 +5,15 @@ on:
   schedule:
     - cron: '23,53 * * * *'
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact green main commit
+        required: true
+        type: string
+      verify_run:
+        description: Successful Verify push run ID for that commit
+        required: true
+        type: string
   # What counts, and how, has changed.
   push:
     branches: [main]
@@ -14,16 +23,32 @@ concurrency: numbers
 
 jobs:
   count:
-    if: github.repository == 'ashlrai/spool'
+    if: github.repository == 'ashlrai/spool' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
+      # Only checkout the canonical event commit. Do not treat a supplied input as a ref.
+      - name: Bind manual dispatch to its event
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          VERIFY_RUN: ${{ inputs.verify_run }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$VERIFY_RUN" =~ ^[1-9][0-9]{0,19}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
       # Every branch with its whole history, and the right to push one.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - run: python3 -B adapters/public_numbers.py --publish --topic built-with-spool
+      - if: github.event_name != 'workflow_dispatch'
+        run: python3 -B adapters/public_numbers.py --publish --topic built-with-spool
         env:
+          GH_TOKEN: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch'
+        run: python3 -B adapters/public_numbers.py --publish --topic built-with-spool --expected-sha "$EXPECTED_SHA" --verify-run "$VERIFY_RUN"
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          VERIFY_RUN: ${{ inputs.verify_run }}
           GH_TOKEN: ${{ github.token }}

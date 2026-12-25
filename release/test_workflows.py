@@ -131,6 +131,40 @@ class WorkflowTests(unittest.TestCase):
         # What no job needs any more is not allowed any more.
         self.assertEqual(wrote, MAY_WRITE)
 
+    def test_manual_numbers_binds_dispatch_to_the_green_commit(self):
+        text = (FOLDER / "numbers.yml").read_text(encoding="utf-8")
+        lines = lines_of(text)
+        self.assertEqual(look(text), ([], {}))
+        self.assertEqual(events(lines, lines.index("on:")), ["schedule", "workflow_dispatch", "push"])
+        self.assertIn("concurrency: numbers", lines)
+        self.assertIn("permissions: {}", lines)
+        self.assertEqual(text.count("contents: write"), 1)
+        self.assertNotIn("actions: write", text)
+        for name in ("expected_sha", "verify_run"):
+            self.assertRegex(text, rf"(?m)^      {name}:\n        description: [^\n]+\n        required: true\n        type: string$")
+        self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertIn('"$EXPECTED_SHA" == "$GITHUB_SHA"', text)
+        self.assertLess(text.index("Bind manual dispatch to its event"), text.index("uses: actions/checkout"))
+        self.assertNotRegex(text, r"(?m)^\s+ref:")
+        self.assertIn('--expected-sha "$EXPECTED_SHA" --verify-run "$VERIFY_RUN"', text)
+        self.assertEqual(text.count("if: github.event_name == 'workflow_dispatch'"), 2)
+        self.assertEqual(text.count("if: github.event_name != 'workflow_dispatch'"), 1)
+
+    def test_numbers_recovery_docs_name_the_required_inputs_and_keep_generic_example(self):
+        text = (FOLDER.parents[1] / "docs/numbers.md").read_text(encoding="utf-8")
+        recovery, generic = text.split("## Show them in your README", maxsplit=1)
+        self.assertIn("at least 45 minutes old", recovery)
+        self.assertIn('--workflow ci.yml --branch main', recovery)
+        self.assertIn('--event push --commit "$sha" --status success', recovery)
+        self.assertIn('--ref main', recovery)
+        self.assertIn('-f expected_sha="$sha" -f verify_run="$run"', recovery)
+        self.assertIn('test -n "$run"', recovery)
+        self.assertIn("dated build snapshot", recovery)
+        self.assertIn("live landing pace panel separately", recovery)
+        self.assertIn("generic no-input example", generic)
+        self.assertNotIn("expected_sha", generic)
+        self.assertNotIn("verify_run", generic)
+
     def test_every_way_to_hand_something_over_is_found(self):
         self.assertEqual(look(SAFE), ([], {}))
         start, rights = "on:\n  pull_request:\n    branches: [main]\n", "permissions:\n  contents: read\n"
