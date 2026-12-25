@@ -305,7 +305,7 @@ def received(folder):
                            for step, log in row["failed"].items())):
                 raise ValueError("not a result")
             yield row
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RuntimeError) as error:
             print(f"Cannot read {path}: {error}")
 
 
