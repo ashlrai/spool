@@ -12,6 +12,7 @@ Reads one line of JSON, prints its port, and ends when its input closes.
 import base64
 import binascii
 import functools
+import heapq
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -109,15 +110,19 @@ class Whole:
             return data
         used = bytearray(len(data))
         chosen = []
-        for _, start, end, form in spans:
+        pending = list(spans)
+        heapq.heapify(pending)
+        while pending:
+            _, start, end, form = heapq.heappop(pending)
             free = used.find(b"\x01", start, end)
             if free < 0:
-                free = end
+                used[start:end] = b"\x01" * (end - start)
+                chosen.append((start, end, form))
+                continue
             for stop in range(free, start, -1):
                 piece = form[:stop - start]
                 if piece in self.rank:
-                    used[start:stop] = b"\x01" * (stop - start)
-                    chosen.append((start, stop, piece))
+                    heapq.heappush(pending, (self.rank[piece], start, stop, piece))
                     break
         out, at = [], 0
         for start, end, form in sorted(chosen):
