@@ -356,6 +356,23 @@ def merged(since):
     return sent, own
 
 
+def entries(path, count):
+    """The newest entries of the changelog, without the rest of it."""
+    parts, seen = [], 0
+    with path.open(encoding="utf-8") as text:
+        while line := text.readline():
+            if line.startswith("## v"):
+                if seen == count:
+                    parts[-1] = parts[-1][:-1]
+                    break
+                seen += 1
+                if seen == 1:
+                    parts.append("\n")
+            if seen:
+                parts.append(line)
+    return "".join(parts)
+
+
 def heading(path):
     """The title of a docs page, without the rest of it."""
     with path.open(encoding="utf-8") as text:
@@ -378,11 +395,11 @@ def written(before, changes):
         while len(json.dumps(changes)) > 110_000 and most:
             most //= 2
             changes = [{**change, "text": change["text"][:most]} for change in changes]
-        older = (ROOT / CHANGELOG).read_text(encoding="utf-8").split("\n## v")[1:3]
+        older = entries(ROOT / CHANGELOG, 2)
         pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md")) if path.stem != "README"}
         files = dict(zip(changelog.FILES, ("", json.dumps(changes, indent=0, ensure_ascii=False),
-                                           "\n## v".join(["", *older]), json.dumps(pages, indent=0))))
+                                           older, json.dumps(pages, indent=0))))
         check = str(ROOT / "release/changelog.py")
         mission = {"version": 1, "family": "changelog", "root": ".", "goal": changelog.goal(before),
                    "files": list(files), "writable": ["entry.md"], "verify": [sys.executable, "-I", "-S", check],

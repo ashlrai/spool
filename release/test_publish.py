@@ -786,20 +786,22 @@ class PublishTests(unittest.TestCase):
     def test_the_docs_are_not_read_whole_for_their_titles(self):
         root = self.root / "notes"
         (root / "docs").mkdir(parents=True)
-        (root / publish.CHANGELOG).write_text(
-            "# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        history = "# Changelog\n\n" + "".join(
+            f"## v0.1.{number} (2026-01-01)\n\nOld {'x' * 99}.\n\n" for number in range(30))
+        (root / publish.CHANGELOG).write_text(history, encoding="utf-8")
         whole = 0
         for number in range(4):
             text = f"# Page {number}\n" + ("x" * 99 + "\n") * 30
             whole += len(text)
             (root / "docs" / f"page{number}.md").write_text(text, encoding="utf-8")
-        consumed, captured = [], {}
+        consumed, captured = {"docs": 0, "changelog": 0}, {}
         real_open = Path.open
 
         def opening(path, *args, **kwargs):
             file = real_open(path, *args, **kwargs)
-            if path.parent != root / "docs":
+            if path.parent != root / "docs" and path != root / publish.CHANGELOG:
                 return file
+            key = "changelog" if path == root / publish.CHANGELOG else "docs"
 
             class Counted:
                 def __enter__(self):
@@ -810,12 +812,12 @@ class PublishTests(unittest.TestCase):
 
                 def read(self, *args, **kwargs):
                     text = file.read(*args, **kwargs)
-                    consumed.append(len(text))
+                    consumed[key] += len(text)
                     return text
 
                 def readline(self, *args, **kwargs):
                     text = file.readline(*args, **kwargs)
-                    consumed.append(len(text))
+                    consumed[key] += len(text)
                     return text
 
             return Counted()
@@ -837,7 +839,8 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
         self.assertEqual(json.loads(captured["pages.json"]),
                          {f"page{number}": f"Page {number}" for number in range(4)})
-        self.assertLess(sum(consumed) * 10, whole)
+        self.assertLess(consumed["docs"] * 10, whole)
+        self.assertLess(consumed["changelog"] * 5, len(history))
 
     def test_a_release_waits_a_few_minutes_for_an_agent_and_no_longer(self):
         asked, states = [], []
