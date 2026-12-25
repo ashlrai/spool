@@ -125,8 +125,7 @@ mod spec {
         pub provider: String,
     }
 
-    pub static HASH_CALLS: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
+    pub static HASH_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
         HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

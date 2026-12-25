@@ -86,12 +86,7 @@ impl Snapshot for Access {
     }
 }
 
-fn cache_path(
-    pool: &Pool,
-    state: &Path,
-    host: &str,
-    pool_sha256: Option<&str>,
-) -> Result<PathBuf> {
+fn cache_path(pool: &Pool, state: &Path, host: &str, pool_sha256: Option<&str>) -> Result<PathBuf> {
     if let Some(pool_sha256) = pool_sha256 {
         fleet::allowed(pool, host)?;
         return Ok(Access::place(state, pool_sha256, host));
@@ -142,8 +137,7 @@ fn refresh_host(
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
         ensure!(
-            Access::open(&path)?
-                .is_some_and(|stored| stored.observed_at == row.observed_at),
+            Access::open(&path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
             "sign-in check superseded"
         );
         fs::remove_file(failed)?;
