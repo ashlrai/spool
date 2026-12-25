@@ -547,6 +547,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         !chosen.iter().any(|(j, _)| *j == i)
                             && pin.is_none_or(|id| name == id)
                             && action.funded_attempts(pool, &missions[i].0) > 0
+                            && action.readers.iter().all(|reader| {
+                                tasks[i].input_bytes as u128
+                                    <= pool.resources[reader].context_bytes as u128
+                            })
                             && tasks[i].input_bytes as u128
                                 <= pool.resources[&action.writer].context_bytes as u128
                             && keys.clone().all(|key| allowed(i, key))

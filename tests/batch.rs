@@ -1080,6 +1080,27 @@ fn an_oversized_mission_never_polls_for_writer_capacity_it_cannot_use() {
 }
 
 #[test]
+fn an_oversized_mission_never_polls_for_reader_capacity_it_cannot_use() {
+    let batch = Batch::with_passive_window(&[("oversized", "team")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["credit"]["context_bytes"] = json!(1024);
+    pool["actions"]["team"]["readers"] = json!(["credit"]);
+    fs::write(path, pool.to_string()).unwrap();
+    fs::write(batch.root().join("queue/oversized/code"), "x".repeat(2048)).unwrap();
+    let result = batch.run(&["--refresh", "--allow", "credit"], 1);
+    assert_eq!(result["status"], "blocked");
+    let log = batch.root().join("polls");
+    let polls = if log.exists() {
+        fs::read_to_string(log).unwrap().lines().count()
+    } else {
+        0
+    };
+    assert_eq!(polls, 0);
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn oversized_missions_never_cause_polls_or_waits() {
     let batch = Batch::with_passive_window(&[("oversized", "a")]);
     fs::write(batch.root().join("queue/oversized/code"), "x".repeat(9000)).unwrap();
