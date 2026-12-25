@@ -184,6 +184,71 @@ fn hands_status_leaves_out_disabled_workers() {
 }
 
 #[test]
+fn a_disabled_worker_may_not_use_apps() {
+    let project = Project::new();
+    let pool = project.path().join("pool.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}").unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut first = String::new();
+    output.read_line(&mut first).unwrap();
+    assert!(serde_json::from_str::<Value>(&first).unwrap()["result"].is_object());
+
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["disabled"] = json!(true);
+    fs::write(&pool, edited.to_string()).unwrap();
+
+    let (code, answer, why) = project.spool(&["hands", "--worker", "maker", "see", "Mail"]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert_eq!(
+        why,
+        "worker maker is disabled. Run spool hands status to see who may use apps.\n"
+    );
+
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let see = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"see","arguments":{"app":"Mail"}}});
+    writeln!(input, "{list}\n{see}").unwrap();
+    let mut listed = String::new();
+    output.read_line(&mut listed).unwrap();
+    let mut called = String::new();
+    output.read_line(&mut called).unwrap();
+    drop(input);
+    assert!(server.wait().unwrap().success());
+
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["id"], 2);
+    assert_eq!(listed["error"]["code"], -32603);
+    assert!(
+        listed["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("worker maker is disabled")),
+        "{listed}"
+    );
+
+    let called: Value = serde_json::from_str(&called).unwrap();
+    assert_eq!(called["id"], 3);
+    assert_eq!(called["result"]["isError"], true);
+    assert!(
+        called["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|m| m.contains("worker maker is disabled")),
+        "{called}"
+    );
+}
+
+#[test]
 fn stopping_and_resuming_read_the_pool_zero_times() {
     let project = Project::new();
     fs::write(project.path().join("pool.json"), "{").unwrap();

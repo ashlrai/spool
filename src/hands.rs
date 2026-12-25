@@ -413,15 +413,18 @@ impl Hands {
     /// The operator's list as it is now, so that a change counts at once.
     fn apps(&self) -> Result<Vec<String>> {
         let pool: Pool = read(&self.pool)?;
-        let worker = pool.resources.get(&self.worker);
-        let apps = &worker
-            .with_context(|| {
-                format!(
-                    "unknown worker {}. Run spool hands status to see who may use apps.",
-                    self.worker
-                )
-            })?
-            .apps;
+        let worker = pool.resources.get(&self.worker).with_context(|| {
+            format!(
+                "unknown worker {}. Run spool hands status to see who may use apps.",
+                self.worker
+            )
+        })?;
+        ensure!(
+            !worker.disabled,
+            "worker {} is disabled. Run spool hands status to see who may use apps.",
+            self.worker
+        );
+        let apps = &worker.apps;
         ensure!(valid(apps), "invalid apps for {}", self.worker);
         ensure!(
             !apps.is_empty(),
@@ -983,7 +986,7 @@ pub fn ready(pool: &Path) {
 pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     let Some(path) = POOL
         .get()
-        .filter(|_| !pool.resources[worker].apps.is_empty())
+        .filter(|_| !pool.resources[worker].disabled && !pool.resources[worker].apps.is_empty())
     else {
         return Ok(None);
     };
