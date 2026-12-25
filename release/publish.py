@@ -316,7 +316,7 @@ def merged(since):
                               "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
         told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
     except (ReleaseError, ValueError, KeyError, TypeError):
-        rows, told = [], {}  # The commits say most of it too.
+        told = {}  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
 
     def change(sha, title, text, most):
@@ -325,13 +325,10 @@ def merged(since):
         return {"commit": sha[:8], "title": title, "text": " ".join(text.split())[:most]}
 
     by_sha = {row[0]: row for row in commits}
-    parents = {parent for row in commits for parent in row[1].split()}
-    cur = next(row[0] for row in commits if row[0] not in parents)
-    chain = []
+    cur, chain = commits[0][0], []
     while cur in by_sha:
         chain.append(cur)
-        first = by_sha[cur][1].split()
-        cur = first[0] if first else None
+        cur = (by_sha[cur][1].split() or [None])[0]
     owner = {}
     for sha in reversed(chain):
         stack = [sha]
