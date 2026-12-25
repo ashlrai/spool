@@ -545,6 +545,14 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
+fn may_redeem(pool: &Pool, options: &Options) -> bool {
+    cfg!(target_os = "macos")
+        && options.refresh
+        && options.redeem_free
+        && options.all_in
+        && meter::collected_by(pool, "claude", WEEK)
+}
+
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     let key = pool_hash(pool)?;
     if let Some(pin) = options.pool_sha256.as_deref() {
@@ -554,7 +562,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         ensure!(account(pool), "Track the Claude weekly subscription first");
         fs::create_dir_all(state)?;
         let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
-        if options.redeem_free {
+        if may_redeem(pool, &options) {
             touch(state)?;
         }
         let mut updated = false;
@@ -589,7 +597,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
                 let why = unread(&p, &observed, updated).into();
                 ledger.claude_page = Some(Missed { at, why });
             }
-            if options.refresh && options.redeem_free && options.all_in {
+            if may_redeem(pool, &options) {
                 requested = reserve(ledger, state, &p, &mut observed, at)?;
             }
             ledger.claude_offer = Some(observed);

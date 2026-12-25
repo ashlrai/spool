@@ -754,3 +754,69 @@ fn touching_a_fresh_reset_marker_reuses_it_until_it_ages() {
     assert_eq!(MARKER_WRITES.with(|count| count.get()), 3);
     assert!(by_itself(d.path()));
 }
+
+#[test]
+fn only_a_check_that_may_redeem_writes_the_reset_marker() {
+    let (p, _, _) = fixture();
+    let without_collector: Pool = serde_json::from_value(json!({
+        "version": 1,
+        "default": "solo",
+        "windows": {
+            "claude-week": {"kind": "observed", "limit": 100, "max_age_seconds": 600},
+            "claude-short": {"kind": "observed", "limit": 100, "max_age_seconds": 600},
+            "fable": {"kind": "observed", "limit": 100, "max_age_seconds": 600}
+        },
+        "groups": {"claude": {"windows": [WEEK, "claude-short"], "billing": "subscription", "limit": 500, "slots": 2}},
+        "resources": {"writer": {"group": "claude", "command": ["writer"], "context_bytes": 5000, "units": 3, "windows": ["fable"]}},
+        "actions": {"solo": {"writer": "writer"}},
+        "collectors": {"claude": {"command": ["read"], "windows": ["claude-short", "fable"]}}
+    }))
+    .unwrap();
+    without_collector.validate().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let _ = run(
+        &p,
+        dir.path(),
+        Options {
+            refresh: true,
+            redeem_free: true,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    );
+    assert!(!by_itself(dir.path()));
+
+    let _ = run(
+        &without_collector,
+        dir.path(),
+        Options {
+            refresh: true,
+            redeem_free: true,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: true,
+        },
+    );
+    assert!(!by_itself(dir.path()));
+
+    let _ = run(
+        &p,
+        dir.path(),
+        Options {
+            refresh: true,
+            redeem_free: true,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: true,
+        },
+    );
+    assert_eq!(by_itself(dir.path()), cfg!(target_os = "macos"));
+}
