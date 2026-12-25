@@ -55,7 +55,8 @@ def emit(text, code=1):
             devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(devnull, sys.stdout.fileno())
             os.close(devnull)
-        print("No observation. Writing to standard output failed.", file=sys.stderr)
+        with suppress(OSError):
+            print("No observation. Writing to standard output failed.", file=sys.stderr, flush=True)
         sys.exit(code)
 
 
