@@ -931,15 +931,20 @@ pub fn init(options: Options) -> Result<Value> {
             path.is_dir(),
             "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
         );
+        let real = path.canonicalize()?;
         ensure!(
-            fs::read_dir(path)?.next().is_none(),
+            fs::read_dir(&real)?.next().is_none(),
             "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
         );
         ensure!(
-            !root.starts_with(path.canonicalize()?),
+            !root.starts_with(&real),
             "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
         );
-        Some(path.to_str().context("expected a UTF-8 Devin workspace")?)
+        Some(
+            real.to_str()
+                .context("expected a UTF-8 Devin workspace")?
+                .to_owned()
+        )
     } else {
         None
     };
@@ -950,7 +955,7 @@ pub fn init(options: Options) -> Result<Value> {
         port,
         &peers,
         glm_model.as_deref(),
-        devin_workspace,
+        devin_workspace.as_deref(),
     );
     crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
     let claude_cli = pool.collectors.contains_key("claude");
