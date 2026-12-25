@@ -295,7 +295,7 @@ def inspect(tool, deadline):
 
         def command(*args):
             require(os.path.samestat(identity, exe.stat()))
-            folder = Path(tempfile.mkdtemp(dir=temporary))
+            folder = Path(tempfile.mkdtemp(dir=temporary)).resolve()
             code, text = run(exe, tool, args, folder, deadline)
             # Installed by its long name, it also calls itself that.
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
