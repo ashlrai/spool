@@ -673,6 +673,11 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
 
+    def test_a_closed_cloud_connection_is_reported_as_offline(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.request.side_effect = OSError("unreachable")
+        self.assertEqual(self.invoke(["cloud"])["state"], "offline")
+
 
 if __name__ == "__main__":
     unittest.main()

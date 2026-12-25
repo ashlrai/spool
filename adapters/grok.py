@@ -361,7 +361,10 @@ def exchange(path):
         finally:
             conn.close()
 
-    return bounded(send, 14)
+    try:
+        return bounded(send, 14)
+    except OSError:
+        raise Problem("offline") from None
 
 
 def cloud():
@@ -384,7 +387,7 @@ def cloud():
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response"):
+        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline"):
             info["state"] = str(exc)
     except Exception:
         pass
