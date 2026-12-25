@@ -1501,3 +1501,15 @@ fn a_supervisor_does_not_reread_its_own_record_writes() {
     );
     place.end();
 }
+
+#[test]
+fn status_says_why_an_unreadable_record_could_not_be_read() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at(".spool/service.json"), r#"{"version":2}"#).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "summary", "service.json"), "{status}");
+    assert!(says(&status, "summary", "unknown form"), "{status}");
+    assert!(says(&status, "summary", "spool service start"), "{status}");
+}
