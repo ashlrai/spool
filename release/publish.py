@@ -596,8 +596,10 @@ def publish(given, every=0, at_once=False):
         return say(f"main is red, so {tag} waits: {failed}")
     # Spool's own loop begins this once a judge has read what it made up to here.
     seen = os.environ.get("SPOOL_COMMIT")
-    if starting and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
-        return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
+    if starting and seen:
+        require(re.fullmatch(r"[a-f0-9]{7,40}", seen), "SPOOL_COMMIT is not a commit hash.")
+        if run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
+            return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
     sent = outside(before, head) if starting and not at_once else None
     if starting and not at_once and (why := held(tag, sent)):
         return say(why)
