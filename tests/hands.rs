@@ -1092,6 +1092,13 @@ fn a_row_in_a_group_keeps_its_lists_context_menu() {
 }
 
 #[test]
+fn the_marks_and_line_ends_count_toward_the_limit_of_an_answer() {
+    let line = "x".repeat(9_998);
+    let text = view::list(&[line.as_str(), line.as_str()], "+ ", "");
+    assert_eq!(text, format!("+ {line}\n1 more lines.\n"));
+}
+
+#[test]
 fn a_foreign_menu_hides_its_items() {
     let item = view::Part {
         role: "MenuItem".into(),

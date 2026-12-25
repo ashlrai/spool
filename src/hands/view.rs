@@ -929,7 +929,7 @@ fn refer(lines: &mut [Line], parts: &[Range<usize>]) {
 pub fn list(lines: &[&str], mark: &str, hint: &str) -> String {
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
-        if i == LINES || text.len() + line.len() > LETTERS {
+        if i == LINES || text.len() + mark.len() + line.len() + 1 > LETTERS {
             return text + &format!("{} more lines.{hint}\n", lines.len() - i);
         }
         text += &format!("{mark}{line}\n");
