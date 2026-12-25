@@ -1742,3 +1742,28 @@ fn status_lists_only_followed_tools_before_any_check() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "ollama");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
+    for bad in [
+        "https://evil.example%2f.github.com/releases",
+        "https://.github.com/releases",
+        "https://evil..github.com/releases",
+        "https://github.com:notaport/releases",
+        "https://github.com:/releases",
+    ] {
+        let f = Factory::new();
+        let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+        page["sources"]["ollama"]["url"] = json!(bad);
+        page["sources"]["ollama"]["entries"][0]["url"] = json!(bad);
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        assert_eq!(ollama["url"], "", "{bad}");
+        assert_eq!(ollama["latest"]["url"], "", "{bad}");
+        let news = saved_news(&f);
+        assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
+    }
+}
