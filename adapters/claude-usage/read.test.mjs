@@ -584,6 +584,35 @@ test("lines for a display never hide a report, not even before the first event",
   }
 });
 
+test("stop reading after too many display events without a result", async () => {
+  const [init, usage, result] = events();
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  const allowed = [
+    ...Array(100).fill(redraw),
+    init,
+    ...Array(100).fill(redraw),
+    usage,
+    ...Array(56).fill(redraw),
+    result,
+  ];
+  const ok = await collect(mock([builtin], allowed, {}), {}, {});
+  assert.equal(ok.windows["claude-week"].remaining_bps, 3998);
+  let reads = 0;
+  function* flood() {
+    for (let i = 0; i < 4000; i++) {
+      reads++;
+      yield redraw;
+    }
+  }
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin], flood(), state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 257);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {
   for (const commands of [
     [],

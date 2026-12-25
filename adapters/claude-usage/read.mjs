@@ -251,8 +251,12 @@ export async function collect(query, options, config) {
     let answered;
     let report;
     let observed;
+    let skipped = 0;
     for await (const event of stream) {
-      if (showsOnly(event)) continue;
+      if (showsOnly(event)) {
+        check(++skipped <= 256);
+        continue;
+      }
       if (!session) {
         check(
           typeof event.session_id === "string" &&
