@@ -400,8 +400,8 @@ class Door(BaseHTTPRequestHandler):
             self.send_header(name, clean(value))
         if stream:
             self.send_header("Transfer-Encoding", "chunked")
-        elif empty and answer.getheader("Content-Length"):
-            self.send_header("Content-Length", answer.getheader("Content-Length"))
+        elif empty and lengths:
+            self.send_header("Content-Length", lengths[0])
         elif not empty:
             self.close_connection = True
         self.end_headers()

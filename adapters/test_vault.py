@@ -68,6 +68,14 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"abcde12345")
             return
+        if self.path == "/same-lengths":
+            self.send_response(200)
+            self.send_header("Content-Length", "5")
+            self.send_header("Content-Length", "5")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"abcde")
+            return
         if self.path == "/hop":
             self.send_response(200)
             self.send_header("Connection", "X-Hop")
@@ -379,6 +387,11 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/lengths", Authorization=TICKET)
         self.assertEqual((reply.status, b"length" in reply.read()), (502, True))
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
+
+    def test_an_empty_answer_with_repeated_body_length_sends_one_length(self):
+        reply = self.ask(f"/{self.host}/same-lengths", "HEAD", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.headers["Content-Length"]), (200, "5"))
+        self.assertEqual(reply.read(), b"")
 
     def test_a_negative_chunk_size_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
