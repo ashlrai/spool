@@ -1404,6 +1404,28 @@ assert sys.stdin.read() == ""
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
 
+    def test_read_codex_rejects_unsupported_default_reasoning_effort(self):
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        for effort in ("ultra", "persistent"):
+            rows = [
+                valid,
+                dict(valid, model="gpt-6.2-sol", isDefault=False, defaultReasoningEffort=effort),
+            ]
+
+            def ask(method, request_id, params):
+                return {"data": rows} if method == "model/list" else {}
+
+            with self.subTest(effort=effort), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
+                _, models = usage.read_codex(Mock())
+            self.assertEqual(models, {})
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(
