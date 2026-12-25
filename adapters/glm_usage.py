@@ -303,6 +303,7 @@ def observe(argv):
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
     else:
+        suffix = " Pipe in a fresh response or add --fetch."
         try:
             if sys.stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
@@ -316,9 +317,9 @@ def observe(argv):
                     raw = b""
                 problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
-            problem = "Could not read standard input."
+            raise QuotaError("Could not read standard input." + suffix)
         if problem:
-            raise QuotaError(problem + " Pipe in a fresh response or add --fetch.")
+            raise QuotaError(problem + suffix)
     now = int(time.time())
     windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}

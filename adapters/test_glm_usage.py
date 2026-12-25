@@ -575,6 +575,9 @@ class GlmTests(unittest.TestCase):
 
     def test_stdin_read_error_does_not_blame_connection_or_tls(self):
         self.stdin.buffer.read.side_effect = OSError(PRIVATE)
+        with self.assertRaises(glm_usage.QuotaError) as failure:
+            glm_usage.observe([])
+        self.assertIsInstance(failure.exception.__context__, OSError)
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(b"", *args, reason="standard input")
