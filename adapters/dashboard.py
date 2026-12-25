@@ -167,11 +167,18 @@ def discard_output():
                 copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
             except OSError:
                 pass
-        with open(os.devnull, "wb") as null:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            if null < 3:
+                duplicate = fcntl.fcntl(null, fcntl.F_DUPFD_CLOEXEC, 3)
+                os.close(null)
+                null = duplicate
             for fd in copies:
-                os.dup2(null.fileno(), fd)
+                os.dup2(null, fd)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 yield
+        finally:
+            os.close(null)
     finally:
         for fd, copy in copies.items():
             os.dup2(copy, fd)

@@ -1103,10 +1103,8 @@ class Dashboard(unittest.TestCase):
                     os.close(closed_fd)
                     with D["discard_output"]():
                         os.write(open_fd, b"noise")
-                        try:
+                        with self.assertRaises(OSError):
                             os.write(closed_fd, b"leak")
-                        except OSError:
-                            pass
                     with self.assertRaises(OSError):
                         os.fstat(closed_fd)
                     os.write(open_fd, b"ok")
