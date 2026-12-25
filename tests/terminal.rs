@@ -1312,6 +1312,42 @@ fn a_version_symlink_is_neither_read_nor_written() {
 }
 
 #[test]
+fn a_symlinked_config_folder_is_neither_read_nor_written_for_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let target = elsewhere.join("version.json");
+    let said = r#"{"now":"0.1.8","before":null}"#;
+    fs::write(&target, said).unwrap();
+    let spool_dir = dir.path().join("config/spool");
+    fs::create_dir_all(spool_dir.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &spool_dir).unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    assert_eq!(code, 0, "{shown}");
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(report["before"], Value::Null);
+    assert!(
+        report["unreadable"]
+            .as_str()
+            .unwrap()
+            .ends_with("version.json")
+    );
+    assert_eq!(
+        run(dir.path(), false, &["init", "team", "--model", "tiny"]).0,
+        0
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), said);
+
+    // A missing file behind the symlink is not created either.
+    fs::remove_file(&target).unwrap();
+    assert_eq!(
+        run(dir.path(), false, &["init", "other", "--model", "tiny"]).0,
+        0
+    );
+    assert!(!target.exists());
+}
+
+#[test]
 fn a_version_fifo_is_neither_read_nor_written() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config/spool/version.json");
