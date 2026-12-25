@@ -343,7 +343,7 @@ def node_sdks(path=None):
     return sdks(
         label
         for directory in dirs
-        if (WINDOWS or real_directory(directory.parent)) and real_directory(directory)
+        if real_directory(directory.parent) and real_directory(directory)
         for package, label in NODE.items()
         if ("/" not in package or real_directory((directory / package).parent))
         and real_directory(directory / package)

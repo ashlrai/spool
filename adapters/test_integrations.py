@@ -1196,6 +1196,25 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex"]))
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_windows_node_sdks_never_follow_symlinked_npm_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "nodejs" / "node.exe"
+            appdata = root / "AppData" / "Roaming"
+            appdata.mkdir(parents=True)
+            outside = root / "outside-npm"
+            package = outside / "node_modules" / "@openai" / "codex-sdk"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(PRIVATE)
+            (appdata / "npm").symlink_to(outside, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", True),
+                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+
     def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
