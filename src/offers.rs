@@ -666,6 +666,20 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
+fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
+    let path = state.join("offers.lock");
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.file_type().is_file(),
+            "offer lock path {} is not a regular file; remove it and retry",
+            path.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(path)
+}
+
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     run_with(pool, state, options, std::io::stdin())
 }
@@ -715,11 +729,13 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let p = capture(input)?;
             check_panel(&p, now())?;
             fs::create_dir_all(state)?;
-            let guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+            let lock_path = offer_lock_path(state)?;
+            let guard = lock(&lock_path).context("offer check in progress")?;
             (p, guard)
         } else {
             fs::create_dir_all(state)?;
-            let guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+            let lock_path = offer_lock_path(state)?;
+            let guard = lock(&lock_path).context("offer check in progress")?;
             if redeem {
                 touch(state)?;
             }

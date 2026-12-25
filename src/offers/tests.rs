@@ -1824,3 +1824,72 @@ fn readings_without_duet_windows_skip_duet_updates() {
     assert!(e.duet);
     assert_eq!(DUET_UPDATES.with(|count| count.get()), 1);
 }
+
+#[test]
+fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+
+    let lock_path = dir.path().join("offers.lock");
+    let expected = format!(
+        "offer lock path {} is not a regular file; remove it and retry",
+        lock_path.display()
+    );
+    let capture_opts = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: true,
+        pool_sha256: Some(key.clone()),
+        all_in: false,
+    };
+
+    fs::create_dir(&lock_path).unwrap();
+    let error = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
+    fs::remove_dir(&lock_path).unwrap();
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        std::os::unix::fs::symlink(&victim, &lock_path).unwrap();
+
+        let error = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(!victim.exists());
+        assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
+
+        let error = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: true,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+            &b""[..],
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(!victim.exists());
+        fs::remove_file(&lock_path).unwrap();
+    }
+
+    let report = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+    assert_eq!(report["offer"]["observed_at"], at);
+}
