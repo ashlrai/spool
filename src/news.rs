@@ -334,7 +334,7 @@ impl News {
                 continue;
             }
             let site = fixed_host(&id);
-            feed.url = safe_link(page.url, site.as_deref());
+            feed.url = safe_link(page.url, site);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
                 0 => at.saturating_sub(14 * DAY),
@@ -382,7 +382,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title,
                         at: row.at,
-                        url: safe_link(row.url, site.as_deref()),
+                        url: safe_link(row.url, site),
                         text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
@@ -548,8 +548,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     let failed: Vec<_> = failed
         .filter_map(|(id, page)| {
             let (name, why) = (known(id)?.name, page.why.as_deref().unwrap_or("no answer"));
-            let site = fixed_host(id);
-            let url = safe_link(page.url.clone(), site.as_deref());
+            let url = safe_link(page.url.clone(), fixed_host(id));
             Some(json!({"name":name,"why":why,"url":url}))
         })
         .collect();
@@ -609,30 +608,22 @@ fn domain(host: &str) -> &str {
     &host[host.len() - tld.len() - name.len() - 1..]
 }
 
-fn fixed_host(id: &str) -> Option<String> {
+fn fixed_host(id: &str) -> Option<&'static str> {
     for line in SCRIPT.lines() {
         let mut parts = line.split('"');
         if parts.next() == Some("    ") && parts.next() == Some(id) && parts.next() == Some(": ") {
-            return host(parts.next()?).map(|host| host.to_owned());
+            return host(parts.next()?);
         }
     }
     None
 }
 
 fn safe_link(url: String, site: Option<&str>) -> String {
-    let url = safe_url(url);
+    let clean = !url.chars().any(|c| hidden(c) || c.is_whitespace());
     let same_site = host(&url)
         .zip(site)
         .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
-    if same_site { url } else { String::new() }
-}
-
-fn safe_url(url: String) -> String {
-    if url.starts_with("https://") && !url.chars().any(|c| hidden(c) || c.is_whitespace()) {
-        url
-    } else {
-        String::new()
-    }
+    if clean && same_site { url } else { String::new() }
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
