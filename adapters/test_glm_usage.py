@@ -40,7 +40,7 @@ def envelope(*rows):
 
 class GlmTests(unittest.TestCase):
     def setUp(self):
-        glm_usage._TLS_CONTEXT = None
+        glm_usage.trust.cache_clear()
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
         self.stdin.isatty.return_value = False

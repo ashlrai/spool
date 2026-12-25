@@ -332,10 +332,7 @@ fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
     let dir = open_dir(q)?;
     // A symlink would list another directory and hide plans that are still open.
     if !is_real_dir(&dir)? {
-        let _edit = q.edit()?;
-        if !is_real_dir(&dir)? {
-            rebuild_open(q)?;
-        }
+        return ids(q);
     }
     let mut names = BTreeSet::new();
     for item in fs::read_dir(dir)? {
@@ -402,6 +399,18 @@ pub(in crate::queue) struct Inbox {
 }
 
 impl Inbox {
+    /// For a shift. Plans from before the index get one here, so that no later scan
+    /// reads what is over. Somebody who only looks changes nothing.
+    pub(in crate::queue) fn for_shift(q: &Queue) -> Result<Self> {
+        if !is_real_dir(&open_dir(q)?)? && !ids(q)?.is_empty() {
+            let _edit = q.edit()?;
+            if !is_real_dir(&open_dir(q)?)? {
+                rebuild_open(q)?;
+            }
+        }
+        Ok(Self::default())
+    }
+
     pub(in crate::queue) fn ready(
         &mut self,
         q: &Queue,
