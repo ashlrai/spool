@@ -232,15 +232,23 @@ def inventory(included_only=False):
             if remaining <= 0:
                 raise TimeoutError("Devin inventory deadline exceeded")
             with tempfile.TemporaryFile(dir=tmp) as f:
-                result = subprocess.run(
-                    [binary, *args],
-                    cwd=tmp,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=f,
-                    stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
-                    timeout=remaining,
-                )
+                try:
+                    result = subprocess.run(
+                        [binary, *args],
+                        cwd=tmp,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=f,
+                        stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
+                        timeout=remaining,
+                    )
+                except TimeoutError:
+                    raise
+                except OSError as err:
+                    raise FailedCommand(
+                        "Could not start the Devin CLI; "
+                        "check that it is installed and executable and try again"
+                    ) from err
                 # An old version can end its help with an error. That is no reason to stop.
                 if result.returncode != 0 and args != ("--help",):
                     raise FailedCommand(
