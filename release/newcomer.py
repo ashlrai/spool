@@ -157,7 +157,12 @@ class Person:
     def look(self, program):
         """The path of the program, its time stamp and its checksum, or None."""
         told = need(*self.inside, self.python, "-I", "-c", LOOK, program, **self.at)
-        return json.loads(told) if told else None
+        if not told:
+            return None
+        try:
+            return json.loads(told)
+        except ValueError as error:
+            raise RuntimeError(f"Cannot inspect {program}: {told}") from error
 
     def verify(self, path):
         if self.inside:

@@ -679,6 +679,20 @@ class PersonTests(unittest.TestCase):
         self.assertIn("Cannot get ready", failed["result"])
         self.assertIn("No such file or directory", failed["result"])
 
+    def test_unparseable_look_output_is_reported_instead_of_crashing(self):
+        real_need = newcomer.need
+
+        def noisy(*argv, **options):
+            if newcomer.LOOK in argv:
+                return "warning: locale not set"
+            return real_need(*argv, **options)
+
+        with patch.object(newcomer, "need", noisy):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot inspect ~/.local/bin/spool", failed["result"])
+        self.assertIn("warning: locale not set", failed["result"])
+
     def test_a_process_left_running_does_not_fail_a_finished_command(self):
         script = ("import subprocess, sys; "
                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']); print('done')")
