@@ -297,12 +297,13 @@ class Discord:
         while True:
             rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=100")
             start, found = self.after, []
-            for m in sorted(rows, key=lambda m: int(m["id"])):
-                self.after = max(self.after, int(m["id"]))
+            stamped = ((int(m["id"]), m) for m in rows)
+            for snowflake, m in sorted(stamped, key=lambda pair: pair[0]):
+                self.after = max(self.after, snowflake)
                 if m["author"]["id"] == self.person and m.get("content"):
                     found.append(dict(
                         id=m["id"], sender=self.person, chat=room,
-                        at=((int(m["id"]) >> 22) + self.epoch) // 1000,
+                        at=((snowflake >> 22) + self.epoch) // 1000,
                         text=m["content"], cursor=str(self.after)))
             yield from messages_or_cursor(found, str(self.after), self.after != start)
             if len(rows) < 100 or self.after == start:

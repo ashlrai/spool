@@ -181,6 +181,26 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["m1", "m2", "m3"])
         self.assertEqual(calls, len(rows) + 1)
 
+    def test_discord_converts_each_snowflake_once(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        rows = [dict(id=str(snow + 2), content="second", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 1), content="first", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 3), content="my own reply", author=dict(id="999"))]
+        calls, real = 0, int
+
+        def counting(value):
+            nonlocal calls
+            calls += 1
+            return real(value)
+
+        wire, on = through((200, rows))
+        bot = chat.Discord(DISCORD)
+        bot.room = "55"
+        with on, patch.dict(chat.__dict__, int=counting):
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(calls, len(rows))
+
     def test_failures_are_a_closed_list_and_carry_no_service_text(self):
         bot = chat.Telegram(TELEGRAM)
         for status, body, state in [(401, {}, "bad_secret"), (409, {}, "used_elsewhere"),
