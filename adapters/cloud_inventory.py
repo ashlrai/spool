@@ -301,11 +301,15 @@ def inspect(tool, exe, folder, deadline):
 
     flags, commands = help_for()
 
+    answered = set()
+
     def optional(*path):
         # Never request nested help for a command the top-level help omits.
         try:
             if path[0] in commands:
-                return help_for(*path)
+                result = help_for(*path)
+                answered.add(path)
+                return result
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         return set(), set()
@@ -320,7 +324,7 @@ def inspect(tool, exe, folder, deadline):
 
     if tool == "codex":
         command_flags, _ = optional("exec")
-        local = record(bool(command_flags), "codex_exec")
+        local = record(("exec",) in answered, "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
