@@ -170,6 +170,39 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
         self.assertEqual(calls, 2)
 
+    def test_plan_stops_scanning_once_status_cannot_succeed(self):
+        tail = ["Status: checking"] * 50
+        matches, searches = 0, 0
+        real_match, real_search = devin.re.match, devin.re.search
+
+        def match(*args, **kwargs):
+            nonlocal matches
+            matches += 1
+            return real_match(*args, **kwargs)
+
+        def search(*args, **kwargs):
+            nonlocal searches
+            searches += 1
+            return real_search(*args, **kwargs)
+
+        with (
+            patch.object(devin.re, "match", side_effect=match),
+            patch.object(devin.re, "search", side_effect=search),
+        ):
+            self.assertEqual(devin.parse_plan("\n".join(["Plan Max", *tail])), "unknown")
+            self.assertEqual((matches, searches), (1, 0))
+            matches = searches = 0
+            self.assertEqual(devin.parse_plan("\n".join(["Plan: NewPlan", *tail])), "unknown")
+            self.assertEqual((matches, searches), (1, 0))
+            matches = searches = 0
+            self.assertEqual(
+                devin.parse_plan("\n".join(["Plan: Max", "Plan: Pro", *tail])), "unknown"
+            )
+            self.assertEqual((matches, searches), (2, 0))
+            matches = searches = 0
+            self.assertEqual(devin.parse_plan("Plan: Max"), "unknown")
+            self.assertEqual((matches, searches), (1, 0))
+
     def test_project_skips_swe_matching_for_free_models_that_cannot_be_swe(self):
         models = [model(f"glm-{i}") for i in range(100)]
         calls = 0
