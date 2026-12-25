@@ -264,6 +264,12 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_error_field_in_a_successful_envelope_says_service_reported_error(self):
+        data = dict(envelope(SHORT), error=PRIVATE)
+        self.invoke(data, reason="service reported an error")
+        self.invoke(data, "--summary", reason="service reported an error")
+        self.invoke(data, "--fetch", *MAPS, reason="service reported an error")
+
     def test_error_field_does_not_hide_envelope_refusal_or_service_failure(self):
         for code, reason in (
             (401, "Plan Overview"),
