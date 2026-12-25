@@ -307,10 +307,8 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(p for p in entries if os.path.isabs(p))
-    return filtered or os.pathsep.join(
-        p for p in os.defpath.split(os.pathsep) if os.path.isabs(p)
-    )
+    filtered = os.pathsep.join(filter(os.path.isabs, entries))
+    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
