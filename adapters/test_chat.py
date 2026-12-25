@@ -663,7 +663,7 @@ class ChatTests(unittest.TestCase):
 
     def test_a_rate_limit_with_no_usable_delay_waits_thirty_seconds(self):
         bot = chat.Telegram(TELEGRAM)
-        for delay in ([1], {"seconds": 1}, 10 ** 400, "nan"):
+        for delay in ([1], {"seconds": 1}, 10 ** 400, "nan", "inf", "-inf"): 
             _, on = through((429, dict(ok=False, parameters=dict(retry_after=delay))))
             with on:
                 self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)

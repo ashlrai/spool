@@ -120,8 +120,8 @@ def call(host, method, path, headers, body=None, timeout=20):
                 pass
         try:
             seconds = float(30 if retry is None else retry)
-            if seconds != seconds:
-                raise ValueError("nan")
+            if seconds != seconds or abs(seconds) == float("inf"):
+                raise ValueError("non-finite")
             wait = min(300, max(1, seconds))
         except (TypeError, ValueError, OverflowError):
             try:
