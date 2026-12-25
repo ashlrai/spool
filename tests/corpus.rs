@@ -390,6 +390,66 @@ fn a_reader_that_hangs_cleaning_up_after_a_panic_times_out() {
 }
 
 #[test]
+fn a_cleanup_hang_is_named_as_cleanup_not_a_missing_answer() {
+    use std::{
+        sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+    struct Guard {
+        cleaning: Arc<AtomicBool>,
+        gate: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.cleaning.store(true, Ordering::Release);
+            let (lock, wake) = &*self.gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        }
+    }
+    let cleaning = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let guard = Guard {
+        cleaning: cleaning.clone(),
+        gate: gate.clone(),
+    };
+    let check = move || {
+        odd::each_within(
+            vec!["[1]".to_string()],
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(500),
+        );
+    };
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || {
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+            .err()
+            .and_then(|panic| panic.downcast_ref::<String>().cloned());
+        let _ = done.send(error);
+    });
+    let finished = end.recv_timeout(Duration::from_secs(5));
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let error = finished
+        .ok()
+        .flatten()
+        .expect("cleanup hang did not time out");
+    assert!(error.contains("cleaning up"), "{error}");
+    assert!(!error.contains("no answer"), "{error}");
+    assert!(error.contains("make its cleanup return"), "{error}");
+    assert!(cleaning.load(Ordering::Acquire));
+}
+
+#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;
