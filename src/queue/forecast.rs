@@ -63,14 +63,11 @@ fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(&current) else {
         return false;
     };
-    if !meta.file_type().is_file() {
-        return false;
-    }
     #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
-        return false;
-    }
-    true
+    let shared = std::os::unix::fs::MetadataExt::nlink(&meta) > 1;
+    #[cfg(not(unix))]
+    let shared = false;
+    meta.file_type().is_file() && !shared
 }
 
 impl Timing {
