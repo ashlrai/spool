@@ -1768,3 +1768,21 @@ fn rejected_offer_checks_do_not_hash_the_pool() {
     assert_eq!(report["pool_sha256"], hash(&p).unwrap());
     assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
 }
+
+#[test]
+fn a_future_or_overflowing_ready_since_does_not_panic_or_confirm_a_reset() {
+    let (p, mut l, mut view) = fixture();
+    let mut e = decide(&p, &mut l, &view, 100, true).unwrap();
+    e.ready_since = Some(u64::MAX);
+    assert_eq!(e.state(100), "available");
+
+    e.ready_since = Some(150);
+    assert_eq!(e.state(100), "available");
+    l.claude_offer = Some(e);
+
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let next = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(next.ready_since, Some(131));
+    assert_eq!(next.state(131), "confirming");
+}
