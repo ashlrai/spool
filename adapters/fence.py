@@ -25,6 +25,7 @@ from contextlib import suppress
 import ctypes
 import heapq
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -268,6 +269,12 @@ def serve(folders, room):
     def not_json(value):
         raise ValueError(value)
 
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(value)
+        return number
+
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
@@ -356,7 +363,7 @@ def serve(folders, room):
                 *lines, rest = (rest + said).split(b"\n")
                 for line in lines:
                     try:
-                        take(json.loads(line, parse_constant=not_json))
+                        take(json.loads(line, parse_constant=not_json, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
     for call in calls:
