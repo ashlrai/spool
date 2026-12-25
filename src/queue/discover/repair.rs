@@ -68,26 +68,27 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 impl Options {
     fn mission(mut self, pool: &Pool, state: Option<&Path>) -> Result<Mission> {
-        fn resolve(root: &PathBuf, state: Option<&Path>, name: &str) -> Result<String> {
+        fn checked_file(
+            root: &Path,
+            state: Option<&Path>,
+            name: &str,
+            kind: &str,
+            group: &str,
+        ) -> Result<PathBuf> {
             let path = root
                 .join(name)
                 .canonicalize()
-                .with_context(|| format!("invalid repair file {name:?}"))?;
+                .with_context(|| format!("invalid {kind} {name:?}"))?;
             ensure!(
                 path.starts_with(root),
-                "keep repair files inside the repair root: {name:?}"
+                "keep {group} inside the repair root: {name:?}"
             );
             ensure!(
                 !state.is_some_and(|dir| path.starts_with(dir)),
-                "keep repair files outside the queue directory: {name:?}"
+                "keep {group} outside the queue directory: {name:?}"
             );
-            ensure!(path.is_file(), "repair file {name:?} is not a file");
-            let rel = path
-                .strip_prefix(root)
-                .ok()
-                .and_then(|item| item.to_str())
-                .context("expected a UTF-8 path")?;
-            Ok(rel.replace('\\', "/"))
+            ensure!(path.is_file(), "{kind} {name:?} is not a file");
+            Ok(path)
         }
         let root = self
             .root
@@ -124,7 +125,13 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            *name = resolve(&root, state, name)?;
+            let path = checked_file(&root, state, name, "repair file", "repair files")?;
+            let rel = path
+                .strip_prefix(&root)
+                .ok()
+                .and_then(|item| item.to_str())
+                .context("expected a UTF-8 path")?;
+            *name = rel.replace('\\', "/");
         }
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();
@@ -140,11 +147,10 @@ impl Options {
         let mut context = BTreeSet::new();
         for name in &self.context {
             ensure!(
-                !seen.contains(name)
-                    && !self
-                        .write
-                        .iter()
-                        .any(|write| same_file(&root.join(write), &root.join(name))),
+                !self
+                    .write
+                    .iter()
+                    .any(|write| same_file(&root.join(write), &root.join(name))),
                 "file {name:?} is listed in both --write and --context; remove it from --context"
             );
             ensure!(
@@ -218,19 +224,7 @@ impl Options {
         }
         let mut pins = BTreeSet::new();
         for name in &self.pin {
-            let file = root
-                .join(name)
-                .canonicalize()
-                .with_context(|| format!("invalid repair pin {name:?}"))?;
-            ensure!(
-                file.starts_with(&root),
-                "keep checker pins inside the repair root: {name:?}"
-            );
-            ensure!(
-                !state.is_some_and(|dir| file.starts_with(dir)),
-                "keep checker pins outside the queue directory: {name:?}"
-            );
-            ensure!(file.is_file(), "repair pin {name:?} is not a file");
+            let file = checked_file(&root, state, name, "repair pin", "checker pins")?;
             ensure!(
                 !files.iter().any(|p| root
                     .join(p)
