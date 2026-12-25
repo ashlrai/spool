@@ -646,6 +646,7 @@ print(json.dumps(packet))
             with self.assertRaises(ValueError):
                 m.message(bad, "alice")
         self.assertEqual(m.message(dict(row, id="ordinary"), "alice"), dict(row, id="ordinary"))
+        self.assertEqual(m.message(dict(row, id="ordinary", relay=None), "alice"), dict(row, id="ordinary"))
 
     def test_cannot_bind_operator_or_relative_paths(self):
         fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),

@@ -237,7 +237,7 @@ def message(row, actor):
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
     # Relay bodies are external content; keep the warning on partial responses.
     reserved = matches(row["id"], RELAY)
-    if reserved or "relay" in row:
+    if reserved or row.get("relay") is not None:
         relay = row.get("relay")
         require(reserved and row["from"] == "operator" and row.get("reply_to") is None
                 and row.get("receipt") is None and isinstance(relay, dict)
