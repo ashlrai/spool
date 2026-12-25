@@ -715,6 +715,7 @@ class PacketTests(unittest.TestCase):
                 result = json.loads(stdout.getvalue())
                 self.assertEqual(result["reason"], "invalid_paths")
                 self.assertIn("owned by the operator or root", result["next"])
+                self.assertIn("ensure they are owned by the operator or root", result["next"])
                 runner.assert_not_called()
 
     def test_invalid_paths_says_nothing_was_sent_and_how_to_fix_paths(self):
