@@ -26,6 +26,10 @@ UINT, U64, SIZE = c.c_uint32, c.c_uint64, c.c_size_t
 
 PROBE_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 
+SPOOL_VERSION = re.compile(
+    r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
+
 # Programs that keep models in memory for others, by how their command starts.
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio"}
@@ -719,7 +723,9 @@ def spool():
     # What Spool's own updater wrote down about the command line here.
     record = json.loads((home() / ".local/share/spool/updates/auto.json").read_bytes())
     version = next(place["version"] for place in record["places"].values() if place["kind"] == "cli")
-    return {"spool": version} if isinstance(version, str) else {}
+    if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
+        return {"spool": version}
+    return {}
 
 
 def main(argv=()):
