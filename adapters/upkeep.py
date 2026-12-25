@@ -318,7 +318,7 @@ def downloaded(install):
         )
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
         if (
-            path_key(str(goal)) == path_key(str(install.path))
+            macos_key(str(goal)) == macos_key(str(install.path))
             and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
         ):
             apps.append((app, order, order.parent))

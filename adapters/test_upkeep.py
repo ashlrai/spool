@@ -507,6 +507,7 @@ class UpkeepTests(unittest.TestCase):
                 u.ensure_stopped(self.claude, self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    @patch.object(u, "PLATFORM", "macos")
     def test_process_paths_match_as_macos_spells_names(self):
         install = u.Install("claude", "2.1.345", "native", self.bin / "cl\u00e9")
         variants = (self.bin / "CL\u00c9", self.bin / "cle\u0301")
@@ -664,7 +665,8 @@ class UpkeepTests(unittest.TestCase):
         said = {"targetBundleURL": target.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
         order.write_bytes(plistlib.dumps(said))
         os.utime(order, (1000, 1000))
-        self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
+        with patch.object(u, "PLATFORM", "linux"):
+            self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
 
     @unittest.skipIf(os.name == "nt", "POSIX symlinks")
     def test_downloaded_rejects_staged_updates_linking_outside_cache(self):
