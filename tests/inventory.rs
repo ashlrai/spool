@@ -2881,3 +2881,23 @@ fn compute_rejects_impossible_model_server_idle_times() {
     let local = &p.ok(&["compute"])["machines"]["local"];
     assert_eq!(local["idle_models"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn sign_in_reports_reject_a_zero_end_time() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let mut data = sign_ins(p.now);
+    data["providers"]["devin"]["ends_at"] = json!(0);
+    write(&path, data.to_string());
+    let bad = p.ok(&["access"]);
+    let local = &bad["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
+    assert!(
+        local["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
+}
