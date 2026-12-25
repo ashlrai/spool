@@ -173,7 +173,8 @@ class Pins:
         ]
         for path, (target, before, digest, kind) in files:
             try:
-                if not unchanged(target, before):
+                changed = not unchanged(target, before)
+                if changed:
                     require(path.resolve(strict=True) == target)
                     now, current = fingerprint(target)
                     require(digest == current)
@@ -182,7 +183,11 @@ class Pins:
                 raise Refused("unreadable", kind) from None
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", kind) from None
-            if kind == "spool" and not os.access(target, os.X_OK):
+            if (
+                kind == "spool"
+                and (changed or os.name != "posix")
+                and not os.access(target, os.X_OK)
+            ):
                 raise Refused("not_executable", "spool")
 
 
