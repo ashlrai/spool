@@ -446,6 +446,12 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn("x-hop", self.service.seen)
         self.assertEqual(self.service.seen["x-kept"], "2")
 
+    def test_an_answer_is_not_asked_for_in_parts_that_could_split_a_key(self):
+        reply = self.ask(Range="bytes=0-9", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        reply.read()
+        self.assertNotIn("range", self.service.seen)
+
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
         with self.assertRaises(http.client.IncompleteRead):
