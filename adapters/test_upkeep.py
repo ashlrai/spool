@@ -1474,6 +1474,34 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(command.call_args.args[0][0], "/usr/sbin/spctl")
             self.assertEqual(command.call_args.kwargs["timeout"], 75)
 
+    @unittest.skipIf(os.name == "nt", "macOS app layout")
+    def test_bundle_minimum_system_version_accepts_major_only(self):
+        app = u.MAC_APPS / "Claude.app"
+        executable = app / "Contents/MacOS/Claude"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"fixture")
+        (app / "Contents/Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleExecutable": "Claude",
+                    "CFBundleShortVersionString": "19.1.0",
+                    "CFBundleIdentifier": u.APPS["claude-desktop"][1],
+                    "LSMinimumSystemVersion": "14",
+                }
+            )
+        )
+        with (
+            patch.object(u, "command", return_value=b"arm64"),
+            patch.object(u.platform, "machine", return_value="arm64"),
+        ):
+            with patch.object(u.platform, "mac_ver", return_value=("14.2", ("", "", ""), "")):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            with (
+                patch.object(u.platform, "mac_ver", return_value=("13.9", ("", "", ""), "")),
+                self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
+            ):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+
     @unittest.skipIf(os.name == "nt", "POSIX directory permissions")
     def test_private_stage_inherits_only_installed_group_and_rechecks_identity(self):
         stage = self.root / "stage"

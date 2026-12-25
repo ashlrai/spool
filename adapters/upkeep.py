@@ -1202,7 +1202,11 @@ def check_bundle(path, tool, target, cwd):
     require(platform.machine() in archs, "unsupported_platform")
     minimum = info.get("LSMinimumSystemVersion")
     if minimum:
-        require(number(platform.mac_ver()[0]) >= number(version(tool, minimum)), "unsupported_platform")
+        require(
+            isinstance(minimum, str) and re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum),
+            "unsupported_platform",
+        )
+        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
 
 
 def rename_macos(src, dst, *, swap):
