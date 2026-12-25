@@ -198,6 +198,8 @@ def attempt(person, newest):
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
     if code or not proven(out):
+        if not code:
+            log += 'It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
         failed["demo"] = log
     if person.app:
         code, _, log = person.install(person.app_line)
