@@ -1477,5 +1477,8 @@ fn a_stopped_supervisor_does_not_say_a_failure_was_before_a_running_one() {
     assert_eq!(status["commands"]["remote"]["status"], "off");
     assert!(status["commands"]["remote"]["since"].is_null());
     assert!(says(&status, "summary", "signal: 9"), "{status}");
-    assert!(!says(&status, "summary", "Before that it failed:"), "{status}");
+    assert!(
+        !says(&status, "summary", "Before that it failed:"),
+        "{status}"
+    );
 }
