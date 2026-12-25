@@ -807,6 +807,26 @@ class Import(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(self.convert(*save)["status"], "written")
 
+    def test_source_change_with_restored_mtime_is_refused(self):
+        real = converter.os.fstat
+        for source, path, extra in (("markdown", self.note, []),
+                                    ("claude-memory", self.root / "export.zip", ["--member", "note.md"])):
+            if source == "claude-memory":
+                path.write_bytes(archive([("note.md", ANS)]))
+            calls = []
+
+            def changed(fd):
+                info = real(fd)
+                calls.append(info)
+                if len(calls) == 2:
+                    return mock.Mock(st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                                     st_ctime_ns=info.st_ctime_ns + 1)
+                return info
+
+            with self.subTest(source=source), mock.patch.object(converter.os, "fstat", side_effect=changed):
+                with self.assertRaisesRegex(converter.Refused, "source_changed"):
+                    self.convert(*self.args(source, path, *extra))
+
     def test_existing_output_is_refused_without_reading_source_again(self):
         args = self.args("chatgpt", self.chat, *SCOPE)
         key = self.convert(*args)["preview_sha256"]

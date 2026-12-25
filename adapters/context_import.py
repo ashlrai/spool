@@ -153,8 +153,8 @@ def source_file(path, limit):
     with stream:
         raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-    require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
-            "source_changed")
+    require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns
+            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return raw
 
 
@@ -203,8 +203,8 @@ def archive_file(path, name, limit):
     with stream:
         data = archive_member(stream, name, limit)
         after = os.fstat(stream.fileno())
-    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
-            "source_changed")
+    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns
+            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return data
 
 
