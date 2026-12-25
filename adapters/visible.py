@@ -250,7 +250,8 @@ function run(argv) {
     const after = current();
     if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
         typeof text !== 'string' || !text || text.length > 8192) return '';
-    const data = JSON.parse(text);
+    let data;
+    try { data = JSON.parse(text); } catch (_) { return ''; }
     PROJECT_RESULT
 }
 """

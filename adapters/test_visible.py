@@ -691,6 +691,18 @@ if (run(["safari", URLS]) !== "") process.exit(1);
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 
+    def test_malformed_browser_output_is_not_evidence(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+const tab = {url:() => "https://claude.ai/new", index:() => 1};
+const Application = () => ({running:() => true, windows:[{currentTab:tab, id:() => 7}],
+    doJavaScript() { return "not json"; }});
+BODY
+if (run(["safari", URLS]) !== "") process.exit(1);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
 
 class VisibleTests(unittest.TestCase):
     def setUp(self):
