@@ -646,6 +646,36 @@ fn context_file_linked_to_a_writable_file_is_refused_before_checking() {
 }
 
 #[test]
+#[cfg(unix)]
+fn duplicate_repair_file_hard_links_are_refused_before_checking() {
+    let r = Repo::new();
+    fs::hard_link(
+        r.root().join("src/quota.py"),
+        r.root().join("zz-write-link.txt"),
+    )
+    .unwrap();
+    fs::hard_link(
+        r.root().join("private.txt"),
+        r.root().join("zz-context-link.txt"),
+    )
+    .unwrap();
+    r.write("count", "");
+    for (flag, path) in [
+        ("--write", "zz-write-link.txt"),
+        ("--context", "zz-context-link.txt"),
+    ] {
+        let refused = r.repair(&[flag, path], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains(flag) && error.contains(path),
+            "{flag} {path}: {error}"
+        );
+    }
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn duplicate_repair_hint_is_named_before_checking() {
     let r = Repo::new();
     let hints = ["--hint", "tuple-assert=foo", "--hint", "tuple-assert=bar"];

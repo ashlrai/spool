@@ -138,14 +138,21 @@ impl Options {
         self.context.sort();
         self.resource.sort();
         let mut seen = BTreeSet::new();
-        for name in &self.write {
+        for (index, name) in self.write.iter().enumerate() {
             ensure!(
                 seen.insert(name),
                 "duplicate --write file {name:?}; list each writable file once"
             );
+            ensure!(
+                !self
+                    .write[..index]
+                    .iter()
+                    .any(|other| same_file(&root.join(other), &root.join(name))),
+                "duplicate --write file {name:?}; list each writable file once"
+            );
         }
         let mut context = BTreeSet::new();
-        for name in &self.context {
+        for (index, name) in self.context.iter().enumerate() {
             ensure!(
                 !self
                     .write
@@ -155,6 +162,13 @@ impl Options {
             );
             ensure!(
                 context.insert(name),
+                "duplicate --context file {name:?}; list each context file once"
+            );
+            ensure!(
+                !self
+                    .context[..index]
+                    .iter()
+                    .any(|other| same_file(&root.join(other), &root.join(name))),
                 "duplicate --context file {name:?}; list each context file once"
             );
         }
