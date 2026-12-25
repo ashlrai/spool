@@ -1763,6 +1763,44 @@ fn a_fields_reference_does_not_depend_on_what_it_holds() {
     assert_eq!(before, after);
 }
 
+#[test]
+fn a_top_level_foreign_window_blocks_pictures_of_the_app() {
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        window: 7,
+        ..Default::default()
+    };
+    let panel = view::Part {
+        role: "Window".into(),
+        foreign: true,
+        ..Default::default()
+    };
+    for windows in [
+        vec![panel.clone(), window.clone()],
+        vec![window.clone(), panel],
+    ] {
+        let look = view::Look {
+            windows,
+            ..Default::default()
+        };
+        let view = view::View::new(look, 200);
+        let (found, blocked) = view.window().expect("app window");
+        assert_eq!(found.window, 7);
+        assert!(blocked);
+    }
+    let clean = view::View::new(
+        view::Look {
+            windows: vec![window],
+            ..Default::default()
+        },
+        200,
+    );
+    let (found, blocked) = clean.window().expect("app window");
+    assert_eq!(found.window, 7);
+    assert!(!blocked);
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]

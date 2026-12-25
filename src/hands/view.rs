@@ -641,11 +641,14 @@ impl View {
         self.lines.iter().any(|l| l.part.role == role)
     }
 
-    /// The first window, and whether another process draws something in it.
+    /// The first window, and whether another process draws something in it or
+    /// puts a window of its own into the app.
     pub fn window(&self) -> Option<(&Part, bool)> {
         let at = self.lines.iter().position(|l| l.part.role == "Window")?;
         let mut inside = self.lines[at + 1..].iter().take_while(|l| l.depth > 0);
-        Some((&self.lines[at].part, inside.any(|l| l.part.foreign)))
+        let panel = inside.any(|l| l.part.foreign)
+            || self.lines.iter().any(|l| l.depth == 0 && l.part.foreign);
+        Some((&self.lines[at].part, panel))
     }
 
     /// The lines around one, from the inside out.
