@@ -201,10 +201,10 @@ def attempt(person, newest):
         failed["demo"] = log
     if person.app:
         code, _, log = person.install(person.app_line)
-        first = person.look(person.app)
+        first = second = None if code else person.look(person.app)
         if not code and first:
             code, _, log = person.install(person.app_line)
-        second = person.look(person.app)
+            second = person.look(person.app)
         if code or not first or second != first:
             failed["app"] = f"{log}Before: {first}\nAfter:  {second}"
     return failed

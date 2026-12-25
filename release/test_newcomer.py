@@ -629,6 +629,20 @@ class PersonTests(unittest.TestCase):
                 self.assertEqual(list(failed), ["app"])
                 self.assertIn(says, failed["app"])
 
+    def test_a_failed_app_install_is_not_read(self):
+        self.app = f"{APP}; exit 1"
+        reads = []
+        real_start = newcomer.start
+
+        def counted(*argv, **options):
+            if newcomer.LOOK in argv and newcomer.MAC in argv:
+                reads.append(argv)
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", counted):
+            self.assertEqual(list(self.tried()), ["app"])
+        self.assertEqual(len(reads), 0)
+
 
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
