@@ -31,6 +31,9 @@ TIMEOUT = 6
 KEY = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 DIGEST = r"^[0-9a-f]{64}$"
 RELAY = r"^relay-[0-9a-f]{48}$"
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+RESERVED = frozenset({"aux", "con", "git~1", "nul", "prn", "conin$", "conout$"}
+                     | {prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"})
 QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {
     "request_sha256": dict(type="string", pattern=DIGEST, description="Digest from spool_proposal_request."),
@@ -148,10 +151,10 @@ def source_map(files):
         lowered = path.lower()
         require(visible(text) and visible(path) and lowered not in seen
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
-        for part in path.split("/"):
-            require(part and not part.endswith((" ", ".")) and part.lower() != ".git"
-                    and not re.fullmatch(r"AUX|CON|GIT~1|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
-                                         part.split(".", 1)[0].rstrip(" "), re.I | re.ASCII))
+        for part, lowered_part in zip(path.split("/"), lowered.split("/")):
+            stem = part.split(".", 1)[0].rstrip(" ").translate(ASCII_LOWER)
+            require(part and not part.endswith((" ", ".")) and lowered_part != ".git"
+                    and stem not in RESERVED)
         seen.add(lowered)
 
 

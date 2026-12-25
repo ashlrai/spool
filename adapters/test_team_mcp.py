@@ -160,6 +160,23 @@ class Wire(unittest.TestCase):
         m.source_map({path: "edited"})
         self.assertEqual(path.scans, 1)
 
+    def test_deep_paths_use_a_constant_number_of_regex_scans(self):
+        path = "src/" + "/".join(f"part{i}" for i in range(32))
+        search, fullmatch = m.re.search, m.re.fullmatch
+        scans = []
+
+        def counted_search(*args):
+            scans.append("search")
+            return search(*args)
+
+        def counted_fullmatch(*args):
+            scans.append("fullmatch")
+            return fullmatch(*args)
+
+        with patch.object(m.re, "search", counted_search), patch.object(m.re, "fullmatch", counted_fullmatch):
+            m.source_map({path: "edited"})
+        self.assertEqual(scans, ["search"] * 3)
+
     def test_unconfirmed_proposal_submission_says_to_retry_unchanged(self):
         self.native.proposal, self.native.contribute = "repair", True
         self.native.call.side_effect = ValueError()
