@@ -252,7 +252,10 @@ def setup(worker_sha256, expected, payload_hex):
                 unchanged(current is not None and identity(current) == identity(os.fstat(fd)))
                 owned(current)
             if backup is not None:
-                unchanged(read(folder, backup_name) == backup)
+                # Any write or change of mode moves ctime, so the bytes need no second read.
+                current = lookup(folder, backup_name)
+                unchanged(current is not None and stamp(current) == backup[0]
+                          and current.st_ctime_ns == kept.st_ctime_ns)
 
         guard()
         previous = read(folder, WORKER)
@@ -321,6 +324,8 @@ def setup(worker_sha256, expected, payload_hex):
                 finally:
                     os.close(fd)
                 os.fsync(folder)
+            kept = lookup(folder, backup_name)
+            unchanged(kept is not None and stamp(kept) == backup[0])
         publish(folder, WORKER, payload, previous, guard)
         prune()
         return "upgraded" if old else "installed", worker_sha256, old
