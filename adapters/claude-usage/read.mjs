@@ -226,9 +226,9 @@ export async function collect(query, options, config) {
     let usage;
     for (const item of commands) {
       const name = item.name;
+      const list = item.aliases ?? [];
+      check(Array.isArray(list));
       if (!namesUsage(name)) {
-        const list = item.aliases ?? [];
-        check(Array.isArray(list));
         for (const alias of list) check(!namesUsage(alias));
         continue;
       }
