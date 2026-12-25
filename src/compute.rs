@@ -451,9 +451,6 @@ fn sample_hosts(pool: &Pool, hosts: &[String]) -> (Readings, Map<String>) {
     }
     (readings, errors)
 }
-fn measure(pool: &Pool, hosts: &[String]) -> Readings {
-    sample_hosts(pool, hosts).0
-}
 // The lock is held only here. A shift, the app and a person sample side by side.
 fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
     let locked = fs::create_dir_all(file.parent().unwrap())
@@ -474,10 +471,10 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
 }
 /// One new sample. It counts also when a full disk has no room to keep it.
 pub(crate) fn reading(pool: &Pool, state: &Path, host: &str) -> Option<Sample> {
-    let readings = measure(pool, &[host.to_owned()]);
-    let (sample, at) = readings.get(host).cloned()?;
+    let readings = sample_hosts(pool, &[host.to_owned()]).0;
+    let sample = readings.get(host).cloned()?.0;
     let _ = History::path(state, pool).map(|file| keep(&file, readings));
-    sample.filter(|s| s.current(at))
+    sample
 }
 
 pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
