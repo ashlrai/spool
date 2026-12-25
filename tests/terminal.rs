@@ -75,7 +75,7 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     let with = |args: &[&'static str]| [&pool[..], args].concat();
     let (_, shown) = run(true, &with(&["pool"]));
     assert!(
-        shown.starts_with("Default      solo\nPool sha256  "),
+        shown.starts_with("4 agents on.\n") && shown.contains("\nDefault      solo\nPool sha256  "),
         "{shown}"
     );
     let (_, shown) = run(true, &with(&["status"]));
