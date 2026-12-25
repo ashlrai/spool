@@ -380,6 +380,21 @@ fn a_mismatched_post_reports_preview_change_before_slack_authorization() {
 }
 
 #[test]
+fn an_unpreviewable_post_or_check_reports_hold_before_slack_authorization() {
+    let f = Fixture::setup();
+    assert_eq!(
+        receipt(f.slack_for("missing", "check"), 1),
+        hold("local_hold")
+    );
+    assert_eq!(
+        receipt(f.slack_for("missing", &f.post()), 1),
+        hold("local_hold")
+    );
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn missing_local_state_is_an_invalid_path() {
     let f = Fixture::setup();
     fs::rename(

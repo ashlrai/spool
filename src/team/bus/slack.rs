@@ -396,17 +396,16 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
     );
-    if token.is_none() && valid_paths && unclaimed_only {
-        if load(pool, &state).ok().flatten().is_some_and(|t| {
-            t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
-        }) {
-            return Ok(hold("local_hold"));
-        }
-        if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
-            && let Action::Post(ref review) = opts.action
-            && preview["expect"] != review.expect
-        {
-            return Ok(hold("preview_changed"));
+    if valid_paths && unclaimed_only {
+        match delivery::preview(pool, &state, opts.id.clone()) {
+            Ok(preview) => {
+                if let Action::Post(ref review) = opts.action
+                    && preview["expect"] != review.expect
+                {
+                    return Ok(hold("preview_changed"));
+                }
+            }
+            Err(_) => return Ok(hold("local_hold")),
         }
     }
     if token.is_none()
@@ -457,19 +456,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
     // from the same ledger.
-    let held = if unclaimed_only {
-        match delivery::preview(pool, &state, opts.id.clone()) {
-            Ok(preview) => {
-                if let Action::Post(ref review) = opts.action
-                    && preview["expect"] != review.expect
-                {
-                    return Ok(hold("preview_changed"));
-                }
-                false
-            }
-            Err(_) => true,
-        }
-    } else if let Action::Reconcile {
+    let held = if let Action::Reconcile {
         review, timestamp, ..
     } = &opts.action
     {
