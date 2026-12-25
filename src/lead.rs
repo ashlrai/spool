@@ -1136,6 +1136,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         mission: &mission,
         files,
         verifier: Map::new(),
+        plans: Default::default(),
     };
     let choice = choose(&engine)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -1313,6 +1314,7 @@ pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value
         mission: &mission,
         files,
         verifier: Map::new(),
+        plans: Default::default(),
     };
     let choice = choose(&engine)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -1466,6 +1468,7 @@ fn execute(place: Place<'_>, opts: Options, assignment: Option<&str>) -> Result<
         mission: &m,
         files: snapshot.files()?,
         verifier: Map::new(),
+        plans: Default::default(),
     };
     let binding = snapshot.binding(id, opts.permissions.all_in, opts.permissions.live)?;
     // Shared notes need the operator's consent at every dispatch, as focus does.

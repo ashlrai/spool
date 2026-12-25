@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     path::{Path, PathBuf},
     sync::{
-        RwLock,
+        OnceLock, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -894,7 +894,7 @@ impl Ledger {
             r.group
         );
         ensure!(
-            !pool.waits(key, &others.all),
+            !others.waits(pool, key),
             "another model works on the computer of {key}"
         );
         let places = crate::extra::places(self, pool, &r.group, at)
@@ -922,9 +922,22 @@ impl Ledger {
 pub(crate) struct Occupancy {
     all: Map<u32>,
     beside: Map<u32>,
+    /// The same for every worker that is looked at.
+    at_work: OnceLock<BTreeSet<String>>,
 }
 
 impl Occupancy {
+    /// Whether this worker waits for another spare model on its computer.
+    fn waits(&self, pool: &Pool, key: &str) -> bool {
+        let own = &pool.resources[key];
+        let hosts = || pool.at_work(&self.all).into_iter().map(str::to_owned);
+        let there = |host| {
+            let at_work = self.at_work.get_or_init(|| hosts().collect());
+            pool.stands_in(&own.group) && at_work.contains(host)
+        };
+        own.computer().is_some_and(there)
+    }
+
     pub(crate) fn busy(&self, id: &str, group: &Group) -> u32 {
         let total = self.all.get(id).copied().unwrap_or(0);
         match group.billing.as_str() {

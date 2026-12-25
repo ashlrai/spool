@@ -8,7 +8,7 @@ use super::{
 use crate::{
     holdings::pretty,
     show,
-    spec::{Pool, Resource},
+    spec::{Map, Pool, Resource},
     store::Ledger,
 };
 use anyhow::{Result, bail, ensure};
@@ -107,13 +107,17 @@ pub(crate) fn gives(pool: &Pool, tool: &str, id: &str, offer: &Offer) -> bool {
 }
 
 fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
-    let fleet = name::fleet(pool, ledger);
+    named(pool, ledger, &name::fleet(pool, ledger))
+}
+
+fn named<'a>(pool: &'a Pool, ledger: &Ledger, fleet: &Map<Value>) -> Vec<Way<'a>> {
     let model = |id: &str| fleet[id]["model"].as_str().map(bare);
     // Who can answer alone, by account and by the tool whose list holds.
     let mut teams = BTreeMap::<_, Vec<_>>::new();
+    let alone = pool.actions.values().filter(|a| a.readers.is_empty());
+    let alone: BTreeSet<_> = alone.map(|a| &a.writer).collect();
     for (id, r) in &pool.resources {
-        let mut actions = pool.actions.values();
-        if !r.disabled && actions.any(|a| a.writer == *id && a.readers.is_empty()) {
+        if !r.disabled && alone.contains(id) {
             let team = teams.entry((&r.group, name::tool(r))).or_default();
             team.push(id);
         }
@@ -228,7 +232,8 @@ fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
 /// with an exact model stays as it is. So does whether it hurries, which can use more
 /// of the plan. One of Devin with `--devin-free` is open to all that costs nothing.
 pub(crate) fn open<'a>(pool: &'a Pool, ledger: &Ledger, at: u64) -> Vec<Way<'a>> {
-    let (mut found, fleet) = (ways(pool, ledger), name::fleet(pool, ledger));
+    let fleet = name::fleet(pool, ledger);
+    let mut found = named(pool, ledger, &fleet);
     found.retain(|way| {
         let Some(pick) = &way.pick else { return false };
         let r = &pool.resources[way.worker];

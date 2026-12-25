@@ -1036,6 +1036,7 @@ fn app(cli: Cli) -> Result<Value> {
         mission: &m,
         files: m.snapshot(path.parent().unwrap())?,
         verifier: m.verifier(path.parent().unwrap())?,
+        plans: Default::default(),
     };
     if permissions.all_in
         && let Some(route) = &route
