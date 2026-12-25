@@ -75,7 +75,8 @@ def plan_step(byte, at):
 
 
 class UsageScan:
-    # One help line: indented WORD, a gap, then text that contains "plan" as a word.
+    # One help line: indented WORD, a column gap, then text that contains "plan" as a word.
+    # A column gap is a tab or two spaces. One space is prose, not a command.
     WORD = b"usage"
 
     def __init__(self):
@@ -84,7 +85,7 @@ class UsageScan:
 
     def reset(self):
         self.state = self.at = self.plan = 0
-        self.gap = False
+        self.gap = 0
 
     def feed(self, chunk):
         if self.found:
@@ -129,13 +130,13 @@ class UsageScan:
                     self.at += 1
                     if self.at == len(self.WORD):
                         self.state = 3
-                        self.gap = False
+                        self.gap = 0
                 else:
                     self.state = 5
             elif self.state == 3:
                 if byte in b" \t":
-                    self.gap = True
-                elif self.gap:
+                    self.gap += 2 if byte == 9 else 1
+                elif self.gap >= 2:
                     self.state = 4
                     self.plan = plan_step(byte, 0)
                 else:

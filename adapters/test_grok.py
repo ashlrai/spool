@@ -575,6 +575,14 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "failed")
         run.assert_not_called()
 
+    def test_prose_that_starts_with_usage_is_not_the_usage_command(self):
+        prose = grok.UsageScan()
+        prose.feed(b"      usage of your plan counts against the weekly limit\n")
+        self.assertFalse(prose.end())
+        tabbed = grok.UsageScan()
+        tabbed.feed(b"  usage\tShow the plan\n")
+        self.assertTrue(tabbed.end())
+
     def test_a_cli_that_cannot_be_launched_is_missing(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)
