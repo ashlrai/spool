@@ -498,6 +498,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         }
     } else if matches!(opts.action, Action::Replies { .. }) {
         !delivered(pool, &state, scope, &opts.id)
+            || delivery::thread(pool, &state, &opts.id).is_err()
     } else {
         false
     };
