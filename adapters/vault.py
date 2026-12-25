@@ -85,12 +85,8 @@ class Whole:
     """Replace overlapping forms longest first."""
 
     def __init__(self, entries):
-        rank, forms = {}, []
-        for n, (form, _) in enumerate(entries):
-            if form not in rank:
-                rank[form] = n
-                forms.append(form)
-        self.rank = rank
+        forms = tuple(dict.fromkeys(form for form, _ in entries))
+        self.rank = {form: n for n, form in enumerate(forms)}
         self.prefix = {
             form: tuple(short for short in forms if len(short) < len(form) and form.startswith(short))
             for form in forms
