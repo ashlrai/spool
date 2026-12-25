@@ -73,6 +73,13 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_combining_grapheme_joiner_is_rejected_before_the_shortcut(self):
+        data = json.dumps(dict(self.row, text="approve\u034f now")).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+
     def test_variation_selectors_are_rejected_before_the_shortcut(self):
         for text in ["approve\ufe00 now", "approve\ufe0f now",
                      "approve\U000e0100 now", "approve\U000e01ef now"]:
