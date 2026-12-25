@@ -82,7 +82,7 @@ def packet(args, action, reviewed=None):
     if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
         check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
-        if not body.isprintable():
+        if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
             check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
                           for char in set(body) if not char.isascii()))
     return row

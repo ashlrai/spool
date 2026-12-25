@@ -140,6 +140,22 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(collected, [])
 
+    def test_multiline_printable_non_ascii_text_skips_category_collection(self):
+        text = "".join(chr(0xAC00 + index) for index in range(1024)) + "\r\n\t"
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        collected = []
+
+        def counting_set(items=()):
+            kept = set(items)
+            collected.append(len(kept))
+            return kept
+
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with patch.object(bus, "set", counting_set, create=True):
+                self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(collected, [])
+
     def test_oversized_utf8_body_skips_unicode_category_lookup(self):
         text = "a" + "\u00a0" * 2049
         data = json.dumps(dict(self.row, text=text)).encode()
