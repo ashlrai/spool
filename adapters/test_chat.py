@@ -263,6 +263,18 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["m1", "m2", "m3"])
         self.assertEqual(calls, len(rows) + 1)
 
+    def test_discord_keeps_its_cursor_when_a_page_is_malformed(self):
+        bot = chat.Discord(dict(DISCORD, cursor="1"))
+        bot.room = "55"
+        first = dict(id="2", content="first", author=dict(id=DISCORD["person"]))
+        second = dict(id="3", content="second", author=dict(id=DISCORD["person"]))
+        with patch.object(bot, "api", side_effect=[[first, dict(id="3")], [first, second]]):
+            with self.assertRaises(KeyError):
+                list(bot.read())
+            self.assertEqual(bot.after, 1)
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(bot.after, 3)
+
     def test_discord_converts_each_snowflake_once(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)
