@@ -506,6 +506,24 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.ensure_stopped(self.claude, self.root)
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_process_paths_match_as_macos_spells_names(self):
+        install = u.Install("claude", "2.1.345", "native", self.bin / "cl\u00e9")
+        variants = (self.bin / "CL\u00c9", self.bin / "cle\u0301")
+        for image in variants:
+            with (
+                self.subTest(image=image),
+                patch.object(u, "process_images", return_value=[str(image)]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(install, self.root)
+            raw = f"10 1 00:20 {image}\n".encode()
+            with (
+                patch.object(u, "command", return_value=raw),
+                self.assertRaisesRegex(u.Refusal, "busy_inside"),
+            ):
+                u.quiet(install, self.root, False)
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"

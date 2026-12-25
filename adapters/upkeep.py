@@ -31,6 +31,7 @@ import tarfile
 import tempfile
 from threading import Lock
 import time
+import unicodedata
 from urllib.parse import unquote, urlsplit
 
 
@@ -358,10 +359,17 @@ def alive(pid):
         return False
 
 
+def path_key(value):
+    value = os.path.normcase(os.path.normpath(value))
+    if PLATFORM != "macos":
+        return value
+    return value.lower() if value.isascii() else unicodedata.normalize("NFD", value).casefold()
+
+
 def quiet(install, cwd, now):
     """Refuse while something works in an app. Whatever works there starts a program now
     and then. In an app that rests, the same ones run for hours."""
-    root = os.path.normpath(str(install.path))
+    root = path_key(str(install.path))
     prefix = root.rstrip(os.sep) + os.sep
     rows = {}
     children = {}
@@ -370,7 +378,7 @@ def quiet(install, cwd, now):
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
         young = "-" not in age and not hours and minutes < 15
-        norm = os.path.normpath(image)
+        norm = path_key(image)
         pid_num, parent_num = int(pid), int(parent)
         rows[pid_num] = young, norm == root or norm.startswith(prefix)
         children.setdefault(parent_num, []).append(pid_num)
@@ -716,15 +724,14 @@ def ensure_stopped(install, cwd, scan=None):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
     sep = os.sep
-    exact = {os.path.normcase(str(path)) for path in (*paths, *roots)}
-    prefixes = tuple(os.path.normcase(str(root).rstrip(sep) + sep) for root in roots)
-    shipit = os.path.normcase(APPS[install.tool][1] + ".ShipIt") if install.app else None
-    if PLATFORM == "windows":
-        aliases = {os.path.normcase(alias) for alias in aliases}
+    exact = {path_key(str(path)) for path in (*paths, *roots)}
+    prefixes = tuple(path_key(str(root)).rstrip(sep) + sep for root in roots)
+    shipit = path_key(APPS[install.tool][1] + ".ShipIt") if install.app else None
+    aliases = {path_key(alias) for alias in aliases}
     images = (scan or process_images)(cwd)
     require(images, "process_state_unavailable")
     for image in images:
-        norm = os.path.normcase(os.path.normpath(image.strip()))
+        norm = path_key(image.strip())
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
         if os.path.isabs(norm):
@@ -1104,7 +1111,6 @@ def mac_policy(install, cwd, *, allow_disabled=False):
 
 def validate_zip(archive, expected):
     import posixpath
-    import unicodedata
     import zipfile
 
     # Preserve the vendor's framework symlinks with ditto. Validate every
