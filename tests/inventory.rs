@@ -2368,3 +2368,32 @@ fn machine_history_never_follows_a_symlink_to_another_file() {
     std::os::unix::fs::symlink(&target, &path).unwrap();
     p.reject(&["compute"], "invalid machine history");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failed_machine_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["compute", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run compute --host {PEER} --refresh");
+    let explains = |args: &[&str], reason: &str| {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains(&next), "{error}");
+    };
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    explains(&refresh, "machine scan failed: invalid inventory response");
+    explains(&offline, "last machine scan did not finish");
+    p.stub("ssh", &sample(p.now + 3600));
+    explains(&refresh, "machine scan failed: machine clock is out of range");
+    p.stub("ssh", &sample(p.now));
+    for args in [&refresh[..], &offline] {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["fresh"], true);
+        assert!(peer.get("scan_error").is_none());
+    }
+}

@@ -418,13 +418,38 @@ pub(crate) fn here() -> Option<Sample> {
 
 /// A new sample of each computer, with the time when it arrived.
 type Readings = Map<(Option<Sample>, u64)>;
-fn measure(pool: &Pool, hosts: &[String]) -> Readings {
-    fleet::parallel(hosts, |host| {
-        let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
+fn sample_hosts(pool: &Pool, hosts: &[String]) -> (Readings, Map<String>) {
+    let raw = fleet::parallel(hosts, |host| {
+        let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000);
         // `spool upkeep` knows more about these, and an older Spool could not
         // read it back.
         (s.map(|s| Sample { spool: None, ..s }), now())
-    })
+    });
+    let mut readings = Map::new();
+    let mut errors = Map::new();
+    for (host, (result, at)) in raw {
+        let sample = match result {
+            Ok(sample) if sample.current(at) => Some(sample),
+            Ok(sample) => {
+                let reason = if sample.valid() {
+                    "machine clock is out of range"
+                } else {
+                    "invalid machine sample"
+                };
+                errors.insert(host.clone(), reason.to_owned());
+                None
+            }
+            Err(error) => {
+                errors.insert(host.clone(), format!("{error:#}"));
+                None
+            }
+        };
+        readings.insert(host, (sample, at));
+    }
+    (readings, errors)
+}
+fn measure(pool: &Pool, hosts: &[String]) -> Readings {
+    sample_hosts(pool, hosts).0
 }
 // The lock is held only here. A shift, the app and a person sample side by side.
 fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
@@ -529,15 +554,24 @@ fn lent(there: &There, named: bool, last: Option<&Sample>) -> Value {
     json!({"does":does,"could_take":could_take,"last_hour":last_hour})
 }
 
+fn refresh_hint(host: &str) -> String {
+    match host {
+        fleet::LOCAL => "run compute --refresh".to_owned(),
+        _ => format!("run compute --host {host} --refresh"),
+    }
+}
+
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
-    let (mut history, unsaved) = if refresh {
+    let (mut history, unsaved, errors) = if refresh {
         // A full disk has no room to keep them, but they are still true.
-        keep(&file, measure(pool, &hosts))
+        let (readings, errors) = sample_hosts(pool, &hosts);
+        let (history, unsaved) = keep(&file, readings);
+        (history, unsaved, errors)
     } else {
         let h = History::load(&file)
             .map_err(|error| anyhow!("{error:#}; run compute --refresh to start a new history"))?;
-        (h, None)
+        (h, None, Map::new())
     };
     let at = now();
     let helpers = fleet::checkers(pool);
@@ -561,6 +595,14 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         share["cpu_busy_bps"] = json!(m.recent(at).and_then(|s| s.cpu_busy_bps));
         let mut row = json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
             "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()});
+        if m.scan_failed {
+            let next = refresh_hint(&host);
+            let reason = match errors.get(&host) {
+                Some(reason) => format!("machine scan failed: {reason}; {next}"),
+                None => format!("last machine scan did not finish; {next}"),
+            };
+            row["scan_error"] = json!(reason);
+        }
         if let Some((row, share)) = row.as_object_mut().zip(share.as_object_mut()) {
             row.append(share);
         }
