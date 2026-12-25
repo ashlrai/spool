@@ -79,7 +79,9 @@ def date_time(value, zone):
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
         month, day, year = parts.groups()
         first = datetime(int(year), MONTHS.index(month) + 1, int(day))
-        return int(first.replace(tzinfo=zone, fold=0).timestamp())
+        epoch = int(first.replace(tzinfo=zone, fold=0).timestamp())
+        require(datetime.fromtimestamp(epoch, zone).date() == first.date())
+        return epoch
     clock, shown = value.rsplit(" ", 1)
     parts = re.fullmatch(
         r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4}), (\d{1,2}):(\d{2}) ([AP]M)",

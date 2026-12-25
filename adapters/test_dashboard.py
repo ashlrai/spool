@@ -793,6 +793,18 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["date_time"](value, havana)
 
+    def test_date_only_grants_reject_a_skipped_calendar_date(self):
+        apia = ZoneInfo("Pacific/Apia")
+        now = int(datetime.datetime(2011, 12, 1, tzinfo=apia).timestamp())
+        row = ["Nov 1, 2011", "Active", "$40 / $40", "Dec 30, 2011"]
+        with self.assertRaises(ValueError):
+            D["grants"]("openai", [row], apia, now, None)
+        row[3] = "Dec 31, 2011"
+        self.assertEqual(
+            D["grants"]("openai", [row], apia, now, None),
+            (10000, int(datetime.datetime(2011, 12, 31, tzinfo=apia).timestamp())),
+        )
+
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
         for expires in ("-", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
