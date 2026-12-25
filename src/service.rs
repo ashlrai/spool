@@ -337,12 +337,16 @@ pub(crate) fn alive(state: &Path) -> bool {
     held(&state.join(LIFE))
 }
 
+/// The book of a live supervisor, or an empty one.
+fn live(state: &Path) -> Book {
+    alive(state).then(|| load(state).ok()).flatten().unwrap_or_default()
+}
+
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
-    let book = alive(state).then(|| load(state).ok())??;
-    let mut wanted = book.wanted();
-    let (_, kept) = wanted.find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
+    let book = live(state);
+    let (_, kept) = book.wanted().find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
 }
 
@@ -353,24 +357,19 @@ pub(crate) fn knows(state: &Path, name: &str) -> bool {
 
 /// Whether this is started again and again until somebody stops it.
 pub(crate) fn keeps(state: &Path, name: &str) -> bool {
-    alive(state)
-        && load(state).is_ok_and(|book| book.commands.get(name).is_some_and(|kept| !kept.stopped))
+    live(state).commands.get(name).is_some_and(|kept| !kept.stopped)
 }
 
 /// What is started again and again without success: its name, why it failed,
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
-    let book = alive(state)
-        .then(|| load(state).ok())
-        .flatten()
-        .unwrap_or_default();
     // One that only just started can fail as it did before.
     let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
     let bad = |(name, kept): (&String, &Kept)| {
         let why = kept.failure().filter(|_| bad(kept))?;
         Some((name.clone(), why.clone(), kept.is_queue()))
     };
-    book.wanted().filter_map(bad).collect()
+    live(state).wanted().filter_map(bad).collect()
 }
 
 /// One line for everything that happens.
@@ -1064,6 +1063,7 @@ mod tests {
         fs::write(dir.path().join(RECORD), old).unwrap();
         let book = load(dir.path()).unwrap();
         assert_eq!(book.commands["queue"].command(), "spool queue work");
+        assert!(!keeps(dir.path(), "queue"));
     }
 
     #[test]
