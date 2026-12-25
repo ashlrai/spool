@@ -188,6 +188,21 @@ class WatchTests(unittest.TestCase):
         )
         self.assertNotIn("add PRIVATE", self.calls.read_text())
 
+    def test_missing_source_is_not_reported_as_a_spool_exit(self):
+        self.source.unlink()
+        (unstable,) = self.once(code=1)
+        self.assertEqual(
+            unstable,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_unstable",
+                action="run watch again",
+            ),
+        )
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()

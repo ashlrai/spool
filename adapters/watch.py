@@ -88,7 +88,9 @@ def unchanged(path, before):
         return False
 
 
-def failure_reason(code):
+def failure_reason(name, code):
+    if name == "unstable":
+        return "input_unstable"
     if code == 124:
         return "spool_timeout"
     if code == EX_TEMPFAIL:
@@ -412,7 +414,7 @@ def main():
                     name,
                     mission=index,
                     code=code,
-                    reason=failure_reason(code),
+                    reason=failure_reason(name, code),
                     action="run watch again" if app.once else "watch retries on the next tick",
                 )
             mission.last_error = (name, code)
