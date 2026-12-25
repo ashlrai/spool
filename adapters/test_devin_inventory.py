@@ -1220,6 +1220,24 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, message)
         self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
+    def test_missing_temporary_directory_is_reported_apart_from_other_failures(self):
+        message = (
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again"
+        )
+        with (
+            patch.object(
+                devin.tempfile,
+                "TemporaryDirectory",
+                side_effect=FileNotFoundError(PRIVATE),
+            ),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), message)
+        self.assertNotIn(PRIVATE, str(stopped.exception))
+        self.assertEqual(self.args, [])
+
     def test_missing_or_relative_home_is_reported_apart_from_other_failures(self):
         var = "USERPROFILE" if os.name == "nt" else "HOME"
         message = f"{var} must be set to an absolute path; set {var} and try again"

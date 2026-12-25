@@ -241,7 +241,14 @@ def inventory(included_only=False):
         else {"start_new_session": True}
     )
     deadline = time.monotonic() + 20
-    with tempfile.TemporaryDirectory(prefix="spool-devin-") as tmp:
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
+    except OSError as err:
+        raise FailedCommand(
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again"
+        ) from err
+    with scratch as tmp:
 
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()
