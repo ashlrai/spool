@@ -417,6 +417,22 @@ class PacketTests(unittest.TestCase):
             self.assertNotIn("PRIVATE", stdout.getvalue())
             runner.assert_not_called()
 
+    def test_null_byte_paths_are_held_as_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            for spool, pool in [(f"{engine}\x00", str(engine)), (str(engine), f"{engine}\x00")]:
+                cmd = ["--spool", spool, "--pool", pool, "--expect-pool", "a" * 64,
+                       "--id", "task", "--target", "instinct", "preview"]
+                stdout = io.StringIO()
+                with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["state"], "held")
+                self.assertEqual(result["reason"], "invalid_paths")
+                self.assertIn("wrote no claim and sent nothing", result["next"])
+                runner.assert_not_called()
+
     def test_each_path_is_inspected_once_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

@@ -106,7 +106,7 @@ def bridge(args):
             info = os.lstat(path)
             valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
                      and not info.st_mode & stat.S_IWOTH)
-        except OSError:
+        except (OSError, ValueError):
             valid = False
         check(valid, "invalid_paths")
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
