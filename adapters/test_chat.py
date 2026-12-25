@@ -999,6 +999,12 @@ class ChatTests(unittest.TestCase):
                 bot.open()
         self.assertEqual(len(wire.sent), 3)
 
+    def test_service_json_too_deep_to_parse_is_offline(self):
+        _, on = through((200, b"[]"))
+        with on, patch.object(chat.json, "loads", side_effect=RecursionError):
+            self.trouble("offline", lambda: chat.call(
+                "api.telegram.org", "GET", "/x", {}))
+
     def test_call_reuses_https_connection_across_requests(self):
         class CountingWire(Wire):
             opens = 0

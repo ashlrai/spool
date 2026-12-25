@@ -134,7 +134,7 @@ def call(host, method, path, headers, body=None, timeout=20):
         raise Trouble("offline")
     try:
         data = json.loads(raw) if raw else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Trouble("offline") from None
     return status, data
 
