@@ -905,6 +905,8 @@ test("limits that could not be fetched are late too, a paid or missing plan is n
   assert.equal(await ends((r) => (r.rate_limits.limits = undefined)), undefined);
   assert.equal(await ends((r) => (r.rate_limits = null)), undefined);
   assert.equal(await ends((r) => (r.rate_limits.extra_usage.is_enabled = true)), undefined);
+  assert.equal(await ends((r) => delete r.rate_limits.extra_usage), undefined);
+  assert.equal(await ends((r) => (r.rate_limits.extra_usage = null)), undefined);
   assert.equal(await ends((r) => {
     r.rate_limits.limits = null;
     r.rate_limits.extra_usage.is_enabled = true;

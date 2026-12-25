@@ -80,7 +80,7 @@ export function observation(report, options, now) {
         "Claude account, then try again.",
     );
   }
-  check(rates.extra_usage == null || rates.extra_usage.is_enabled === false);
+  check(rates.extra_usage?.is_enabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
   if (rates.limits === null) {
     throw late(
