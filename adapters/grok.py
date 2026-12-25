@@ -354,13 +354,10 @@ def inventory(usage):
                 info["usage"] = "timeout"
             else:
                 return unavailable("timeout")
-        if str(exc) == "invalid_response" and info["cli"] == "ok":
+        if str(exc) == "oversized" and info["cli"] != "ok":
+            return unavailable("unsupported")
+        if str(exc) in ("invalid_response", "oversized") and info["cli"] == "ok":
             info["usage"] = "invalid_response"
-        if str(exc) == "oversized":
-            if info["cli"] == "ok":
-                info["usage"] = "invalid_response"
-            else:
-                return unavailable("unsupported")
     except Exception:
         pass
     return info
