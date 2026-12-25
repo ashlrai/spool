@@ -36,12 +36,10 @@ def _zone(name):
 
 
 @lru_cache(maxsize=64)
-def _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific):
+def _resolve_year(year, stamp, tz, zone):
     try:
-        local = datetime.strptime(
-            f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
-        )
-        if not pacific and tz not in METER["zone_names"](local, zone):
+        local = datetime.strptime(f"{year} {stamp}", "%Y %b %d %I:%M %p")
+        if tz and tz not in METER["zone_names"](local, zone):
             return None
         return METER["timestamp"](local, zone)
     except ValueError:
@@ -59,24 +57,25 @@ def end_time(label, zone, now, *, pacific=False):
     day, hour, minutes, am_pm, tz = parts.groups()
     if pacific:
         require(tz == "PT")
-        zone = _zone("America/Los_Angeles")
+        zone, tz = _zone("America/Los_Angeles"), None
     else:
         require(minutes is not None)
+    stamp = f"{day} {hour}{minutes or ':00'} {am_pm}"
     first = datetime.fromtimestamp(now, zone)
     resolved = True
     passed = False
     for year in [first.year, first.year + 1]:
-        end = _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific)
+        end = _resolve_year(year, stamp, tz, zone)
         if end is None:
             resolved = False
         elif now < end <= now + 100 * 86400:
             return end
         elif now < end:
             break
-        elif end <= now:
+        else:
             passed = True
     if day == "Feb 29" and not (resolved or passed):
-        resolved = _resolve_year(2024, day, hour, minutes, am_pm, tz, zone, pacific) is not None
+        resolved = _resolve_year(2024, stamp, tz, zone) is not None
     require(resolved or passed)
     raise ValueError("date not within 100 days")
 
