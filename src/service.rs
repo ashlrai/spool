@@ -1012,7 +1012,7 @@ impl Keeper<'_> {
     /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
         let book = load(self.state)?;
-        let orders = || book.commands.values().map(|kept| &kept.order);
+        let orders = || book.wanted().map(|(_, kept)| &kept.order);
         let mut command = apart(if cfg!(windows) {
             env::current_exe()?
         } else {
@@ -1022,14 +1022,15 @@ impl Keeper<'_> {
         command.env(crate::upkeep::ORIGINAL, &book.program);
         command.arg("--pool").arg(self.pool);
         command.args(["upkeep", "maintain", "--if-due"]);
-        // It may use what the commands may use.
+        // It may use what the commands of this pool may use.
         for flag in ["--all-in", "--live"] {
             if orders().any(|order| {
-                order
-                    .args
-                    .iter()
-                    .take_while(|arg| *arg != "--")
-                    .any(|arg| arg == flag)
+                order.pool == self.pool
+                    && order
+                        .args
+                        .iter()
+                        .take_while(|arg| *arg != "--")
+                        .any(|arg| arg == flag)
             }) {
                 command.arg(flag);
             }

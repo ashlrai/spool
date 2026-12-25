@@ -1308,3 +1308,17 @@ fn an_unreadable_record_is_written_to_the_log() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(says(&rows[0], "error", "service.json"), "{rows:?}");
 }
+
+#[test]
+fn upkeep_does_not_take_flags_from_another_pool() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let other = "--pool other.json service start queue work --live --all-in --for-seconds 1";
+    place.json(&other.split(' ').collect::<Vec<_>>());
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let args = &place.calls(" upkeep ")[0][4];
+    assert!(!args.contains("--all-in") && !args.contains("--live"), "{args}");
+    place.end();
+}
