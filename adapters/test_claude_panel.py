@@ -292,6 +292,21 @@ let recoveredOpen = try? opened(target:tab, lookup:{
     return fresh
 }, pause:{})
 precondition(recoveredOpen == fresh.data && openLookups == 6 && openReads == 3)
+// One failed lookup at the start of a poll ends neither a refresh nor an open.
+var polls = 0
+let slowRefresh = try? refreshed(selected:{
+    polls += 1
+    if polls == 3 { throw PanelError.unavailable }
+    return tab
+}, prior:{ _ in old }, reload:{ _ in true }, read:{ _ in fresh }, pause:{ true })
+precondition(slowRefresh == fresh.data && polls == 7)
+var openPolls = 0
+let slowOpen = try? opened(target:tab, lookup:{
+    openPolls += 1
+    if openPolls == 1 { throw PanelError.unavailable }
+    return tab
+}, read:{ _ in fresh }, pause:{})
+precondition(slowOpen == fresh.data && openPolls == 5)
 print("ok")
 """
 

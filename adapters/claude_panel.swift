@@ -720,7 +720,7 @@ func opened<Element: Equatable>(
     var last: RenderedUsage<Element>?
     for _ in 0..<40 {
         pause()
-        guard let current = try lookup() else { last = nil; continue }
+        guard let current = try? lookup() else { last = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         let next = current.loading ? nil : read(current.url)
         var verified = true
@@ -751,7 +751,11 @@ func refreshed<Element: Equatable>(
     try check(try reload(tab))
     var last: RenderedUsage<Element>?
     for _ in 0..<64 {
-        let current = try selected()
+        guard let current = try? selected() else {
+            last = nil
+            if !pause() { break }
+            continue
+        }
         try check(tab.matches(current))
         let next = current.loading ? nil : read(tab.url)
         var verified = true
