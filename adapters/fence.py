@@ -283,7 +283,7 @@ def serve(folders, room):
             return list, tuple(map(frozen, value))
         if isinstance(value, dict):
             return dict, frozenset((key, frozen(item)) for key, item in value.items())
-        return type(value), value
+        return ("number" if type(value) in (int, float) else type(value)), value
 
     def slot(request):
         return frozen(request)
