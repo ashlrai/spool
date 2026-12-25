@@ -456,28 +456,26 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         review, timestamp, ..
     } = &opts.action
     {
-        if let Ok(pending) = delivery::pending(pool, &state, &opts.id) {
-            if pending["sender_sha256"].as_str().is_none() {
-                return Ok(hold("sender_unbound"));
+        match delivery::pending(pool, &state, &opts.id) {
+            Ok(pending) => {
+                if pending["sender_sha256"].as_str().is_none() {
+                    return Ok(hold("sender_unbound"));
+                }
+                if pending["expect"] != review.expect {
+                    return Ok(hold("preview_changed"));
+                }
+                if timestamp
+                    .split_once('.')
+                    .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+                    .zip(pending["service_time"].as_u64())
+                    .is_some_and(|(at, start)| at < start)
+                {
+                    return Ok(hold("invalid_receipt"));
+                }
+                false
             }
-            if pending["expect"] != review.expect {
-                return Ok(hold("preview_changed"));
-            }
-            if timestamp
-                .split_once('.')
-                .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-                .zip(pending["service_time"].as_u64())
-                .is_some_and(|(at, start)| at < start)
-            {
-                return Ok(hold("invalid_receipt"));
-            }
+            Err(_) => true,
         }
-        load(pool, &state).ok().flatten().is_some_and(|t| {
-            t.bus
-                .deliveries
-                .get(opts.id.as_str())
-                .is_none_or(|record| record.delivered.is_some())
-        })
     } else if matches!(opts.action, Action::Check { pending: true, .. }) {
         match delivery::pending(pool, &state, &opts.id) {
             Ok(pending) => {
