@@ -89,14 +89,8 @@ def refuse(status):
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
 
-def _tls_context():
-    global _TLS_CONTEXT
-    if _TLS_CONTEXT is None:
-        _TLS_CONTEXT = trust()
-    return _TLS_CONTEXT
-
-
 def fetch(connections=None):
+    global _TLS_CONTEXT
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
@@ -104,7 +98,9 @@ def fetch(connections=None):
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
-    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=_tls_context())
+    if _TLS_CONTEXT is None:
+        _TLS_CONTEXT = trust()
+    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=_TLS_CONTEXT)
     if connections is not None:
         connections.append(connection)
     try:
