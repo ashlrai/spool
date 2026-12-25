@@ -535,6 +535,21 @@ class SlackTests(unittest.TestCase):
                 sender.assert_not_called()
                 api.assert_not_called()
 
+    def test_reconcile_holds_stale_timestamps_before_calling_slack(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=1700000005, thread=None,
+                      sender_sha256=bus.sender_key(
+                          dict(ROUTE, pool_sha256="0" * 64, id="issue"), USER))
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        responses = {"auth.test": {"team_id": ROUTE["workspace"], "user_id": USER},
+                     "conversations.info": {"channel": channel}}
+        with patch.object(bus, "api", side_effect=lambda token, method, params: responses[method]) as api:
+            for seconds in range(1699999995, 1700000005):
+                with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], f"{seconds}.999999", USER)
+            self.assertEqual(api.call_count, 0)
+
     def test_malformed_sender_holds_before_calling_slack(self):
         stamp = "1700000001.000000"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
