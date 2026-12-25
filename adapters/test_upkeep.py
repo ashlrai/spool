@@ -128,6 +128,27 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn("--help for valid options and tool names", err.getvalue())
 
+    def test_invalid_cli_arguments_name_the_rejected_part(self):
+        for args, problem in (
+            (["--tool", "PRIVATE"], "The --tool value is not one of the supported tool names."),
+            (["--app"], "An option or positional value is not part of this command."),
+            (
+                ["--claude-channel", "beta"],
+                "The --claude-channel value is neither latest nor stable.",
+            ),
+        ):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("PRIVATE", err.getvalue())
+            self.assertIn(problem, err.getvalue())
+            self.assertIn("Run with --help for valid options and tool names.", err.getvalue())
+
     def test_help_explains_apply_expectations_and_claude_channel(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
