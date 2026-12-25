@@ -144,8 +144,7 @@ impl Options {
                 "duplicate --write file {name:?}; list each writable file once"
             );
             ensure!(
-                !self
-                    .write[..index]
+                !self.write[..index]
                     .iter()
                     .any(|other| same_file(&root.join(other), &root.join(name))),
                 "duplicate --write file {name:?}; list each writable file once"
@@ -165,8 +164,7 @@ impl Options {
                 "duplicate --context file {name:?}; list each context file once"
             );
             ensure!(
-                !self
-                    .context[..index]
+                !self.context[..index]
                     .iter()
                     .any(|other| same_file(&root.join(other), &root.join(name))),
                 "duplicate --context file {name:?}; list each context file once"
