@@ -1325,3 +1325,36 @@ fn upkeep_does_not_take_flags_from_another_pool() {
     );
     place.end();
 }
+
+#[test]
+fn upkeep_does_not_take_path_from_another_pool() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let other = "--pool other.json service start queue work --live --for-seconds 1";
+    let args: Vec<_> = other.split(' ').collect();
+    let root = place.0.path();
+    let extra = format!(
+        "{}:{}:{}:{}",
+        root.join("bin").display(),
+        root.join("other-path").display(),
+        root.join("agents").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = place
+        .command(&place.program(), &args)
+        .env("PATH", extra)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let path = &place.calls(" upkeep ")[0][3];
+    assert!(!path.contains("other-path"), "{path}");
+    assert!(path.contains("/agents:"), "{path}");
+    place.end();
+}
