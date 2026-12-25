@@ -284,7 +284,10 @@ runs out of time, is left to GitHub.
    test, or a line that a change wrote, as a compiler does, that change is left out. The rest runs again and ships, so several faults cost
    one more run. What was left out goes into the next pull request, and is given up if a
    log points at it once more. If nothing else is left, Spool closes the pull request
-   and says why there.
+   and says why there. A log can also name what is innocent. So before the rest goes out,
+   what failed runs here on it. If it fails as before, what the log pointed at comes back,
+   and Spool tries the changes in halves until it has the one with which that check begins
+   to fail. Among a thousand changes that takes about eleven runs of that one check.
 6. If no log points at a change, what failed runs once more. Meanwhile Spool looks for
    the cause. If the log comes from `spool check`, Spool runs the checks that
    failed on this computer, with only some of the changes each time. What fails only on
