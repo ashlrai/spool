@@ -207,6 +207,7 @@ def normalize(data, plan, now):
 
 
 DEMOS = {}
+DEMO_JSON = {}
 
 
 def demo(plan):
@@ -235,13 +236,17 @@ def main(argv):
     message = "No display reading. The command is not one listed in --help."
     try:
         plan = None
+        output = None
         if argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             plan = argv[2]
         if len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
-                result = demo(plan)
+                output = DEMO_JSON.get(plan)
+                if output is None:
+                    output = json.dumps(demo(plan), separators=(",", ":"))
+                    DEMO_JSON[plan] = output
             elif argv[3] == "--stdin":
                 raw = sys.stdin.buffer.read(MAX_BYTES + 1)
                 if len(raw) > MAX_BYTES:
@@ -292,7 +297,8 @@ def main(argv):
                 message = "No display reading. desktop.swift did not print one UTF-8 JSON document."
                 raise
             result = report(rows, int(time.time()), plan)
-        output = json.dumps(result, separators=(",", ":"))
+        if output is None:
+            output = json.dumps(result, separators=(",", ":"))
         try:
             print(output, flush=True)
         except (OSError, ValueError):

@@ -618,6 +618,30 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(calls, ["pro", "max"])
 
+    def test_demo_cli_reuses_serialized_json(self):
+        calls = []
+        real_dumps = desktop.json.dumps
+
+        def note(*args, **kwargs):
+            calls.append(args[0])
+            return real_dumps(*args, **kwargs)
+
+        with (
+            patch.dict(desktop.DEMOS, {}, clear=True),
+            patch.dict(desktop.DEMO_JSON, {}, clear=True),
+            patch("desktop.json.dumps", side_effect=note),
+        ):
+            outputs = []
+            for _ in range(10):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin", "--plan", "pro", "--demo"]), 0)
+                self.assertEqual(err.getvalue(), "")
+                outputs.append(out.getvalue())
+        self.assertEqual(len(set(outputs)), 1)
+        self.assertEqual(json.loads(outputs[0]), desktop.demo("pro"))
+        self.assertEqual(len(calls), 1)
+
     def test_oversized_stdin_is_named(self):
         message = (
             f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "
