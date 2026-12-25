@@ -331,6 +331,36 @@ if (hits !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_irrelevant_text_is_not_measured(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(texts) {
+    let reads = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = texts.map(data => ({data, length:data.length, parentElement:root}));
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null,
+            getClientRects:()=>{ reads++; return [rect]; }}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {reads, result};
+}
+const other = Array(20).fill("Reset soon!");
+const plain = capture([...other, "Promotional credits", "$5"]);
+if (plain.result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (plain.reads !== 2) process.exit(2);
+// The first other line after a label still separates it from the amount.
+const split = capture(["Promotional credits", ...other, "$5"]);
+if (split.result !== "[]") process.exit(3);
+if (split.reads !== 3) process.exit(4);
+"""
+        self.node(harness, body)
+
     def test_capture_reuses_one_range_across_text_nodes(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

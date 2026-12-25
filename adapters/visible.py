@@ -79,6 +79,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (++count > 3000) return '';
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
+        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        const usable = match || /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(line.replace(/:$/, ''));
+        // With no label waiting, other text changes nothing and needs no layout read.
+        if (!usable && !previous) continue;
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;
@@ -86,8 +90,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         // is wrapped, covered or faded and cannot be read itself.
         const prior = previous;
         previous = null;
-        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        if (!match && !/^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(line.replace(/:$/, ''))) continue;
+        if (!usable) continue;
         if (rects.length > 1 || node.length > 160 ||
             el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) continue;
         const r = rects[0];
