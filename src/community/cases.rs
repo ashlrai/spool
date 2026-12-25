@@ -767,13 +767,15 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
     let mix = &data["pace"]["mix"];
     let calls = |id| mix["calls"][id].as_u64();
     // A worker whose only slot is taken is not in the mix at all.
-    ensure!(calls("b").is_none() == busy, "a busy worker gets calls");
+    let b_calls = if busy {
+        ensure!(calls("b").is_none(), "a busy worker gets calls");
+        0
+    } else {
+        calls("b").context("no calls for B")?
+    };
     let planned = mix["windows"]["shared"]["planned"].as_u64();
     Ok((
-        [
-            calls("a").context("no calls for A")?,
-            calls("b").unwrap_or(0),
-        ],
+        [calls("a").context("no calls for A")?, b_calls],
         Some(planned.context("no shared units")?),
     ))
 }

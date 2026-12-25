@@ -1686,3 +1686,28 @@ fn paused_account_after_side_stages_b_until_it_pauses() {
         "{after}"
     );
 }
+
+#[test]
+fn hourly_mix_reports_missing_b_calls_separately_from_busy_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let busy = cli(root, &["community", "demo", "busy-2"]);
+    assert_eq!(busy["evidence"]["before"], json!([0, 1]));
+    assert_eq!(busy["evidence"]["after"], json!([1, 0]));
+    let source = include_str!("../src/community/cases.rs");
+    let mix = source
+        .split_once("fn mix(rule: Rule, values: Numbers, changed: bool)")
+        .unwrap()
+        .1
+        .split_once("\n#[cfg(test)]")
+        .unwrap()
+        .0;
+    assert!(
+        mix.contains("calls(\"b\").context(\"no calls for B\")?"),
+        "{mix}"
+    );
+    assert!(
+        !mix.contains("ensure!(calls(\"b\").is_none() == busy"),
+        "{mix}"
+    );
+}
