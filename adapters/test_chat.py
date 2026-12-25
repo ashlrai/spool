@@ -1005,6 +1005,15 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", lambda: chat.call(
                 "api.telegram.org", "GET", "/x", {}))
 
+    def test_a_rate_limit_with_json_too_deep_to_parse_waits_thirty_seconds(self):
+        _, on = through((429, b"[]"))
+        with on, patch.object(chat.json, "loads", side_effect=RecursionError):
+            self.assertEqual(
+                self.trouble("slow_down", lambda: chat.call(
+                    "api.telegram.org", "POST", "/bot/getMe", {})).wait,
+                30,
+            )
+
     def test_call_reuses_https_connection_across_requests(self):
         class CountingWire(Wire):
             opens = 0
