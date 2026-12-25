@@ -831,7 +831,8 @@ class ComputeTests(unittest.TestCase):
 
     def test_windows_names_the_programs_it_may_look_at_and_closes_them_again(self):
         paths = {1: None, 2: "C:\\Program Files\\Ollama\\ollama.exe",
-                 3: "C:\\Users\\a\\.LMStudio\\bin\\node.exe", 4: "C:\\Windows\\explorer.exe"}
+                 3: "C:\\Users\\a\\.LMStudio\\bin\\node.exe", 4: "C:\\Windows\\explorer.exe",
+                 5: "C:\\Users\\a\\.lmstudio-old\\bin\\node.exe"}
         still_open = []
 
         def open_process(rights, inherit, pid):
