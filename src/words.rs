@@ -42,6 +42,22 @@ pub fn run(action: Option<Action>, state: &Path) -> Result<Value> {
                 sound(&name) && heard.iter().all(sound),
                 "use short names with letters or digits"
             );
+            for said in heard.iter().chain([&name]) {
+                let key = fold(said);
+                for (other, phrases) in book.iter() {
+                    if other == &name {
+                        continue;
+                    }
+                    let taken = phrases
+                        .iter()
+                        .chain([other])
+                        .any(|old| fold(old) == key);
+                    ensure!(
+                        !taken,
+                        "{said} already means {other}. Remove {other} or use other words"
+                    );
+                }
+            }
             book.entry(name).or_default().extend(heard);
             Ok(())
         })?,

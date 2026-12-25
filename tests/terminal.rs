@@ -1746,6 +1746,26 @@ fn a_run_that_ended_does_not_have_its_actions_counted_again() {
 }
 
 #[test]
+fn a_heard_phrase_cannot_be_added_for_two_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        run(dir.path(), false, &args)
+    };
+    let (code, shown) = words(&["add", "GitHub", "--heard", "git hub"]);
+    assert_eq!(code, 0, "{shown}");
+    let (code, shown) = words(&["add", "GitLab", "--heard", "git hub"]);
+    assert_eq!(code, 2, "{shown}");
+    let said = "git hub already means GitHub. Remove GitHub or use other words";
+    assert!(shown.contains(said), "{shown}");
+    let (_, shown) = words(&[]);
+    let list: Value = serde_json::from_str(&shown).unwrap();
+    assert!(list["names"].get("GitLab").is_none(), "{list}");
+}
+
+#[test]
 fn a_quoted_alias_may_contain_a_colon() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
