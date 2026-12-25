@@ -715,7 +715,7 @@ def main():
             if (row.dead or not enough) and time.monotonic() < storage.end:
                 done = storage.remove(row)
                 kinds[row.kind]["freed"] += done
-                freed += done
+                freed += done if row.key[0] == disk else 0
 
     models = Models(storage.home)  # Before the sweep, which leaves what holds a model.
     own = [*storage.work(), *storage.checks(), *storage.peer_builds()]

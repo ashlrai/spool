@@ -444,6 +444,21 @@ class StorageTests(unittest.TestCase):
             with patch.object(storage.os, "lstat", moved):
                 self.assertIsNone(storage.Storage(60).look(storage.Row("caches", str(folder))))
 
+    def test_space_freed_on_another_disk_does_not_count_against_this_one(self):
+        self.made()
+        self.target()
+        look = storage.Storage.look
+
+        def away(told, row):
+            row = look(told, row)
+            if row.kind == "work":
+                row.key = row.key[0] + 1, row.key[1]
+            return row
+
+        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove") as remove:
+            remove.return_value = 1
+            self.assertEqual(self.freed("--free", 1), {"work", "caches"})
+
     @unittest.skipUnless(POSIX, "links")
     def test_no_link_leads_anywhere(self):
         elsewhere = self.root / "elsewhere"
