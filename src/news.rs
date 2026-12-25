@@ -942,47 +942,32 @@ pub fn repair(options: &Repair) -> Result<Value> {
     else {
         anyhow::bail!("the repair needs a package, advisory and fixed version, or --all");
     };
-    run_repair(
-        &options.project,
-        ecosystem,
-        match ecosystem {
-            RepairEcosystem::Npm => "--npm-repair",
-            RepairEcosystem::Go => "--go-repair",
-            RepairEcosystem::Cargo => "--cargo-repair",
-            RepairEcosystem::Pypi => "--pypi-repair",
-            RepairEcosystem::Rubygems => "--rubygems-repair",
-        },
-        &[package, advisory, fixed],
-        20 * 60_000,
-        4 * 1024 * 1024,
-    )
+    run_repair(&options.project, ecosystem, false, &[package, advisory, fixed])
 }
 
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
-    run_repair(
-        project,
-        ecosystem,
-        match ecosystem {
-            RepairEcosystem::Npm => "--npm-repair-all",
-            RepairEcosystem::Go => "--go-repair-all",
-            RepairEcosystem::Cargo => "--cargo-repair-all",
-            RepairEcosystem::Pypi => "--pypi-repair-all",
-            RepairEcosystem::Rubygems => "--rubygems-repair-all",
-        },
-        &[],
-        60 * 60_000,
-        32 * 1024 * 1024,
-    )
+    run_repair(project, ecosystem, true, &[])
 }
 
 fn run_repair(
     project: &Path,
     ecosystem: RepairEcosystem,
-    flag: &str,
+    all: bool,
     pins: &[&str],
-    timeout: u64,
-    limit: usize,
 ) -> Result<Value> {
+    let name = match ecosystem {
+        RepairEcosystem::Npm => "npm",
+        RepairEcosystem::Go => "go",
+        RepairEcosystem::Cargo => "cargo",
+        RepairEcosystem::Pypi => "pypi",
+        RepairEcosystem::Rubygems => "rubygems",
+    };
+    let (suffix, timeout, limit) = if all {
+        ("-all", 60 * 60_000, 32 * 1024 * 1024)
+    } else {
+        ("", 20 * 60_000, 4 * 1024 * 1024)
+    };
+    let flag = format!("--{name}-repair{suffix}");
     ensure!(
         cfg!(unix),
         "repair needs Git and the ecosystem toolchain on macOS or Linux"
