@@ -317,7 +317,10 @@ def downloaded(install):
             all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
         )
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
-        if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
+        if (
+            path_key(str(goal)) == path_key(str(install.path))
+            and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
+        ):
             apps.append((app, order, order.parent))
     ready = []
     roots = {}

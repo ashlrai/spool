@@ -656,6 +656,16 @@ class UpkeepTests(unittest.TestCase):
         os.utime(order, (1000, 1000))
         self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
 
+    def test_shipit_target_url_matches_as_macos_spells_names(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        target = bot.with_name("grok bot.app")
+        said = {"targetBundleURL": target.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
+        order.write_bytes(plistlib.dumps(said))
+        os.utime(order, (1000, 1000))
+        self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
+
     @unittest.skipIf(os.name == "nt", "POSIX symlinks")
     def test_downloaded_rejects_staged_updates_linking_outside_cache(self):
         outside = self.bundle(self.root / "outside/Grok Bot.app", "grok-bot", "1.15.0")
