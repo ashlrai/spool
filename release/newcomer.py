@@ -219,11 +219,26 @@ def trouble(results):
 
 def tail(log, most):
     """The end of a log as text that GitHub shows and does not act on."""
-    log = ESCAPES.sub("", log.rstrip()[-most:]).replace("\r\n", "\n").replace("\r", "\n")
-    log = "".join(c for c in log if c in "\n\t" or unicodedata.category(c)[0] != "C")
+    log = log.rstrip()
+    end = len(log)
+    start = max(0, end - most)
+    while True:
+        while start:
+            esc = max(log.rfind("\x1b", 0, start), log.rfind("\x9b", 0, start))
+            if esc == -1:
+                break
+            match = ESCAPES.match(log, esc)
+            if not match or match.end() <= start:
+                break
+            start = esc
+        part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
+        part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+        if len(part) >= most or not start:
+            break
+        start = max(0, end - 2 * (end - start))
     # Indented, a line stays code whatever it holds. A fence could be closed.
     # Code notifies nobody, and the invisible space makes sure of it.
-    return "\n".join("    " + line.replace("@", "@\u200b") for line in log.strip()[-most:].splitlines()[-20:])
+    return "\n".join("    " + line.replace("@", "@\u200b") for line in part[-most:].splitlines()[-20:])
 
 
 def state(failing):

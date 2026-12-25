@@ -125,6 +125,12 @@ class IssueTests(unittest.TestCase):
         self.assertTrue(shown.endswith("last"))
         self.assertLessEqual(len(seen), 100)
 
+    def test_noise_at_the_end_does_not_hide_the_log_or_leak_escape_text(self):
+        for noise in ("\x1b[0m" * 100, "\x00" * 100):
+            self.assertEqual(newcomer.tail("error\n" + noise, 100), "    error")
+        shown = newcomer.tail("x" * 100 + "\x1b[31m" + "y" * 97, 100)
+        self.assertEqual(shown, "    " + "x" * 3 + "y" * 97)
+
     def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
         calls = []
 
