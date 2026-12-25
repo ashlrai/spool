@@ -1454,6 +1454,22 @@ fn mission_roots_inside_the_state_folder_are_refused() {
 }
 
 #[test]
+fn a_refresh_time_from_the_future_does_not_stop_collector_polls() {
+    let batch = Batch::with_passive_window(&[("denied", "credit")]);
+    let pool = batch.inspect("pool");
+    let state = batch.root().join(".spool");
+    fs::create_dir_all(&state).unwrap();
+    // The clock stepped back an hour after this was saved.
+    let saved = json!([now() + 3600, pool["pool_sha256"]]);
+    fs::write(state.join("refresh.json"), saved.to_string()).unwrap();
+    batch.run(&["--refresh", "--allow", "credit"], 1);
+    assert_eq!(
+        fs::read_to_string(batch.root().join("polls")).unwrap(),
+        "polled\n"
+    );
+}
+
+#[test]
 fn batch_invocations_share_one_collector_refresh_cooldown() {
     let batch = Batch::with_passive_window(&[("denied", "credit")]);
     batch.run(&["--refresh", "--allow", "credit"], 1);

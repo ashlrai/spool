@@ -462,7 +462,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let refresh_path = state.join("refresh.json");
     let mut refreshed = read::<(u64, String)>(&refresh_path)
         .ok()
-        .and_then(|(at, digest)| (digest == pool_sha256).then_some(at));
+        .and_then(|(at, digest)| (digest == pool_sha256 && at <= now()).then_some(at));
     let mut projection = initial;
     let preview_time = now();
     let mut wave = 0;
