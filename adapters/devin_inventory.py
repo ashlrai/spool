@@ -186,8 +186,6 @@ def eligible(report, uid, preview):
     free = getattr(report, "_free", None)
     if free is not None:
         family = free.get(uid)
-        if family is None:
-            return False
     else:
         family = None
         for entry in report["families"]:
@@ -197,8 +195,8 @@ def eligible(report, uid, preview):
                         if tier != "free" or family is not None:
                             return False
                         family = entry["id"]
-        if family is None:
-            return False
+    if family is None:
+        return False
     return preview is None or not re.match(r"swe(?:$|[._-])", family)
 
 
