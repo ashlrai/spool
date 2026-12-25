@@ -587,14 +587,15 @@ class Storage:
             if marker not in unseen:
                 continue
             try:
-                disk, stack = os.lstat(root).st_dev, [root]
+                inside = any(root.startswith(path + os.sep) for path in found)
+                disk, stack = os.lstat(root).st_dev, [(root, inside)]
             except OSError:
                 continue
             while stack:
                 if time.monotonic() >= self.end:
                     self.complete = False
                     break
-                path = stack.pop()
+                path, inside = stack.pop()
                 marker = os.path.normcase(path)
                 unseen.discard(marker)
                 try:
@@ -617,7 +618,9 @@ class Storage:
                 if marker not in roots and (half or TAG in names and tagged(path)):
                     row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
+                        row.within = inside
                         found[path] = row
+                        inside = True
                     if row and (row.idle or row.bytes < 10 * MB):
                         continue
                 for item in items:
@@ -627,14 +630,7 @@ class Storage:
                         except OSError:
                             continue  # A build took it away since it was listed.
                         if ours(info) and info.st_dev == disk and os.path.normcase(item.path) not in model_paths:
-                            stack.append(item.path)
-        for path, row in found.items():
-            above = os.path.dirname(path)
-            while above != os.path.dirname(above):
-                if above in found:
-                    row.within = True
-                    break
-                above = os.path.dirname(above)
+                            stack.append((item.path, inside))
         return found.values()
 
     def leftovers(self):
