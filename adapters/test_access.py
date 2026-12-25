@@ -816,6 +816,27 @@ class Readiness(unittest.TestCase):
             text = access.run(self.root, "agy", ("--help",), self.root, time.monotonic()+2)[1]
         self.assertTrue(access.advertised(text, "agy", "login"))
 
+    def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
+        class Closed(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError()
+
+        stderr = io.StringIO()
+        patches = (patch.object(sys, "argv", [access.__file__]),
+                   patch.object(sys, "stdout", Closed()),
+                   patch.object(sys, "stderr", stderr),
+                   patch.dict(os.environ, PATH=str(self.root)))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        source = Path(access.__file__).read_text()
+        with self.assertRaises(SystemExit) as ended:
+            exec(compile(source, access.__file__, "exec"),
+                 {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
+        self.assertIn("could not write its report: standard output is closed",
+                      stderr.getvalue())
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
