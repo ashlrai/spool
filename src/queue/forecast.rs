@@ -208,15 +208,16 @@ pub(crate) fn forecast(
             continue;
         };
         let Some(seconds) = record.duration(e, engine) else {
-            // A checked run under these permissions should have usable times.
-            // Report a contradictory record instead of hiding the lost sample.
-            // A failed run may also end before its check, which is not damage.
-            let checked =
-                e.status == Status::Verified || record.events.iter().any(|l| l.event == "check");
-            if checked && record.comparable(engine) {
-                damaged.push(e.id.as_str());
-            } else if e.status == Status::Failed && record.ended_before_check(e, engine) {
+            // A failed run may end before its check, which is not damage.
+            // Any other contradictory run under these permissions is damage
+            // and must be reported instead of hiding the lost sample.
+            if e.status == Status::Failed && record.ended_before_check(e, engine) {
                 group.inputs.entry(record.input_sha256).or_default();
+            } else if (e.status != Status::Unanswered
+                || record.events.iter().any(|l| l.event == "check"))
+                && record.comparable(engine)
+            {
+                damaged.push(e.id.as_str());
             }
             continue;
         };
