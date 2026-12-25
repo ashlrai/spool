@@ -631,6 +631,16 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn("JSON object", said["why"])
         self.assertEqual(self.asked, [])
 
+    def test_an_incomplete_start_job_is_refused(self):
+        original = self.job
+        for key in ("remote", "task", "title"):
+            with self.subTest(key):
+                self.job = {part: value for part, value in original.items() if part != key}
+                said = self.say(*self.DEVIN, "start")
+                self.assertEqual(said["state"], "refused")
+                self.assertIn(key, said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_routine_of_claude_gets_the_task(self):
         claude, link = ["claude", "--routine", ROUTINE], "https://claude.ai/code/session_01Synthetic"
         self.replies = [(200, dict(type="routine_fire", claude_code_session_id="session_01Synthetic",

@@ -409,6 +409,11 @@ def answer(args):
                     f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
                     "See docs/hosted.md."
                 )
+            for key in {"claude": ("remote", "task"), "codex": ("folder", "job", "remote", "task"),
+                        "devin": ("remote", "task", "title"),
+                        "grok": ("commit", "job", "remote", "task", "title")}[args.maker]:
+                if not isinstance(job.get(key), str):
+                    raise Refused(f"The job needs a text field {key}.")
             # A routine or an environment has a repository of its own, and that can be another one.
             job["task"] = (f"This is about {repository(job['remote'])} on GitHub. If that is not the repository "
                            f"you have, change nothing. Do not wait for a person: if a choice is unclear, make "
