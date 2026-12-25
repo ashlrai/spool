@@ -320,6 +320,8 @@ def report(folder):
     run_id = os.environ.get("GITHUB_RUN_ID")
     if not run_id:
         return "GITHUB_RUN_ID is not set. Set it to the GitHub Actions run ID before running report."
+    if not Path(folder).is_dir():
+        return f"{folder} is not a directory. Pass the directory with the result.json files."
     failing = trouble(received(folder))
     issues = threads(written("issues?state=open&direction=asc&"), failing)
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"

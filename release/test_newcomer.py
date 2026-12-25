@@ -342,6 +342,17 @@ class IssueTests(unittest.TestCase):
                 self.assertIn("GITHUB_RUN_ID", message)
                 self.assertIn("GitHub Actions run ID", message)
 
+    def test_report_explains_when_folder_is_not_a_directory(self):
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
+            file = Path(room) / "result.json"
+            file.write_text("{}", encoding="utf-8")
+            for bad in (Path(room) / "missing", file):
+                with self.subTest(bad=bad):
+                    message = newcomer.main(["report", str(bad)])
+                    self.assertIn(str(bad), message)
+                    self.assertIn("not a directory", message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
