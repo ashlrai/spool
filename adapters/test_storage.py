@@ -205,6 +205,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
         self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
 
+    def test_a_check_build_named_with_a_non_ascii_digit_is_reported(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        built = self.cache(self.root / "clones/app") / "built/unit"
+        self.file(built / "²/target/debug/spool")
+        self.file(built / "².lock", b"")
+        self.file(built / "².json", b"{}")
+        report = self.sweep()["kinds"]["checks"]
+        self.assertEqual(report["items"], 3)
+
     def test_the_list_of_a_check_build_counts_as_its_last_use(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
