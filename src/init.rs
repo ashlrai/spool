@@ -137,6 +137,10 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b"._:/-+".contains(&b)),
         "expected a model ID such as org/model:tag or an absolute path with --port"
     );
+    ensure!(
+        !name.split('/').any(|part| part == ".."),
+        "model ID or path cannot contain .. segments"
+    );
     if let Some(port) = port {
         ensure!(port > 0, "model server port must be 1 through 65535");
     }
