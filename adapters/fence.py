@@ -166,6 +166,16 @@ def wait_for_the_rest(status, ours):
     with open(status) as said:  # One JSON object for each line, until bubblewrap ends.
         first = json.loads(said.readline() or "{}").get("child-pid")
         said.read()
+    pidfd = None
+    if first and hasattr(os, "pidfd_open"):
+        with suppress(OSError):
+            pidfd = os.pidfd_open(first)
+    if pidfd is not None:
+        try:
+            select.select([pidfd], [], [])
+        finally:
+            os.close(pidfd)
+        return
     with suppress(OSError):
         while Path(f"/proc/{first}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
             time.sleep(0.001)
