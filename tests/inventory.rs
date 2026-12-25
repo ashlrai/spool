@@ -3427,3 +3427,40 @@ fn invalid_machine_history_path_names_the_path_type_and_fix() {
         "inventory is a regular file, expected a directory; remove or replace it",
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn machine_history_never_follows_a_symlinked_state_directory() {
+    let p = Pool::new();
+    let outside = p.root().join("outside");
+    let path = p.cache("compute", "local");
+    let target = outside.join("inventory").join(path.file_name().unwrap());
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    std::os::unix::fs::symlink(&outside, p.state()).unwrap();
+    p.reject(
+        &["compute"],
+        ".spool is a symlink, expected a directory; remove or replace it",
+    );
+    p.stub("ssh", &sample(p.now));
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    let error = report["history_error"].as_str().unwrap();
+    assert!(
+        error.contains(".spool is a symlink, expected a directory"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+    assert!(
+        !outside
+            .join("inventory")
+            .join(format!("routing-{}.json", p.revision))
+            .exists()
+    );
+    assert!(
+        !outside
+            .join("inventory")
+            .join(format!("compute-{}.lock", p.revision))
+            .exists()
+    );
+}
