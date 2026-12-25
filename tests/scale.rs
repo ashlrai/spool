@@ -79,7 +79,7 @@ impl Factory {
         // The app asks for this one every few seconds.
         match args[0] {
             "snapshot" => cmd.arg("status").args(&args[1..]),
-            "inbox" => cmd.args(args),
+            "inbox" | "usage" => cmd.args(args),
             _ => cmd.arg("queue").args(args),
         };
         cmd
@@ -428,6 +428,38 @@ fn a_look_at_a_factory_does_not_grow_with_its_history() {
         }
         let (_, counts) = factory.measured(&["snapshot", "--jobs", "--since", &since]);
         assert!(counts["dir_entries_read"].as_u64().unwrap() < 5, "{counts}");
+    }
+}
+
+#[test]
+fn a_look_at_a_factory_hashes_its_pool_no_more_often_with_more_agents() {
+    // Each agent has an account of its own, and ten share a computer.
+    for total in [20, 200] {
+        let factory = Factory::new();
+        let path = factory.root().join("fleet.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for n in 1..total {
+            let id = format!("own-{n:03}");
+            pool["groups"][&id] = pool["groups"]["local"].clone();
+            let mut agent = pool["resources"]["a"].clone();
+            agent["group"] = json!(id);
+            if n >= 10 {
+                agent["host"] = json!(format!("box-{}", n / 10));
+                agent["command"] = json!(["python3", "worker.py"]);
+            }
+            pool["resources"][&id] = agent;
+        }
+        let text = pool.to_string();
+        fs::write(path, &text).unwrap();
+        factory.add("fresh");
+        for look in ["snapshot", "inbox", "usage"] {
+            factory.run(&[look]);
+            let (_, counts) = factory.measured(&[look]);
+            println!("{total} agents ({} bytes, {look}): {counts}", text.len());
+            let hashed = counts["bytes_hashed"].as_u64().unwrap();
+            // What is left out in the pool file has a place in what is hashed.
+            assert!(hashed < 12 * text.len() as u64, "{total} {look}: {counts}");
+        }
     }
 }
 

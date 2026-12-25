@@ -3,7 +3,7 @@
 //! removes one, it only says how its keeper does.
 use super::*;
 use crate::spec::Resource;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -141,11 +141,39 @@ pub(super) fn remember(
     Ok(shelf.models)
 }
 
-/// The model behind a worker, as the last look at its computer saw it.
-pub(crate) fn behind(pool: &Pool, state: &Path, worker: &str) -> Option<Model> {
-    let worker = pool.resources.get(worker)?;
-    let shelf = Shelf::cached(state, pool, worker.computer()?).ok()??;
-    shelf.models.into_iter().find(|model| model.serves(worker))
+/// The models of each computer, as the last look at it saw them. Each list is read once,
+/// however many workers ask for it.
+pub(crate) struct Shelves<'a> {
+    pool: &'a Pool,
+    state: &'a Path,
+    pool_sha256: Option<String>,
+    read: BTreeMap<&'a str, Vec<Model>>,
+}
+
+impl<'a> Shelves<'a> {
+    pub(crate) fn new(pool: &'a Pool, state: &'a Path) -> Self {
+        Self {
+            pool,
+            state,
+            pool_sha256: None,
+            read: BTreeMap::new(),
+        }
+    }
+
+    /// The model behind a worker.
+    pub(crate) fn behind(&mut self, worker: &str) -> Option<&Model> {
+        let worker = self.pool.resources.get(worker)?;
+        let host = worker.computer()?;
+        if self.pool_sha256.is_none() {
+            self.pool_sha256 = Some(hash(self.pool).ok()?);
+        }
+        let sha = self.pool_sha256.as_ref()?;
+        let models = self.read.entry(host).or_insert_with(|| {
+            let shelf = Shelf::open(&Shelf::place(self.state, sha, host));
+            shelf.ok().flatten().map_or(vec![], |shelf| shelf.models)
+        });
+        models.iter().find(|model| model.serves(worker))
+    }
 }
 
 /// The models of one computer with the workers that use each, for a program and in words.

@@ -20,6 +20,7 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
     let _ = history.refresh(state);
     let levels = leftover::load(state);
     let machines = compute::History::for_route(state, pool).unwrap_or_default();
+    let mut shelves = storage::Shelves::new(pool, state);
     for account in accounts.as_array_mut().into_iter().flatten() {
         let ids = account["workers"].as_array().into_iter().flatten();
         let ids: Vec<_> = ids.filter_map(Value::as_str).collect();
@@ -47,8 +48,8 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         let kind = account["kind"].as_str().unwrap_or_default();
         let own = matches!(kind, "Local model" | "Computer");
         let first = ids.first().filter(|_| own);
-        let model = first.and_then(|id| storage::behind(pool, state, id));
-        let disk = model.as_ref().map(|model| model.bytes);
+        let model = first.and_then(|id| shelves.behind(id));
+        let disk = model.map(|model| model.bytes);
         // Only Ollama tells it of the model itself.
         let memory = model.and_then(|model| model.memory_bytes);
         let memory = memory.or_else(|| machines.held(pool.resources[*first?].computer()?));
