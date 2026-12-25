@@ -1292,7 +1292,10 @@ sys.exit(code)
     #[test]
     fn a_token_in_a_slack_label_is_never_forwarded() {
         let f = Fixture::simulated();
-        assert_eq!(f.call("check --labels", "token_label", 1), hold("unavailable"));
+        assert_eq!(
+            f.call("check --labels", "token_label", 1),
+            hold("unavailable")
+        );
         f.unclaimed();
     }
 
