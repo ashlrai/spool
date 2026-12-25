@@ -129,6 +129,18 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(read("macos", return_value=9000 * m.GIB), 1000)
         self.assertEqual(read("linux", return_value=300 * m.GIB), 40)
 
+    def test_mac_disk_fields_reuses_the_validated_home_directory(self):
+        usage = m.shutil.disk_usage("/")._replace(total=1000 * m.GIB, free=40 * m.GIB)
+        host = Fixture()
+        host.platform = "macos"
+        with patch.object(m.Path, "home", return_value=Path("/Users/example")) as home, \
+                patch.object(m.shutil, "disk_usage", return_value=usage), \
+                patch.object(m, "mac_available", return_value=300 * m.GIB) as available:
+            disk = m.disk_fields(host)
+        home.assert_called_once_with()
+        available.assert_called_once_with(Path("/Users/example"))
+        self.assertEqual(disk["disk_available_bytes"], 300 * m.GIB)
+
     def test_mac_available_stops_if_corefoundation_returns_no_url(self):
         class CoreFoundation:
             @staticmethod
