@@ -1690,7 +1690,7 @@ fn a_run_that_ended_does_not_have_its_actions_counted_again() {
         .as_secs();
     let actions = 17;
     let line = json!({"at":at,"event":"hands","detail":{"worker":"a","did":"press","app":"Notes","failed":null}});
-    let log = vec![line.to_string(); actions].join("\n");
+    let log = format!("{line}\n").repeat(actions);
     let write_run = |folder: &Path, id: &str, status: &str, events: Value| {
         let record = json!({
             "id":id,"input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
