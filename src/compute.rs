@@ -221,17 +221,20 @@ impl Sample {
             .is_some_and(|age| age <= 120)
     }
 
+    fn overloaded(&self) -> bool {
+        self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
+            || self
+                .load_1m
+                .is_some_and(|load| load > f64::from(self.cpu_threads))
+            || matches!(
+                self.memory_pressure,
+                Pressure::Elevated | Pressure::Critical
+            )
+            || self.on_battery == Some(true)
+    }
+
     fn crowded(&self, at: u64) -> bool {
-        self.recent(at)
-            && (self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
-                || self
-                    .load_1m
-                    .is_some_and(|load| load > f64::from(self.cpu_threads))
-                || matches!(
-                    self.memory_pressure,
-                    Pressure::Elevated | Pressure::Critical
-                )
-                || self.on_battery == Some(true))
+        self.recent(at) && self.overloaded()
     }
 }
 
@@ -368,7 +371,7 @@ fn load_cache<T: Default + serde::de::DeserializeOwned>(
     read(file).map_err(|_| anyhow!("{parse}"))
 }
 
-/// The newest sample of each computer, so routing does not read the whole trend.
+/// The newest crowded sample of each computer, so routing skips quiet hosts and trends.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Routing {
@@ -402,12 +405,15 @@ impl Routing {
                 machine
                     .trend
                     .last()
+                    .filter(|sample| sample.overloaded())
                     .map(|sample| (host.clone(), sample.clone()))
             })
             .collect();
         let routing = Self { machines };
-        let current = Self::load(file)
+        let current = fs::symlink_metadata(file)
             .ok()
+            .filter(|meta| meta.is_file())
+            .and_then(|_| Self::load(file).ok())
             .and_then(|saved| serde_json::to_vec(&saved).ok());
         if Some(serde_json::to_vec(&routing)?) != current {
             save(file, &routing)?;
