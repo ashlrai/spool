@@ -478,7 +478,7 @@ impl Rule {
 }
 
 impl Challenge {
-    /// The one example that some kinds can build without a search.
+    /// Construct one example directly without scanning the input space.
     fn direct(self) -> Option<Numbers> {
         let n = u8::try_from(self.n).ok()?;
         match self.rule {
@@ -499,39 +499,34 @@ impl Challenge {
             Pause if n.is_multiple_of(2) => Some([5, 2, n / 2, 6]),
             Pause => Some([3, 2, n, 4]),
             Tie => Some([1, 2, n.checked_mul(2)?, n.checked_mul(4)?]),
+            Turn => {
+                for c in 1..=8_u8 {
+                    for d in 1..=8_u8 {
+                        let [cu, du] = [c, d].map(u64::from);
+                        let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
+                        let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
+                        let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
+                            continue;
+                        };
+                        let b = (p * self.n) / diff + 1;
+                        if diff * b < p * (self.n + 1)
+                            && let Some(a) = b.checked_add(self.n)
+                            && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
+                            && self.rule.covers([a, b, c, d])
+                        {
+                            return Some([a, b, c, d]);
+                        }
+                    }
+                }
+                None
+            }
             Weekly => Some([2, 1, 2, n.checked_mul(2)?.checked_add(4)?]),
-            _ => None,
         }
     }
 
     fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
-        if let Some(values) = self.direct() {
-            return (self.rule.covers(values) && check(values)).then_some(values);
-        }
-        if self.rule == Turn {
-            for c in 1..=8_u8 {
-                for d in 1..=8_u8 {
-                    let [cu, du] = [c, d].map(u64::from);
-                    let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
-                    let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
-                    let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
-                        continue;
-                    };
-                    let b = (p * self.n) / diff + 1;
-                    if diff * b < p * (self.n + 1)
-                        && let Some(a) = b.checked_add(self.n)
-                        && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
-                    {
-                        let values = [a, b, c, d];
-                        if self.rule.covers(values) && check(values) {
-                            return Some(values);
-                        }
-                    }
-                }
-            }
-            return None;
-        }
-        None
+        let values = self.direct()?;
+        (self.rule.covers(values) && check(values)).then_some(values)
     }
 
     // The bundled offline worker searches the public input space. It never
@@ -939,54 +934,16 @@ mod tests {
         assert_eq!([merged[&one], merged[&other]], [Some(first), Some([1; 4])]);
     }
 
-    fn direct_examples(rule: Rule, sizes: impl IntoIterator<Item = u64>) {
-        for n in sizes {
-            let c = Challenge { rule, n };
+    #[test]
+    fn every_example_is_constructed_without_scanning_the_input_space() {
+        for c in challenges() {
             let mut checks = 0_usize;
             let found = c.search(|v| {
                 checks += 1;
-                rule.expected(v).is_some_and(|(size, _)| size == n)
+                c.rule.expected(v).is_some_and(|(size, _)| size == c.n)
             });
             assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
             assert_eq!(found, Some(c.example().unwrap()));
         }
-    }
-
-    #[test]
-    fn remaining_hourly_examples_are_constructed_without_scanning_the_input_space() {
-        for rule in [Alias, Busy, Weekly] {
-            let (first, last) = rule.sizes();
-            direct_examples(rule, first..=last);
-        }
-    }
-
-    #[test]
-    fn changed_file_examples_are_constructed_without_scanning_the_input_space() {
-        let (first, last) = Checks.sizes();
-        direct_examples(Checks, [first, last]);
-    }
-
-    #[test]
-    fn expiring_credit_examples_are_constructed_without_scanning_the_input_space() {
-        let (first, last) = Grant.sizes();
-        direct_examples(Grant, first..=last);
-    }
-
-    #[test]
-    fn paused_account_examples_are_constructed_without_scanning_the_input_space() {
-        let (first, last) = Pause.sizes();
-        direct_examples(Pause, first..=last);
-    }
-
-    #[test]
-    fn deadline_tie_examples_are_constructed_without_scanning_the_input_space() {
-        let (first, last) = Tie.sizes();
-        direct_examples(Tie, first..=last);
-    }
-
-    #[test]
-    fn slower_worker_examples_are_constructed_without_scanning_the_input_space() {
-        let (first, last) = Turn.sizes();
-        direct_examples(Turn, first..=last);
     }
 }
