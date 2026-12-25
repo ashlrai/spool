@@ -612,12 +612,12 @@ class PublishTests(unittest.TestCase):
             with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
                 publish.website(release)
             endings = {target: ending for target, (_, ending) in publish.PLATFORMS.items()}
-            if with_image == macs:
-                endings |= dict.fromkeys(macs, ".dmg")
+            endings |= dict.fromkeys(with_image, ".dmg")
             self.assertEqual({target: app["url"] for target, app in self.site()["apps"].items()},
                              {target: f"https://example.com/v9.8.7/Spool-v9.8.7-{target}{ending}"
                               for target, ending in endings.items()})
-            self.assertEqual({self.site()["apps"][mac]["size"] == 7 for mac in macs}, {with_image == macs})
+            for mac in macs:
+                self.assertEqual(self.site()["apps"][mac]["size"] == 7, mac in with_image)
 
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()

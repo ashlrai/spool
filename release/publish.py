@@ -260,9 +260,7 @@ def website(release):
     if None in apps.values():
         return None  # Somebody made it by hand.
     # People get the disk image of a Mac app. The zip is for updates.
-    images = {target: files.get(app["name"].replace(".app.zip", ".dmg")) for target, app in apps.items()}
-    if None not in images.values():
-        apps = images
+    apps = {target: files.get(app["name"].replace(".app.zip", ".dmg"), app) for target, app in apps.items()}
     text = json.dumps({
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
