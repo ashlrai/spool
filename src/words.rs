@@ -148,6 +148,10 @@ fn configured_origin(dir: &Path) -> Option<String> {
                 && key.trim() == "url"
             {
                 let value = value.trim();
+                let quoted = value
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'));
+                let value = quoted.unwrap_or(value);
                 let complex = value.is_empty()
                     || value
                         .chars()

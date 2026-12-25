@@ -1714,6 +1714,12 @@ fn the_project_name_is_read_without_starting_git() {
             .unwrap();
         assert!(status.success());
     }
+    let config = demo.join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    let bare = "url = https://example.com/org/my-project";
+    assert!(text.contains(bare), "{text}");
+    let quoted = "url = \"https://example.com/org/my-project\"";
+    fs::write(&config, text.replace(bare, quoted)).unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let calls = dir.path().join("calls");
