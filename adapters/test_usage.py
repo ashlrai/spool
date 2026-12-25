@@ -653,6 +653,22 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
             for args in (CODEX, CODEX_INVENTORY):
                 self.assertEqual(self.reject({}, *args, "--fetch", why=why), 1)
 
+    def test_muse_auth_error_never_blames_codex(self):
+        refused = {"code": -32600, "message": "muse authentication required to read rate limits"}
+        self.fake_cli(
+            "muse",
+            """
+input()
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}), flush=True)
+input(); input()
+print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
+"""
+            % refused,
+        )
+        self.assertEqual(
+            self.reject({}, "muse", "--map", "window=short", "--fetch", why=NO_READING), 1
+        )
+
     def test_fetch_says_when_the_cli_gives_no_usable_reading(self):
         refusal = {"id": 1, "error": {"message": PRIVATE}}
         for name, args, code in (

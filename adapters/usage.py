@@ -395,11 +395,11 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     return result
 
 
-def reply(raw):
+def reply(raw, *, codex=True):
     frame = decode(raw)
     require(isinstance(frame, dict))
     error = frame.get("error")
-    if isinstance(error, dict) and str(error.get("message")).endswith(
+    if codex and isinstance(error, dict) and str(error.get("message")).endswith(
         "authentication required to read rate limits"
     ):
         raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
@@ -412,7 +412,7 @@ def read_muse(child):
     """What is left of Meta's plan, which costs no prompt. Asking for it is an
     experimental part of Meta's protocol, so the client has to say that it knows."""
     send, ask = rpc_client(
-        child, MAX_BYTES, reply, require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
+        child, MAX_BYTES, lambda raw: reply(raw, codex=False), require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
     )
     ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
     send("initialized")
