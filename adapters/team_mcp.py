@@ -223,7 +223,7 @@ def note(row, revision):
     require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
             and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
             and plain(row["text"]) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
-    if "expires_at" in row:
+    if row.get("expires_at") is not None:
         require(number(row["expires_at"], row["updated_at"] + 1))
     return pick(row, ("id", "author", "source", "revision", "updated_at", "text", "sha256", "expires_at"))
 

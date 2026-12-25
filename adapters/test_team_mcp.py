@@ -592,6 +592,16 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(row, "brief", "alice", SCOPE, 0)
 
+    def test_note_projection_omits_null_expires_at_and_checks_values(self):
+        text = "shared note"
+        entry = dict(id="n", author="alice", source="agent", revision=1, updated_at=1, text=text,
+                     sha256=hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(m.note(dict(entry, expires_at=None), 1), entry)
+        self.assertEqual(m.note(dict(entry, expires_at=2), 1), dict(entry, expires_at=2))
+        for bad in (1, 0, True, "2"):
+            with self.assertRaises(ValueError):
+                m.note(dict(entry, expires_at=bad), 1)
+
     def test_later_brief_pages_do_not_profile_the_roster_again(self):
         agents = [dict(id=name, role="agent", channel="local", provider="custom") for name in ("alice", "bob")]
         text = "shared note"
