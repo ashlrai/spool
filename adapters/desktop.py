@@ -27,7 +27,6 @@ from pathlib import Path
 import re
 import signal
 import stat
-import subprocess
 import sys
 import time
 
@@ -54,13 +53,17 @@ TOOLS_ERROR = (
 )
 TOOLS_READY = False
 
-ERRORS = {
+def error_map():
+    process = sys.modules.get("subprocess")
     # Missing or unconfigured Apple developer tools are named after a shim failure.
-    subprocess.CalledProcessError: TOOLS_ERROR,
-    FileNotFoundError: TOOLS_ERROR,
-    # The tools check or Swift helper never finished, so the panel may be fine.
-    subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
-}
+    mapping = {FileNotFoundError: TOOLS_ERROR}
+    if process is not None:
+        mapping[process.CalledProcessError] = TOOLS_ERROR
+        # The tools check or Swift helper never finished, so the panel may be fine.
+        mapping[process.TimeoutExpired] = (
+            "No display reading. The macOS reader timed out. Try again."
+        )
+    return mapping
 
 
 def require(ok):
@@ -95,6 +98,8 @@ def regular_file(path):
 
 def read_rows():
     global TOOLS_READY
+    import subprocess
+
     options = {
         "stdin": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -316,7 +321,7 @@ def main(argv):
             )
         return 0
     except Exception as exc:
-        print(exc if isinstance(exc, Failure) else ERRORS.get(type(exc), message), file=sys.stderr)
+        print(exc if isinstance(exc, Failure) else error_map().get(type(exc), message), file=sys.stderr)
         return 1
 
 
