@@ -393,7 +393,9 @@ def receive(local, token, msg, after=None, replay=False):
         if row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and not (thread == root and row.get("edited"))
-                  and row.get("thread_ts") in (None, thread))
+                  and row.get("thread_ts") in (None, thread)
+                  and row.get("team", packet["workspace"]) == packet["workspace"]
+                  and row.get("channel", packet["target"]) == packet["target"])
             continue
         item = proof(packet, row, True, senders)
         current = stamp(item["external_id"])

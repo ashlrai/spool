@@ -182,6 +182,37 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(sent["text"], "&lt;!channel&gt; &amp; &lt;b&gt;")
         self.assertIs(sent["mrkdwn"], False)
 
+    def test_slack_escapes_a_reply_in_one_scan(self):
+        class Counted(str):
+            scanned = 0
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if not isinstance(key, slice):
+                    return part
+                return Counted(part)
+
+            def strip(self):
+                return Counted(super().strip())
+
+            def replace(self, old, new, count=-1):
+                Counted.scanned += len(self)
+                return Counted(super().replace(old, new, count))
+
+            def translate(self, table):
+                Counted.scanned += len(self)
+                return Counted(super().translate(table))
+
+        text = Counted("<&>" * 1000)
+        Counted.scanned = 0
+        wire, on = through((200, dict(ok=True)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on:
+            bot.send("D1", text, "")
+        self.assertEqual(Counted.scanned, len(text))
+        self.assertEqual(wire.sent[0][3]["text"], "&lt;&amp;&gt;" * 1000)
+
     def test_slack_reads_every_page_back_to_the_cursor_oldest_first(self):
         now = int(time.time())
 

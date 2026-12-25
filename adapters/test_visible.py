@@ -1008,6 +1008,19 @@ class VisibleTests(unittest.TestCase):
                 visible.read_visible("chrome", URL, label)
         self.spawn.assert_not_called()
 
+    def test_read_visible_explains_invalid_arguments(self):
+        cases = (
+            ("firefox", URL, LABEL, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
+            ("chrome", "https://example.com/usage", LABEL,
+             "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
+            ("chrome", URL, "bad;label",
+             "^Invalid label\\. Pass 1 to 96 characters matching the allowed label format\\.$"),
+        )
+        for browser, url, label, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                visible.read_visible(browser, url, label)
+        self.spawn.assert_not_called()
+
     def test_exact_page_only(self):
         for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
                     URL.replace("https:", "http:"), URL.replace(".com/", ".com.example/"),

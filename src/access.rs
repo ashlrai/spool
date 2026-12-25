@@ -189,7 +189,7 @@ fn scan_with_hash(
     let dir_ready = (!refresh && !hosts.is_empty())
         .then_some(pool_sha256)
         .flatten()
-        .map(|sha| fleet::check_dir(&Access::place(state, sha, LOCAL)).ok());
+        .map(|sha| fleet::check_dir(&Access::place(state, sha, LOCAL)));
     fleet::parallel(hosts, |host| {
         let path = match pool_sha256 {
             Some(sha) => {
@@ -214,15 +214,21 @@ fn scan_with_hash(
                 Err(error) => (saved, None, Some(format!("sign-in scan failed: {error}"))),
             }
         } else {
+            let mut dir_error = None;
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
             path.and_then(|path| {
-                if let Some(ready) = dir_ready {
-                    ensure!(ready.is_some(), "invalid inventory directory");
-                    if ready == Some(false) {
-                        return Ok((None, true));
+                let ready = match &dir_ready {
+                    Some(Ok(ready)) => *ready,
+                    Some(Err(error)) => {
+                        dir_error = Some(error.to_string());
+                        anyhow::bail!("{error}");
                     }
-                } else if !fleet::check_dir(&path)? {
+                    None => fleet::check_dir(&path).inspect_err(|error| {
+                        dir_error = Some(error.to_string());
+                    })?,
+                };
+                if !ready {
                     return Ok((None, true));
                 }
                 let failed = path.with_extension("failed");
@@ -259,8 +265,11 @@ fn scan_with_hash(
                 (row, None, (!finished).then(|| reason.to_owned()))
             })
             .unwrap_or_else(|_| {
-                let reason = "saved sign-in report could not be read";
-                (None, None, Some(reason.to_owned()))
+                let reason = match dir_error {
+                    Some(error) => format!("saved sign-in report could not be read: {error}"),
+                    None => "saved sign-in report could not be read".to_owned(),
+                };
+                (None, None, Some(reason))
             })
         };
         let failed = reason.is_some();

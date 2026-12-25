@@ -17,6 +17,9 @@ import integrations as scan
 
 
 PRIVATE = "PRIVATE_METADATA"
+DEFAULT_PATH = os.pathsep.join(
+    entry for entry in os.defpath.split(os.pathsep) if os.path.isabs(entry)
+)
 ROOT = Path(__file__).resolve().parent
 SOURCES = {
     "codex_apps",
@@ -772,7 +775,7 @@ class Integrations(unittest.TestCase):
             result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_count, 1)
-        self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
+        self.assertEqual(cli.call_args[0][2]["PATH"], DEFAULT_PATH)
 
     def test_cli_never_receives_relative_or_empty_path_entries(self):
         fixed = os.path.abspath(os.sep)
@@ -809,7 +812,19 @@ class Integrations(unittest.TestCase):
             ):
                 result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
             self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
-            self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
+            self.assertEqual(cli.call_args[0][2]["PATH"], DEFAULT_PATH)
+
+    def test_default_path_ignores_relative_and_empty_entries(self):
+        fixed = os.path.abspath(os.sep)
+        fallback = os.pathsep.join(["", ".", fixed])
+        with (
+            patch.dict(os.environ, {"HOME": fixed, "PATH": ""}),
+            patch("integrations.os.defpath", fallback),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
 
     def test_inventory_filters_the_path_once_for_all_tool_lookups(self):
         fixed = os.path.abspath(os.sep)

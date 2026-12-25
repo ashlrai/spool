@@ -88,10 +88,6 @@ class Whole:
     def __init__(self, entries):
         forms = tuple(dict.fromkeys(form for form, _ in entries))
         self.rank = {form: n for n, form in enumerate(forms)}
-        self.prefix = {
-            form: tuple(short for short in forms if len(short) < len(form) and form.startswith(short))
-            for form in forms
-        }
         self.search = re.compile(
             b"(?=(" + b"|".join(re.escape(form) for form in forms) + b"))"
         ).finditer
@@ -100,9 +96,8 @@ class Whole:
         found = []
         for hit in self.search(data):
             start = hit.start()
-            longest = hit[1]
-            for form in (longest, *self.prefix[longest]):
-                found.append((self.rank[form], start, start + len(form), form))
+            form = hit[1]
+            found.append((self.rank[form], start, start + len(form), form))
         return sorted(found)
 
     def sub(self, replace, data, spans=None):

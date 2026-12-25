@@ -375,8 +375,12 @@ def _read(browser, script, url, limit, *extra):
 
 
 def read_visible(browser, url, label):
-    require(url in PAGES)
-    require(_valid_label(label))
+    if browser not in ("chrome", "safari"):
+        raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
+    if url not in PAGES:
+        raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
+    if not _valid_label(label):
+        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
     return _read(browser, _SCRIPT, url, 64, label)
 
 

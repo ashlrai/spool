@@ -353,6 +353,7 @@ fn decide(
         c.status = "review".into()
     }
     if let Some(c) = claim.as_mut()
+        && native
         && c.status == "submitted"
         && coupled
         && p.observed_at > c.requested_at

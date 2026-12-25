@@ -300,6 +300,16 @@ class VaultTests(unittest.TestCase):
         ])
         self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
 
+    def test_a_key_is_not_matched_again_as_its_prefixes(self):
+        text = "a" + "!" * 19
+        keys = [
+            {"name": f"K{i:02d}", "secret": text[:i + 1]}
+            for i in range(20)
+        ]
+        scrub = vault.Scrub(keys)
+        self.assertEqual(len(scrub.whole.spans(text.encode())), 1)
+        self.assertEqual(scrub.feed(text.encode(), True), b"[K19]")
+
     def test_a_key_split_after_a_shorter_key_waits_for_the_rest(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "abc"},

@@ -538,6 +538,36 @@ class Readiness(unittest.TestCase):
         self.assertEqual(len(checked), len(set(checked)))
         self.assertEqual(list(dict.fromkeys(path.parent for path in checked)), folders)
 
+    def test_observe_scans_path_folders_once_for_all_providers(self):
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        for folder in folders:
+            folder.mkdir()
+        for tool in access.COMMANDS:
+            exe = folders[-1] / (tool + ".exe" if access.WINDOWS else tool)
+            exe.touch()
+            exe.chmod(0o700)
+        checked = []
+        real = os.path.isfile
+
+        def is_file(path):
+            checked.append(path)
+            return real(path)
+
+        def synchronous(fn, *args):
+            future = concurrent.futures.Future()
+            try:
+                future.set_result(fn(*args))
+            except Exception as exc:
+                future.set_exception(exc)
+            return future
+
+        with patch.object(access, "SEARCH", tuple(folders)), \
+                patch.object(os.path, "isfile", side_effect=is_file), \
+                patch.object(access, "run", side_effect=access.Unavailable), \
+                patch.object(access, "background", side_effect=synchronous):
+            access.observe()
+        self.assertEqual(len(checked), len(access.COMMANDS))
+
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_one_folder_under_many_path_names_is_searched_once(self):
         real, other = self.root / "real", self.root / "other"

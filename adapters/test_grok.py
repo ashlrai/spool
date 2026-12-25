@@ -690,6 +690,19 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "failed")
         run.assert_not_called()
 
+    def test_non_directory_systemroot_on_windows_is_rejected(self):
+        file_root = self.root / "systemroot-file"
+        file_root.write_text("")
+        os.environ["SYSTEMROOT"] = str(file_root)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "failed")
+        run.assert_not_called()
+
     def test_prose_that_starts_with_usage_is_not_the_usage_command(self):
         prose = grok.UsageScan()
         prose.feed(b"      usage of your plan counts against the weekly limit\n")
