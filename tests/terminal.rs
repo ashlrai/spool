@@ -1414,6 +1414,29 @@ fn a_broken_words_symlink_is_reported_as_an_error() {
 }
 
 #[test]
+fn a_words_symlink_is_neither_read_nor_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let target = dir.path().join("elsewhere.json");
+    fs::write(&target, "{}").unwrap();
+    let file = dir.path().join("config/spool/words.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        run(dir.path(), false, &args)
+    };
+    let (code, shown) = words(&[]);
+    assert_eq!(code, 2, "{shown}");
+    assert!(shown.contains("cannot read"), "{shown}");
+    assert!(shown.contains("words.json"), "{shown}");
+    let (code, shown) = words(&["add", "GitHub", "--heard", "git hub"]);
+    assert_eq!(code, 2, "{shown}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+}
+
+#[test]
 fn a_words_path_that_cannot_be_read_is_reported_as_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
