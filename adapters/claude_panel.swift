@@ -462,12 +462,13 @@ func grantRows<Element: Equatable>(
         guard let header = rows.first, field(header,"AXRole") == "AXRow" else { continue }
         let cells = try items(header)
         guard cells.count == headings.count, field(cells[0],"AXRole") == "AXCell",
-              let start = try items(cells[0]).first, field(start,"AXRole") == "AXStaticText",
+              let firstLeaves = try Optional(items(cells[0])), let start = firstLeaves.first, field(start,"AXRole") == "AXStaticText",
               try value(start) == headings[0] else { continue }
         // A matching first column with a changed layout is ambiguous.
         for (index,cell) in cells.enumerated() {
             try verifyCell(cell,0,index)
-            var leaves = try items(cell)
+            var leaves = firstLeaves
+            if index != 0 { leaves = try items(cell) }
             if !openAI && index == 2 {
                 let info = try leaves.popLast().unwrap()
                 try check(field(info,"AXRole") == "AXPopUpButton" && field(info,kAXElementBusyAttribute) == nil

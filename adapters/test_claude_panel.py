@@ -823,6 +823,12 @@ func capture(_ name: String = label) -> [[String]]? {
     try? grantRows(area,site:site,account:name,field:{ $0.field($1) },list:{ $0.nodes($1) }).rows
 }
 let expected = [first,prior]
+var headerReads = 0
+let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ node, key in
+    if node === headers.items[0] && key == "AXChildren" { headerReads += 1 }
+    return node.nodes(key)
+})
+precondition(counted.rows == expected && headerReads == 1)
 precondition(capture() == expected && capture("Other") == nil)
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
