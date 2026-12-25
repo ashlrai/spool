@@ -614,6 +614,12 @@ class ChatTests(unittest.TestCase):
             bot = chat.Telegram(TELEGRAM)
             self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 45)
 
+    def test_a_zero_retry_after_waits_one_second_instead_of_thirty(self):
+        _, on = through((429, dict(ok=False, parameters=dict(retry_after=0))))
+        with on:
+            bot = chat.Telegram(TELEGRAM)
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 1)
+
     def test_a_rate_limit_with_no_usable_delay_waits_thirty_seconds(self):
         bot = chat.Telegram(TELEGRAM)
         for delay in ([1], {"seconds": 1}, 10 ** 400):
