@@ -249,7 +249,7 @@ def project(result, op, actor, scope, offset):
     revision = result["revision"]
     require(number(revision, 1))
     if op not in READS:
-        require(result.get("agent") == actor and result["enabled"] is True and result["share_all"] is True)
+        require(result.get("agent", actor) == actor and result["enabled"] is True and result["share_all"] is True)
         return {"ok": True, "revision": revision}
     require(result["agent"] == actor)
     total = result["total"]
