@@ -534,6 +534,32 @@ class Dashboard(unittest.TestCase):
             D["grants"]("openai", rows, ZONE, NOW, None)
         self.assertEqual(scans, 2)
 
+    def test_shared_grant_scopes_are_parsed_once_per_table(self):
+        splits = 0
+
+        class Scope(str):
+            def split(self, sep=None, maxsplit=-1):
+                nonlocal splits
+                splits += 1
+                return super().split(sep, maxsplit)
+
+        rows = [
+            [
+                "Promo",
+                f"${i}.00 of $150.00",
+                Scope("API, Batch API"),
+                f"Jan {i + 2}, 2030",
+                "Dec 1, 2029",
+            ]
+            for i in range(1, 21)
+        ]
+        result = D["grants"]("anthropic", rows, ZONE, NOW, "Promo")
+        self.assertEqual(
+            result,
+            (66, int(datetime.datetime(2030, 1, 3, tzinfo=ZONE).timestamp())),
+        )
+        self.assertEqual(splits, 1)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [
