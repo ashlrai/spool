@@ -149,13 +149,13 @@ def open_source(path, limit):
     return stream, info
 
 
-def source_file(path, limit):
-    stream, info = open_source(path, limit)
+def source_file(path, limit, member=None):
+    stream, info = open_source(path, ARCHIVE_LIMIT if member else limit)
     with stream:
-        raw = stream.read(limit + 1)
+        raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-    require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns
-            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
+    require((member or len(raw) == info.st_size) and info.st_size == after.st_size
+            and info.st_mtime_ns == after.st_mtime_ns and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return raw
 
 
@@ -197,16 +197,6 @@ def archive_entries(stream):
         require(seen <= 4096, "archive_size")
         carry = data[-3:]
     return entries
-
-
-def archive_file(path, name, limit):
-    stream, info = open_source(path, ARCHIVE_LIMIT)
-    with stream:
-        data = archive_member(stream, name, limit)
-        after = os.fstat(stream.fileno())
-    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns
-            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
-    return data
 
 
 def valid_member(name):
@@ -255,7 +245,7 @@ def read_source(args):
     if not archive:
         return source_file(path, limit)
     try:
-        return archive_file(path, args.member, limit)
+        return source_file(path, limit, args.member)
     # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
     except (zipfile.BadZipFile, zlib.error, ValueError):
         raise Refused("unsupported_format")
