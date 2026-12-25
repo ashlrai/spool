@@ -189,10 +189,19 @@ class Import(unittest.TestCase):
             opened.append(counted)
             return counted
 
+        real_zip = converter.zipfile.ZipFile
+        before = []
+
+        def opening(stream, *args, **kwargs):
+            before.append(opened[0].bytes)
+            return real_zip(stream, *args, **kwargs)
+
         with mock.patch.object(converter.os, "fdopen", side_effect=counting):
-            note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
+            with mock.patch.object(converter.zipfile, "ZipFile", side_effect=opening):
+                note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
         self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
         self.assertTrue(opened)
+        self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
