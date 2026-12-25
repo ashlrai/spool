@@ -1118,6 +1118,49 @@ class UpkeepTests(unittest.TestCase):
                 response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
 
+    def test_fetch_package_tracks_written_bytes_without_polling_file_position(self):
+        chunks = [b"chunk"] * 50
+        payload = b"".join(chunks)
+        digest = u.hashlib.sha256(payload).hexdigest()
+        source = ("downloads.claude.ai", "/fake.zip", digest)
+        target = self.root / "package.zip"
+        calls = 0
+        original = Path.open
+
+        class CountedFile:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._inner.__exit__(*args)
+
+            def write(self, data):
+                return self._inner.write(data)
+
+            def tell(self):
+                nonlocal calls
+                calls += 1
+                return self._inner.tell()
+
+        def tracked_open(path, *args, **kwargs):
+            return CountedFile(original(path, *args, **kwargs))
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(Path, "open", tracked_open),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = str(len(payload))
+            response.read.side_effect = chunks
+            u.fetch_package(source, target, u.time.monotonic() + 10)
+        self.assertEqual(calls, 0)
+        self.assertEqual(target.read_bytes(), payload)
+
     def test_rejects_archive_escape_or_writes_through_links(self):
         import zipfile
 

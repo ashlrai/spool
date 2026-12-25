@@ -994,13 +994,15 @@ def fetch_package(source, output, deadline):
         length = int(header)
         require(0 < length <= MAX_ARCHIVE, "unsupported_package")
         digest = hashlib.sha256()
+        written = 0
         with output.open("xb") as package:
-            while package.tell() < length:
+            while written < length:
                 require(time.monotonic() < deadline, "preflight_timeout")
-                block = online(response.read, min(LIMIT, length - package.tell()))
+                block = online(response.read, min(LIMIT, length - written))
                 require(block, "release_unavailable")
                 digest.update(block)
                 package.write(block)
+                written += len(block)
         require(digest.hexdigest() == expected, "checksum_mismatch")
 
 
