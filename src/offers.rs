@@ -7,7 +7,7 @@ use crate::{
     store::{self, Ledger, lock, now, save},
     transport::{self, PYTHON},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path};
@@ -597,26 +597,16 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
 
 fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Result<Value> {
     let key = pool_hash(pool)?;
-    if options.capture {
-        ensure!(
-            !options.refresh,
-            "cannot combine a browser capture with a native refresh"
-        );
-        ensure!(
-            options.pool_sha256.is_some(),
-            "browser reading requires a pool pin"
-        );
-    } else {
-        ensure!(
-            options.pool_sha256.is_none(),
-            "pool pin requires a browser capture"
-        );
-    }
-    if let Some(pin) = options.pool_sha256.as_deref() {
-        ensure!(
-            pin == key,
+    match (options.capture, options.pool_sha256.as_deref()) {
+        (true, _) if options.refresh => {
+            bail!("cannot combine a browser capture with a native refresh")
+        }
+        (true, None) => bail!("browser reading requires a pool pin"),
+        (false, Some(_)) => bail!("pool pin requires a browser capture"),
+        (true, Some(pin)) if pin != key => bail!(
             "pool changed since this browser reading started; review the pool and take a new reading"
-        );
+        ),
+        _ => {}
     }
     let mut saved = None;
     if options.refresh || options.capture {
