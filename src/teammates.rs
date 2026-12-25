@@ -462,7 +462,7 @@ pub struct Options {
     talk: Option<String>,
     /// Go on with these after you took away what stopped it. What Messages refused goes
     /// out now, and one that gave no answer gets work again.
-    #[arg(long, value_name = "NAME", num_args = 1.., conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
+    #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
     resume: Vec<String>,
 }
 pub use talk::text;

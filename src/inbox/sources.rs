@@ -1151,11 +1151,12 @@ impl<'a> See<'a> {
     fn mates(&self) -> Vec<Entry> {
         let of = &self.data["teammates"];
         let title = |name: &str| self.pool.teammates[name].title(name);
-        let resume = |label: &str, names: &[&str]| {
-            Answer::new(
+        let resume = |label: &str, doing: &str, names: &[&str]| Answer {
+            doing: Some(doing.into()),
+            ..Answer::new(
                 "resume",
                 label,
-                &[&["teammates", "--resume"], names].concat(),
+                &["teammates", "--resume", &names.join(",")],
             )
         };
         let (refused, silent): (Vec<_>, Vec<_>) = teammates::stops(self.pool, self.state)
@@ -1166,11 +1167,11 @@ impl<'a> See<'a> {
         if let Some(why) = refused.first().and_then(|stop| stop.why.as_deref()) {
             let names: Vec<_> = refused.iter().map(|stop| &*stop.name).collect();
             let titles: Vec<_> = names.iter().map(|name| title(name)).collect();
-            let send = resume("Send it now", &names).here();
+            let send = resume("Send it now", "Sending…", &names);
             out.push(Entry {
                 case: "mate.refused",
                 since: refused.iter().map(|stop| stop.at).min(),
-                answers: vec![send.slow("Sending…", "It went out in Messages.")],
+                answers: vec![send.here()],
                 ..Entry::new(
                     "mate",
                     "messages",
@@ -1186,12 +1187,12 @@ impl<'a> See<'a> {
             }
             let who = title(&stop.name);
             let issue = stop.issue.map_or(String::new(), |n| format!(" #{n}"));
-            let done = format!("{who} gets work again.");
-            let answer = resume("Give it work again", &[&stop.name]);
+            let doing = "Looking for its next issue…";
+            let answer = resume("Give it work again", doing, &[&stop.name]);
             out.push(Entry {
                 case: "mate.silent",
                 since: Some(stop.at),
-                answers: vec![answer.slow("Looking for its next issue…", done)],
+                answers: vec![answer],
                 ..Entry::new(
                     "mate",
                     &format!("{}-{}", stop.name, stop.at),
