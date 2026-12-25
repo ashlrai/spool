@@ -286,7 +286,13 @@ class Mission:
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
-                    env={"PATH": os.defpath},
+                    env={
+                        "PATH": os.pathsep.join(
+                            entry
+                            for entry in os.defpath.split(os.pathsep)
+                            if os.path.isabs(entry)
+                        )
+                    },
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,

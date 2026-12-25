@@ -757,6 +757,25 @@ class WatchTests(unittest.TestCase):
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
 
+    def test_spool_path_drops_relative_command_directories(self):
+        real = subprocess.run
+        paths = []
+
+        def run(*args, **kwargs):
+            paths.append(kwargs["env"]["PATH"])
+            return real(*args, **kwargs)
+
+        path = os.pathsep.join(("relative", str(self.root), ""))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch.os, "defpath", path), patch.object(
+                subprocess, "run", run
+            ):
+                self.assertEqual(watch.main(), 0)
+        self.assertTrue(paths)
+        for value in paths:
+            self.assertEqual(value.split(os.pathsep), [str(self.root)])
+
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()
         os.close(reader)
