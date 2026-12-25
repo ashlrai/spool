@@ -114,6 +114,10 @@ pub struct World<'a> {
     jobs: Option<Vec<(Entry, String)>>,
     loops: Option<Vec<Value>>,
     changes_read: bool,
+    /// Whether the changes are also those that only the history of a project has.
+    past_read: bool,
+    /// How far back that goes, where older ones exist.
+    pub back_to: Option<u64>,
     decisions_read: bool,
     /// By the ID of a thing. All jobs together have none.
     numbers: Option<Map<[Sum; 4]>>,
@@ -140,6 +144,8 @@ impl<'a> World<'a> {
             jobs: None,
             loops: None,
             changes_read: false,
+            past_read: false,
+            back_to: None,
             decisions_read: false,
             numbers: None,
         };
