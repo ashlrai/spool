@@ -489,6 +489,20 @@ class Readiness(unittest.TestCase):
                     access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
 
+    def test_probe_environments_share_one_path_string(self):
+        joins = []
+
+        class Separator(str):
+            def join(self, parts):
+                parts = tuple(parts)
+                joins.append(parts)
+                return super().join(parts)
+
+        with patch.object(os, "pathsep", Separator(os.pathsep)):
+            for _ in range(12):
+                access.environment(self.root, False)
+        self.assertEqual(len(joins), 1)
+
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
