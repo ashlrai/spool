@@ -916,15 +916,15 @@ class DevinCommandTests(unittest.TestCase):
             "Devin returned an unusable model catalog; "
             "update the Devin CLI and try again"
         )
-        self.catalog = PRIVATE
-        with (
-            patch.object(sys, "argv", [devin.__file__]),
-            self.assertRaises(SystemExit) as stopped,
-        ):
-            runpy.run_path(devin.__file__, run_name="__main__")
-        self.assertEqual(stopped.exception.code, message)
-        self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
-        self.assertNotIn(PRIVATE, str(stopped.exception.code))
+        for self.catalog in (PRIVATE, ""):
+            with (
+                patch.object(sys, "argv", [devin.__file__]),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(stopped.exception.code, message)
+            self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
+            self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
     def test_failed_command_is_named_with_its_exit_status(self):
         real = self.command
