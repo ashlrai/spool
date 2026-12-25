@@ -132,7 +132,7 @@ pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
 #[serde(deny_unknown_fields, remote = "Self")]
 pub(super) struct Evidence {
     change: String,
-    /// What the two numbers count, where they are not calls of A and B.
+    /// What the two numbers count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "given")]
     counts: Option<[String; 2]>,
@@ -229,14 +229,14 @@ impl Challenge {
         TEXT[self.rule as usize]
     }
 
-    fn counts(self) -> Option<[String; 2]> {
+    fn counts(self) -> [String; 2] {
         let names = match self.rule {
             Checks => ["Checks that run", "Checks that do not"],
             Pause => ["Minute A can start", "Minute B can start"],
             Turn => ["Jobs for A", "Jobs for B"],
-            _ => return None,
+            _ => ["Calls of A", "Calls of B"],
         };
-        Some(names.map(Into::into))
+        names.map(Into::into)
     }
 
     fn letters(self) -> [&'static str; 4] {
@@ -551,7 +551,7 @@ impl Challenge {
             let [before, after] = results;
             return Ok(Some(Evidence {
                 change: self.change().into(),
-                counts: self.counts(),
+                counts: Some(self.counts()),
                 before,
                 after,
                 shared_units,
