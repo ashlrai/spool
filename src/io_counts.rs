@@ -1,4 +1,5 @@
-//! Counts payload I/O, file locks and walks over a pool at instrumented boundaries.
+//! Counts payload I/O, file locks, walks over a pool and what is hashed at instrumented
+//! boundaries.
 use std::{
     path::PathBuf,
     sync::{
@@ -18,6 +19,7 @@ struct Counts {
     bytes_read: AtomicU64,
     bytes_written: AtomicU64,
     agents_walked: AtomicU64,
+    bytes_hashed: AtomicU64,
 }
 
 static ENABLED: OnceLock<Option<(PathBuf, Counts)>> = OnceLock::new();
@@ -56,6 +58,12 @@ pub(crate) fn walked(many: usize) {
     });
 }
 
+pub(crate) fn hashed(bytes: usize) {
+    count(|c| {
+        c.bytes_hashed.fetch_add(bytes as u64, Relaxed);
+    });
+}
+
 pub(crate) fn entry(queue: bool, run: bool) {
     count(|c| {
         c.dir_entries_read.fetch_add(1, Relaxed);
@@ -88,6 +96,7 @@ pub(crate) fn finish() -> std::io::Result<()> {
         "bytes_read": c.bytes_read.load(Relaxed),
         "bytes_written": c.bytes_written.load(Relaxed),
         "agents_walked": c.agents_walked.load(Relaxed),
+        "bytes_hashed": c.bytes_hashed.load(Relaxed),
     });
     std::fs::write(path, report.to_string())
 }

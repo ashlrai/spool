@@ -16,6 +16,7 @@ pub type Map<T> = BTreeMap<String, T>;
 pub const MAX: usize = 2 * 1024 * 1024;
 
 pub fn digest(bytes: &[u8]) -> String {
+    crate::io_counts::hashed(bytes.len());
     format!("{:x}", Sha256::digest(bytes))
 }
 
