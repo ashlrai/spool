@@ -84,6 +84,7 @@ ALIASES.update(
     ("google" + name, "google-" + name)
     for name in "calendar contacts docs drive sheets slides workspace".split()
 )
+NORMALIZE = str.maketrans(" _", "--")
 PYTHON = {
     "anthropic": "anthropic",
     "claude_agent_sdk": "claude-agent",
@@ -134,7 +135,7 @@ def decode(raw):
 def label(name):
     if not isinstance(name, str) or not name.isascii() or len(name) > 128:
         return None
-    return ALIASES.get(name) or ALIASES.get(re.sub("[ _]", "-", name.lower()))
+    return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
 
 
 def item(key, *, enabled=None, reachable=None, callable=None, auth="unknown", tools=None):
