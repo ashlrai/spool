@@ -9,6 +9,7 @@ It also lists the local models of this computer, and never removes one.
 """
 
 import argparse
+import bisect
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import glob
@@ -374,14 +375,31 @@ class Models:
                 with contextlib.suppress(sqlite3.Error):
                     with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
                         last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+        texts, prefixes, order = [], {}, len(self.found)
+        for place, (other, row) in enumerate(self.found.items()):
+            text = str(other)
+            texts.append(text)
+            prefixes.setdefault(text + os.sep, []).append((place, row))
+        keys = sorted(texts)
         for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
-                rows = [row for other, row in self.found.items() if path.startswith(f"{other}{os.sep}")]
+                hits = {}
+                for end, char in enumerate(path):
+                    if char == os.sep:
+                        hits.update(prefixes.get(path[:end + 1], ()))
+                rows = [hits[place] for place in sorted(hits)]
                 if rows:  # A link to what another keeps.
                     rows[0]["ids"].append(("oMLX", name))
-                elif os.path.isdir(path) and not any(str(other).startswith(path) for other in self.found):
-                    rows = [self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")]
+                elif os.path.isdir(path):
+                    at = bisect.bisect_left(keys, path)
+                    if at == len(keys) or not keys[at].startswith(path):
+                        rows = [self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")]
+                        if self.found.get(path[:-1]) is rows[0]:
+                            text = path[:-1]
+                            bisect.insort(keys, text)
+                            prefixes.setdefault(text + os.sep, []).append((order, rows[0]))
+                            order += 1
                 for row in rows[:1]:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name, 0)) or None
         kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")

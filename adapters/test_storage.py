@@ -1089,6 +1089,25 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
 
+    def test_omlx_reads_the_list_of_known_models_once(self):
+        class Counting(dict):
+            def items(self):
+                for item in super().items():
+                    self.rows += 1
+                    yield item
+
+        models = storage.Models(str(self.home))
+        known = Counting()
+        models.found = known
+        for n in range(12):
+            models.add(str(self.root / f"kept/{n}"), str(n), "LM Studio", 10 * storage.MB)
+        base = self.home / ".omlx"
+        for n in range(12):
+            self.file(base / f"models/{n}/model.safetensors")
+        known.rows = 0
+        models.omlx(str(base))
+        self.assertLessEqual(known.rows, 12)
+
     def test_a_usage_list_that_cannot_be_read_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         # Made and never filled, and interrupted while it was made.
