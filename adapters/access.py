@@ -142,13 +142,17 @@ def run(exe, tool, args, folder, deadline):
 
     def read():
         with child.stdout as stream:
-            if WINDOWS:
-                return stream.read(limit + 1)
-            try:
-                stream.fileno()
-            except (AttributeError, OSError):
-                return stream.read(limit + 1)
-            with selectors.DefaultSelector() as selector:
+            return stream.read(limit + 1)
+
+    reader = None
+    try:
+        selectable = False
+        if not WINDOWS:
+            with suppress(AttributeError, OSError):
+                child.stdout.fileno()
+                selectable = True
+        if selectable:
+            with child.stdout as stream, selectors.DefaultSelector() as selector:
                 selector.register(stream, selectors.EVENT_READ)
                 pieces, received = [], 0
                 while received <= limit:
@@ -163,12 +167,10 @@ def run(exe, tool, args, folder, deadline):
                         received += len(piece)
                     elif child.poll() is not None:
                         break
-                return b"".join(pieces)
-
-    reader = None
-    try:
-        reader = background(read)
-        body = reader.result(timeout=max(0, until - time.monotonic()))
+                body = b"".join(pieces)
+        else:
+            reader = background(read)
+            body = reader.result(timeout=max(0, until - time.monotonic()))
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
         require(status or code == 0)

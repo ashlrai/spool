@@ -557,6 +557,22 @@ class Readiness(unittest.TestCase):
                                     time.monotonic()+2)
         self.assertEqual(access.classify("codex", code, text), IN)
 
+    @unittest.skipIf(access.WINDOWS, "POSIX pipe")
+    def test_posix_pipe_reads_without_spawning_a_reader_thread(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "rb")
+        self.addCleanup(stream.close)
+        os.write(write_fd, b"Not logged in\n")
+        os.close(write_fd)
+        fake = Mock(returncode=1, stdout=stream)
+        fake.wait.return_value = 1
+        fake.poll.return_value = 1
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access, "Thread", wraps=access.Thread) as thread:
+            self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
+                             (1, "Not logged in"))
+        self.assertEqual(thread.call_count, 0)
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:
