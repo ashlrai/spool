@@ -1772,6 +1772,8 @@ fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
         "https://evil..github.com/releases",
         "https://github.com:notaport/releases",
         "https://github.com:/releases",
+        "https://github.com:0/ollama/ollama/releases",
+        "https://github.com:65536/ollama/ollama/releases",
     ] {
         let f = Factory::new();
         let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();

@@ -598,12 +598,13 @@ fn host(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
-    let (host, port) = match authority.split_once(':') {
-        Some((host, port)) => (host, port),
-        None => (authority, ""),
+    let (host, valid_port) = match authority.split_once(':') {
+        Some((host, port)) => (
+            host,
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0),
+        ),
+        None => (authority, true),
     };
-    let valid_port =
-        !authority.contains(':') || (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
     let valid_host = !host.is_empty()
         && host.split('.').all(|label| {
             !label.is_empty()
@@ -1338,6 +1339,8 @@ mod tests {
             "https://evil..github.com/releases",
             "https://github.com:notaport/releases",
             "https://github.com:/releases",
+            "https://github.com:0/ollama/ollama/releases",
+            "https://github.com:65536/ollama/ollama/releases",
         ] {
             assert_eq!(safe_link(bad.into(), Some("github.com")), "", "{bad}");
         }
