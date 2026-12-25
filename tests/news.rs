@@ -1613,6 +1613,34 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
     assert_eq!(news["entries"]["v9"]["text"], json!(text));
 }
 
+#[cfg(unix)]
+#[test]
+fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
+    let f = Factory::new();
+    let names: Vec<_> = (0..66).map(|n| format!("v{n}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    serve_changelog(f.root(), &changelog(&rows));
+    check_news(&f);
+    let mut news = saved_news(&f);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let old = now - 30 * 86_400;
+    for entry in news["entries"].as_object_mut().unwrap().values_mut() {
+        let entry = entry.as_object_mut().unwrap();
+        entry.remove("text");
+        entry.insert("at".into(), json!(old));
+        entry.insert("found_at".into(), json!(old));
+    }
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    let mut page: Value = serde_json::from_str(&changelog(&rows)).unwrap();
+    for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+        entry["at"] = json!(old);
+    }
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let news = saved_news(&f);
+    assert_eq!(news["entries"].as_object().unwrap().len(), 64);
+}
+
 #[test]
 fn an_unknown_finding_says_which_id_and_where_to_look() {
     let f = Factory::new();

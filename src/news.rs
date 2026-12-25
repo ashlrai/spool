@@ -398,12 +398,15 @@ impl News {
                     e.text = None;
                 }
             }
-            // Remember all that still stands on the page, so nothing returns as
-            // new, and some of what has left it, without growing forever.
+            // Remember what can still return as new, and some of what has left
+            // the page, without growing forever.
             let mut old: Vec<_> = self
                 .entries
                 .iter()
-                .filter(|(key, e)| e.source == id && !standing.contains(*key))
+                .filter(|(key, e)| {
+                    let outdated = e.text.is_none() && e.at.is_some_and(|at| at < since);
+                    e.source == id && (!standing.contains(*key) || outdated)
+                })
                 .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
                 .collect();
             old.sort();
