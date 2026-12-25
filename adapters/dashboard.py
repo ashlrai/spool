@@ -9,6 +9,7 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 import argparse
 import contextlib
 from datetime import datetime, timedelta
+from fractions import Fraction
 import hashlib
 import io
 import json
@@ -134,10 +135,9 @@ def claude_meter(value):
     if value.endswith("% used"):
         used = value[:-6]
         require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
-        whole, _, fraction = used.partition(".")
-        micro = int(whole) * 1000000 + int((fraction + "000000")[:6])
-        require(micro <= 100000000)
-        return (100000000 - micro) // 10000
+        left = 10000 - Fraction(used) * 100
+        require(0 <= left <= 10000)
+        return int(left)
     require(value.endswith(" USD used"))
     used, total = cents_pair(value[:-9], " / ")
     return (total - used) * 10000 // total

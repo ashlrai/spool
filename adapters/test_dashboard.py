@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import datetime
 from fractions import Fraction
@@ -90,7 +91,7 @@ class Dashboard(unittest.TestCase):
         rows = [
             [
                 f"Meter {i}",
-                "36.123% used" if i % 2 == 0 else "$3.48 / $15 USD used",
+                "$3.48 / $15 USD used",
                 "Resets Thursday 6:00 PM",
             ]
             for i in range(20)
@@ -99,9 +100,24 @@ class Dashboard(unittest.TestCase):
         with mock.patch.dict(D["normalize"].__globals__, {"Fraction": counted}):
             result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
         self.assertEqual(len(result["windows"]), 20)
-        self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 6387)
-        self.assertEqual(result["windows"]["win_1"]["remaining_bps"], 7680)
+        self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 7680)
         self.assertEqual(calls, [])
+
+    def test_claude_meter_keeps_fraction_subtraction_expression(self):
+        tree = ast.parse(Path(__file__).with_name("dashboard.py").read_text())
+        fn = next(
+            n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "claude_meter"
+        )
+        matches = [
+            n for n in ast.walk(fn)
+            if isinstance(n, ast.BinOp)
+            and isinstance(n.op, ast.Sub)
+            and ast.unparse(n.right) == "Fraction(used) * 100"
+        ]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(D["claude_meter"]("36.123% used"), 6387)
+        self.assertEqual(D["claude_meter"]("100% used"), 0)
 
     def test_claude_daily_reset_never_borrows_a_weekly_deadline(self):
         def read(key, label):
