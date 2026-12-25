@@ -360,15 +360,15 @@ class DesktopTests(unittest.TestCase):
         self.read.assert_not_called()
 
     def test_unsupported_computer_is_named(self):
-        for key, value in (
-            ("desktop.sys.platform", "linux"),
-            ("desktop.HELPER", Path("/nonexistent/desktop.swift")),
+        for key, value, expected in (
+            ("desktop.sys.platform", "linux", "This computer is not macOS"),
+            ("desktop.HELPER", Path("/nonexistent/desktop.swift"), "desktop.swift is missing"),
         ):
             out, err = io.StringIO(), io.StringIO()
             with patch(key, value), redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin"]), 1)
             self.assertEqual(out.getvalue(), "")
-            self.assertIn("needs macOS and desktop.swift", err.getvalue())
+            self.assertIn(expected, err.getvalue())
             self.assertNotIn("panel", err.getvalue())
         self.tools.assert_not_called()
         self.launch.assert_not_called()
@@ -417,8 +417,8 @@ class DesktopTests(unittest.TestCase):
             "can write it. Restore the original file and run chmod go-w on it.\n"
         )
         missing = (
-            "No display reading. It needs macOS and desktop.swift beside this adapter. "
-            "See --help.\n"
+            "No display reading. desktop.swift is missing beside this adapter. "
+            "Restore the original file there or use an offline mode listed in --help.\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             helper = Path(tmp) / "desktop.swift"

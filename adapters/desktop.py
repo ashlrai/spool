@@ -260,7 +260,10 @@ def main(argv):
                 message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
-            message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
+            message = (
+                "No display reading. This computer is not macOS. "
+                "Use an offline mode listed in --help."
+            )
             require(sys.platform == "darwin")
             if not regular_file(HELPER):
                 # Tell a missing helper from one refused for what it is.
@@ -268,6 +271,11 @@ def main(argv):
                     message = (
                         "No display reading. desktop.swift beside this adapter is a link, or others "
                         "can write it. Restore the original file and run chmod go-w on it."
+                    )
+                else:
+                    message = (
+                        "No display reading. desktop.swift is missing beside this adapter. "
+                        "Restore the original file there or use an offline mode listed in --help."
                     )
                 raise ValueError()
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
