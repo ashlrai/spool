@@ -257,7 +257,7 @@ impl Part {
     /// Nothing that a password field holds gets into an answer or a reference.
     fn hush(&mut self) {
         if self.secret() {
-            (self.value, self.kids, self.more) = (None, vec![], 0);
+            (self.value, self.does, self.kids, self.more) = (None, vec![], vec![], 0);
         }
         self.kids.iter_mut().for_each(Part::hush);
     }
@@ -265,7 +265,7 @@ impl Part {
     /// A row seldom has a context menu of its own. The list around it does, or
     /// a text inside it. Gives back the first one in here.
     fn lend_menu(&mut self, list: Option<usize>) -> Option<usize> {
-        if self.foreign {
+        if self.foreign || self.secret() {
             return None;
         }
         let own = self.can("ShowMenu").then_some(self.at);

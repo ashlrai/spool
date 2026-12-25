@@ -1597,6 +1597,58 @@ fn static_text_with_an_empty_value_falls_back_to_its_name() {
     assert_ne!(reference(&first), reference(&second));
 }
 
+#[test]
+fn a_password_field_does_not_lend_its_context_menu_to_a_row() {
+    let password = view::Part {
+        at: 4,
+        role: "TextField".into(),
+        kind: "SecureTextField".into(),
+        name: "Password".into(),
+        value: Some("hunter2".into()),
+        does: vec!["ShowMenu".into()],
+        ..Default::default()
+    };
+    let row = view::Part {
+        at: 3,
+        role: "Row".into(),
+        name: "Account".into(),
+        selectable: true,
+        kids: vec![password],
+        ..Default::default()
+    };
+    let table = view::Part {
+        at: 2,
+        role: "Table".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let window = view::Part {
+        at: 1,
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![table],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let row = view
+        .lines
+        .iter()
+        .find(|l| l.part.role == "Row")
+        .expect("row");
+    let password = view
+        .lines
+        .iter()
+        .find(|l| l.part.secret())
+        .expect("password");
+    assert_eq!(row.part.menu, None);
+    assert_eq!(password.part.menu, None);
+    assert!(password.part.does.is_empty());
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]
