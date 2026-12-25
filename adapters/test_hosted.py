@@ -712,6 +712,17 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.say("grok", "stop")["state"], "stopped")
         self.assertEqual(self.asked[-1], ("POST", f"api.cursor.com/v1/agents/{agent}/runs/run-1/cancel", {}))
 
+    def test_a_grok_start_conflict_recovers_the_existing_session(self):
+        link = "https://cursor.com/agents/bc-synthetic"
+        self.replies = [(409, {}), (200, dict(url=link))]
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "started")
+        self.assertEqual(said["id"], self.asked[0][2]["agentId"])
+        self.assertEqual(said["url"], link)
+        self.assertEqual(self.asked[1], ("GET", "api.cursor.com/v1/agents/" + said["id"], None))
+        self.replies = [(409, {})]
+        self.assertEqual(self.say("grok", "start")["state"], "unclear")
+
     def test_only_an_answer_or_no_connection_is_a_clear_no(self):
         # Without a reply nobody is there at all.
         for replies, state in [([], "refused"), ([(403, {})], "refused"), ([(409, {})], "unclear"),

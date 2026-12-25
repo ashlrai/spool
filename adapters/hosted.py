@@ -319,7 +319,16 @@ def grok_start(args, job):
                 repos=[dict(url=remote, startingRef=job["commit"])])
     if args.model:
         body["model"] = dict(id=args.model)
-    made = grok("POST", "", body)["agent"]
+    try:
+        made = grok("POST", "", body)["agent"]
+    except OSError as failed:
+        if failed.args != (409,):
+            raise
+        try:
+            found = grok("GET", "/" + own)
+        except Refused:
+            raise failed from None
+        return started("grok", own, found.get("url"))
     return started("grok", made["id"], made.get("url"))
 
 
