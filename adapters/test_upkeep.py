@@ -509,6 +509,23 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual({row["state"] for row in rows.values()}, {"available"})
         self.assertEqual(calls, images)
 
+    def test_process_keys_normalizes_duplicate_process_images_once(self):
+        images = ["/usr/bin/python3"] * 50
+        calls = []
+        convert = u.path_key
+
+        def counted(value, platform_name=None):
+            calls.append(value)
+            return convert(value, platform_name)
+
+        with (
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "path_key", counted),
+        ):
+            keys = u.process_keys(self.root)
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(calls, ["/usr/bin/python3"])
+
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
             patch.object(u, "process_images", side_effect=[["/usr/bin/python3"], ["claude"]]),

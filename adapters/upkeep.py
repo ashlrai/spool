@@ -685,7 +685,8 @@ def process_images(cwd):
 
 
 def process_keys(cwd):
-    return [path_key(image.strip()) for image in process_images(cwd)]
+    unique = dict.fromkeys(image.strip() for image in process_images(cwd))
+    return tuple(dict.fromkeys(path_key(image) for image in unique))
 
 
 def shared_scan():
