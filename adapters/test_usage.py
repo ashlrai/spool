@@ -1498,6 +1498,17 @@ print(json.dumps(%r))
         self.assertEqual(models, [expected] * 64)
         self.assertEqual(findall.call_count, 0)
 
+    def test_agy_models_stops_at_rows_that_cannot_fit_the_wire(self):
+        rows = "".join(
+            f"gemini-4-neon-{i:05d}\tLabel\n" for i in range(20000)
+        ).encode()
+        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(len(models), 2000)
+
     def test_agy_models_joins_timer_before_reaping_child(self):
         events = []
         child = Mock(

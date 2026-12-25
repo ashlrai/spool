@@ -483,6 +483,7 @@ def spawn(command, cwd, env, *, pipe=False):
 
 
 _AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_MODEL_ROWS = 2000
 
 
 def agy_models(binary, cwd, env, timeout=10):
@@ -507,8 +508,17 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.cancel()
         timer.join()
         stop(child)
-    names = [name for name in _AGY_MODEL.findall(said.decode()) if "orchestrator" not in name]
-    return {name: {"model": name, "place": place} for place, name in enumerate(names)}
+    models = {}
+    place = 0
+    for match in _AGY_MODEL.finditer(said.decode()):
+        name = match.group(1)
+        if "orchestrator" in name:
+            continue
+        models[name] = {"model": name, "place": place}
+        place += 1
+        if len(models) == _MODEL_ROWS:
+            break
+    return models
 
 
 def not_started(name):
