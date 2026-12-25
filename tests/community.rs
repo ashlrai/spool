@@ -1096,6 +1096,24 @@ fn slower_worker_demo_returns_the_direct_example() {
 }
 
 #[test]
+fn next_worker_replays_do_not_make_a_project_file_writable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("file"), "keep").unwrap();
+    cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "keep");
+    let source = include_str!("../src/community/cases.rs");
+    let mission = source
+        .split_once("let mission = serde_json::from_value(json!({")
+        .unwrap()
+        .1
+        .split_once("}))?;")
+        .unwrap()
+        .0;
+    assert!(mission.contains("\"writable\":[]"));
+}
+
+#[test]
 fn paused_account_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

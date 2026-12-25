@@ -668,7 +668,7 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
     }))?;
     let mission = serde_json::from_value(json!({
         "version":1,"family":"job","goal":"unused","root":".","files":["file"],
-        "writable":["file"],"verify":["unused"],"budget":1,"timeout_ms":1000
+        "writable":[],"verify":["unused"],"budget":1,"timeout_ms":1000
     }))?;
     let engine = Engine {
         pool: &pool,
