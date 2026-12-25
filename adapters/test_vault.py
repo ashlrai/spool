@@ -572,6 +572,18 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 3)
 
+    def test_basic_auth_user_names_do_not_fill_the_process_caches(self):
+        vault.table.cache_clear()
+        vault.passes.cache_clear()
+        for i in range(150):
+            pair = base64.b64encode(f"user{i}:{TICKET}".encode()).decode()
+            reply = self.ask(Authorization=f"Basic {pair}")
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+            reply.read()
+        self.assertLess(vault.table.cache_info().currsize, 150)
+        self.assertLess(vault.passes.cache_info().currsize, 150)
+
     def test_one_scrubber_cleans_an_answers_headers_and_body(self):
         n = 0
         real = vault.Scrub

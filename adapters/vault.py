@@ -73,7 +73,7 @@ def forms(secret):
     return [form for form in found if form]
 
 
-@functools.cache
+@functools.lru_cache(maxsize=128)
 def table(pairs):
     """Every encoding of these keys. A reply used to rebuild this for each header."""
     entries = [(form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode())]
@@ -125,7 +125,7 @@ class Whole:
         return b"".join(out)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=128)
 def passes(entries):
     """The two searches over a chunk, however many forms. A reply used to go over each
     chunk once per form, and compare its ending with the start of every form."""
