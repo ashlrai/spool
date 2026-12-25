@@ -276,6 +276,13 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "claude")["claude"]
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_version"))
 
+    def test_non_ascii_version_probe_is_refused_as_invalid_version(self):
+        with (
+            patch.object(u, "command", return_value=b"\xff"),
+            self.assertRaisesRegex(u.Refusal, "invalid_version"),
+        ):
+            u.probed("claude", self.claude.path, self.root)
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

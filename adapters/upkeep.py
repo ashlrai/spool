@@ -224,7 +224,11 @@ def signed(path, bundle, team, cwd):
 
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
-    line = command([exe, *flags, "--version"], cwd).decode("ascii").strip()
+    raw = command([exe, *flags, "--version"], cwd)
+    try:
+        line = raw.decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise Refusal("invalid_version") from exc
     if tool == "lms" and re.fullmatch(r"CLI commit: [0-9a-f]{7,40}", line):
         return None
     patterns = {
