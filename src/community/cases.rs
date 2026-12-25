@@ -568,7 +568,10 @@ fn runs([a, b, c, d]: Numbers, changed: bool) -> [u64; 2] {
         .map(|k| (name(k), (name(k), String::new())))
         .collect();
     let text = (1..=a)
-        .map(|k| (name(k), format!("import file{}\n", k + b).into_bytes()))
+        .map(|k| {
+            let import = (k + b <= a).then(|| format!("import file{}\n", k + b));
+            (name(k), import.unwrap_or_default().into_bytes())
+        })
         .collect();
     let edited = [Some(c), changed.then_some(d)];
     let edited: Vec<_> = edited

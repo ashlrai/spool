@@ -1110,6 +1110,23 @@ fn hourly_demos_return_the_direct_examples() {
 }
 
 #[test]
+fn changed_file_fixtures_import_only_files_that_exist() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("if there is one"), "{prompt}");
+    let source = include_str!("../src/community/cases.rs");
+    let fixture = source
+        .split_once("let text = (1..=a)")
+        .unwrap()
+        .1
+        .split_once("let edited")
+        .unwrap()
+        .0;
+    assert!(fixture.contains("k + b <= a"), "{fixture}");
+}
+
+#[test]
 fn changed_file_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
