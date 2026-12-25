@@ -2388,7 +2388,10 @@ fn a_failed_machine_scan_says_how_to_recover() {
     explains(&refresh, "machine scan failed: invalid inventory response");
     explains(&offline, "last machine scan did not finish");
     p.stub("ssh", &sample(p.now + 3600));
-    explains(&refresh, "machine scan failed: machine clock is out of range");
+    explains(
+        &refresh,
+        "machine scan failed: machine clock is out of range",
+    );
     p.stub("ssh", &sample(p.now));
     for args in [&refresh[..], &offline] {
         let report = p.ok(args);
