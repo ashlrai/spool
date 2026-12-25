@@ -1207,6 +1207,25 @@ class PublishTests(unittest.TestCase):
         self.assertIn("Entry 50", page)
         self.assertLess(consumed * 10, len(history))
 
+    def test_an_empty_docs_file_does_not_stop_the_release_notes(self):
+        root = self.root / "empty-doc"
+        (root / "docs").mkdir(parents=True)
+        (root / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        (root / "docs" / "empty.md").write_text("", encoding="utf-8")
+        (root / "docs" / "page.md").write_text("# Page\n", encoding="utf-8")
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(root / "pool.json"), state="working")]})
+            if "patch" in argv:
+                return '{"edits": {"entry.md": "Better."}}'
+            if "status" in argv:
+                return json.dumps({"status": "verified"})
+            return "{}"
+
+        with patch.multiple(publish, ROOT=root, run=run), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", []), "Better.")
+
 
 if __name__ == "__main__":
     unittest.main()
