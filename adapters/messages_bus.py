@@ -182,7 +182,10 @@ def main(argv=None):
             "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this "
                               "run wrote no claim and sent nothing. Pass a valid message ID, a "
                               "64-character lowercase hex pool_sha256, and a lowercase local alias "
-                              "as --target, then retry.")
+                              "as --target, then retry."),
+            "route_changed": ("The queued message no longer matches the pinned local iMessage route, "
+                              "so this run wrote no claim and sent nothing. Verify the message's "
+                              "binding and --expect-pool, --id, and --target, then retry.")
         }
         if str(reason) in guidance:
             result["next"] = guidance[str(reason)]
