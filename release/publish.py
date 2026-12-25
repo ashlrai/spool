@@ -304,6 +304,7 @@ def held(tag, rows):
 
 def merged(since):
     """What came to main since then, with commits named Spool listed individually."""
+    require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", since), f"Unexpected revision: {since}.")
     fields = run("git", "log", "-z", "--format=%H%x00%P%x00%an%x00%s%x00%b%x00%cI", f"{since}..HEAD").split("\0")
     commits = list(zip(*[iter(fields)] * 6))
     if not commits:
@@ -441,7 +442,8 @@ def entry(tag, before):
     # Up to there the last entry goes. Some of what came later was released with it.
     added, _, noted = run("git", "log", "-1", "--format=%H%x00%(trailers:key=Changes-Until,valueonly)",
                           "-S", f"## {before} (", "--", CHANGELOG).partition("\0")
-    sent, own = merged(noted or added or before)
+    cutoff = noted.strip()
+    sent, own = merged(cutoff if re.fullmatch("[a-f0-9]{7,40}", cutoff) else added or before)
     # The Git author name used for grouping does not establish who made a change or how it was verified.
     return (written(before, sent + own) or changelog.titles(sent + own, before, tag)).strip()
 
