@@ -100,22 +100,19 @@ def decode(raw):
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
-    size = 0
-    ascii_only = True
+    size = len(text)
     categories = {}
     for c in text:
         if c not in "\t\n\r" and not " " <= c <= "~":
-            ascii_only = False
             category = categories.get(c)
             if category is None:
                 category = unicodedata.category(c)
                 categories[c] = category
             require(category not in ("Cc", "Cf", "Cs"), "control_characters")
-        size += (1 if ord(c) < 128 else 2 if ord(c) < 2048
-                 else 3 if ord(c) < 65536 else 4)
+            size += 1 if ord(c) < 2048 else 2 if ord(c) < 65536 else 3
     require(text.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
-    normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
+    normalized = text if text.isascii() else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     speakers = SPEAKER.finditer(normalized)
     require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
