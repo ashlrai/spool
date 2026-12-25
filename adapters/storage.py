@@ -513,12 +513,12 @@ class Storage:
                 yield from self.builds(cache.path)
                 yield Row("checks", cache.path, stays=True)
 
-    def builds(self, cache, quiet=0):
+    def builds(self, cache, quiet=0, ascii_only=False):
         for group in folders(os.path.join(cache, "built")):
             for build in folders(group.path):
                 if ASIDE.fullmatch(build.name):
                     yield Row("checks", build.path, dead=True)
-                elif build.name.isdigit():
+                elif build.name.isdigit() and (not ascii_only or build.name.isascii()):
                     # Several were in use at once. The first is enough again.
                     dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
                     yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
@@ -527,7 +527,7 @@ class Storage:
         """Only builds, not the rest of what a peer keeps for checks."""
         for cache in folders(self.peer_base):
             if re.fullmatch("[0-9a-fA-F]{16}", cache.name):
-                yield from self.builds(cache.path, PEER_BUILD_AGE)
+                yield from self.builds(cache.path, PEER_BUILD_AGE, ascii_only=True)
 
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""

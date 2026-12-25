@@ -214,6 +214,13 @@ class StorageTests(unittest.TestCase):
         report = self.sweep()["kinds"]["checks"]
         self.assertEqual(report["items"], 3)
 
+    def test_a_peer_check_build_named_with_a_non_ascii_digit_is_not_reported(self):
+        group = self.peer_checks / "0123456789abcdef/built/unit"
+        self.file(group / "²/target/spool")
+        self.file(group / "².lock", b"")
+        self.file(group / "².json", b"{}")
+        self.assertNotIn("checks", self.sweep(hours=15 * 24)["kinds"])
+
     def test_the_list_of_a_check_build_counts_as_its_last_use(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
