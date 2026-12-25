@@ -601,8 +601,8 @@ fn host(url: &str) -> Option<&str> {
         Some((host, port)) => (host, port),
         None => (authority, ""),
     };
-    let valid_port = !authority.contains(':')
-        || (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    let valid_port =
+        !authority.contains(':') || (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
     let valid_host = !host.is_empty()
         && host.split('.').all(|label| {
             !label.is_empty()
