@@ -128,7 +128,7 @@ def safe_text(text):
 def resolve_exact(path, reason):
     try:
         require(path.is_absolute() and path.resolve(strict=True) == path, reason)
-    except OSError:
+    except (OSError, ValueError):
         raise Refused(reason)
 
 
@@ -394,7 +394,7 @@ def selected_text(args, raw):
 
 
 def check_output(path):
-    require(path.suffix == ".json"
+    require(path.suffix == ".json" and "\x00" not in path.name
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
     resolve_exact(path.parent, "output_path")
     require(path.parent.is_dir(), "output_path")
