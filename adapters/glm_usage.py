@@ -180,9 +180,10 @@ def limits(raw):
     data = DECODER.decode(raw.decode("utf-8"))
     require(isinstance(data, dict) and ("code" in data or "success" in data))
     if "code" in data:
-        require(type(data["code"]) is int)
-        refuse(data["code"])
-        if data["code"] not in (0, 200):
+        code = data["code"]
+        require(type(code) is int)
+        refuse(code)
+        if code not in (0, 200):
             raise QuotaError(NO_READING)
     if data.get("success") is False:
         raise QuotaError(NO_READING)

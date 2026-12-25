@@ -688,6 +688,25 @@ class GlmTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
 
+    def test_envelope_code_is_read_once_per_observation(self):
+        class CountingDict(dict):
+            def __getitem__(self, key):
+                if key == "code":
+                    self.reads += 1
+                return super().__getitem__(key)
+
+        decoded = CountingDict(json.loads(json.dumps(envelope(SHORT))))
+        decoded.reads = 0
+
+        class Decoder:
+            def decode(self, _):
+                return decoded
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for _ in range(10):
+                self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 10)
+
     def test_json_hooks_do_not_call_require_per_item(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
