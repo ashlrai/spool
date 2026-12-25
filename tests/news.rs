@@ -1363,6 +1363,8 @@ fn a_fetched_title_loses_its_invisible_characters() {
     let rows = view["sources"].as_array().unwrap();
     let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
     assert_eq!(ollama["latest"]["title"], "Caf\u{e9} v0.40");
+    let news = saved_news(&f);
+    assert_eq!(news["entries"]["a"]["text"], "text of Caf\u{e9} v0.40");
     f.answer(json!([{"change":0,"kind":"fix","summary":"A flag.","advice":"Go.","spool":true}]));
     let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
     assert_eq!(read["findings"][0]["title"], "Caf\u{e9} v0.40");

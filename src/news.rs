@@ -368,7 +368,11 @@ impl News {
                 let mut title: String = row.title.chars().filter(|c| !hidden(*c)).collect();
                 let keep = floor(&title, 200);
                 title.truncate(keep);
-                let mut text = row.text;
+                let mut text: String = row
+                    .text
+                    .chars()
+                    .filter(|c| !hidden(*c) || *c == '\n')
+                    .collect();
                 let keep = floor(&text, excerpt(BATCH));
                 text.truncate(keep);
                 self.entries.insert(
