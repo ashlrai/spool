@@ -635,6 +635,10 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status=bad))]
                 self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
 
+    def test_an_unrecognized_grok_status_is_not_called_ended(self):
+        self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="UNRECOGNIZED"))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
+
     def test_a_malformed_devin_status_is_not_called_working(self):
         for bad in (None, 123):
             with self.subTest(bad):
