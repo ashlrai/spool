@@ -311,6 +311,7 @@ def section(lines, title):
     headings = []
     fence = None
     for i, line in enumerate(lines):
+        require("<!--" not in line, "unsupported_format")
         stripped = line.lstrip(" ")
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
         if marker:

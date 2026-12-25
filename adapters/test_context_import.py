@@ -267,6 +267,15 @@ class Import(unittest.TestCase):
         self.assertEqual(note, dict(id="ctx-claude-memory-weekly-plan", source="claude-memory",
                                     author="operator", text="# Summary\n" + ANS))
 
+    def test_html_comment_cannot_hide_the_next_section(self):
+        self.note.write_text("# Summary\n" + ANS + "\n<!--\n```\n-->\n# Other\nPRIVATE_OTHER\n",
+                             encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        self.assertFalse(self.output.exists())
+
     def test_inline_code_line_does_not_extend_selected_section(self):
         chosen = "# Summary\n```sh\n# Other\n```\n```spool status``` shows it.\n" + ANS
         self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
