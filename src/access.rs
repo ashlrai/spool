@@ -152,10 +152,20 @@ pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
     let wanted: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
     let pool_sha256 = hash(pool).ok();
+    let mut enabled: BTreeSet<&str> = BTreeSet::new();
     let mut by_host: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
     for (worker, w) in &pool.resources {
+        if w.disabled {
+            continue;
+        }
         let host = w.host.as_deref().unwrap_or(LOCAL);
-        if w.disabled || w.target.is_some() || !wanted.contains(host) {
+        if !wanted.contains(host) {
+            continue;
+        }
+        if host != LOCAL {
+            enabled.insert(host);
+        }
+        if w.target.is_some() {
             continue;
         }
         if let ("cli", Some(id)) = integrations::adapter(w, &pool.groups[&w.group].billing) {
@@ -169,7 +179,14 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
     }
     fleet::parallel(hosts, |host| {
         let path = match &pool_sha256 {
-            Some(sha) => fleet::allowed(pool, host).map(|()| Access::place(state, sha, host)),
+            Some(sha) => {
+                let check = if host == LOCAL || enabled.contains(host) {
+                    Ok(())
+                } else {
+                    fleet::allowed(pool, host)
+                };
+                check.map(|()| Access::place(state, sha, host))
+            }
             None => Access::path(state, pool, host),
         };
         let (view, cache_error, reason) = if refresh {

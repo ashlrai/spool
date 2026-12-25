@@ -155,6 +155,7 @@ mod fleet {
 
     pub const LOCAL: &str = "local";
     pub static READS: AtomicUsize = AtomicUsize::new(0);
+    pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
@@ -167,6 +168,7 @@ mod fleet {
     }
 
     pub fn allowed(_: &Pool, _: &str) -> Result<()> {
+        ALLOWED_CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -907,6 +909,59 @@ fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
     assert_eq!(view.len(), 3);
     assert_eq!(
         spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[test]
+fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pool = spec::Pool::default();
+    pool.groups.insert(
+        "plan".into(),
+        spec::Group {
+            billing: "subscription".into(),
+            windows: vec![],
+        },
+    );
+    let worker = |host: Option<String>, target: Option<spec::Target>, disabled: bool| {
+        spec::Resource {
+            group: "plan".into(),
+            host,
+            command: vec!["python3".into(), "worker.py".into(), "devin".into()],
+            target,
+            disabled,
+            probe: false,
+            capabilities: vec![],
+            windows: vec![],
+        }
+    };
+    pool.resources
+        .insert("local".into(), worker(None, None, false));
+    let mut hosts = vec!["local".to_owned()];
+    for n in 1..=64 {
+        let host = format!("host-{n}.invalid");
+        let target = (n == 1).then(|| spec::Target {
+            provider: "openai".into(),
+        });
+        pool.resources.insert(
+            format!("worker-{n}"),
+            worker(Some(host.clone()), target, false),
+        );
+        hosts.push(host);
+    }
+    pool.resources
+        .insert("off".into(), worker(Some(DISABLED.into()), None, true));
+    fleet::ALLOWED_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 65);
+    assert_eq!(
+        fleet::ALLOWED_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let _ = access::scan(&pool, Path::new(""), &[DISABLED.to_owned()], false);
+    assert_eq!(
+        fleet::ALLOWED_CALLS.load(std::sync::atomic::Ordering::SeqCst),
         1
     );
 }
