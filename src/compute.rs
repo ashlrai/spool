@@ -349,6 +349,25 @@ fn owned_dir(file: &Path, label: &str) -> Result<bool> {
     }
 }
 
+fn load_cache<T: Default + serde::de::DeserializeOwned>(
+    file: &Path,
+    limit: u64,
+    label: &str,
+    parse: &str,
+) -> Result<T> {
+    if !owned_dir(file, label)? {
+        return Ok(T::default());
+    }
+    let meta = match fs::symlink_metadata(file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(meta.is_file() && meta.len() <= limit, "{label}");
+    // The parser quotes what it rejects, and that may be private.
+    read(file).map_err(|_| anyhow!("{parse}"))
+}
+
 /// The newest sample of each computer, so routing does not read the whole trend.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -367,24 +386,11 @@ impl Routing {
         Self::file_for(&history).ok_or_else(|| anyhow!("invalid machine history path"))
     }
     fn load(file: &Path) -> Result<Self> {
-        if !owned_dir(file, "invalid routing cache")? {
-            return Ok(Self::default());
-        }
-        let meta = match fs::symlink_metadata(file) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            meta.is_file() && meta.len() <= 256 * 1024,
-            "invalid routing cache"
-        );
-        let data: Self = read(file).map_err(|_| anyhow!("invalid routing cache"))?;
+        let label = "invalid routing cache";
+        let data: Self = load_cache(file, 256 * 1024, label, label)?;
         ensure!(
             data.machines.len() <= 65 && data.machines.values().all(Sample::valid),
-            "invalid routing cache"
+            "{label}"
         );
         Ok(data)
     }
@@ -428,30 +434,16 @@ impl History {
             .join(format!("compute-{}.json", hash(pool)?)))
     }
     fn load(file: &Path) -> Result<Self> {
-        if !owned_dir(file, "invalid machine history")? {
-            return Ok(Self::default());
-        }
-        let meta = match fs::symlink_metadata(file) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            meta.is_file() && meta.len() <= 4 * 1024 * 1024,
-            "invalid machine history"
-        );
-        // The parser quotes what it rejects, and that may be private.
-        let data: Self = read(file)
-            .map_err(|_| anyhow!("invalid machine history: unreadable or duplicate entries"))?;
+        let label = "invalid machine history";
+        let parse = "invalid machine history: unreadable or duplicate entries";
+        let data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
         ensure!(
             data.machines.len() <= 65
                 && data
                     .machines
                     .values()
                     .all(|m| m.trend.len() <= HISTORY && m.trend.iter().all(Sample::valid)),
-            "invalid machine history"
+            "{label}"
         );
         Ok(data)
     }
