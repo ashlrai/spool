@@ -136,28 +136,38 @@ def call(host, method, path, headers, body=None, timeout=20):
     return status, data
 
 
+def piece_spans(text, size):
+    start, end = 0, len(text)
+    while end - start > size:
+        cut = max(text.rfind("\n", start + size // 2, start + size),
+                  text.rfind(" ", start + size // 2, start + size))
+        cut = cut if cut > start else start + size
+        keep = cut
+        while keep > start and text[keep - 1].isspace():
+            keep -= 1
+        yield text[start:keep], start
+        start = cut
+        while start < end and text[start].isspace():
+            start += 1
+    if end > start:
+        yield text[start:end], start
+
+
 def pieces(text, size):
     """Split a long reply where a reader would."""
-    text = text.strip()
-    while len(text) > size:
-        cut = max(text.rfind("\n", size // 2, size), text.rfind(" ", size // 2, size))
-        cut = cut if cut > 0 else size
-        yield text[:cut].rstrip()
-        text = text[cut:].lstrip()
-    if text:
-        yield text
+    for part, _start in piece_spans(text.strip(), size):
+        yield part
 
 
 def post_pieces(text, size, post):
     """Post each piece. A failure carries the text that was not sent yet."""
     rest = text.strip()
-    for part in pieces(text, size):
+    for part, start in piece_spans(rest, size):
         try:
             post(part)
         except Trouble as e:
-            e.rest = rest
+            e.rest = rest[start:]
             raise
-        rest = rest[len(part):].lstrip()
 
 
 def messages_or_cursor(found, cursor, moved):

@@ -413,6 +413,34 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(list(chat.pieces("x" * 25, 10)), ["x" * 10, "x" * 10, "x" * 5])
         self.assertEqual(list(chat.pieces("  ", 10)), [])
 
+    def test_a_long_reply_is_not_copied_again_for_every_piece(self):
+        class Counted(str):
+            copies = 0
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if not isinstance(key, slice):
+                    return part
+                Counted.copies += len(part)
+                return Counted(part)
+
+            def strip(self):
+                return Counted(super().strip())
+
+            def lstrip(self):
+                return Counted(super().lstrip())
+
+        text = Counted("x" * 15000)
+        Counted.copies = 0
+        parts = list(chat.pieces(text, 100))
+        self.assertEqual("".join(parts), str(text))
+        self.assertEqual(Counted.copies, len(text))
+        sent = []
+        Counted.copies = 0
+        chat.post_pieces(text, 100, sent.append)
+        self.assertEqual("".join(sent), str(text))
+        self.assertLessEqual(Counted.copies, 2 * len(text))
+
     def test_a_reply_is_retried_only_when_the_service_said_later(self):
         class Fake:
             def __init__(self, *states):
