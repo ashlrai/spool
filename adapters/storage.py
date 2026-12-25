@@ -91,6 +91,8 @@ def empty(path):
 
 def real(path, own=False):
     """A real file open for reading. No link leads there."""
+    if os.path.realpath(path) != os.path.abspath(path):
+        raise FileNotFoundError(path)
     info = os.lstat(path)
     if not stat.S_ISREG(info.st_mode) or (own and not ours(info)):
         raise FileNotFoundError(path)

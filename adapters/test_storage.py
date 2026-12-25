@@ -1045,6 +1045,11 @@ class StorageTests(unittest.TestCase):
         settings.parent.mkdir(parents=True)
         settings.symlink_to(outside)
         self.assertNotIn("Chat-4bit", self.models())
+        settings.unlink()
+        settings.parent.rmdir()
+        self.file(self.root / "linked/settings.json", json.dumps(data).encode())
+        settings.parent.symlink_to(self.root / "linked", target_is_directory=True)
+        self.assertNotIn("Chat-4bit", self.models())
 
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
