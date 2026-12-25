@@ -297,7 +297,8 @@ def selected_text(args, raw):
         start, end = line_bounds(args.lines)
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
-        require(end <= len(lines), "invalid_lines")
+        # A final newline ends the last line; it does not start another one.
+        require(end <= len(lines) - (not lines[-1]), "invalid_lines")
         note = "\n".join(lines[start - 1:end]).strip(" \t\r\n")
     else:
         note = "\n".join(section(text.split("\n"), args.heading)).strip(" \t\r\n")

@@ -391,6 +391,16 @@ class Import(unittest.TestCase):
             if bad == "4-1":
                 self.assertEqual(Text.parts, 0)
 
+    def test_line_range_past_the_final_newline_is_refused(self):
+        self.note.write_text("one\ntwo\n", encoding="utf-8")
+        for spec in ("2-3", "3-3"):
+            args = self.args("markdown", self.note, "--lines", spec)
+            with self.subTest(spec=spec):
+                with self.assertRaisesRegex(converter.Refused, "invalid_lines"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "invalid_lines")
+        self.assertEqual(self.write(self.args("markdown", self.note, "--lines", "2-2"))["text"], "two")
+
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
         args = self.args("chatgpt", self.chat, *SCOPE)
