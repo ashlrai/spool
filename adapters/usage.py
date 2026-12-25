@@ -449,19 +449,23 @@ def read_codex(child, *, want_models=True):
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
-                levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours.
-                efforts = [level for level in levels if level not in ("ultra", "persistent")]
                 require(effort not in ("ultra", "persistent"))
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
-                checked = {effort}
-                for level in efforts:
+                efforts = []
+                seen = set()
+                for item in row.get("supportedReasoningEfforts") or ():
+                    level = item["reasoningEffort"]
+                    if level in ("ultra", "persistent"):
+                        continue
                     require(isinstance(level, str))
-                    if level not in checked:
-                        checked.add(level)
-                        require(_EFFORT.fullmatch(level))
-                uses["efforts"] = list(dict.fromkeys(efforts))
+                    if level not in seen:
+                        seen.add(level)
+                        efforts.append(level)
+                        if level != effort:
+                            require(_EFFORT.fullmatch(level))
+                uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
                 if row.get("isDefault") is True:

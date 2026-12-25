@@ -363,8 +363,8 @@ def linux_stalls(raw):
     for line in lines:
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
-            percentage = float(parts[1][6:])
-            if 0 <= percentage <= 100:
+            percentage = optional(float, parts[1][6:])
+            if percentage is not None and 0 <= percentage <= 100:
                 levels[parts[0]] = percentage
     if levels.get("full", 0) >= 1:
         return "critical"

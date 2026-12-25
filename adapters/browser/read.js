@@ -115,8 +115,7 @@ function readDashboard(source, account, labels, offers) {
     const counts = new Map();
     const deep = [];
     for (const bar of meters) {
-      const own = counts.get(bar);
-      if (own !== null) counts.set(bar, own ? null : bar);
+      counts.set(bar, counts.has(bar) ? null : bar);
       let p = bar, depth = 0;
       for (; depth < 5; depth++) {
         p = p.parentElement;
@@ -127,22 +126,15 @@ function readDashboard(source, account, labels, offers) {
       }
       if (depth === 5) deep.push(bar);
     }
-    // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
-    const exact = new Map();
-    const count = p => {
-      const seen = counts.get(p);
-      if (!seen) return seen === null ? 2 : 0;
-      if (!deep.length) return 1;
-      if (!exact.has(p)) exact.set(p, deep.some(bar => bar !== seen && p.contains(bar)) ? 2 : 1);
-      return exact.get(p);
-    };
     const found = new Map();
     for (const bar of meters) {
       if (!rendered(bar) || bar.closest(dialog) !== panel || (under.size && bar.closest(unsafe))) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || count(p) !== 1 || under.has(p)) break;
+        // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
+        if (!p || p === panel || counts.get(p) !== bar ||
+            deep.some(m => m !== bar && p.contains(m)) || under.has(p)) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));

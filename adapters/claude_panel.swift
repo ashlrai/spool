@@ -650,17 +650,26 @@ final class ChromeUsage {
     }
 
     func execute(_ source: String) throws -> NSAppleEventDescriptor {
-        try check(alive())
+        try check(alive(), .chromeNotRunning)
         let run: () throws -> NSAppleEventDescriptor
         if let cached = scripts[source] {
             run = cached
         } else {
-            run = try compile(source)
-            try check(alive())
+            do { run = try compile(source) }
+            catch {
+                try check(alive(), .chromeNotRunning)
+                throw error
+            }
+            try check(alive(), .chromeNotRunning)
             scripts[source] = run
         }
-        let result = try run()
-        try check(alive())
+        let result: NSAppleEventDescriptor
+        do { result = try run() }
+        catch {
+            try check(alive(), .chromeNotRunning)
+            throw error
+        }
+        try check(alive(), .chromeNotRunning)
         return result
     }
 
@@ -690,19 +699,29 @@ final class ChromeUsage {
         try check(allowOpen && !tab.loading && tab.site == site)
         try check(try selected() == tab)
         if !app.isActive {
-            try check(app.activate(options:[]))
+            try check(alive(), .chromeNotRunning)
+            if !app.activate(options:[]) {
+                try check(alive(), .chromeNotRunning)
+                throw PanelError.unavailable
+            }
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.45))
         }
+        try check(alive(), .chromeNotRunning)
         try check(app.isActive)
         try check(try selected() == tab)
         try check(try execute(tab.raiseScript()).booleanValue)
         for _ in 0..<10 {
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.25))
+            try check(alive(), .chromeNotRunning)
             try check(app.isActive)
             try check(try selected() == tab)
             if site != .claude {
                 if try areas(site).count == 1 { return }
-            } else if (try? usage(at:tab.url)) != nil { return }
+            } else {
+                do { _ = try usage(at:tab.url); return }
+                catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+                catch {}
+            }
         }
         throw PanelError.unavailable
     }
@@ -730,18 +749,27 @@ func opened<Element: Equatable>(
     var failure: PanelError?
     for _ in 0..<40 {
         pause()
-        guard let current = try? lookup() else { last = nil; failure = nil; continue }
+        let found: UsageTab?
+        do { found = try lookup() }
+        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+        catch { last = nil; failure = nil; continue }
+        guard let current = found else { last = nil; failure = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         var next: RenderedUsage<Element>?
         failure = nil
         if !current.loading {
             do { next = try read(current.url) }
+            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
             catch let error as PanelError { failure = error }
             catch {}
         }
         var verified = true
         if let usage = next {
-            if let confirmation = try? lookup() {
+            let confirmation: UsageTab?
+            do { confirmation = try lookup() }
+            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+            catch { confirmation = nil }
+            if let confirmation {
                 try check(confirmation == current)
                 if usage == last { return usage.data }
             } else {
@@ -768,7 +796,10 @@ func refreshed<Element: Equatable>(
     var last: RenderedUsage<Element>?
     var failure: PanelError?
     for _ in 0..<64 {
-        guard let current = try? selected() else {
+        let current: UsageTab
+        do { current = try selected() }
+        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+        catch {
             last = nil
             failure = nil
             if !pause() { break }
@@ -779,12 +810,17 @@ func refreshed<Element: Equatable>(
         failure = nil
         if !current.loading {
             do { next = try read(tab.url) }
+            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
             catch let error as PanelError { failure = error }
             catch {}
         }
         var verified = true
         if let usage = next, usage.replaces(previous) {
-            if let confirmation = try? selected() {
+            let confirmation: UsageTab?
+            do { confirmation = try selected() }
+            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+            catch { confirmation = nil }
+            if let confirmation {
                 try check(confirmation == tab)
                 if usage == last { return usage.data }
             } else {

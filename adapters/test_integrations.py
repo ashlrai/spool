@@ -328,6 +328,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["other"], 1)
         self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
 
+    def test_unknown_apps_with_invalid_fields_do_not_discard_the_catalog(self):
+        rows = [
+            APP,
+            dict(APP, id=PRIVATE, runtimeName=PRIVATE, enabled="yes", callable=1),
+        ]
+        result = scan.collect(rows, scan.app)
+        self.assertEqual(result["other"], 1)
+        self.assertEqual(
+            result["items"], [scan.item("google-drive", enabled=True, callable=False)]
+        )
+
     def test_canonical_labels_do_not_scan_every_row_with_a_regex(self):
         rows = [dict(SERVER, name="slack") for _ in range(32)]
         with patch("integrations.re.sub", wraps=scan.re.sub) as substitute:

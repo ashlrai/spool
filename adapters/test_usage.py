@@ -1424,6 +1424,36 @@ print(json.dumps(%r))
         self.assertEqual(len(models), 21)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_read_codex_builds_effort_lists_without_a_second_pass(self):
+        hashes = []
+
+        class Effort(str):
+            def __hash__(self):
+                hashes.append(str(self))
+                return super().__hash__()
+
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": Effort("medium"),
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": Effort(level)} for level in ("medium", "low", "medium")
+                ],
+            }
+            for i in range(8)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
+        self.assertLessEqual(len(hashes), 5 * len(rows))
+
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
             {

@@ -8,11 +8,13 @@ A session in that cloud is started by hosted.py.
 """
 
 import argparse
+import concurrent.futures
 import http.client
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -368,6 +370,8 @@ def exchange(path):
 
     try:
         return bounded(send, 14)
+    except (concurrent.futures.TimeoutError, TimeoutError, socket.timeout):
+        raise Problem("timeout") from None
     except OSError:
         raise Problem("offline") from None
     except http.client.HTTPException:
@@ -397,7 +401,7 @@ def cloud():
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline"):
+        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
             info["state"] = str(exc)
     except Exception:
         pass

@@ -84,6 +84,14 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/part":
+            data = SECRET[4:].encode()
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes 4-{len(SECRET) - 1}/{len(SECRET)}")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/short":
             self.send_response(200)
             self.send_header("Content-Length", "100")
@@ -481,6 +489,10 @@ class VaultTests(unittest.TestCase):
         self.assertEqual((reply.status, b"compressed" in reply.read()), (502, True))
         # Without a body there is nothing to hide a key in.
         self.assertEqual(self.ask(f"/{self.host}/packed", "HEAD", Authorization=TICKET).status, 200)
+
+    def test_a_part_of_an_answer_that_could_hide_a_key_is_refused(self):
+        reply = self.ask(f"/{self.host}/part", Authorization=TICKET)
+        self.assertEqual((reply.status, b"part" in reply.read()), (502, True))
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]

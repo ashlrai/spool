@@ -86,7 +86,8 @@ def folders(path):
 
 def empty(path):
     with contextlib.suppress(OSError):
-        return not os.listdir(path)
+        with os.scandir(path) as items:
+            return next(items, None) is None
     return False
 
 

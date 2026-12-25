@@ -80,7 +80,8 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const usable = match || namePattern.test(line.replace(/:$/, ''));
+        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
+                             : namePattern.test(line.replace(/:$/, ''));
         // With no label waiting, other text changes nothing and needs no layout read.
         if (!usable && !previous) continue;
         range.selectNodeContents(node);

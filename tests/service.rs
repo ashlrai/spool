@@ -1540,3 +1540,39 @@ exec "$here/real" "$@"
     assert_eq!(error.chars().count(), 500, "{last}");
     place.end();
 }
+
+#[test]
+fn starting_and_stopping_many_commands_batches_record_writes() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    let template = book["commands"]["usage"].clone();
+    let commands = book["commands"].as_object_mut().unwrap();
+    commands.clear();
+    for i in 0..20 {
+        let mut entry = template.clone();
+        entry["starts"] = json!(0);
+        entry["since"] = Value::Null;
+        commands.insert(format!("u{i}"), entry);
+    }
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+
+    place.system("sign-in");
+    place.until("all twenty running", || {
+        let status = place.status();
+        let commands = status["commands"].as_object().unwrap();
+        commands.len() == 20 && commands.values().all(|row| row["status"] == "running")
+    });
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let writes = finished["record_writes"].as_u64().unwrap();
+    assert!(writes <= 4, "writes={writes}: {finished}");
+    place.end();
+}

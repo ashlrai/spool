@@ -3044,3 +3044,36 @@ fn compute_cores_rejects_remote_and_fleet_scopes_before_changing_local_limit() {
         1
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
+    let p = Pool::new();
+    for command in ["python3", "ssh"] {
+        let bin = p.root().join("bin").join(command);
+        write(
+            &bin,
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nexit 1\n",
+        );
+        private(&bin, 0o700);
+    }
+    let local = p.ok(&["access", "--refresh"]);
+    let error = local["machines"]["local"]["scan_error"].as_str().unwrap();
+    assert!(error.contains("machine inventory unavailable"), "{error}");
+    assert!(error.contains("failed on local"), "{error}");
+    assert!(error.contains("--version"), "{error}");
+
+    let peer = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let error = peer["machines"][PEER]["scan_error"].as_str().unwrap();
+    assert!(error.contains("machine inventory unavailable"), "{error}");
+    assert!(
+        error.contains(&format!("SSH or python3 failed on {PEER}")),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "check ssh -oBatchMode=yes {PEER} python3 --version"
+        )),
+        "{error}"
+    );
+}

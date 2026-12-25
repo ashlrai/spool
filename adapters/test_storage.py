@@ -157,6 +157,26 @@ class StorageTests(unittest.TestCase):
             self.assertTrue(storage.gone(str(cache), cache.name))
         self.assertEqual(scanned, [1])
 
+    def test_empty_stops_after_the_first_entry(self):
+        folder = self.root / "many"
+        for n in range(20):
+            self.file(folder / str(n), b"x")
+        scanned = []
+        scandir = os.scandir
+
+        def entries(path):
+            def reading():
+                with scandir(path) as items:
+                    for item in items:
+                        scanned.append(1)
+                        yield item
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", entries):
+            self.assertFalse(storage.empty(str(folder)))
+            self.assertTrue(storage.empty(str(self.home)))
+        self.assertEqual(scanned, [1])
+
     def test_a_check_cache_stays_unless_its_repository_is_known_to_be_gone(self):
         (self.root / "clones/other").mkdir(parents=True)
         (self.root / "disk").mkdir()

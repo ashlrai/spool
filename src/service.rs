@@ -279,6 +279,18 @@ impl Kept {
         let gap = format!("\n{:wide$}  ", "");
         format!("{name:wide$}  {}\n", lines.join(&gap))
     }
+
+    /// Writes down how a run ended and when the next one may start.
+    fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
+        (self.since, self.ended_at, self.after) = (None, Some(now()), false);
+        (self.ended, self.error) = (status, error);
+        let busy = self.error.is_some() && self.failure().is_none();
+        if !busy {
+            self.pause = if quick { pause(self.pause) } else { 0 };
+        }
+        let wait = if busy { SOON } else { self.pause };
+        self.next_at = (wait > 0).then(|| now() + wait);
+    }
 }
 
 /// All that is kept going for one pool.
@@ -791,6 +803,54 @@ impl Run {
     }
 }
 
+/// One change to write into the record, unless the command got a new order.
+enum Note {
+    Started {
+        name: String,
+        order: Order,
+        at: u64,
+    },
+    Ended {
+        name: String,
+        order: Order,
+        status: Option<String>,
+        error: Option<String>,
+        quick: bool,
+    },
+}
+
+impl Note {
+    fn apply(self, book: &mut Book) {
+        match self {
+            Self::Started { name, order, at } => {
+                if let Some(kept) = book
+                    .commands
+                    .get_mut(&name)
+                    .filter(|kept| kept.order == order)
+                {
+                    kept.starts += 1;
+                    (kept.since, kept.next_at, kept.after) = (Some(at), None, false);
+                }
+            }
+            Self::Ended {
+                name,
+                order,
+                status,
+                error,
+                quick,
+            } => {
+                if let Some(kept) = book
+                    .commands
+                    .get_mut(&name)
+                    .filter(|kept| kept.order == order)
+                {
+                    kept.finish(status, error, quick);
+                }
+            }
+        }
+    }
+}
+
 struct Keeper<'a> {
     state: &'a Path,
     pool: &'a Path,
@@ -842,29 +902,32 @@ impl Keeper<'_> {
         let own = stamp(if copied { &book.program } else { &this });
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
-        edit(state, |book| {
-            // Nobody saw how these ended.
-            for kept in book
-                .commands
-                .values_mut()
-                .filter(|kept| kept.since.is_some())
-            {
-                kept.ended = Some("cut off".into());
-                (kept.since, kept.ended_at, kept.error) = (None, None, None);
-            }
-        })?;
+        if book.commands.values().any(|kept| kept.since.is_some()) {
+            edit(state, |book| {
+                // Nobody saw how these ended.
+                for kept in book
+                    .commands
+                    .values_mut()
+                    .filter(|kept| kept.since.is_some())
+                {
+                    kept.ended = Some("cut off".into());
+                    (kept.since, kept.ended_at, kept.error) = (None, None, None);
+                }
+            })?;
+        }
         self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
         let mut reads = 0;
+        let mut writes = 0;
         let mut stop_checks = 0;
         loop {
-            reads += self.round(&mut stop_checks)?;
+            reads += self.round(&mut stop_checks, &mut writes)?;
             {
                 // A `start` that comes now waits, and then begins anew.
                 let _hold = hold(state)?;
                 if load(state)?.wanted().next().is_none() {
                     let _ = fs::remove_file(state.join(RECORD));
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error, "record_reads":reads, "stop_checks":stop_checks}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":reads, "record_writes":writes, "stop_checks":stop_checks}));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
@@ -894,7 +957,7 @@ impl Keeper<'_> {
     }
 
     /// Starts all of them and comes back once all have ended.
-    fn round(&self, stop_checks: &mut u64) -> Result<u64> {
+    fn round(&self, stop_checks: &mut u64, writes: &mut u64) -> Result<u64> {
         let began = Instant::now();
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
@@ -907,10 +970,21 @@ impl Keeper<'_> {
                 let status = run.child.try_wait().ok()??;
                 Some((name.clone(), status))
             };
+            let mut ended = vec![];
             for (name, status) in runs.iter_mut().filter_map(over).collect::<Vec<_>>() {
                 if let Some(run) = runs.remove(&name) {
-                    (book, marked) = self.finish(&name, run, status)?;
+                    ended.push(self.finish(&name, run, status));
                 }
+            }
+            if !ended.is_empty() {
+                (book, marked) = edit(self.state, |book| {
+                    for note in ended {
+                        note.apply(book);
+                    }
+                    book.commands
+                        .retain(|name, kept| !kept.stopped || runs.contains_key(name));
+                })?;
+                *writes += 1;
             }
             let mark = stamp(&record);
             if mark != marked {
@@ -937,6 +1011,7 @@ impl Keeper<'_> {
                     }
                     book.commands.retain(|name, kept| !gone(name, kept));
                 })?;
+                *writes += 1;
             }
             let longest = book.wanted().map(|(_, kept)| kept.order.seconds).max();
             let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
@@ -957,12 +1032,21 @@ impl Keeper<'_> {
             } else {
                 vec![]
             };
+            let mut started = vec![];
             for (name, order) in start {
-                let (run, next, mark) = self.begin(&name, &order, left, &book.program)?;
-                (book, marked) = (next, mark);
+                let (run, note) = self.begin(&name, &order, left, &book.program)?;
+                started.push(note);
                 if let Some(run) = run {
                     runs.insert(name, run);
                 }
+            }
+            if !started.is_empty() {
+                (book, marked) = edit(self.state, |book| {
+                    for note in started {
+                        note.apply(book);
+                    }
+                })?;
+                *writes += 1;
             }
             if runs.is_empty() && (left == 0 || longest.is_none()) {
                 return Ok(reads);
@@ -977,7 +1061,7 @@ impl Keeper<'_> {
         order: &Order,
         left: u64,
         program: &Path,
-    ) -> Result<(Option<Run>, Book, Stamp)> {
+    ) -> Result<(Option<Run>, Note)> {
         let mut command = apart(program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
         let mut seconds = left;
@@ -1002,15 +1086,16 @@ impl Keeper<'_> {
             Err(err) => {
                 let (program, folder) = (program.display(), order.folder.display());
                 let error = format!("cannot start {program} in {folder}: {err}");
-                let (book, mark) = self.ended(name, order, None, Some(error), true)?;
-                return Ok((None, book, mark));
+                let note = self.ended(name, order.clone(), None, Some(error), true);
+                return Ok((None, note));
             }
         };
         self.log(json!({"event":"started", "name":name, "seconds":seconds, "pid":child.id()}));
-        let (book, mark) = self.note(name, order, |kept| {
-            kept.starts += 1;
-            (kept.since, kept.next_at, kept.after) = (Some(now()), None, false);
-        })?;
+        let note = Note::Started {
+            name: name.to_owned(),
+            order: order.clone(),
+            at: now(),
+        };
         Ok((
             Some(Run {
                 child,
@@ -1019,56 +1104,43 @@ impl Keeper<'_> {
                 seconds,
                 said,
             }),
-            book,
-            mark,
+            note,
         ))
     }
 
-    fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<(Book, Stamp)> {
+    fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Note {
         let line = run.last_line();
         let told = told(&status, line.as_bytes());
         let error = cause(&status, &told, &line);
         // One that was asked to end, or had less time than that, was not quick.
         let quick =
             run.child.stdin.is_some() && run.began.elapsed().as_secs() < run.seconds.min(SOON);
-        self.ended(name, &run.order, told["status"].as_str(), error, quick)
+        self.ended(
+            name,
+            run.order,
+            told["status"].as_str().map(Into::into),
+            error,
+            quick,
+        )
     }
 
-    /// Writes down how a run ended and when the next one may start.
+    /// Logs how a run ended and returns the change for the record.
     fn ended(
         &self,
         name: &str,
-        order: &Order,
-        status: Option<&str>,
+        order: Order,
+        status: Option<String>,
         error: Option<String>,
         quick: bool,
-    ) -> Result<(Book, Stamp)> {
+    ) -> Note {
         self.log(json!({"event":"ended", "name":name, "status":status, "error":error}));
-        self.note(name, order, |kept| {
-            (kept.since, kept.ended_at, kept.after) = (None, Some(now()), false);
-            (kept.ended, kept.error) = (status.map(Into::into), error);
-            let busy = kept.error.is_some() && kept.failure().is_none();
-            if !busy {
-                kept.pause = if quick { pause(kept.pause) } else { 0 };
-            }
-            let wait = if busy { SOON } else { kept.pause };
-            kept.next_at = (wait > 0).then(|| now() + wait);
-        })
-    }
-
-    /// Changes what is known about a command, unless it has a new order.
-    fn note(
-        &self,
-        name: &str,
-        order: &Order,
-        change: impl FnOnce(&mut Kept),
-    ) -> Result<(Book, Stamp)> {
-        edit(self.state, |book| {
-            let kept = book.commands.get_mut(name);
-            if let Some(kept) = kept.filter(|kept| kept.order == *order) {
-                change(kept);
-            }
-        })
+        Note::Ended {
+            name: name.to_owned(),
+            order,
+            status,
+            error,
+            quick,
+        }
     }
 
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
