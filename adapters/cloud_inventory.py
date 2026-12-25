@@ -422,7 +422,8 @@ def write_report(data):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
+        if devnull != sys.stdout.fileno():
+            os.close(devnull)
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
 
 
