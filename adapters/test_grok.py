@@ -402,6 +402,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.done())
         self.assertLess(walked.steps * 10, len(noise))
 
+    def test_long_help_words_are_jumped_not_walked(self):
+        description = (b"x" * 31 + b" ") * 64 + b"plan"
+        line = b"  usage    " + description + b"\n"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(line[:24])
+            scan.feed(line[24:])
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+
     def test_help_probes_stop_reading_at_the_flag_line(self):
         class Pipe(io.BytesIO):
             def __init__(self, raw):

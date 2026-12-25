@@ -29,6 +29,8 @@ KEY = "GROK_BUILD_API_KEY"
 LIMIT = 1024 * 1024
 WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
+TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
+TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
 
 
 class Problem(Exception):
@@ -88,12 +90,22 @@ class UsageScan:
         if self.found:
             return
         pos = 0
+        fast = isinstance(chunk, bytes)
         while pos < len(chunk):
             if self.state == 5:
                 # The rest of this line cannot matter. Jump to its end.
                 pos = chunk.find(10, pos)
                 if pos < 0:
                     return
+            if fast and self.state == 4 and self.plan == 6:
+                finish = TOKEN_END(chunk, pos)
+                if finish is None:
+                    return
+                self.plan = 0
+                start = TOKEN_START(chunk, finish.start())
+                if start is None:
+                    return
+                pos = start.start()
             byte = chunk[pos]
             pos += 1
             if byte == 10:
