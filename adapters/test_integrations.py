@@ -224,10 +224,12 @@ class Integrations(unittest.TestCase):
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),
                 patch("integrations.site.getsitepackages", return_value=[]),
-                patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as glob,
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+                patch("integrations.os.stat", wraps=os.stat) as stat,
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
-            self.assertEqual(glob.call_count, 1)
+            self.assertEqual(scandir.call_count, 1)
+            self.assertEqual(stat.call_count, 0)
 
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
