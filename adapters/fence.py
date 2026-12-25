@@ -392,6 +392,8 @@ def serve(folders, room):
                     if at < 0:
                         continue
                     said, overlong = said[at + 1:], False
+                    if not said:
+                        continue
                 if b"\n" not in said:
                     rest_size += len(said)
                     if rest_size > LONGEST_LINE:

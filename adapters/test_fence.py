@@ -375,6 +375,15 @@ class CommandTests(unittest.TestCase):
         answer = json.loads(said.getvalue())
         self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
 
+    def test_ending_an_overlong_line_does_not_report_a_second_parse_error(self):
+        line = b" " * (fence.LONGEST_LINE + 1)
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b"x\n", b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        answers = [json.loads(item) for item in said.getvalue().splitlines()]
+        self.assertEqual([(answer["id"], answer["error"]["code"]) for answer in answers], [(None, -32700)])
+
     def test_an_unfinished_input_line_at_the_end_is_a_parse_error(self):
         said = io.StringIO()
         with patch("select.select", return_value=([0], [], [])), \
