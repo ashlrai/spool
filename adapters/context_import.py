@@ -130,11 +130,15 @@ def source_file(path, limit):
     return raw
 
 
+def valid_member(name):
+    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
+            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
+
+
 def archive_member(raw, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
-    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
-            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
+    valid_member(name)
     # Cap directory entries before constructing Python ZipInfo objects.
     require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -158,6 +162,8 @@ def read_source(args):
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
     require(bool(args.member) if archive else args.member is None, "select_one_member")
+    if archive:
+        valid_member(args.member)
     name = args.member.split("/")[-1] if archive else path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")

@@ -660,6 +660,15 @@ class Import(unittest.TestCase):
                     self.convert(*args)
         self.assertEqual(read.call_count, 0)
 
+    def test_invalid_archive_member_is_refused_without_reading_source(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("note.md", ANS)]))
+        with mock.patch.object(converter, "source_file", wraps=converter.source_file) as read:
+            for member in ("../bad.md", "/bad.md", "x\\y.md", "c:bad.md", "a" * 513 + ".md"):
+                with self.subTest(member=member), self.assertRaisesRegex(converter.Refused, "invalid_member"):
+                    self.convert(*self.args("claude-memory", bundle, "--member", member))
+        self.assertEqual(read.call_count, 0)
+
     def test_missing_or_file_output_parent_reports_output_path(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
