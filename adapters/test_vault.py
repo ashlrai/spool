@@ -185,6 +185,20 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertEqual(touch.call_count, 1)
 
+    def test_every_stand_in_in_a_header_is_found_in_one_pass(self):
+        keys = [
+            {"name": f"K{i:02d}", "secret": f"secret-{i:02d}", "ticket": f"stand-in-{i:02d}",
+             "hosts": [self.host], "mark": str(self.mark.with_name(f"K{i:02d}-used"))}
+            for i in range(20)
+        ]
+        standins = tuple(key["ticket"] for key in keys)
+        scan = MagicMock(wraps=vault.tickets(standins))
+        text = " ".join(standins)
+        with patch.object(vault, "tickets", return_value=scan):
+            out, _ = vault.unlock(keys, self.host, [("X-Keys", text)])
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(out[0][1], " ".join(key["secret"] for key in keys))
+
     def test_an_answer_that_quotes_a_key_in_another_way_is_clean_too(self):
         # Some services store the keys of others and show them.
         reply = self.ask(method="POST", body="other-secret", Authorization=TICKET)

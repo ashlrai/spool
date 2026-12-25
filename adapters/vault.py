@@ -157,20 +157,36 @@ class Scrub:
         return data[:len(data) - wait]
 
 
+@functools.lru_cache(maxsize=128)
+def tickets(standins):
+    """One search for every stand-in, however many keys."""
+    unique = tuple(dict.fromkeys(standin for standin in standins if standin))
+    return re.compile("|".join(re.escape(standin) for standin in unique) or "(?!)").sub
+
+
 def unlock(keys, host, headers):
     """The headers with every stand-in replaced, and the pairs that hold a key."""
     used, pairs, out = [], [], []
+    standins = {}
+    for key in keys:
+        standins.setdefault(key["ticket"], key)
+    scan = tickets(tuple(standins))
 
     def swap(text):
-        for k in keys:
-            if k["ticket"] in text:
-                if host not in k["hosts"]:
-                    allowed = ", ".join(sorted(k["hosts"]))
-                    why = f"{k['name']} may only go to {allowed}, not {host}" if allowed else f"{k['name']} has no allowed hosts"
-                    raise Refused(403, why)
-                text = text.replace(k["ticket"], k["secret"])
-                used.append(k)
-        return text
+        seen = set()
+
+        def use(hit):
+            key = standins[hit[0]]
+            if host not in key["hosts"]:
+                allowed = ", ".join(sorted(key["hosts"]))
+                why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
+                raise Refused(403, why)
+            if id(key) not in seen:
+                seen.add(id(key))
+                used.append(key)
+            return key["secret"]
+
+        return scan(use, text)
 
     for name, value in headers:
         scheme, _, rest = value.partition(" ")
