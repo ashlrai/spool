@@ -218,12 +218,18 @@ def token(name):
     return key if re.fullmatch(r"[\w.-]{8,512}", key) else None
 
 
+_TRUST = None
+
+
 def api(host, name, method, path, body=None, headers=None):
     """One request to a maker's own service. No redirect is followed."""
+    global _TRUST
     key = token(name)
     if not key:
         raise Refused(f"{name} is not set.")
-    line = http.client.HTTPSConnection(host, timeout=30, context=trust())
+    if _TRUST is None:
+        _TRUST = trust()
+    line = http.client.HTTPSConnection(host, timeout=30, context=_TRUST)
     try:
         try:
             line.connect()
