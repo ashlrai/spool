@@ -1676,6 +1676,18 @@ fn a_fetched_link_to_another_site_is_dropped() {
 
 #[cfg(unix)]
 #[test]
+fn a_failed_page_reason_loses_invisible_characters() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
+    page["sources"]["ollama"]["ok"] = json!(false);
+    page["sources"]["ollama"]["why"] = json!("no\u{200b} connection");
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    assert_eq!(view["failed"][0]["why"], "no connection");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_page_link_to_another_site_is_dropped() {
     let f = Factory::new();
     let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
