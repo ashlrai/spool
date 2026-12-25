@@ -50,9 +50,9 @@ class FailedCommand(ValueError):
     pass
 
 
-def require(ok):
+def require(ok, message="Devin inventory unavailable"):
     if not ok:
-        raise ValueError("Devin inventory unavailable")
+        raise ValueError(message)
 
 
 def unique(pairs):
@@ -284,7 +284,11 @@ def inventory(included_only=False):
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
-        require(not included_only or plan in INCLUDED_PLANS)
+        require(
+            not included_only or plan in INCLUDED_PLANS,
+            "Devin could not confirm an included plan; "
+            "sign in with a Pro, Max, or Team plan and try again",
+        )
         try:
             catalog = call("models", "list", "--format", "json", *mode)
             report = project(catalog, plan)

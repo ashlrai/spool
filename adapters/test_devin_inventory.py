@@ -961,6 +961,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertTrue(report["families"])
             self.assertEqual(len(self.args), 3)
 
+    def test_permit_says_how_to_restore_an_included_plan(self):
+        self.account = "Signed out\nPlan: Max\n"
+        with self.assertRaises(ValueError) as stopped:
+            devin.permit(HIGH)
+        self.assertEqual(
+            str(stopped.exception),
+            "Devin could not confirm an included plan; "
+            "sign in with a Pro, Max, or Team plan and try again",
+        )
+        self.assertEqual(
+            self.args,
+            [["--help"], ["auth", "status", "--process-model", "in-process"]],
+        )
+
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()
         self.assertEqual(args.devin_workspace, self.workspace)
