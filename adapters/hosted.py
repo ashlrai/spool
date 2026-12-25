@@ -258,7 +258,7 @@ def api(host, name, method, path, body=None, headers=None):
         line.close()
     # 409 says that it knows this job, so a session may work on it.
     if 400 <= reply.status < 500 and reply.status != 409:
-        said = api_error(raw)
+        said = api_error(raw.replace(key.encode(), b"[redacted]")).replace(key, "[redacted]")
         detail = f" It said: {said}." if said else ""
         raise Refused(f"{host} refused with status {reply.status}.{detail} Check {name}, the settings there and what "
                       "the plan has left.")

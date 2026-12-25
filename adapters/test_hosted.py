@@ -871,6 +871,13 @@ class ServiceTests(unittest.TestCase):
                 self.assertTrue(said["why"].isprintable())
                 self.assertIn(expected, said["why"])
 
+    def test_a_refused_api_start_redacts_the_api_key(self):
+        self.replies = [(401, dict(error=dict(message=f"Invalid key {KEY}")))]
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertNotIn(KEY, said["why"])
+        self.assertIn("[redacted]", said["why"])
+
 
 if __name__ == "__main__":
     unittest.main()
