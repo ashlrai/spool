@@ -16,9 +16,11 @@ function readDashboard(source, account, labels, offers) {
   // caching both visible and hidden subtrees from the top down.
   const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
   const visible = new Map();
+  const outcomes = new Map();
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
+    if (outcomes.has(el)) return outcomes.get(el);
     const path = [];
     let p = el;
     for (; p && !visible.has(p); p = p.parentElement) path.push(p);
@@ -36,9 +38,14 @@ function readDashboard(source, account, labels, offers) {
       }
       visible.set(node, ok);
     }
-    if (!ok) return false;
+    if (!ok) {
+      outcomes.set(el, false);
+      return false;
+    }
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    const result = r.width > 0 && r.height > 0;
+    outcomes.set(el, result);
+    return result;
   }
 
   // Check the displayed grammar here. The native normalizer owns calendar,

@@ -381,6 +381,21 @@ test("hidden subtrees and visible ancestors are checked once per read", () => {
   assert.equal(checks, 1);
 });
 
+test("billing measures rel links once across account and pagination checks", () => {
+  let rects = 0;
+  const links = Array.from({ length: 20 }, (_, i) => {
+    const link = element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i);
+    const measure = link.getBoundingClientRect;
+    link.getBoundingClientRect = function () {
+      rects++;
+      return measure.call(this);
+    };
+    return link;
+  });
+  assert.deepEqual(run("openai", [button(), table(), ...links]), [credit]);
+  assert.equal(rects, links.length);
+});
+
 test("reject grant tables paginated by a form button or padded aria-label", () => {
   const padded = () => element("button", { "aria-label": " Go to\nnext page " }, [], ">");
   for (const extra of [
