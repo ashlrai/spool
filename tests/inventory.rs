@@ -2588,3 +2588,22 @@ fn machine_scans_reject_repeated_model_server_names() {
             .contains("invalid machine sample")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn first_machine_sample_ignores_claimed_model_server_idle_time() {
+    let p = Pool::new();
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 0,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    p.stub("ssh", &row);
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+    assert_eq!(peer["idle_models"], json!([]));
+}
