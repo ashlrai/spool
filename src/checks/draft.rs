@@ -604,27 +604,31 @@ impl<'a> Project<'a> {
         };
         let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
         let pytest = settings.into_iter().find(|p| self.says(p, "pytest"));
-        let (unittest, from) = self.unittest().unzip();
+        let one = |line: &str, from| Vec::from_iter(Some(line.to_owned()).zip(from));
         let usual = [
-            (format!("cargo test{all}"), Some("Cargo.toml")),
-            ("go test ./...".into(), Some("go.mod")),
-            ("python3 -m pytest".into(), pytest),
-            (unittest.unwrap_or_default(), from),
+            one(&format!("cargo test{all}"), Some("Cargo.toml")),
+            one("go test ./...", Some("go.mod")),
+            one("python3 -m pytest", pytest),
+            self.unittest(),
         ];
-        for (line, from) in usual {
-            let run = argv(&line);
-            let tests = |d: &Draft| {
-                let of = manifest(&d.group.run[0]);
-                d.group.id.contains("test") && (of == manifest(&run[0]) || of == "Makefile")
-            };
-            if let Some(from) = from.filter(|p| self.has(p) && !self.found.iter().any(tests)) {
-                self.take(tool(run), &line, from);
+        for mut lines in usual {
+            lines.retain(|(line, from)| {
+                let kind = manifest(line.split(' ').next().unwrap_or_default());
+                let tests = |d: &Draft| {
+                    let of = manifest(&d.group.run[0]);
+                    d.group.id.contains("test") && (of == kind || of == "Makefile")
+                };
+                self.has(from) && !self.found.iter().any(tests)
+            });
+            for (line, from) in lines {
+                self.take(tool(argv(&line)), &line, from);
             }
         }
     }
 
-    /// The tests of a Python project that needs nothing but Python, and a file that says so.
-    fn unittest(&self) -> Option<(String, &'a str)> {
+    /// The tests of a Python project that needs nothing but Python, a line for each folder
+    /// that has some, and a file there that says so.
+    fn unittest(&self) -> Vec<(String, &'a str)> {
         let tests = self
             .text
             .iter()
@@ -632,27 +636,31 @@ impl<'a> Project<'a> {
         let tests: Vec<_> = tests.map(|(path, text)| (*path, text)).collect();
         // One that needs pytest does not run without it.
         let brings = |text: &str, what: &str| {
+            // One line can go on in the next.
+            let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
             let lines = text.lines().map(str::trim);
             let mut lines = lines.filter(|l| l.starts_with("import ") || l.starts_with("from "));
             lines.any(|line| line.split([' ', ',', '.']).any(|word| word == what))
         };
         if tests.iter().any(|(_, text)| brings(text, "pytest")) {
-            return None;
+            return vec![];
         }
-        let mut own = tests
-            .into_iter()
-            .filter(|(_, text)| brings(text, "unittest"));
-        let (from, _) = own.next_back()?;
-        let (folder, _) = python_test(from)?;
-        let line = match folder {
-            "" => "python3 -m unittest".into(),
-            // Its files are part of a package, so they can import each other.
-            _ if self.has(&format!("{folder}/__init__.py")) => {
-                format!("python3 -m unittest discover -s {folder} -t .")
-            }
-            _ => format!("python3 -m unittest discover -s {folder}"),
+        let own = tests.iter().filter(|(_, text)| brings(text, "unittest"));
+        let own = own.filter_map(|(path, _)| Some((python_test(path)?.0, *path)));
+        let own = BTreeMap::from_iter(own);
+        let package = |folder: &str| self.has(&format!("{folder}/__init__.py"));
+        let line = |(&folder, &from): (&&str, &&'a str)| {
+            let line = match folder {
+                "" => "python3 -m unittest".into(),
+                // It is found from the top too.
+                _ if package(folder) && own.contains_key("") => return None,
+                // Its files are part of a package, so they can import each other.
+                _ if package(folder) => format!("python3 -m unittest discover -s {folder} -t ."),
+                _ => format!("python3 -m unittest discover -s {folder}"),
+            };
+            Some((line, from))
         };
-        Some((line, from))
+        own.iter().filter_map(line).collect()
     }
 
     /// What it takes to run at all.
@@ -1471,7 +1479,24 @@ mod tests {
             one(&[("test_a.py", unit)]),
             ["unittest: python3 -m unittest, "]
         );
+        // Each place that has tests is looked at, and a package is found from the top.
+        let places = [
+            ("test_a.py", unit),
+            ("test/test_b.py", unit),
+            ("tests/test_c.py", unit),
+        ];
+        assert_eq!(
+            one(&places),
+            [
+                "unittest: python3 -m unittest, ",
+                "unittest-2: python3 -m unittest discover -s test, ",
+                "unittest-3: python3 -m unittest discover -s tests, "
+            ]
+        );
+        let both = [places[0], places[2], ("tests/__init__.py", "")];
+        assert_eq!(one(&both), ["unittest: python3 -m unittest, "]);
         for none in [
+            &[("tests/test_a.py", "import unittest, \\\n    pytest\n")][..],
             // A word in a sentence is no import.
             &[("tests/test_a.py", "# Like unittest, import it.\n")][..],
             &[

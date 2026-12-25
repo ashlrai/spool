@@ -43,6 +43,7 @@ if not os.fork():
         os.write(says, b".")
         time.sleep(60)
     os._exit(0)
+os.close(says)  # If nobody else has it, there is nothing to wait for.
 os.read(said, 1)  # Whoever ends first takes the other one along, also before it said anything.
 server.close()
 """

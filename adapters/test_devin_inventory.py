@@ -659,6 +659,38 @@ class DevinCommandTests(unittest.TestCase):
                 self.dispatch(self.options(*free, uid))
         self.assertEqual(sum("--print" in args for args in self.args), 2)
 
+    def test_a_model_that_ended_without_a_word_is_looked_up_again_before_the_next_prompt(self):
+        glm, real = "glm-5.3", self.command
+        for later, turns in (("Free", 2), ("Low cost", 1)):
+            self.args.clear()
+            self.catalog = payload(family("glm", model(glm)))
+
+            def cli(argv, **options):
+                if argv[1:3] == ["list", "--format"]:
+                    return SimpleNamespace(stdout=json.dumps([dict(id="calm-river", title=self.title)]))
+                if "--print" not in argv:
+                    return real(argv, **options)
+                if "--resume" in argv:
+                    self.args.append(argv[1:])
+                    options["stdout"].write(self.answer.encode())
+                    return subprocess.CompletedProcess(argv, 0)
+                self.args.append(argv[1:])
+                self.title = Path(argv[argv.index("--prompt-file") + 1]).read_text().split("\n")[0]
+                self.catalog = payload(family("glm", model(glm, later)))
+                options["stderr"].write(worker.SILENT)
+                raise subprocess.CalledProcessError(1, argv)
+
+            args = self.options("--devin-home-workspace", "--devin-included", "--devin-free", "--decline-events", "--model", glm)
+            with self.subTest(later=later), patch("subprocess.run", side_effect=cli):
+                if turns == 2:
+                    self.dispatch(args)
+                else:
+                    # The first turn has run, so this is no call that never began.
+                    with self.assertRaises(worker.Refusal) as end:
+                        self.dispatch(args)
+                    self.assertNotIsInstance(end.exception, worker.DispatchDeclined)
+            self.assertEqual(sum("--print" in args for args in self.args), turns)
+
     def over(self, code, data):
         """The call ended, and it does not claim that it never began."""
         self.assertIn((code, json.loads(data)["status"]), ((66, "proposal_rejected"), (68, "worker_stopped")))
