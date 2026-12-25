@@ -202,8 +202,10 @@ def main(argv=None):
                               "binding and --expect-pool, --id, and --target, then retry."),
             "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this "
                                "run wrote no claim and sent nothing. Confirm that --spool is a "
-                               "compatible spool binary and that the queued message is non-empty text "
-                               "within 4096 UTF-8 bytes without control or invisible characters, then retry.")
+                               "compatible spool binary and that the queued message text is neither empty "
+                               "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
+                               "characters or control characters other than tab, line feed, or carriage "
+                               "return, then retry.")
         }
         result["next"] = guidance[str(reason)]
     except (Exception, KeyboardInterrupt):
