@@ -1539,3 +1539,23 @@ fn batch_invocations_share_one_collector_refresh_cooldown() {
         "polled\n"
     );
 }
+
+#[test]
+fn an_interrupted_manifest_write_names_the_file_on_resume() {
+    let batch = Batch::new(&[("one", "a")]);
+    batch.run(&[], 0);
+    let path = batch.root().join(".spool/batches/tasks/manifest.json");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    fs::write(&path, bytes).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks", "--resume"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("cannot read the batch manifest"), "{stderr}");
+    assert!(stderr.contains("manifest.json"), "{stderr}");
+    assert_eq!(batch.calls(), "a writer\n");
+}

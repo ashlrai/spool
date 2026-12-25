@@ -403,7 +403,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     // A crash before the first save leaves a directory without a manifest.
     // Nothing was dispatched yet, and any existing run is refused below.
     let mut manifest = if options.resume && path.try_exists()? {
-        let prior: Manifest = read(&path)?;
+        let prior: Manifest = read(&path)
+            .with_context(|| format!("cannot read the batch manifest {}", path.display()))?;
         ensure!(
             prior.binding == binding,
             "batch inputs changed, resume with the original jobs, missions, files, pool, \
