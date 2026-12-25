@@ -942,7 +942,12 @@ pub fn repair(options: &Repair) -> Result<Value> {
     else {
         anyhow::bail!("the repair needs a package, advisory and fixed version, or --all");
     };
-    run_repair(&options.project, ecosystem, false, &[package, advisory, fixed])
+    run_repair(
+        &options.project,
+        ecosystem,
+        false,
+        &[package, advisory, fixed],
+    )
 }
 
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
