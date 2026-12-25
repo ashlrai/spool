@@ -438,14 +438,49 @@ fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
     }
 }
 
+fn swift_reads_only(args: &[&str]) -> bool {
+    args == ["--reload"] || args == ["--open", "--reload"] || args == ["--behind", "--reload"]
+}
+
 fn swift_failure(args: &[&str], code: Option<i32>, signal: Option<i32>) -> &'static str {
-    let read_only =
-        args == ["--reload"] || args == ["--open", "--reload"] || args == ["--behind", "--reload"];
-    if read_only {
+    if swift_reads_only(args) {
         claude_read_failure(code, signal)
     } else {
         "Open the Claude Usage dialog in Chrome and check Accessibility access"
     }
+}
+
+/// A fixed reason from the reader itself, not the result of another launcher probe.
+#[derive(Debug)]
+struct ClaudeReadFailure(&'static str);
+
+impl std::fmt::Display for ClaudeReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ClaudeReadFailure {}
+
+fn swift_error(args: &[&str], code: Option<i32>, signal: Option<i32>) -> anyhow::Error {
+    let why = swift_failure(args, code, signal);
+    if swift_reads_only(args) {
+        ClaudeReadFailure(why).into()
+    } else {
+        anyhow::anyhow!("{why}")
+    }
+}
+
+fn missed_reason(error: &anyhow::Error, obstacle: impl FnOnce() -> Option<String>) -> String {
+    // Only a typed, fixed child exit category may become the saved reason.
+    // Keep the old access check for transport or normalization failures.
+    if let Some(reason) = error.downcast_ref::<ClaudeReadFailure>() {
+        return reason.0.into();
+    }
+    obstacle().unwrap_or_else(|| {
+        "Spool did not find Claude's usage page in Google Chrome. Check offers in Usage opens it."
+            .into()
+    })
 }
 
 fn swift(args: &[&str]) -> Result<Vec<u8>> {
@@ -456,11 +491,9 @@ fn swift(args: &[&str]) -> Result<Vec<u8>> {
     let dir = tempfile::tempdir()?;
     let args = [&["-"], args].concat();
     let result = transport::swift(&args, dir.path(), PANEL.as_bytes(), 35_000, 8192)?;
-    ensure!(
-        result.success,
-        "{}",
-        swift_failure(&args[1..], result.code, result.signal)
-    );
+    if !result.success {
+        return Err(swift_error(&args[1..], result.code, result.signal));
+    }
     Ok(result.stdout)
 }
 fn panel(options: &Options) -> Result<Panel> {
@@ -668,10 +701,10 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 touch(state)?;
             }
             let parsed = panel(&options);
-            if parsed.is_err() && tracks_duet(pool) {
-                let why = crate::browser::access::obstacle().unwrap_or_else(|| {
-                    "Spool did not find Claude's usage page in Google Chrome. Check offers in Usage opens it.".into()
-                });
+            if let Err(error) = &parsed
+                && tracks_duet(pool)
+            {
+                let why = missed_reason(error, crate::browser::access::obstacle);
                 record_missed(state, now(), why)?;
             }
             let parsed = parsed?;
