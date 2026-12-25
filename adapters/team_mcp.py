@@ -396,6 +396,7 @@ class Server:
         self.proposal = getattr(native, "proposal", None)
         self.info = dict(SERVER, name="spool-proposal") if self.proposal is not None else SERVER
         self.catalog = tools(native.contribute, self.proposal)
+        self.listing = list(self.catalog.values())
         self.legacy = None
         self.lock = threading.Lock()
         self.pending = {}
@@ -506,7 +507,7 @@ class Server:
         elif method != "ping" and self.legacy != "ready":
             return error(idx, -32002, "Protocol initialization required")
         cache = dict(ttlMs=0, cacheScope="private") if modern else {}
-        views = {"ping": {}, "tools/list": dict(tools=list(self.catalog.values()), **cache)}
+        views = {"ping": {}, "tools/list": dict(tools=self.listing, **cache)}
         if modern:
             views["server/discover"] = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
         if method in views:

@@ -627,10 +627,9 @@ fn starts([a, b, c, s]: Numbers) -> Result<[[u64; 2]; 2]> {
         calls += 1;
         ensure!(calls <= u64::from(s), "the account never runs out");
     }
-    let stop = calls * every;
     // Units come back only with these calls. A second earlier is too early.
     let back = (0..calls).map(|k| k * every + WINDOW);
-    let times: Vec<_> = [stop]
+    let mut times: Vec<_> = [calls * every]
         .into_iter()
         .chain(back.flat_map(|t| [t - 1, t]))
         .collect();
@@ -638,11 +637,17 @@ fn starts([a, b, c, s]: Numbers) -> Result<[[u64; 2]; 2]> {
     for (changed, (pool, slot)) in [&before, &after].into_iter().zip(&mut both).enumerate() {
         let mut ledger = base.clone();
         if changed == 1 {
-            ensure!(
-                accepts(pool, &ledger, "b", stop).is_none(),
-                "the account never runs out"
-            );
+            let limit = u64::from(s) + 1;
+            while let Some(next) = accepts(pool, &ledger, "b", calls * every) {
+                let t = calls * every + WINDOW;
+                times.extend([t - 1, t]);
+                ledger = next;
+                calls += 1;
+                ensure!(calls <= limit, "the account never runs out");
+            }
         }
+        let stop = calls * every;
+        times[0] = stop;
         ledger.pause_group(pool, "b", None, stop);
         ensure!(
             ledger.paused_until("both", stop).is_some(),
@@ -979,5 +984,11 @@ mod tests {
         assert_ne!(later, first);
         assert!(c.rule.covers(later));
         assert_eq!(c.rule.expected(later).map(|(size, _)| size), Some(c.n));
+    }
+
+    #[test]
+    fn paused_account_after_side_stages_extra_b_calls_until_it_pauses() {
+        assert_eq!(starts([2, 1, 1, 2]).unwrap(), [[301, 300], [301, 300]]);
+        assert_eq!(starts([3, 2, 1, 3]).unwrap(), [[300, 300], [301, 300]]);
     }
 }

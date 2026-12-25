@@ -435,10 +435,9 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         && matches!(opts.action, Action::Replies { .. })
         && load(pool, &state).ok().flatten().is_some_and(|t| {
             t.pool_sha256 == scope
-                && t.bus
-                    .deliveries
-                    .get(opts.id.as_str())
-                    .is_some_and(|d| d.delivered.is_none())
+                && t.bus.deliveries.get(opts.id.as_str()).is_some_and(|d| {
+                    d.delivered.is_none() || delivery::thread(pool, &state, &opts.id).is_err()
+                })
         })
     {
         return Ok(hold("local_hold"));
@@ -498,6 +497,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         }
     } else if matches!(opts.action, Action::Replies { .. }) {
         !delivered(pool, &state, scope, &opts.id)
+            || delivery::thread(pool, &state, &opts.id).is_err()
     } else {
         false
     };

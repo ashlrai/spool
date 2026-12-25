@@ -145,7 +145,7 @@ def newest_build(tag, sha=None, legacy=False):
 def red():
     """The last checks of main, if they failed. A run that was stopped says nothing."""
     rows = api("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50")["workflow_runs"]
-    last = next((r for r in rows if r["conclusion"] in ("success", "failure", "timed_out")), None)
+    last = next((r for r in rows if r["conclusion"] != "cancelled"), None)
     return last["html_url"] if last and last["conclusion"] != "success" else None
 
 

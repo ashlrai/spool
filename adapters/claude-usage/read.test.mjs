@@ -148,10 +148,34 @@ test("without Claude Code or the package it says what to install", (t) => {
     return JSON.parse(end.stdout);
   };
   assert.deepEqual(why(), {
-    version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
+    version: 1,
+    reason:
+      "Could not start claude. Check that it is installed and that a full path to its folder is in " +
+      "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
+      "pool.json.",
   });
   writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
   assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
+});
+
+test("a PATH without full folders says how to repair the collector", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-path-help-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const win = process.platform === "win32";
+  const env = { PATH: "relative", HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  assert.deepEqual(JSON.parse(end.stdout), {
+    version: 1,
+    reason:
+      "Could not start claude. Check that it is installed and that a full path to its folder is in " +
+      "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
+      "pool.json.",
+  });
 });
 
 test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
@@ -194,7 +218,11 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
   }
   for (const patch of [{ PATH: undefined }, { PATH: "" }]) {
     assert.deepEqual(why(patch), {
-      version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
+      version: 1,
+      reason:
+        "Could not start claude. Check that it is installed and that a full path to its folder is in " +
+        "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
+        "pool.json.",
     });
   }
 

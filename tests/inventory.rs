@@ -2738,3 +2738,38 @@ fn routing_cache_skips_quiet_machines_and_avoids_rewrites() {
     let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
     assert!(cached["machines"].as_object().unwrap().is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn first_machine_sample_never_trusts_reported_model_server_idle_time() {
+    let p = Pool::new();
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 100,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    p.stub("ssh", &row);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    assert_eq!(peer["idle_models"], json!([]));
+    assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+    // A second reading after a long gap starts a fresh trend too.
+    let mut old = sample(p.now - 1000);
+    old["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 100,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    let history = json!({"machines":{(PEER):{"trend":[old],"scan_failed":false}}});
+    write(&p.cache("compute", PEER), history.to_string());
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["idle_models"], json!([]));
+    assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+}

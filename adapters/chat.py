@@ -446,6 +446,9 @@ def html_text(raw):
             elif tag in self.blocks:
                 self.parts.append("\n")
 
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+
         def handle_endtag(self, tag):
             if tag in self.void:
                 return

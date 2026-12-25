@@ -1463,3 +1463,22 @@ exec "$here/real" "$@"
     assert!(row["ended"].is_null(), "{row}");
     place.end();
 }
+
+#[test]
+fn a_stopped_supervisor_does_not_say_a_failure_was_before_a_running_one() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "remote":{"args":["remote","serve","--port","0"],"starts":2,"since":1,"error":"signal: 9"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert_eq!(status["commands"]["remote"]["status"], "off");
+    assert!(status["commands"]["remote"]["since"].is_null());
+    assert!(says(&status, "summary", "signal: 9"), "{status}");
+    assert!(
+        !says(&status, "summary", "Before that it failed:"),
+        "{status}"
+    );
+}

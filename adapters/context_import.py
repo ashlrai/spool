@@ -352,18 +352,17 @@ def selected_text(args, raw):
             raise Refused("unsupported_format")
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if args.lines is None and args.heading is None:
-        # Only a line or heading selector needs each line.
-        note = text.strip(" \t\r\n")
-    elif args.lines is not None:
+    # Only a line or heading selector needs each line.
+    if args.lines is not None:
         start, end = line_bounds(args.lines)
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
         # A final newline ends the last line; it does not start another one.
         require(end <= len(lines) - (not lines[-1]), "invalid_lines")
-        note = "\n".join(lines[start - 1:end]).strip(" \t\r\n")
-    else:
-        note = "\n".join(section(text.split("\n"), args.heading)).strip(" \t\r\n")
+        text = "\n".join(lines[start - 1:end])
+    elif args.heading is not None:
+        text = "\n".join(section(text.split("\n"), args.heading))
+    note = text.strip(" \t\r\n")
     safe_text(note)
     return source, note
 

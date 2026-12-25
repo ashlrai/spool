@@ -270,7 +270,10 @@ impl Kept {
             ));
         }
         if let Some(error) = self.failure() {
-            let before = self.since.map_or("", |_| "Before that it failed: ");
+            let before = self
+                .since
+                .filter(|_| alive)
+                .map_or("", |_| "Before that it failed: ");
             lines.push(format!("{before}{error}"));
         }
         let gap = format!("\n{:wide$}  ", "");

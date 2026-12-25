@@ -929,6 +929,25 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
     assert!(!root.join("PRIVATE new").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn demo_with_a_current_dir_output_path_skips_the_offline_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", root.join("PRIVATE missing tmp"))
+        .args(["community", "demo", "alias-1", "--out", "PRIVATE new/."])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let msg = reply["error"].as_str().unwrap();
+    assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
+    assert!(!root.join("PRIVATE new").exists());
+}
+
 #[test]
 fn deadline_tie_prompts_state_the_cost_inequality() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1358,6 +1377,22 @@ fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
     assert!(!root.join("PRIVATE missing").exists());
 }
 
+#[test]
+fn prepare_refuses_a_current_dir_leaf_without_creating_missing_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["PRIVATE missing/sub/.", "PRIVATE missing/sub/./"] {
+        assert_eq!(
+            refusal(
+                root,
+                &["community", "prepare", "alias-1", dir, "--practice"]
+            ),
+            "choose a new directory for this challenge"
+        );
+    }
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
@@ -1589,5 +1624,32 @@ fn paused_account_replay_stages_the_pause_once_and_binary_searches_restarts() {
     assert!(
         !starts.contains(".filter(|&&at|"),
         "restart search should not linearly scan every timestamp"
+    );
+}
+
+#[test]
+fn paused_account_after_side_stages_b_until_it_pauses() {
+    let source = include_str!("../src/community/cases.rs");
+    let starts = source
+        .split_once("fn starts([a, b, c, s]: Numbers)")
+        .expect("starts should replay both sides in one call")
+        .1
+        .split_once("\n/// Who gets the next job")
+        .unwrap()
+        .0;
+    let after = starts
+        .split_once("if changed == 1 {")
+        .expect("after side branch missing from starts")
+        .1
+        .split_once("ledger.pause_group(")
+        .unwrap()
+        .0;
+    assert!(
+        after.contains("while let Some(next) = accepts(pool, &ledger, \"b\","),
+        "{after}"
+    );
+    assert!(
+        !after.contains("accepts(pool, &ledger, \"b\", stop).is_none()"),
+        "{after}"
     );
 }

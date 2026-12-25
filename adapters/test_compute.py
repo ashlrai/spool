@@ -1085,13 +1085,14 @@ class ComputeTests(unittest.TestCase):
                                          "because the output device is full.\n")
 
     def test_an_unsupported_system_says_where_sampling_works(self):
-        out, err = io.StringIO(), io.StringIO()
-        with patch.object(m.sys, "platform", "freebsd14"), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(m.main(), 1)
-        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
-        self.assertEqual(err.getvalue(), "Compute sampling does not support this system. Retrying will not help. "
-                                         "Use a macOS, Linux or Windows computer.\n")
+        for platform in ("freebsd14", "cygwin"):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(m.sys, "platform", platform), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(), 1)
+            self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+            self.assertEqual(err.getvalue(), f"Compute sampling does not support the {platform} system. "
+                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n")
 
     def test_unknown_arguments_are_rejected_with_a_next_step(self):
         out, err = io.StringIO(), io.StringIO()

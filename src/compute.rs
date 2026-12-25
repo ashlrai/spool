@@ -285,6 +285,10 @@ impl Machine {
             if seconds == 0 {
                 self.trend.pop();
             }
+        } else {
+            for server in &mut sample.model_servers {
+                server.idle_since = None;
+            }
         }
         self.trend.push(sample);
         if self.trend.len() > HISTORY {

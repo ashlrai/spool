@@ -75,6 +75,31 @@ class Wire(unittest.TestCase):
         self.assertEqual(inbox["result"]["resultType"], "complete")
         self.assertEqual(self.native.call.call_count, 1)
 
+    def test_static_tool_list_is_copied_once_not_once_per_request(self):
+        class Counted(dict):
+            def __init__(self, items):
+                super().__init__(items)
+                self.scans = 0
+
+            def values(self):
+                self.scans += 1
+                return super().values()
+
+        made = []
+        real_tools = m.tools
+
+        def counted(*args):
+            catalog = Counted(real_tools(*args))
+            made.append(catalog)
+            return catalog
+
+        stream = io.BytesIO()
+        with patch.object(m, "tools", counted):
+            server = m.Server(self.native, stream)
+        server.serve(io.BytesIO(frames(*(request(i, "ping") for i in range(12)))))
+        self.assertEqual(len(stream.getvalue().splitlines()), 12)
+        self.assertEqual(made[0].scans, 1)
+
     def test_proposal_tools_are_scoped_and_mutually_exclusive(self):
         self.native.contribute = True
         team = self.exchange(proposal(1, "request"), proposal(2, "submit"))
