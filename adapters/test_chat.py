@@ -213,6 +213,29 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(Counted.scanned, len(text))
         self.assertEqual(wire.sent[0][3]["text"], "&lt;&amp;&gt;" * 1000)
 
+    def test_slack_decodes_each_message_in_one_scan(self):
+        class Counted(str):
+            scanned = 0
+
+            def replace(self, old, new, count=-1):
+                Counted.scanned += len(self)
+                return Counted(super().replace(old, new, count))
+
+        text = Counted("&lt;&gt;&amp;lt;" * 100)
+        rows = [dict(ts="1001.000001", user=SLACK["person"], text=text)]
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        real = chat.re.sub
+
+        def counting(pattern, replacement, value, *args, **kwargs):
+            Counted.scanned += len(value)
+            return real(pattern, replacement, value, *args, **kwargs)
+
+        with patch.object(bot, "api", return_value=dict(messages=rows)), \
+             patch.object(chat.re, "sub", side_effect=counting):
+            self.assertEqual([m["text"] for m in bot.read()], ["<>&lt;" * 100])
+        self.assertEqual(Counted.scanned, len(text))
+
     def test_slack_reads_every_page_back_to_the_cursor_oldest_first(self):
         now = int(time.time())
 

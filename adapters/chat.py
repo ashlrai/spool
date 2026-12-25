@@ -399,7 +399,9 @@ class Slack:
             after = ts
             if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
-                text = m["text"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                text = re.sub(r"&lt;|&gt;|&amp;", lambda match: {
+                    "&lt;": "<", "&gt;": ">", "&amp;": "&"
+                }[match.group()], m["text"])
                 found.append(dict(
                     id=m["ts"], sender=self.person, chat=self.room,
                     at=int(ts), text=text, cursor=self.after))
