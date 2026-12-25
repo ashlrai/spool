@@ -180,6 +180,14 @@ def commit(message, files, change):
     return run("git", "rev-parse", "HEAD")
 
 
+def put(title, name, text):
+    """Commit this text to a file on main, unless it is there already."""
+    path = ROOT / name
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return None
+    return commit(title, [name], lambda: path.write_text(text, encoding="utf-8"))
+
+
 def checksums(tag):
     """SHA-256 of every file of a public release, from its SHA256SUMS."""
     require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
@@ -237,15 +245,7 @@ def formula(release):
     if not needed <= files:
         return None  # Somebody made it by hand.
     text = formula_text(tag, checksums(tag))
-    path = ROOT / FORMULA
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
-        return None
-
-    def write():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    return commit(f"Spool {tag} in Homebrew", [FORMULA], write)
+    return put(f"Spool {tag} in Homebrew", FORMULA, text)
 
 
 def website(release):
@@ -265,10 +265,7 @@ def website(release):
         "notarized": "Apple notarized its Mac apps" in (release["body"] or ""),
         "apps": {target: {"url": app["browser_download_url"], "size": app["size"]} for target, app in apps.items()},
     }, indent=2) + "\n"
-    if (ROOT / SITE).read_text(encoding="utf-8") == text:
-        return None
-    return commit(f"Spool {release['tag_name']} on the website", [SITE],
-                  lambda: (ROOT / SITE).write_text(text, encoding="utf-8"))
+    return put(f"Spool {release['tag_name']} on the website", SITE, text)
 
 
 def outside(before, head):
