@@ -145,13 +145,14 @@ def codex_look(args, job):
         at, ended = old["at"], old["end"]
         if type(at) is not int or at < 0 or type(ended) is not bool:
             raise ValueError
-        valid = True
+        seen = old.get("seen")
     except (OSError, ValueError, KeyError, TypeError):
-        at, ended, valid = None, False, False
+        at, ended, seen = None, False, None
     if ended:
         return dict(state="ended")
     size = path.stat().st_size
-    was = at
+    if size == seen:
+        return dict(state="working")
     if at is None or at > size or size - at > (1 << 16):
         at = max(0, size - (1 << 16))
     if at < size:
@@ -160,17 +161,16 @@ def codex_look(args, job):
             data = log.read()
     else:
         data = b""
+    seen = at + len(data)
     lines = data.splitlines(True)
     said = {event.get("type") for event in codex_events(lines, "turn.completed", "turn.failed")}
     ended = bool(said)
     if lines and not lines[-1].endswith((b"\n", b"\r")):
         data = data[:-len(lines[-1])]
-    offset = at + len(data)
-    if not valid or ended or offset != was:
-        try:
-            mark.write_text(json.dumps(dict(at=offset, end=ended)))
-        except OSError:
-            pass
+    try:
+        mark.write_text(json.dumps(dict(at=at + len(data), end=ended, seen=seen)))
+    except OSError:
+        pass
     return dict(state="ended" if ended else "working")
 
 
