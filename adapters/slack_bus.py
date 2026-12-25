@@ -307,6 +307,7 @@ def publish(local, token, msg, digest, sender):
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
+    check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
@@ -332,6 +333,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     root = packet.get("thread")
     if root is not None:
         check(isinstance(root, str) and re.fullmatch(STAMP, root) and stamp != root)
+    check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user = pending_sender(packet, token)
     check(user == sender, "different_sender")
     floor = packet.get("service_time")

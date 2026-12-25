@@ -496,6 +496,36 @@ class SlackTests(unittest.TestCase):
                 sender.assert_not_called()
                 api.assert_not_called()
 
+    def test_malformed_sender_holds_before_calling_slack(self):
+        stamp = "1700000001.000000"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        for bad in ("", "bot", "U123", "@U0000000000", "u0000000000"):
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            with self.subTest(action="publish", sender=bad), \
+                    patch.object(bus, "connected") as connected, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], bad)
+                self.assertEqual(calls, ["preview"])
+                connected.assert_not_called()
+                api.assert_not_called()
+            calls.clear()
+            with self.subTest(action="reconcile", sender=bad), \
+                    patch.object(bus, "pending_sender") as pending, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "different_sender"):
+                    bus.reconcile(local, TOKEN, "issue", packet["expect"], stamp, bad)
+                self.assertEqual(calls, ["pending"])
+                pending.assert_not_called()
+                api.assert_not_called()
+
     def test_timed_out_or_failed_local_calls_hold_as_local_hold(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
