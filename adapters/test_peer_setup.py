@@ -776,6 +776,12 @@ class PeerSetupTests(unittest.TestCase):
             with patch.object(peer, "FENCE", (pin, older, fence_data.hex())):
                 self.call("unsafe", sha=BEFORE)
 
+    def test_an_incomplete_fence_record_is_unsafe_during_check(self):
+        self.prior()
+        for bad in ((None, (), ""), ("", (), ""), (), False):
+            with patch.object(peer, "FENCE", bad):
+                self.call("unsafe", sha=BEFORE)
+
     def test_malformed_fence_never_creates_directories(self):
         for bad in ((AFTER, (), OLD.hex()), (AFTER, (), "xyz"), (AFTER, (), ""),
                     (AFTER.upper(), (), PAYLOAD), (AFTER, (), PAYLOAD.upper())):

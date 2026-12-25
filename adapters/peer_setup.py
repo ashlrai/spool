@@ -179,8 +179,9 @@ def setup(worker_sha256, expected, payload_hex):
     import fcntl
 
     install = expected is not None or payload_hex is not None
-    sha256, older, fence_hex = FENCE or (None, (), "")
-    if sha256:
+    require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3))
+    sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
+    if FENCE is not None:
         require(isinstance(sha256, str) and DIGEST.fullmatch(sha256))
         require(isinstance(older, (list, tuple))
                 and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older))
