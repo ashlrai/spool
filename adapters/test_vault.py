@@ -207,6 +207,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(scan.call_count, 1)
         self.assertEqual(out[0][1], " ".join(key["secret"] for key in keys))
 
+    def test_a_longer_stand_in_is_used_before_a_shorter_prefix(self):
+        keys = [
+            {"name": "SHORT", "secret": "short-secret", "ticket": "spool-key",
+             "hosts": [self.host], "mark": str(self.mark.with_name("SHORT-used"))},
+            {"name": "LONG", "secret": "long-secret", "ticket": "spool-key-2",
+             "hosts": [self.host], "mark": str(self.mark.with_name("LONG-used"))},
+        ]
+        out, _ = vault.unlock(keys, self.host, [("X-Key", "spool-key-2")])
+        self.assertEqual(out[0][1], "long-secret")
+
     def test_an_answer_that_quotes_a_key_in_another_way_is_clean_too(self):
         # Some services store the keys of others and show them.
         reply = self.ask(method="POST", body="other-secret", Authorization=TICKET)

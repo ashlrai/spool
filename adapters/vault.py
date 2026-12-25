@@ -160,7 +160,7 @@ class Scrub:
 @functools.lru_cache(maxsize=128)
 def tickets(standins):
     """One search for every stand-in, however many keys."""
-    unique = tuple(dict.fromkeys(standin for standin in standins if standin))
+    unique = tuple(sorted(dict.fromkeys(standin for standin in standins if standin), key=len, reverse=True))
     return re.compile("|".join(re.escape(standin) for standin in unique) or "(?!)").sub
 
 
