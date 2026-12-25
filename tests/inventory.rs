@@ -3296,3 +3296,22 @@ fn compute_rejects_out_of_order_machine_history_trends() {
         2
     );
 }
+
+#[test]
+fn compute_rejects_malformed_spool_versions() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for bad in ["", ".", ".1", "1.", "1..2"] {
+        let mut row = sample(p.now);
+        row["spool"] = json!(bad);
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut good = sample(p.now);
+    good["spool"] = json!("1.2.3");
+    let history = json!({"machines":{"local":{"trend":[good],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["sample"]["spool"], "1.2.3");
+}

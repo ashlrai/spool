@@ -178,10 +178,11 @@ impl Sample {
             && self.disk_free_bytes.is_some() == self.disk_total_bytes.is_some()
             && pair(self.swap_used_bytes, self.swap_total_bytes)
             && pair(self.commit_used_bytes, self.commit_limit_bytes)
-            && self
-                .spool
-                .as_deref()
-                .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            && self.spool.as_deref().is_none_or(|v| {
+                v.len() <= 32
+                    && v.split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
             && self.model_servers.len() <= 16
             && self.model_servers.iter().all(|s| {
                 s.name.len() <= 64
