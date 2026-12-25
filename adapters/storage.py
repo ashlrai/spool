@@ -548,6 +548,7 @@ class Storage:
             roots.append(root)
         listed = {os.path.normcase(root) for root in roots}
         unseen = set(listed)
+        model_paths = {os.path.normcase(model) for model in models.found if isinstance(model, str)}
         for root in sorted(roots, key=len):
             if os.path.normcase(root) not in unseen:
                 continue
@@ -586,7 +587,8 @@ class Storage:
                         except OSError:
                             continue  # A build took it away since it was listed.
                         if ours(info) and info.st_dev == disk:
-                            stack.append(item.path)
+                            if not model_paths or os.path.normcase(item.path) not in model_paths:
+                                stack.append(item.path)
         for path, row in found.items():
             row.within = any(path.startswith(other + os.sep) for other in found)
         return found.values()

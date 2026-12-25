@@ -989,6 +989,24 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue(kept.exists())
 
+    def test_a_cache_scan_does_not_read_a_model_tree(self):
+        model = self.root / "cache/huggingface/hub/models--org--name"
+        for n in range(20):
+            self.file(model / f"part/{n}/data", b"x")
+        self.given["CACHES"] = [str(self.root / "cache")]
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        models = storage.argparse.Namespace(found={str(model): {}})
+        with patch.object(storage.os, "scandir", counting):
+            list(storage.Storage(60).caches(models))
+        inside = [path for path in scanned if path == str(model) or path.startswith(str(model) + os.sep)]
+        self.assertEqual(len(inside), 0)
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
