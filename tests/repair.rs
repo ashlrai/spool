@@ -536,17 +536,11 @@ fn worker_file_linked_to_a_pin_is_refused_before_checking() {
 #[cfg(unix)]
 fn context_file_linked_to_a_writable_file_is_refused_before_checking() {
     let r = Repo::new();
-    fs::hard_link(
-        r.root().join("src/quota.py"),
-        r.root().join("linked.txt"),
-    )
-    .unwrap();
+    fs::hard_link(r.root().join("src/quota.py"), r.root().join("linked.txt")).unwrap();
     let refused = r.repair(&["--context", "linked.txt"], 2);
     let error = refused["error"].as_str().unwrap();
     assert!(
-        error.contains("--write")
-            && error.contains("--context")
-            && error.contains("linked.txt"),
+        error.contains("--write") && error.contains("--context") && error.contains("linked.txt"),
         "{error}"
     );
     assert!(!r.root().join("count").exists());
