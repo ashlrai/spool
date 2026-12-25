@@ -536,6 +536,31 @@ class CodexTests(unittest.TestCase):
             said = hosted.codex_start(args, self.job)
         self.assertEqual(said["id"], "0199-synthetic")
 
+    def test_codex_start_does_not_poll_the_program_for_every_log_chunk(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        now, polls = [0.0], [0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+
+            def poll(self):
+                polls[0] += 1
+                return None
+
+        def start(argv, stdout, **options):
+            stdout.write((b"x" * 4095 + b"\n") * 1024)
+            stdout.flush()
+            return FakeRun()
+
+        def wait(_):
+            now[0] = 2.0
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]), \
+                self.assertRaises(TimeoutError):
+            hosted.codex_start(args, self.job)
+        self.assertEqual(polls[0], 4)
+
     def test_codex_start_backs_off_while_waiting_for_a_session(self):
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=120)
         now, sleeps = [0.0], []
