@@ -29,7 +29,7 @@ NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
-SWE = re.compile(r"swe-([0-9]{1,3})(?:-([0-9]{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
+SWE = re.compile(r"swe-([0-9]{1,3})(?:-([0-9]{1,3}))?((?:-flash)?(?:-(?:low|medium|high|xhigh|max))?)")
 SWE_FAMILY = re.compile(r"swe(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?")
 
 
@@ -135,11 +135,9 @@ def project(raw, plan):
                         free[uid] = name
                         match = SWE.fullmatch(uid)
                         if match:
-                            suffix = (match[3] or "") + (f"-{match[4]}" if match[4] else "")
                             key = (int(match[1]), int(match[2] or 0))
-                            current = latest.get(suffix)
-                            if current is None or key > current[0]:
-                                latest[suffix] = (key, uid)
+                            if match[3] not in latest or key > latest[match[3]][0]:
+                                latest[match[3]] = (key, uid)
                     continue
             require(hidden < 8192)
             hidden += 1
@@ -277,7 +275,7 @@ def newest(report, name):
         return best[1] if best else name
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
-    same = (m for m in swe if (m[3] or "") + (f"-{m[4]}" if m[4] else "") == suffix)
+    same = (m for m in swe if m[3] == suffix)
     best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
     return best[0] if best else name
 

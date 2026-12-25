@@ -364,7 +364,7 @@ def main(argv):
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     # Spool shows this to the person.
-    print(json.dumps({"version": 1, "reason": reason}))
+    print(ENCODER.encode({"version": 1, "reason": reason}))
     return 1
 
 
