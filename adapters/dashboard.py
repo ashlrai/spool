@@ -43,9 +43,8 @@ def dollars(value):
 
 
 def cents_pair(text, separator):
-    left, right = text.split(separator)
-    a, b = dollars(left), dollars(right)
-    require(a <= b and b > 0)
+    a, b = map(dollars, text.split(separator))
+    require(a <= b > 0)
     return a, b
 
 
