@@ -57,6 +57,46 @@ fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
     );
 }
 
+#[test]
+fn the_saved_duet_failure_comes_from_the_reader_not_a_different_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, code) in [
+        Some(41),
+        Some(42),
+        Some(43),
+        Some(44),
+        Some(45),
+        Some(46),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected = claude_read_failure(code, None);
+        let error = swift_error(&["--open", "--reload"], code, None);
+        assert_eq!(error.to_string(), expected);
+        let why = missed_reason(&error, || panic!("a second probe cannot identify this failure"));
+        record_missed(dir.path(), 1_000 + i as u64 * VALID, why).unwrap();
+        let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+        assert_eq!(saved.why, expected);
+    }
+    let untyped = anyhow::anyhow!("unclassified transport diagnostic");
+    assert_eq!(
+        missed_reason(&untyped, || Some("A separate access check".into())),
+        "A separate access check"
+    );
+    assert_eq!(
+        missed_reason(&untyped, || None),
+        "Spool did not find Claude's usage page in Google Chrome. Check offers in Usage opens it."
+    );
+    let redeem = swift_error(&["--redeem-free", "1200", "2000"], Some(41), None);
+    assert!(redeem.downcast_ref::<ClaudeReadFailure>().is_none());
+    assert_eq!(
+        redeem.to_string(),
+        "Open the Claude Usage dialog in Chrome and check Accessibility access"
+    );
+}
+
 fn fixture() -> (Pool, Ledger, Panel) {
     let p:Pool=serde_json::from_value(json!({
         "version":1,"default":"solo",
@@ -1041,6 +1081,18 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
     let missed = capture_view(&without_duet).unwrap();
     assert!(missed.why.contains("shows no numbers"), "{}", missed.why);
 
+    let actual = swift_error(&["--reload"], Some(46), None);
+    let why = missed_reason(&actual, || panic!("do not probe again"));
+    // The native branch records this while holding the same offers lock as
+    // browser capture. A later accepted reading clears the fixed reason.
+    {
+        let _guard = lock(&dir.path().join("offers.lock")).unwrap();
+        record_missed(dir.path(), at, why).unwrap();
+    }
+    assert_eq!(
+        Ledger::load(dir.path()).unwrap().claude_page.unwrap().why,
+        "Claude reader could not confirm one complete usage panel."
+    );
     assert!(capture_view(&view).is_none());
 }
 
