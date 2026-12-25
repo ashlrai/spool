@@ -127,7 +127,7 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-const EFFORTS = ["low", "medium", "high", "max"];
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 function efforts(row) {
   const levels = row?.supportedEffortLevels;

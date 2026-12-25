@@ -443,6 +443,13 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
   }
 });
 
+test("a model that offers xhigh effort keeps the model list", async () => {
+  const levels = ["low", "medium", "high", "xhigh", "max"];
+  const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: levels }];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(sample.models?.claude.opus.efforts, levels);
+});
+
 test("a slow model inventory never holds back the reading", async () => {
   const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6" }];
   const query = (spec) => {
