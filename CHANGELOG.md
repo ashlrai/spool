@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.23 (2026-12-25)
+
+What changed since v0.1.22, in the words of those who did it.
+
+### Changed
+
+- `Use the canonical Spool documentation links in app and inbox`
+- `Explain the verification principle and a testable scaling hypothesis`
+- `Document a proposed scoped resource ontology`
+- `Show every model that Devin lists, and let jobs use all that cost nothing`
+- `Say what lands from strangers by itself, and show the command for it`
+- `Let more jobs go out while this computer has no room`
+- `Separate declared execution targets from measured computers`
+- `Say what is missing when a phone, a chat or a second loop is set up`
+- `Find the tests of a Python project that needs nothing but Python`
+- `Show more provider surfaces as references, not connected resources`
+- `Test what decides about changes from strangers, and put theirs in the inbox`
+- `Let a release wait six hours after a change from outside`
+- `Let the leader name a job as the map does, and say why it gave no answer`
+- `Lead the website and Homebrew to the published v0.1.22 assets`
+- `Test two pools for real, and read no job that was given up for the inbox`
+- `Name offers and shares only of accounts that are connected`
+- `Distinguish linked leader chats from their last reported state`
+- `Check that no pull request can reach a key or change the project`
+- `Refuse a test from outside that also passes without its change`
+- `Let a job go on whose only agent broke off`
+- `Keep status and the inbox fast however long the history is`
+- `Let visitors step through the footer's software factory loop`
+- `Read a waiting job again only when its file changed`
+- `Say where the reason is on the pages about the map, teams and proposals`
+- `Order no code where only a plan or a person can help`
+- `Say what each computer does, and where a change was proven`
+- `Say why a change log, a reader or Slack did not answer`
+- `Say why each change of the loop came to nothing`
+- `Let a campaign go on after an edit of its pool that allows it no more`
+- `Let no test leave a program running`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.22...v0.1.23)
+
 ## v0.1.22 (2026-12-24)
 
 Spool makes recorded work and resource limits easier to read on the desktop and phone, without turning old evidence into current activity.
