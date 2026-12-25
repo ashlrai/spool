@@ -2,24 +2,24 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "6c73cec051c85e81d112e16355935468fe7b8d5f",
- "read_at": "2026-12-25T15:49:34Z",
+ "commit": "4ffc34abba6d6f42916fb6c524d632ca3a9bd557",
+ "read_at": "2026-12-25T16:53:31Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 4,
- "changes": 4699,
- "verified": 4569,
+ "changes": 4807,
+ "verified": 4677,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 3162,
+ "written_by_loop": 3258,
  "last_7_days": {
-  "changes": 4699,
-  "verified": 4569
+  "changes": 4807,
+  "verified": 4677
  },
- "merges": 590,
- "verified_merges": 575,
+ "merges": 598,
+ "verified_merges": 583,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 89,
+ "minutes_to_land": 85,
  "releases": 12,
  "stars": 1,
  "agents": [
@@ -33,13 +33,13 @@
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 1291
+   "changes": 1336
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 1020
+   "changes": 1071
   },
   {
    "id": "anthropic",
@@ -729,9 +729,15 @@
     1
    ],
    [
-    "2026-12-25T15:49:34Z",
-    4699,
-    4569,
+    "2026-12-25T16:00:00Z",
+    4708,
+    4578,
+    1
+   ],
+   [
+    "2026-12-25T16:53:31Z",
+    4807,
+    4677,
     1
    ]
   ]
@@ -1811,8 +1817,28 @@
    ],
    [
     1798213500,
-    1,
-    1
+    10,
+    10
+   ],
+   [
+    1798214400,
+    31,
+    31
+   ],
+   [
+    1798215300,
+    31,
+    31
+   ],
+   [
+    1798216200,
+    11,
+    11
+   ],
+   [
+    1798217100,
+    26,
+    26
    ]
   ]
  },
