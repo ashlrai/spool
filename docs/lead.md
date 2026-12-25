@@ -86,6 +86,11 @@ looked up.
 It can do that when each worker you named has room for it (`context_bytes`). The 32 KB of a
 new factory hold two or three rounds. One without that room answers from what it is told.
 
+If you have an agent of Devin, the leader can also ask
+[DeepWiki](integrations.md#ask-deepwiki-about-a-public-project) how a public project on
+GitHub works. It asks at most two questions, and none once it has read
+[what others wrote](#it-acts).
+
 ## It acts
 
 Say what you want, and it happens: *stop giving Antigravity work*, *put that job back*,

@@ -43,7 +43,7 @@ LABELS = """
 adobe-for-creativity agent-sdk-dev airtable apple-music asana ashlr-ao ashlr-stack
 atlassian atlassian-rovo aws azure browser-use canva chrome-devtools claude-code-setup
 claude-md-management cloudflare cloudflare-docs code-review code-simplifier coderabbit
-codex-apps codspeed confluence context7 datadog docker dropbox exa feature-dev figma
+codex-apps codspeed confluence context7 datadog deepwiki docker dropbox exa feature-dev figma
 filesystem firecrawl freefall noca skydive frontend-design fullstory game-studio git github gitlab gmail
 google-calendar google-contacts google-docs google-drive google-maps google-sheets
 google-slides google-workspace higgsfield hookify hubspot huggingface jira lexicon linear

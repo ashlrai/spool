@@ -159,10 +159,18 @@ impl Fixture {
         lock
     }
 
+    /// What stands in `bin` comes before the programs of this computer.
+    fn path(&self) -> std::ffi::OsString {
+        let all = std::env::var_os("PATH").unwrap();
+        let own = std::iter::once(self.dir.path().join("bin"));
+        std::env::join_paths(own.chain(std::env::split_paths(&all))).unwrap()
+    }
+
     fn command(&self, args: &[&str], input: &str, code: i32) -> Output {
         self.write("pool.json", &self.pool.to_string());
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"))
             .args(args)
+            .env("PATH", self.path())
             .current_dir(self.dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -802,6 +810,93 @@ fn what_others_wrote_is_never_the_reason_for_a_step() {
         let row = row.into_iter().find(|row| row["id"] == "two").unwrap();
         assert_eq!(row["quoted"], true, "{place}");
     }
+}
+
+/// With a worker of Devin, and a Python that answers for DeepWiki.
+#[cfg(unix)]
+fn with_deepwiki() -> Fixture {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = roomy();
+    f.pool["resources"]["devin"] = json!({"group":"cpu","command":["python3","worker.py","devin"],"units":1,"context_bytes":9000});
+    let answer = json!({"version":1,"answer":ATTACK.repeat(400)});
+    f.write("wiki.json", &answer.to_string());
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3"))
+        .find(|path| path.is_file());
+    let here = f.dir.path().display();
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --wiki ]; then cat >> '{here}/asked'; echo >> '{here}/asked'; cat '{here}/wiki.json'; else exec '{}' \"$@\"; fi\n",
+        real.unwrap().display()
+    );
+    fs::create_dir(f.dir.path().join("bin")).unwrap();
+    f.write("bin/python3", &script);
+    let mode = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(f.dir.path().join("bin/python3"), mode).unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn with_a_worker_of_devin_the_leader_can_ask_deepwiki_about_a_public_project() {
+    let mut f = with_deepwiki();
+    f.write("steps", PAUSE);
+    f.write("primary", "ask 1");
+    let asks = |n: u8| format!("wiki acme/app{n} How does it start?");
+    f.write("questions", &json!([asks(1), asks(2), asks(3)]).to_string());
+    let result = f.cli(&acting("one"), TURN, 0);
+    let asked = fs::read_to_string(f.dir.path().join("asked")).unwrap();
+    let asked: Vec<Value> = asked
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let first = json!({"repository":"acme/app1","question":"How does it start?"});
+    assert_eq!((asked.len(), &asked[0]), (2, &first));
+    let input = f.read("primary.input");
+    assert!(input["goal"].to_string().contains("ask wiki OWNER/REPO"));
+    let told = input["feedback"].to_string();
+    assert!(told.contains(ATTACK) && told.contains("DeepWiki about acme/app2"));
+    assert!(told.contains("DeepWiki gets at most 2 questions"), "{told}");
+    // Somebody else wrote that, so a person decides.
+    assert_eq!(result["quoted"], true);
+    assert_eq!(result["steps"][0]["state"], "offered");
+    assert!(!paused(&f));
+    // Who has read it tells DeepWiki nothing more.
+    fs::remove_file(f.dir.path().join("calls")).unwrap();
+    f.write("primary", "ask 2");
+    f.write("questions", &json!([asks(4)]).to_string());
+    f.cli(&acting("two"), TURN, 0);
+    let told = f.read("primary.input")["feedback"].to_string();
+    assert!(told.contains("DeepWiki gets no question"), "{told}");
+    let asked = fs::read_to_string(f.dir.path().join("asked")).unwrap();
+    assert_eq!(asked.lines().count(), 3);
+    // Without that worker it is told of no such place, and nothing leaves the computer.
+    f.pool["resources"]["devin"]["disabled"] = json!(true);
+    fs::remove_file(f.dir.path().join("calls")).unwrap();
+    f.write("primary", "ask 1");
+    f.cli(&acting("three"), TURN, 0);
+    let input = f.read("primary.input").to_string();
+    assert!(!input.contains("DeepWiki"), "{input}");
+    let still = fs::read_to_string(f.dir.path().join("asked")).unwrap();
+    assert_eq!(still, asked);
+}
+
+#[cfg(unix)]
+#[test]
+fn deepwiki_can_be_asked_by_hand_and_stands_with_the_connected_tools() {
+    let mut f = with_deepwiki();
+    let said = f.cli(&["wiki", "acme/app", "Why?", "--json"], "", 0);
+    assert_eq!(
+        (&said["repository"], &said["by"]),
+        (&json!("acme/app"), &json!("DeepWiki"))
+    );
+    assert!(said["answer"].as_str().unwrap().starts_with(ATTACK));
+    f.write("wiki.json", r#"{"error":"cannot connect to DeepWiki"}"#);
+    let said = f.cli(&["wiki", "acme/app", "Why?", "--json"], "", 2);
+    assert_eq!(said["error"], "cannot connect to DeepWiki");
+    let services = |f: &Fixture| f.cli(&["integrations", "--json"], "", 0)["services"].clone();
+    assert_eq!(services(&f)["deepwiki"]["with"], "devin");
+    f.pool["resources"]["devin"]["disabled"] = json!(true);
+    assert_eq!(services(&f), Value::Null);
 }
 
 #[test]
