@@ -549,6 +549,17 @@ class StorageTests(unittest.TestCase):
             remove.return_value = 1
             self.assertEqual(self.freed("--free", 1), {"work", "caches"})
 
+    @unittest.skipUnless(POSIX, "hard links")
+    def test_a_file_linked_from_outside_counts_as_no_free_space(self):
+        plain, linked = self.target("plain"), self.target("linked")
+        self.file(plain / "debug/deps/shared.rlib")
+        os.link(self.precious, linked / "debug/deps/shared.rlib")
+        told = storage.Storage(60)
+        with self.later(24):
+            plain_row = told.look(storage.Row("caches", str(plain), storage.tagged))
+            linked_row = told.look(storage.Row("caches", str(linked), storage.tagged))
+        self.assertLess(linked_row.bytes, plain_row.bytes)
+
     @unittest.skipUnless(POSIX, "links")
     def test_no_link_leads_anywhere(self):
         elsewhere = self.root / "elsewhere"
