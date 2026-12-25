@@ -317,6 +317,27 @@ class CodexTests(unittest.TestCase):
         self.assertIn("No such file or directory", str(raised.exception))
         self.assertFalse(path.exists())
 
+    def test_codex_start_hides_other_makers_keys(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        environments = []
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            environments.append(dict(options.get("env", os.environ)))
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            return FakeRun()
+
+        keys = dict.fromkeys([hosted.CLAUDE_KEY, hosted.DEVIN_KEY, hosted.GROK_KEY], KEY)
+        with patch.dict(os.environ, keys), patch.object(hosted.subprocess, "Popen", start):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        [environment] = environments
+        for name in keys:
+            self.assertNotIn(name, environment)
+
     def test_codex_look_does_not_scan_path_for_the_cli(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

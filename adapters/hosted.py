@@ -88,7 +88,9 @@ def codex_start(args, job):
     with log:
         try:
             codex_mark(path).unlink(missing_ok=True)
-            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
+            env = {key: value for key, value in os.environ.items()
+                   if key not in (CLAUDE_KEY, DEVIN_KEY, GROK_KEY)}
+            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
                                    stdin=subprocess.PIPE, stdout=log, stderr=log)
         except OSError as failed:
             run = failed
