@@ -2374,6 +2374,32 @@ fn machine_history_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
+fn routing_pressure_keeps_one_sample_for_each_machine() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let trend = vec![sample(p.now); 30];
+    let history = json!({"machines":{(PEER):{"trend":trend,"scan_failed":false}}});
+    write(&path, history.to_string());
+    p.stub("ssh", &sample(p.now));
+    p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 10 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert!(cached["machines"][PEER].get("trend").is_none());
+}
+
+#[cfg(unix)]
+#[test]
 fn machine_scans_reject_model_server_names_that_are_not_plain_labels() {
     let p = Pool::new();
     for name in ["PRIVATE_username", "line\nbreak"] {

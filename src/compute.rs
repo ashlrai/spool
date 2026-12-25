@@ -215,6 +215,19 @@ impl Sample {
         at.checked_sub(self.observed_at)
             .is_some_and(|age| age <= FRESH)
     }
+
+    fn crowded(&self, at: u64) -> bool {
+        at.saturating_sub(self.observed_at) <= 120
+            && (self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
+                || self
+                    .load_1m
+                    .is_some_and(|load| load > f64::from(self.cpu_threads))
+                || matches!(
+                    self.memory_pressure,
+                    Pressure::Elevated | Pressure::Critical
+                )
+                || self.on_battery == Some(true))
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -316,6 +329,69 @@ impl Machine {
     }
 }
 
+/// The newest sample of each computer, so routing does not read the whole trend.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Routing {
+    #[serde(deserialize_with = "unique_map")]
+    machines: Map<Sample>,
+}
+impl Routing {
+    fn file_for(history: &Path) -> Option<PathBuf> {
+        let name = history.file_name()?.to_str()?;
+        let hash = name.strip_prefix("compute-")?.strip_suffix(".json")?;
+        Some(history.with_file_name(format!("routing-{hash}.json")))
+    }
+    fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
+        let history = History::path(state, pool)?;
+        Self::file_for(&history).ok_or_else(|| anyhow!("invalid machine history path"))
+    }
+    fn load(file: &Path) -> Result<Self> {
+        let meta = match fs::symlink_metadata(file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            meta.is_file() && meta.len() <= 256 * 1024,
+            "invalid routing cache"
+        );
+        let data: Self = read(file).map_err(|_| anyhow!("invalid routing cache"))?;
+        ensure!(
+            data.machines.len() <= 65 && data.machines.values().all(Sample::valid),
+            "invalid routing cache"
+        );
+        Ok(data)
+    }
+    fn save(file: &Path, history: &History) -> Result<()> {
+        let machines = history
+            .machines
+            .iter()
+            .filter_map(|(host, machine)| {
+                machine
+                    .trend
+                    .last()
+                    .map(|sample| (host.clone(), sample.clone()))
+            })
+            .collect();
+        let routing = Self { machines };
+        let current = Self::load(file)
+            .ok()
+            .and_then(|saved| serde_json::to_vec(&saved).ok());
+        if Some(serde_json::to_vec(&routing)?) != current {
+            save(file, &routing)?;
+        }
+        Ok(())
+    }
+    fn crowded(&self, host: &str, at: u64) -> bool {
+        self.machines
+            .get(host)
+            .is_some_and(|sample| sample.crowded(at))
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct History {
@@ -368,6 +444,16 @@ impl History {
     }
     /// The computers that had no room for more work a moment ago.
     pub(crate) fn all_crowded(state: &Path, pool: &Pool, at: u64) -> BTreeSet<String> {
+        let routing = Routing::path(state, pool).ok().and_then(|file| {
+            fs::symlink_metadata(&file)
+                .ok()
+                .filter(|meta| meta.is_file())
+                .and_then(|_| Routing::load(&file).ok())
+        });
+        if let Some(seen) = routing {
+            let hosts = seen.machines.keys().filter(|host| seen.crowded(host, at));
+            return hosts.cloned().collect();
+        }
         let seen = Self::for_route(state, pool).unwrap_or_default();
         let hosts = seen.machines.keys().filter(|host| seen.crowded(host, at));
         hosts.cloned().collect()
@@ -377,14 +463,7 @@ impl History {
     /// every minute.
     fn crowded(&self, host: &str, at: u64) -> bool {
         let last = self.machines.get(host).and_then(|m| m.trend.last());
-        let last = last.filter(|s| at.saturating_sub(s.observed_at) <= 120);
-        last.is_some_and(|s| {
-            s.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
-                || s.load_1m
-                    .is_some_and(|load| load > f64::from(s.cpu_threads))
-                || matches!(s.memory_pressure, Pressure::Elevated | Pressure::Critical)
-                || s.on_battery == Some(true)
-        })
+        last.is_some_and(|s| s.crowded(at))
     }
     /// The most that the only model server of a computer lately held in memory. With
     /// several, nobody can tell which one has the model.
@@ -464,6 +543,9 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
         // A computer that stays away changes nothing after its first failure.
         if serde_json::to_vec(&h).ok() != before {
             save(file, &h)?;
+        }
+        if let Some(routing) = Routing::file_for(file) {
+            let _ = Routing::save(&routing, &h);
         }
         Ok(())
     });
