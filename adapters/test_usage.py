@@ -392,6 +392,37 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.assertEqual(self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE), 75)
 
+    def test_agy_models_uses_remaining_fetch_deadline(self):
+        seen = []
+        child = Mock(
+            pid=1234,
+            stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())),
+            wait=Mock(return_value=0),
+        )
+        env = dict(HOME="home", PATH="path", SPOOL_MODELS="1", SYSTEMROOT="root", USERPROFILE="home")
+        installed = str(FILTER.resolve().with_name("agy.exe"))
+
+        def fake_models(binary, cwd, model_env, timeout=10):
+            seen.append(timeout)
+            return {}
+
+        for elapsed, expected in ((2.5, [2.5]), (5.0, [])):
+            seen.clear()
+            times = iter([100.0, 100.0 + elapsed])
+            with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=True,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=installed)),
+                spawn=Mock(return_value=child),
+                stop=Mock(),
+                Timer=Mock(),
+                agy_models=fake_models,
+                time=Mock(monotonic=lambda: next(times)),
+            ):
+                usage.fetch("agy", 5)
+            self.assertEqual(seen, expected)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (

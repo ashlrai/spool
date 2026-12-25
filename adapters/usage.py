@@ -474,7 +474,7 @@ def spawn(command, cwd, env, *, pipe=False):
 _AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
 
 
-def agy_models(binary, cwd, env):
+def agy_models(binary, cwd, env, timeout=10):
     """The models in the group that Spool reads the limits of. Others of Antigravity
     draw from a group of their own. The effort is a part of each name."""
     child = spawn([binary, "models"], cwd, env)
@@ -487,7 +487,7 @@ def agy_models(binary, cwd, env):
             else:
                 os.killpg(child.pid, signal.SIGKILL)
 
-    timer = Timer(10, expire)
+    timer = Timer(timeout, expire)
     timer.start()
     try:
         said = child.stdout.read(MAX_BYTES + 1)
@@ -573,6 +573,7 @@ def fetch(provider, timeout, *, want_models=True):
             not_started(provider)
         # One deadline for the entire exchange, including slow output.
         # Spool's Windows job also supervises the CLI's descendants.
+        deadline = time.monotonic() + timeout
         expired = []
         if WINDOWS:
             def expire():
@@ -595,8 +596,10 @@ def fetch(provider, timeout, *, want_models=True):
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
             if want_models and os.environ.get("SPOOL_MODELS"):
-                with suppress(Exception):  # The limits count without it.
-                    models = agy_models(command[0], cwd, env)
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    with suppress(Exception):  # The limits count without it.
+                        models = agy_models(command[0], cwd, env, min(10, remaining))
             return result, models
         except (Reason, TimeoutError):
             raise
