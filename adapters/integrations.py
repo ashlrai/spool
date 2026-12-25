@@ -465,6 +465,8 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
+                except FileNotFoundError:
+                    raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without
                     # --json from a broken one. Each start of the CLI is the slow step.
@@ -475,6 +477,8 @@ def scan(cli, binary, keys, deadline, path=None):
                 found[keys[0]] = claude_plugins(raw)
     except Unsupported:
         fallback = "unsupported"
+    except FileNotFoundError:
+        fallback = "missing"
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass
