@@ -362,6 +362,24 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(all((path / "debug/deps/libapp.rlib").exists() for path in (busy, shared)))
         self.assertFalse(any(path.exists() for path in inner))
 
+    def test_a_checkout_inside_a_cache_is_not_walked(self):
+        folder = self.target("checkout")
+        for n in range(6):
+            self.file(folder / f".git/objects/{n}/object")
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        with patch.object(storage.os, "scandir", counting):
+            row = storage.Storage(60).look(storage.Row("caches", str(folder), storage.tagged))
+        self.assertTrue(row.active)
+        walked = str(folder / ".git")
+        inside = [path for path in scanned if path == walked or path.startswith(walked + os.sep)]
+        self.assertEqual(inside, [])
+
     def test_dates_of_a_copy_and_the_last_reading_count(self):
         # An archive unpacks with the dates of its files, and a build reads old ones.
         copied, reading = self.target("copied"), self.target("reading")

@@ -440,13 +440,14 @@ class Storage:
                         raise PermissionError(item.path)
                     if folder and row.stays and item.name == "built":
                         continue  # Its builds are rows of their own.
-                    if folder and ours(s):
+                    checkout = row.kind == "caches" and item.name == ".git"
+                    if folder and ours(s) and not checkout:
                         stack.append(item.path)
                     if not folder and LOCK.fullmatch(item.name):
                         row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
                         # Somebody works in a checkout there, and that is no cache.
-                        row.active = row.active or item.name == ".git"
+                        row.active = row.active or checkout
                         if not folder and item.name != TAG:
                             row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
