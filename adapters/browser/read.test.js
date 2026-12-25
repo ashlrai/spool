@@ -722,3 +722,31 @@ test("Claude usage checks only capped meters when verifying card wrappers", () =
   const dialog = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), nested]);
   assert.equal(run("claude", [dialog]), null);
 });
+
+test("account matching scans only buttons with the expected label for unsafe children", () => {
+  let scans = 0, roleChecks = 0;
+  const watch = node => {
+    const query = node.querySelector;
+    node.querySelector = function (selector) {
+      scans++;
+      return query.call(this, selector);
+    };
+    const matches = node.matches;
+    node.matches = function (selector) {
+      if (selector === 'button,[role="button"]') roleChecks++;
+      return matches.call(this, selector);
+    };
+    return node;
+  };
+  const account = watch(button());
+  const nav = Array.from({ length: 20 }, (_, i) => watch(button("Nav " + i)));
+  const links = Array.from({ length: 20 }, (_, i) =>
+    watch(element("a", { href: "#help-" + i }, [], "Help " + i)));
+  assert.deepEqual(run("openai", [account, ...nav, ...links, table()]), [credit]);
+  assert.equal(scans, 1);
+  assert.equal(roleChecks, 1);
+
+  const unsafeAccount = element("button", {}, [element("input")], org);
+  assert.equal(run("openai", [unsafeAccount, table()]), null);
+  assert.equal(run("openai", [element("a", { href: "#org" }, [], org), table()]), null);
+});
