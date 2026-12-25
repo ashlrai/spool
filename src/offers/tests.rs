@@ -1893,3 +1893,55 @@ fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
     let report = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
     assert_eq!(report["offer"]["observed_at"], at);
 }
+
+#[test]
+fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let capture_opts = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: true,
+        pool_sha256: Some(key.clone()),
+        all_in: false,
+    };
+
+    LEDGER_CHANGES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let report = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+        assert_eq!(report["offer"]["observed_at"], at);
+        assert_eq!(report["state"], "unmatched");
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+
+    store::change(dir.path(), |ledger| {
+        ledger
+            .usage
+            .observe(&p, WEEK, view.remaining_bps, view.reset_at, at, at)?;
+        Ok(())
+    })
+    .unwrap();
+    for _ in 0..20 {
+        let report = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+        assert_eq!(report["state"], "available");
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 2);
+
+    let mut changed = view.clone();
+    changed.remaining_bps = 1500;
+    let changed_payload = serde_json::to_vec(&changed).unwrap();
+    let report = run_with(&p, dir.path(), capture_opts(), changed_payload.as_slice()).unwrap();
+    assert_eq!(report["offer"]["remaining_bps"], 1500);
+    assert_eq!(report["state"], "unmatched");
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 3);
+}

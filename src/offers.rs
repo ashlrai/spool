@@ -160,7 +160,7 @@ pub(crate) struct Missed {
     pub why: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Evidence {
     pool_sha256: String,
     observed_at: u64,
@@ -177,7 +177,7 @@ pub(crate) struct Evidence {
     #[serde(default)]
     claim: Option<Claim>,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Claim {
     requested_at: u64,
     expires_at: u64,
@@ -563,11 +563,23 @@ fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
     }
 }
 
+fn same_missed(prev: Option<&Missed>, at: u64, why: &str) -> bool {
+    prev.is_some_and(|m| m.why == why && at.checked_sub(m.at).is_some_and(|ago| ago < VALID))
+}
+
+fn same_panel(e: &Evidence, key: &str, p: &Panel, native: bool) -> bool {
+    e.pool_sha256 == key
+        && e.observed_at == p.observed_at
+        && e.remaining_bps == p.remaining_bps
+        && e.reset_at == p.reset_at
+        && e.weekly_expires_at == p.weekly_expires_at
+        && e.boost_until == p.boost_until
+        && e.holiday_weekly == p.holiday_weekly
+        && e.source == if native { "macos" } else { "browser" }
+}
+
 fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
-    if let Some(prev) = Ledger::load(state)?.claude_page
-        && prev.why == why
-        && at.checked_sub(prev.at).is_some_and(|ago| ago < VALID)
-    {
+    if same_missed(Ledger::load(state)?.claude_page.as_ref(), at, &why) {
         return Ok(());
     }
     #[cfg(test)]
@@ -754,22 +766,47 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             (parsed, guard)
         };
         let mut requested = None;
-        change_ledger(state, |ledger| {
+        if !redeem {
+            let mut ledger = Ledger::load(state)?;
             let at = now();
-            let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
-            if observed.duet {
-                ledger.claude_page = None;
-            } else if tracks_duet(pool) {
-                let why = unread(&p, &observed, updated || current).into();
-                ledger.claude_page = Some(Missed { at, why });
+            if let Some(prev) = ledger.claude_offer.as_ref()
+                && same_panel(prev, &key, &p, options.refresh)
+                && !(prev.duet && tracks_duet(pool) && p.duet_valid(at))
+            {
+                let prev = prev.clone();
+                let (observed, current) =
+                    decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
+                if !observed.duet
+                    && observed == prev
+                    && (!tracks_duet(pool)
+                        || same_missed(
+                            ledger.claude_page.as_ref(),
+                            at,
+                            unread(&p, &observed, updated || current),
+                        ))
+                {
+                    saved = Some(observed);
+                }
             }
-            if redeem {
-                requested = reserve(ledger, state, &p, &mut observed, at)?;
-            }
-            saved = Some(observed.clone());
-            ledger.claude_offer = Some(observed);
-            Ok(())
-        })?;
+        }
+        if saved.is_none() {
+            change_ledger(state, |ledger| {
+                let at = now();
+                let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
+                if observed.duet {
+                    ledger.claude_page = None;
+                } else if tracks_duet(pool) {
+                    let why = unread(&p, &observed, updated || current).into();
+                    ledger.claude_page = Some(Missed { at, why });
+                }
+                if redeem {
+                    requested = reserve(ledger, state, &p, &mut observed, at)?;
+                }
+                saved = Some(observed.clone());
+                ledger.claude_offer = Some(observed);
+                Ok(())
+            })?;
+        }
         if let Some(end) = requested {
             // The same scoped group and the same offer must still be visible.
             // An unconfirmed outcome remains charged against this one-shot offer.
