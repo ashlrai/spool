@@ -1,4 +1,5 @@
-//! Who is in the pool, for a person. The JSON of the same command has all the rest.
+//! Who is in the pool and who can work, for a person. The JSON of the same commands has
+//! all the rest.
 use crate::{show::seen, trace::many};
 use serde_json::{Map, Value};
 
@@ -99,6 +100,58 @@ pub(crate) fn text(pool: &Value) -> String {
     out
 }
 
+/// Who can take work now, and what keeps each other one from it.
+pub(crate) fn doctor(seen: &Value) -> String {
+    let none = Map::new();
+    let agents = seen["resources"].as_object().unwrap_or(&none);
+    let wide = agents.keys().map(|id| self::seen(id)).max().unwrap_or(0);
+    let (mut ready, mut held) = (String::new(), String::new());
+    for (id, agent) in agents {
+        let Some(why) = agent["blocked"].as_str() else {
+            ready += &format!("  {id}\n");
+            continue;
+        };
+        // It stands beside the name, so it need not say that again.
+        let why = why.replace(&format!(": {id} ("), " (");
+        let why = match why.strip_prefix("requires ") {
+            Some(option) => format!("It needs your permission: {option}, or --all-in for all"),
+            None => why,
+        };
+        held += &format!("  {id:wide$}  {why}\n");
+        if agent["leader_blocked"].is_null() {
+            held += &format!("  {:wide$}  The leader can still ask it\n", "");
+        }
+    }
+    let count = agents.len() as u64;
+    let can = ready.lines().count() as u64;
+    let mut out = match (can, count) {
+        (_, 0) => "No agent is on. spool pool shows all that are here. To use one, take \"disabled\" from \
+                   it in the pool file, or name it with spool init --connect in a new folder."
+            .into(),
+        (0, 1) => "The only agent that is on cannot take work now.".into(),
+        (0, n) => format!("None of the {n} agents that are on can take work now."),
+        (can, n) if can == n => format!("{} can take work now.", many(n, "agent")),
+        (can, n) => format!("{can} of the {n} agents that are on can take work now."),
+    };
+    if count > 0 && seen["live"] != true {
+        out += " Nobody was asked whether it answers. With --live Spool does that.";
+    }
+    out += "\n";
+    for (title, rows) in [("Ready", ready), ("Not now", held)] {
+        if !rows.is_empty() {
+            out += &format!("\n{title}\n{rows}");
+        }
+    }
+    let checks = &seen["checks"];
+    out += "\nChecks\n";
+    out += &match (checks["blocked"].as_str(), checks["note"].as_str()) {
+        (Some(why), _) => format!("  Blocked  {why}"),
+        (None, Some(note)) => format!("  {note}"),
+        (None, None) => "  They run in the sandbox of check_inside.".into(),
+    };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +186,37 @@ How much Spool may use
 Default      solo
 Pool sha256  abc";
         assert_eq!(said, want);
+    }
+
+    #[test]
+    fn the_doctor_says_first_how_many_can_work_and_then_what_helps_the_others() {
+        let agent = |why: Value, lead: Value| json!({"blocked":why,"leader_blocked":lead});
+        let ask = json!("requires --allow api");
+        let away = json!("probe unavailable: mini (server_unreachable). Start its server.");
+        let off = json!("switched off");
+        let mut seen = json!({"live":false,"checks":{"blocked":null,"note":"All your rights."},"resources":{
+            "codex":agent(Value::Null, Value::Null), "key":agent(ask.clone(), ask),
+            "mini":agent(away.clone(), away), "opus":agent(off, Value::Null)}});
+        let want = "\
+1 of the 4 agents that are on can take work now. Nobody was asked whether it answers. With --live Spool does that.
+
+Ready
+  codex
+
+Not now
+  key    It needs your permission: --allow api, or --all-in for all
+  mini   probe unavailable (server_unreachable). Start its server.
+  opus   switched off
+         The leader can still ask it
+
+Checks
+  All your rights.";
+        assert_eq!(doctor(&seen), want);
+        seen["live"] = json!(true);
+        seen["checks"] = json!({"blocked":"bwrap is missing","note":null});
+        assert!(doctor(&seen).contains("can take work now.\n"));
+        assert!(doctor(&seen).ends_with("Checks\n  Blocked  bwrap is missing"));
+        seen["resources"] = json!({});
+        assert!(doctor(&seen).starts_with("No agent is on."));
     }
 }

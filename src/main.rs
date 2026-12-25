@@ -1232,6 +1232,7 @@ fn serve() -> std::process::ExitCode {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),
         Some(Command::Map(_)) if person => Some(map::text),
+        Some(Command::Doctor { .. }) if person => Some(roster::doctor),
         // Only the view has all of it.
         Some(Command::Pool { .. }) if person => Some(|out| match out["resources"].is_object() {
             true => roster::text(out),
