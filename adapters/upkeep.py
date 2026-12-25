@@ -1398,15 +1398,13 @@ def supported(install):
 
 
 def validate_pair(install, target):
-    tool = install.tool
     if install.receipt:
-        require(brew_version(tool, install.receipt) == install.current, "manager_version_mismatch")
-    if tool in {"claude", "grok", "codex", "gemini"}:
-        major = {"claude": 2, "grok": 1, "codex": 0, "gemini": 0}[tool]
-        require(number(install.current)[0] == number(target)[0] == major, "unsupported_major")
-    if number(target) < number(install.current):
-        raise Refusal("installed_newer")
-    require(target == install.current or number(target) > number(install.current), "ambiguous_version")
+        require(brew_version(install.tool, install.receipt) == install.current, "manager_version_mismatch")
+    current, target_number = number(install.current), number(target)
+    major = {"claude": 2, "grok": 1, "codex": 0, "gemini": 0}.get(install.tool)
+    require(major is None or current[0] == target_number[0] == major, "unsupported_major")
+    require(target_number >= current, "installed_newer")
+    require(target == install.current or target_number > current, "ambiguous_version")
 
 
 def prepare(install, target, cwd):
