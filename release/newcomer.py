@@ -305,7 +305,7 @@ def decide(failing, issues, link):
 
 def github(route, *options, **more):
     return subprocess.check_output(["gh", "api", f"repos/{REPO}/{route}", *options],
-                                   encoding="utf-8", timeout=60, **more)
+                                   stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
 
 
 def written(route, paginate=True):
@@ -376,7 +376,9 @@ def report(folder):
             print(method, route)
             github(route, "--method", method, "--input", "-", input=json.dumps(fields))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        return f"Cannot reach GitHub: {error}"
+        detail = getattr(error, "stderr", None)
+        detail = detail.strip() if isinstance(detail, str) else ""
+        return f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
 
 
 def main(argv):
