@@ -459,7 +459,13 @@ fn known_repair_after_a_dead_stopped_consumer_reads_no_other_jobs() {
     r.write("slow", "");
     let mut consumer = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&r.0)
-        .args(["--pool", "repo in space/pool.json", "queue", "work", "--live"])
+        .args([
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "work",
+            "--live",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
