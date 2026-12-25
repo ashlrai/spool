@@ -455,11 +455,12 @@ impl Rule {
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
+        let checks = (self == Checks).then(|| runs(values));
         let mut units = [None; 2];
         for (i, expected) in results.into_iter().enumerate() {
             let changed = i == 1;
             let (actual, planned) = match self {
-                Checks => (runs(values, changed), None),
+                Checks => (checks.unwrap()[i], None),
                 Pause => (starts(values, changed)?, None),
                 Turn => (job(values, changed)?, None),
                 _ => mix(self, values, changed)?,
@@ -560,8 +561,8 @@ impl Challenge {
     }
 }
 
-/// How many checks of a chain of files run after a change, and how many not.
-fn runs([a, b, c, d]: Numbers, changed: bool) -> [u64; 2] {
+/// How many checks of a chain of files run after one or two changes, and how many not.
+fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
     let files: checks::Files = (1..=a)
@@ -573,21 +574,16 @@ fn runs([a, b, c, d]: Numbers, changed: bool) -> [u64; 2] {
             (name(k), import.unwrap_or_default().into_bytes())
         })
         .collect();
-    let edited = [Some(c), changed.then_some(d)];
-    let edited: Vec<_> = edited
-        .into_iter()
-        .flatten()
-        .map(|k| name(k.into()))
-        .collect();
+    let edited = [name(c.into()), name(d.into())];
     let links = checks::links(&files, &text);
-    let run = files
-        .keys()
-        .filter(|file| {
-            let uses = checks::follow(file, &links);
-            edited.iter().any(|k| uses.contains(k.as_str()))
-        })
-        .count();
-    [run, a - run].map(|n| n as u64)
+    let (mut before, mut after) = (0, 0);
+    for file in files.keys() {
+        let uses = checks::follow(file, &links);
+        let first = uses.contains(edited[0].as_str());
+        before += usize::from(first);
+        after += usize::from(first || uses.contains(edited[1].as_str()));
+    }
+    [[before, a - before], [after, a - after]].map(|pair| pair.map(|n| n as u64))
 }
 
 fn worker(group: &str, units: u64) -> Value {

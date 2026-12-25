@@ -1420,3 +1420,29 @@ fn example_failures_are_fast_and_name_the_challenge() {
     assert!(!search.contains("self.rule.inputs(check)"));
     assert!(source.contains("format!(\"no example for {}\", self.id())"));
 }
+
+#[test]
+fn changed_file_replay_walks_the_dependency_graph_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"checks-50","values":[150,2,99,100]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let record = cli(root, &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([50, 100]));
+    assert_eq!(record["evidence"]["after"], json!([100, 50]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    let per_replay = setup.matches("runs(").count();
+    let per_side = sides.matches("runs(").count();
+    assert_eq!(per_replay, 1, "called runs {per_replay} times before loop");
+    assert_eq!(per_side, 0, "called runs {per_side} times per side");
+}
