@@ -925,6 +925,13 @@ class VisibleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
                 visible.capture_dashboard("safari", "claude")
 
+    def test_repeated_claude_meter_names_are_not_evidence(self):
+        rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
+                ["This week", "39% used", "Resets Tuesday 3:30 PM"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
+            visible.capture_dashboard("safari", "claude")
+
     def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
         with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
