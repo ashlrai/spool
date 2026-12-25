@@ -215,7 +215,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
                 raise Refused(400, "the Authorization header is not valid") from None
         units.append((name, value, scheme, basic))
 
-    firsts = [[] for _ in units]
+    last = [None] * len(units)
     seen = [set() for _ in units]
 
     def use(hit, n):
@@ -227,42 +227,40 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
         if id(key) not in seen[n]:
             seen[n].add(id(key))
             used.append(key)
-            firsts[n].append(key)
+            last[n] = key
         return key["secret"]
 
     texts = [text for _, text, _, _ in units]
     if boundary is None or len(texts) < 2:
         values = [scan(lambda hit, n=n: use(hit, n), text) for n, text in enumerate(texts)]
     else:
-        spans, deltas, at = [], [], 0
+        ends, widths, at = [], [], 0
         for text in texts:
-            spans.append((at, at + len(text)))
-            deltas.append(0)
+            widths.append(len(text))
+            ends.append(at + len(text))
             at += len(text) + 1
         index = 0
 
         def swap(hit):
             nonlocal index
-            start, end = hit.start(), hit.end()
-            while start >= spans[index][1]:
+            while hit.start() >= ends[index]:
                 index += 1
             secret = use(hit, index)
-            deltas[index] += len(secret) - (end - start)
+            widths[index] += len(secret) - (hit.end() - hit.start())
             return secret
 
         joined = scan(swap, boundary.join(texts))
         values, at = [], 0
-        for n, text in enumerate(texts):
-            end = at + len(text) + deltas[n]
-            values.append(joined[at:end])
-            at = end + 1
+        for width in widths:
+            values.append(joined[at:at + width])
+            at += width + 1
 
     for n, (name, _, scheme, basic) in enumerate(units):
         value = values[n]
         if basic:
             value = base64.b64encode(value.encode()).decode()
-            if firsts[n]:
-                pairs.append({**firsts[n][-1], "secret": value})
+            if last[n]:
+                pairs.append({**last[n], "secret": value})
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:

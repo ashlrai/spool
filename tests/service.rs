@@ -1681,3 +1681,18 @@ fn the_log_starts_a_new_line_after_an_unfinished_write() {
     assert!(rows.iter().any(|row| row["event"] == "began"), "{text}");
     place.end();
 }
+
+#[test]
+fn a_supervisor_does_not_reread_the_record_between_rounds() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    place.until("four rounds", || place.events("upkeep").len() >= 4);
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let reads = finished["record_reads"].as_u64().unwrap();
+    assert!(reads <= 3, "reads={reads}: {finished}");
+    place.end();
+}

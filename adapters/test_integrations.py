@@ -259,6 +259,21 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai", "gemini"]))
 
+    def test_python_sdks_do_not_call_normcase_for_every_site_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "openai-1.2.3.dist-info").mkdir()
+            for i in range(63):
+                (root / f"pkg_{i}").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.path.normcase", wraps=os.path.normcase) as normcase,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+            self.assertEqual(normcase.call_count, 0)
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

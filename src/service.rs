@@ -869,17 +869,35 @@ impl Keeper<'_> {
         log(self.state, row);
     }
 
+    fn refresh(
+        &self,
+        record: &Path,
+        book: &mut Book,
+        marked: &mut Stamp,
+        reads: &mut u64,
+    ) -> Result<()> {
+        let mark = stamp(record);
+        if mark != *marked {
+            *book = load(self.state)?;
+            *reads += 1;
+            *marked = mark;
+        }
+        Ok(())
+    }
+
     fn run(&self, entry: &Entry, copied: bool) -> Result<Value> {
         let state = self.state;
         // Two would do everything twice. Another one waits here, and goes on
         // once this one is gone.
         let life = wait(&state.join(LIFE))?;
+        let record = state.join(RECORD);
         let book = {
             let _hold = hold(state)?;
-            load(state)
+            let marked = stamp(&record);
+            load(state).map(|book| (book, marked))
         };
-        let book = match book {
-            Ok(book) => book,
+        let (mut book, mut marked) = match book {
+            Ok(pair) => pair,
             Err(err) => {
                 self.log(json!({"event":"unreadable", "error":format!("{err:#}")}));
                 // Such as a folder that macOS keeps closed until the person agrees.
@@ -911,7 +929,7 @@ impl Keeper<'_> {
         // Status still calls the last run running until this is written. Do it
         // before `began`, so whoever waits for that sees how those runs ended.
         if book.commands.values().any(|kept| kept.since.is_some()) {
-            edit(state, |book| {
+            (book, marked) = edit(state, |book| {
                 // Nobody saw how these ended.
                 for kept in book
                     .commands
@@ -924,16 +942,23 @@ impl Keeper<'_> {
             })?;
         }
         self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
-        let mut reads = 0;
+        let mut reads = 1;
         let mut writes = 0;
         let mut stop_checks = 0;
         loop {
-            reads += self.round(&mut stop_checks, &mut writes)?;
+            self.round(
+                &mut book,
+                &mut marked,
+                &mut reads,
+                &mut stop_checks,
+                &mut writes,
+            )?;
             {
                 // A `start` that comes now waits, and then begins anew.
                 let _hold = hold(state)?;
-                if load(state)?.wanted().next().is_none() {
-                    let _ = fs::remove_file(state.join(RECORD));
+                self.refresh(&record, &mut book, &mut marked, &mut reads)?;
+                if book.wanted().next().is_none() {
+                    let _ = fs::remove_file(&record);
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
                     self.log(json!({"event":"finished", "error":error, "record_reads":reads, "record_writes":writes, "stop_checks":stop_checks}));
                     drop(life);
@@ -941,9 +966,9 @@ impl Keeper<'_> {
                     return Ok(Value::Null);
                 }
             }
-            self.upkeep()?;
-            let program = load(state)?.program;
-            let new = stamp(&program);
+            self.upkeep(&book)?;
+            self.refresh(&record, &mut book, &mut marked, &mut reads)?;
+            let new = stamp(&book.program);
             if new.is_none() || new == own {
                 continue;
             }
@@ -951,28 +976,32 @@ impl Keeper<'_> {
             #[cfg(unix)]
             {
                 // The process stays the same, so the system does not notice.
-                let mut next = crate::own_umask(Command::new(&program));
+                let mut next = crate::own_umask(Command::new(&book.program));
                 next.arg("--pool").arg(self.pool).args(["service", "run"]);
                 let err = std::os::unix::process::CommandExt::exec(&mut next);
                 self.log(json!({"event":"renewed", "error":err.to_string()}));
             }
             #[cfg(windows)]
             {
-                release(&program, self.pool, &[])?;
+                release(&book.program, self.pool, &[])?;
                 return Ok(Value::Null);
             }
         }
     }
 
     /// Starts all of them and comes back once all have ended.
-    fn round(&self, stop_checks: &mut u64, writes: &mut u64) -> Result<u64> {
+    fn round(
+        &self,
+        book: &mut Book,
+        marked: &mut Stamp,
+        reads: &mut u64,
+        stop_checks: &mut u64,
+        writes: &mut u64,
+    ) -> Result<()> {
         let began = Instant::now();
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
         let record = self.state.join(RECORD);
-        let mut book = load(self.state)?;
-        let mut reads = 1;
-        let mut marked = stamp(&record);
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -985,7 +1014,7 @@ impl Keeper<'_> {
                 }
             }
             if !ended.is_empty() {
-                (book, marked) = edit(self.state, |book| {
+                (*book, *marked) = edit(self.state, |book| {
                     for note in ended {
                         note.apply(book);
                     }
@@ -994,12 +1023,7 @@ impl Keeper<'_> {
                 })?;
                 *writes += 1;
             }
-            let mark = stamp(&record);
-            if mark != marked {
-                book = load(self.state)?;
-                reads += 1;
-                marked = mark;
-            }
+            self.refresh(&record, book, marked, reads)?;
             let stops = if book
                 .wanted()
                 .any(|(_, kept)| kept.order.stops.is_some() && kept.due())
@@ -1013,7 +1037,7 @@ impl Keeper<'_> {
             if book.wanted().any(|(_, kept)| kept.halted(stops))
                 || book.commands.iter().any(|(name, kept)| gone(name, kept))
             {
-                (book, marked) = edit(self.state, |book| {
+                (*book, *marked) = edit(self.state, |book| {
                     for kept in book.commands.values_mut() {
                         kept.stopped |= kept.halted(stops);
                     }
@@ -1060,7 +1084,7 @@ impl Keeper<'_> {
                 runs.clear();
             }
             if !started.is_empty() {
-                (book, marked) = edit(self.state, |book| {
+                (*book, *marked) = edit(self.state, |book| {
                     for note in started {
                         note.apply(book);
                     }
@@ -1071,7 +1095,7 @@ impl Keeper<'_> {
                 return Err(err);
             }
             if runs.is_empty() && (left == 0 || longest.is_none()) {
-                return Ok(reads);
+                return Ok(());
             }
             thread::sleep(Duration::from_millis(500));
         }
@@ -1167,8 +1191,7 @@ impl Keeper<'_> {
 
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
     /// Before it is time this does nothing, and other programs need permission.
-    fn upkeep(&self) -> Result<()> {
-        let book = load(self.state)?;
+    fn upkeep(&self, book: &Book) -> Result<()> {
         let orders = || {
             book.wanted()
                 .map(|(_, kept)| &kept.order)

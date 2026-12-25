@@ -108,12 +108,12 @@ NODE = {
 }
 
 
-class Unsupported(Exception):
-    pass
-
-
 class MethodFailed(Exception):
-    pass
+    state = "failed"
+
+
+class Unsupported(MethodFailed):
+    state = "unsupported"
 
 
 def require(value):
@@ -276,9 +276,10 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
-                if not os.path.normcase(entry.name).endswith(".dist-info"):
+                lower = entry.name.lower()
+                if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = entry.name.lower().partition("-")
+                name, _, version = lower.partition("-")
                 with suppress(OSError):
                     if (
                         name in PYTHON
@@ -379,10 +380,8 @@ def server(child, found):
     ):
         try:
             result = request(method, params)
-        except Unsupported:
-            found[key] = source("unsupported")
-        except MethodFailed:
-            found[key] = source("failed")
+        except MethodFailed as error:
+            found[key] = source(error.state)
         else:
             try:
                 found[key] = project(result)
@@ -394,11 +393,8 @@ def server(child, found):
     for _ in range(MAX_PAGES):
         try:
             page = request("mcpServerStatus/list", params)
-        except Unsupported:
-            found["codex_mcp"] = source("unsupported")
-            return
-        except MethodFailed:
-            found["codex_mcp"] = source("failed")
+        except MethodFailed as error:
+            found["codex_mcp"] = source(error.state)
             return
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])

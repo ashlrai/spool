@@ -271,7 +271,9 @@ class Mission:
                     mark = stamp(path)
                     require(mark[2] <= remaining and mark[5] == 1)
                     if path not in self.cache or self.cache[path][0] != mark:
-                        self.cache[path] = fingerprint(path)
+                        entry = fingerprint(path)
+                        require(entry[0][5] == 1)
+                        self.cache[path] = entry
                     seen[path] = self.cache[path]
                 entry = seen[path]
                 remaining -= entry[0][2]

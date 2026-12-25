@@ -384,9 +384,15 @@ if __name__ == "__main__":
         if not helping:
             print("No programs were checked: at least one name is not a valid program name.",
                   file=sys.stderr)
-        print(f"access.py takes names of programs ({names}), or none to check all. "
-              "It prints the sign-in status of each as JSON.",
-              file=sys.stdout if helping else sys.stderr)
+        try:
+            print(f"access.py takes names of programs ({names}), or none to check all. "
+                  "It prints the sign-in status of each as JSON.",
+                  file=sys.stdout if helping else sys.stderr, flush=helping)
+        except BrokenPipeError:
+            print("access.py could not write its usage: standard output is closed.", file=sys.stderr)
+            with suppress(OSError):
+                sys.stdout.close()
+            raise SystemExit(1)
         raise SystemExit(0 if helping else 2)
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
