@@ -48,10 +48,7 @@ pub fn run(action: Option<Action>, state: &Path) -> Result<Value> {
                     if other == &name {
                         continue;
                     }
-                    let taken = phrases
-                        .iter()
-                        .chain([other])
-                        .any(|old| fold(old) == key);
+                    let taken = phrases.iter().chain([other]).any(|old| fold(old) == key);
                     ensure!(
                         !taken,
                         "{said} already means {other}. Remove {other} or use other words"
