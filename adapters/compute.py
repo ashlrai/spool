@@ -34,6 +34,7 @@ SPOOL_VERSION = re.compile(
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio",
            "ollama_llama_server": "Ollama"}
+SERVER_BYTES = re.compile(rb"ollama|omlx|llama-server|mlx_lm|vllm|lm studio|\.lmstudio/", re.I)
 SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)"
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 
@@ -271,6 +272,8 @@ def running():
             timer = threading.Timer(5, ps.kill)
             timer.start()
             for line in ps.stdout:
+                if line.isascii() and not SERVER_BYTES.search(line):
+                    continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
                 if not SERVER.match(command):
