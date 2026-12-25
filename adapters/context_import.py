@@ -465,7 +465,7 @@ def convert(args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, _):
-        raise Refused("arguments")
+        raise Refused("arguments_check_help")
 
 
 def parse(argv):

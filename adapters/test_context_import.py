@@ -632,6 +632,9 @@ class Import(unittest.TestCase):
         self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_invalid_arguments_say_to_check_help(self):
+        self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
+
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
