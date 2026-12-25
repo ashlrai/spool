@@ -238,6 +238,10 @@ class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
 
 
+class DuplicateMeter(ValueError):
+    """A mapped meter label appears more than once on the focused page."""
+
+
 class TimeZoneMismatch(ValueError):
     """A displayed time zone suffix does not match the chosen IANA zone."""
 
@@ -378,8 +382,8 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         for row in rows:
             label = meter_row(row)[0]
             if label in mapped:
-                if source == "grok":
-                    require(label not in by_label)
+                if source == "grok" and label in by_label:
+                    raise DuplicateMeter(label)
                 by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
@@ -387,7 +391,8 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             if key not in by_label:
                 raise MeterMissing(key)
             row = by_label[key]
-            require(row is not None)
+            if row is None:
+                raise DuplicateMeter(key)
             _, value, reset = row
             if source == "claude":
                 bps = readings.get(value)
@@ -539,6 +544,12 @@ if __name__ == "__main__":
             f"No observation. The page was read, but no meter labeled "
             f"{str(error)!r} is visible. Focus the provider's usage page or correct "
             "the LABEL in --map."
+        )
+    except DuplicateMeter as error:
+        sys.exit(
+            f"No observation. The page was read, but more than one meter labeled "
+            f"{str(error)!r} is visible. Narrow the focused page or choose a unique "
+            "LABEL in --map."
         )
     except ResetDue:
         sys.exit(
