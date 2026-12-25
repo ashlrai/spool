@@ -276,9 +276,10 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
-                if not os.path.normcase(entry.name).endswith(".dist-info"):
+                lower = entry.name.lower()
+                if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = entry.name.lower().partition("-")
+                name, _, version = lower.partition("-")
                 with suppress(OSError):
                     if (
                         name in PYTHON
