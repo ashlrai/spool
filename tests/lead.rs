@@ -717,6 +717,93 @@ fn what_others_wrote_is_never_the_reason_for_a_step() {
     }
 }
 
+/// A shift in the background that somebody killed.
+#[cfg(unix)]
+fn killed_shift(f: &Fixture) {
+    let pool = f.dir.path().join("pool.json");
+    let pool = pool.to_str().unwrap();
+    // Its place tells it from the shifts of others.
+    let start = ["--pool", pool, "queue", "work", "--background"];
+    f.cli(&[&start[..], &["--for-seconds", "90"]].concat(), "", 0);
+    let all = Command::new("ps").args(["-Awwo", "pid=,args="]).output();
+    let all = String::from_utf8(all.unwrap().stdout).unwrap();
+    let own = |line: &&str| line.contains(pool) && line.contains("queue work");
+    let line = all.lines().find(own).expect("a shift");
+    let pid = line.trim().split(' ').next().unwrap();
+    let killed = Command::new("kill").args(["-9", pid]).status().unwrap();
+    assert!(killed.success());
+    while f.cli(&["queue", "status"], "", 0)["consumer_active"] == true {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_leader_orders_what_waits_pauses_the_loop_and_starts_again_what_ended() {
+    let [(_, news, f, turn), ..] = attacks();
+    let turn = turn.to_string();
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],"writable":["code"],
+        "verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    for id in ["old", "new"] {
+        f.cli(&["queue", "add", "job.json", "--id", id], "", 0);
+    }
+    let steps = [
+        json!({"do":"first","to":"job:new","why":"Somebody waits for it."}),
+        json!({"do":"loop_pause","why":"It takes the places."}),
+        json!({"do":"again","why":"Nobody told it to end."}),
+    ];
+    f.write("steps", &json!(steps).to_string());
+    let line = || {
+        let jobs = f.cli(&["queue", "status"], "", 0)["jobs"].clone();
+        let ids = jobs.as_array().unwrap().iter();
+        ids.map(|job| job["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let states = |result: &Value| {
+        let steps = result["steps"].as_array().unwrap().iter();
+        steps.map(|step| step["state"].clone()).collect::<Vec<_>>()
+    };
+    let works = || f.cli(&["queue", "status"], "", 0)["consumer_active"] == true;
+    let loop_paused = || f.cli(&["improve", "status"], "", 0)["paused"] == true;
+    // Both wait all the time.
+    f.cli(&["queue", "pause"], "", 0);
+    killed_shift(&f);
+    // Whoever read what others wrote only offers them.
+    f.write("primary", "ask 1");
+    f.write("questions", &json!([news]).to_string());
+    let result = f.cli(&acting("one"), &turn, 0);
+    // Without a loop there is nothing to pause.
+    assert_eq!(states(&result), ["offered", "failed", "offered"]);
+    assert_eq!(
+        result["steps"][1]["failed"],
+        "there is no improvement loop here"
+    );
+    assert_eq!(line(), ["old", "new"]);
+    assert!(!works());
+    fs::remove_file(f.dir.path().join("primary")).unwrap();
+    f.cli(&["improve", "continue"], "", 0);
+    fs::create_dir_all(f.dir.path().join(".spool/improve/main")).unwrap();
+    let result = f.cli(&acting("two"), &turn, 0);
+    assert_eq!(states(&result), ["done"; 3], "{result}");
+    assert_eq!(result["steps"][0]["says"], "Put new first in line");
+    assert!(works() && loop_paused());
+    f.cli(&["queue", "stop"], "", 0);
+    while works() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(line(), ["new", "old"]);
+    // The first two have a way back.
+    for n in ["1", "2"] {
+        f.cli(&["lead", "--id", "two", "--undo", n], "", 0);
+    }
+    assert_eq!(line(), ["old", "new"]);
+    assert!(!loop_paused());
+    let why = f.cli(&["lead", "--id", "two", "--undo", "3"], "", 2);
+    assert_eq!(why["error"], "this cannot be taken back");
+}
+
 #[test]
 fn a_message_under_review_is_never_the_reason_for_a_step() {
     let f = roomy();
