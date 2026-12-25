@@ -282,8 +282,7 @@ impl Machine {
                 let before = prev.model_servers.iter().find(|s| s.name == server.name);
                 // One that waits takes half a hundredth of a core. An answer takes seconds.
                 let idle = before.filter(|s| {
-                    let used = server.cpu_ms.checked_sub(s.cpu_ms);
-                    used.is_some_and(|ms| ms <= 1000 + seconds * 10)
+                    server.cpu_ms.checked_sub(s.cpu_ms).is_some_and(|ms| ms <= 1000 + seconds * 10)
                 });
                 server.idle_since = idle.map(|s| s.idle_since.unwrap_or(prev.observed_at));
             }
