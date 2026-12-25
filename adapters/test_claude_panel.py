@@ -1098,6 +1098,9 @@ for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week"
 for fable in [["Fable","5% used",""],["Fable","",week[2]]] { precondition(rows([week,fable]) == nil) }
 precondition(rows([week,["Extra usage","2% used",""]]) == [week])
 precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
+let fable = ["Fable","5% used",week[2]]
+precondition(rows([week,fable]) == [week,fable])
+precondition(rows([week,fable,fable]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
 precondition(rows([week],[confirmation]) == nil && (try? View()) == nil)

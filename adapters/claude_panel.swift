@@ -235,6 +235,7 @@ struct View {
         try check(bars.count <= 32)
         rows=try bars.compactMap{try meter($0,panel,grouped)}
         try check(rows.filter{$0[0]=="This week"}.count==1)
+        try check(Set(rows.map{$0[0]}).count==rows.count)
         var groups=[AXUIElement](), promo=[AXUIElement]()
         for section in sections {
             let description=text(section,"AXDescription"), title=text(section,"AXTitle")
