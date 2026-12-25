@@ -333,9 +333,9 @@ def received(folder):
     root = Path(folder).resolve()
     for system in SYSTEMS:
         path = Path(folder) / system / "result.json"
-        if not path.is_symlink() and not path.exists():
-            continue
         try:
+            if not path.is_symlink() and not path.exists():
+                continue
             if not path.resolve().is_relative_to(root):
                 raise ValueError("outside results folder")
             row = json.loads(path.read_text(encoding="utf-8"))
