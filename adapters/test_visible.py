@@ -393,6 +393,31 @@ if (styles !== 52) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_transparent_dashboard_text_is_not_read(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture(fill) {
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const cell = {parentElement:null, opacity:"1", innerText:"Grant",
+        closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true};
+    const getComputedStyle = el => Object.assign(
+        {visibility:"visible", display:"block", opacity:el.opacity, color:"black"}, fill);
+    const cells = [cell];
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        elementFromPoint:()=>cell};
+    const result = BODY;
+    return result;
+}
+const row = '{"rows":[["Grant"]],"accounts":[]}';
+if (capture({}) !== row) process.exit(1);
+if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
+if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
+"""
+        self.node(harness, body)
+
     def test_unreadable_label_does_not_give_its_amount_to_an_earlier_label(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
