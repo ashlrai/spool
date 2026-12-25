@@ -582,6 +582,12 @@ class ChatTests(unittest.TestCase):
         chat.deliver(fake, dict(chat="1", text="hi"), ended)
         self.assertEqual(fake.tries, 1)
 
+    def test_a_rate_limit_waits_as_long_as_the_body_says(self):
+        _, on = through((429, dict(ok=False, parameters=dict(retry_after=45))))
+        with on:
+            bot = chat.Telegram(TELEGRAM)
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 45)
+
     def test_trust_loads_root_certificates_once(self):
         if hasattr(chat.trust, "cache_clear"):
             chat.trust.cache_clear()

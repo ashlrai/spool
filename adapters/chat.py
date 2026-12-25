@@ -112,6 +112,12 @@ def call(host, method, path, headers, body=None, timeout=20):
             conn.close()
         break
     if status == 429:
+        if retry is None:
+            # Telegram says how long in the body.
+            try:
+                retry = json.loads(raw)["parameters"]["retry_after"]
+            except STRANGE:
+                pass
         try:
             wait = min(300, max(1, float(retry or 30)))
         except ValueError:
