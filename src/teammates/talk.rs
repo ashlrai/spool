@@ -19,6 +19,8 @@ const KEPT: usize = 400;
 const HOUR: u64 = 3600;
 /// How long nothing happens before Spool asks, asks once more, and gives up.
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
+/// It reads the database of Messages, and only the talks that it is told.
+const READER: &str = include_str!("../../adapters/answers.py");
 const NO_MAC: &str = "Only a Mac can write in Messages.";
 
 /// What a line does with the issue it is about.
@@ -51,6 +53,9 @@ struct Line {
     /// Why it did not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// How Messages knows an answer, so each stands here once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guid: Option<String>,
 }
 
 impl Line {
@@ -64,6 +69,7 @@ impl Line {
             step,
             sent: None,
             why: None,
+            guid: None,
         }
     }
 }
@@ -189,8 +195,12 @@ fn words(
     )
 }
 
-/// What it hears when nothing moves.
-fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize) -> String {
+/// What it hears when nothing moves. `reads` says whether Spool sees its answers there.
+fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads: bool) -> String {
+    let only = match reads {
+        true => "",
+        false => " I see only what is on GitHub, not what you answer here.",
+    };
     let last = match asked {
         0 => "",
         _ => " If I see nothing by tomorrow, somebody else may take it.",
@@ -199,8 +209,7 @@ fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize) -> St
         "This is Spool. You have issue #{issue} of {project} from me, and I have seen nothing from \
          you there for {quiet}.\nhttps://github.com/{project}/issues/{issue}\n\n\
          Please write in the issue how far you are, and end with \"{name}\" in a line of its own. If \
-         something is missing, begin with \"Waiting for\" and what you need. I see only what is on \
-         GitHub, not what you answer here.{last}"
+         something is missing, begin with \"Waiting for\" and what you need.{only}{last}"
     )
 }
 
@@ -263,6 +272,96 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
     save(&path, all)?;
     went.map_err(Error::msg)
+}
+
+/// What came back in Messages.
+#[derive(Default)]
+pub(super) struct Heard {
+    /// macOS did not let Spool read there.
+    pub closed: bool,
+    /// When each of them last wrote, and what it needs from a person, if it said so.
+    pub last: Map<(u64, Option<String>)>,
+}
+
+/// Read the answers of those whose entry allows it, since Spool first wrote to them.
+/// They go into the talk, and nobody does what they say.
+pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
+    let mut heard = Heard::default();
+    let of = |name: &String| pool.teammates.get(name).filter(|of| of.answers);
+    if pool.teammates.keys().all(|name| of(name).is_none()) {
+        return Ok(heard);
+    }
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let ours = |l: &&Line| l.by == "spool" && l.sent != Some(false);
+    let asks: Vec<_> = all
+        .iter()
+        .filter_map(|(name, lines)| {
+            let since = lines.iter().find(ours)?.at;
+            // One can reach this Mac a day after another that was written later.
+            let last = lines.iter().rfind(|l| l.guid.is_some());
+            let since = last.map_or(since, |l| since.max(l.at.saturating_sub(DAY)));
+            let address = of(name)?.messages.as_ref()?;
+            Some((name.clone(), json!({"address":address,"since":since})))
+        })
+        .collect();
+    if asks.is_empty() {
+        return Ok(heard);
+    }
+    let argv = [
+        transport::PYTHON,
+        "-I",
+        "-S",
+        "-B",
+        "-X",
+        "utf8",
+        "-c",
+        READER,
+    ];
+    let command = transport::command(&argv.map(str::to_owned), state, &["HOME".into()])?;
+    let asked: Vec<_> = asks.iter().map(|(_, ask)| ask).collect();
+    let input = json!({"talks":asked}).to_string();
+    let out = transport::run(command, input.as_bytes(), 60_000, 4 << 20)?;
+    let mut said: Value = transport::object(&out.stdout).context("Python 3.9 or later")?;
+    heard.closed = said["state"] == "closed";
+    let mut new = false;
+    for line in said["lines"].as_array_mut().into_iter().flatten() {
+        let place = line["talk"].as_u64().and_then(|n| asks.get(n as usize));
+        let (name, _) = place.context("talk")?;
+        let (guid, at) = (line["guid"].as_str(), line["at"].as_u64());
+        let (Some(guid), Some(at), Some(text)) = (guid, at, line["text"].as_str()) else {
+            continue;
+        };
+        let text = show::plain(text);
+        heard
+            .last
+            .insert(name.clone(), (at.min(now()), super::waits(&text)));
+        let lines = all.get_mut(name).context("talk")?;
+        if lines.iter().any(|l| l.guid.as_deref() == Some(guid)) {
+            continue;
+        }
+        // What did not go out yet still stands last.
+        let end = lines.len() - usize::from(lines.last().is_some_and(|l| l.sent == Some(false)));
+        let answer = Line {
+            at,
+            by: name.clone(),
+            text,
+            issue: None,
+            project: None,
+            step: Step::default(),
+            sent: None,
+            why: None,
+            guid: Some(guid.into()),
+        };
+        lines.insert(end, answer);
+        let old = lines.len().saturating_sub(KEPT);
+        lines.drain(..old);
+        new = true;
+    }
+    if new {
+        save(&state.join("talks.json"), &all)?;
+    }
+    Ok(heard)
 }
 
 /// The words that hand over one issue, and with `out` also send them.
@@ -470,7 +569,14 @@ fn supply(
                 return save(&state.join("talks.json"), all);
             }
             line = Some(Line::new(
-                again(name, project, issue, &quiet, asked),
+                again(
+                    name,
+                    project,
+                    issue,
+                    &quiet,
+                    asked,
+                    of.answers && !seen.closed,
+                ),
                 project,
                 issue,
                 Step::Again,
@@ -551,6 +657,15 @@ pub fn text(out: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_hears_where_spool_looks_for_its_answer() {
+        let only = "not what you answer here";
+        let text = |reads| again("dot", "acme/app", 12, "5 hours", 1, reads);
+        assert!(text(false).contains(only));
+        assert!(!text(true).contains(only));
+        assert!(text(true).contains("what you need. If I see nothing by tomorrow"));
+    }
 
     #[test]
     fn an_address_is_a_number_with_its_country_or_a_mail() {
