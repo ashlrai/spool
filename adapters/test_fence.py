@@ -511,6 +511,12 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
                     socket.create_connection(("127.0.0.1", port), 5)
                 self.assertLess(time.monotonic() - started, 30)
 
+    def test_who_leaves_a_server_waits_for_nobody_that_is_gone(self):
+        gone = LEAVE.replace('os.write(says, b".")', "os._exit(0)")
+        self.assertNotEqual(gone, LEAVE)
+        done = subprocess.run([sys.executable, "-c", gone], capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_it_cannot_type_into_the_terminal_it_was_started_from(self):
         import pty
 
