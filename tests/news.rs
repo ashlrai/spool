@@ -1560,6 +1560,26 @@ fn a_long_entry_is_kept_only_as_large_as_a_reading_can_use() {
     assert!(kept * 10 <= oversized);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
+    let f = Factory::new();
+    let mut text = String::new();
+    for n in 0..10 {
+        text.push_str(&format!("Note {n}. "));
+        let id = format!("v{n}");
+        let mut page: Value =
+            serde_json::from_str(&changelog(&[(id.as_str(), "Dec 15, 2026")])).unwrap();
+        page["sources"]["ollama"]["entries"][0]["text"] = json!(text);
+        serve_changelog(f.root(), &page.to_string());
+        check_news(&f);
+    }
+    let news = saved_news(&f);
+    let unread = news["entries"].as_object().unwrap().values();
+    assert_eq!(unread.filter(|e| e.get("text").is_some()).count(), 1);
+    assert_eq!(news["entries"]["v9"]["text"], json!(text));
+}
+
 #[test]
 fn an_unknown_finding_says_which_id_and_where_to_look() {
     let f = Factory::new();

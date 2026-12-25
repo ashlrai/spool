@@ -373,6 +373,24 @@ impl News {
                     },
                 );
             }
+            // An entry that grew on its page is read once: the newer text holds
+            // every word of the copy it replaced.
+            let newer: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|(key, e)| e.source == id && standing.contains(*key))
+                .filter_map(|(_, e)| Some((e.title.clone(), e.url.clone(), e.text.clone()?)))
+                .collect();
+            for (key, e) in &mut self.entries {
+                let covered = e.text.as_ref().is_some_and(|old| {
+                    newer.iter().any(|(title, url, text)| {
+                        *title == e.title && *url == e.url && text.contains(old.as_str())
+                    })
+                });
+                if covered && e.source == id && !standing.contains(key) {
+                    e.text = None;
+                }
+            }
             // Remember all that still stands on the page, so nothing returns as
             // new, and some of what has left it, without growing forever.
             let mut old: Vec<_> = self
