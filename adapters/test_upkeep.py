@@ -1771,6 +1771,24 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
 
+    @unittest.skipIf(os.name == "nt", "macOS app layout")
+    def test_bundle_requires_string_executable_metadata(self):
+        app = u.MAC_APPS / "Claude.app"
+        (app / "Contents").mkdir(parents=True)
+        base = {
+            "CFBundleShortVersionString": "19.1.0",
+            "CFBundleIdentifier": u.APPS["claude-desktop"][1],
+        }
+        for info in (base, {**base, "CFBundleExecutable": 123}):
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+            with (
+                self.subTest(info=info),
+                patch.object(u, "command") as command,
+                self.assertRaisesRegex(u.Refusal, "invalid_metadata"),
+            ):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            command.assert_not_called()
+
     @unittest.skipIf(os.name == "nt", "POSIX directory permissions")
     def test_private_stage_inherits_only_installed_group_and_rechecks_identity(self):
         stage = self.root / "stage"
