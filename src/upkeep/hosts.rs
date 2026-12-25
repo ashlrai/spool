@@ -347,7 +347,10 @@ mod tests {
     fn unconfirmed_worker_preserves_the_app_update_explanations() {
         for (worker, note) in [
             ("unsafe", "Inspect the worker path before updating"),
-            ("changed", "Wait for another inspection to confirm the worker"),
+            (
+                "changed",
+                "Wait for another inspection to confirm the worker",
+            ),
             ("", "No usable worker inspection receipt yet"),
         ] {
             let mut host = observed(worker);
