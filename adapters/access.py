@@ -262,7 +262,7 @@ def classify(tool, code, text):
     return out
 
 
-def advertised(text, usage, name=None):
+def advertised(text, usage, name):
     # Devin writes a heading in capitals since 3000.18, indented and without a colon.
     if usage.split()[0] == "devin":
         text = re.sub(r"(?m)^ *([A-Z]+)$", r"\1:", text)
@@ -272,8 +272,6 @@ def advertised(text, usage, name=None):
     agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
     if not agy_root and not re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", text):
         return False
-    if name is None:
-        return True
     heading = "flags:" if usage == "agy login" else "(?:sub)?commands:"
     if usage == "devin":
         heading += "|setup:"
