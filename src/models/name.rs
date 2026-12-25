@@ -215,15 +215,29 @@ pub fn told(way: &str) -> (&str, Option<String>) {
 
 /// What `note` wrote down, in words. Who said it is not in the record.
 pub fn noted(detail: &Value) -> Option<Value> {
+    in_words(&used(detail)?)
+}
+
+/// What `note` wrote down.
+pub fn used(detail: &Value) -> Option<Use> {
     let text = |part: &str| detail[part].as_str().map(str::to_owned);
-    let used = Use {
+    Some(Use {
         model: Some(text("model")?),
         effort: text("effort"),
         fast: detail["fast"].as_bool(),
-    };
-    let mut row = describe(&used, &[], None);
+    })
+}
+
+pub fn in_words(used: &Use) -> Option<Value> {
+    let mut row = describe(used, &[], None);
     row.as_object_mut()?.remove("from");
     Some(row)
+}
+
+/// What an agent was sent off with: what somebody picked for this call, or the model
+/// that its worker followed then.
+pub fn sent(call: &Value, id: &str) -> Option<Value> {
+    noted(&call["picked"][id]).or_else(|| noted(&json!({"model":call["models"][id]})))
 }
 
 /// The best of what is known about each part, in words for people and with the

@@ -143,8 +143,8 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
     Some(words.to_owned())
 }
 
-fn uses(detail: &Value) -> Option<String> {
-    Some(name::noted(detail)?["words"].as_str()?.to_owned())
+fn words(uses: Option<Value>) -> Option<String> {
+    Some(uses?["words"].as_str()?.to_owned())
 }
 
 pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec<Mark>) {
@@ -175,7 +175,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 call.outcome = outcome;
                 call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
-                if let Some(uses) = uses(detail) {
+                if let Some(uses) = words(name::noted(detail)) {
                     call.uses = Some(uses);
                     call.way = name::way(&call.worker, detail);
                 }
@@ -216,7 +216,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         },
                         worker: id.into(),
                         role: text("role").unwrap_or_default(),
-                        uses: uses(picked),
+                        uses: words(name::sent(detail, id)),
                         way: name::way(id, picked),
                         step,
                         start: at,
@@ -530,6 +530,19 @@ mod tests {
             "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_call_that_is_open_says_what_it_was_sent_off_with() {
+        let detail = json!({"step":1,"role":"writer","workers":["g","h","i"],
+            "models":{"g":"gemini-4-neon-high","h":"gemini-4-neon-high"},
+            "picked":{"g":{"model":"gemini-4-neon-low"}}});
+        let open = record(json!([{"event":"dispatch","at":5,"detail":detail}])).open_call();
+        let uses = open.unwrap()["uses"].take();
+        // One was picked for this call, one follows its worker, and of one nobody knows.
+        assert_eq!(uses["g"]["words"], "Gemini 4 Neon low");
+        assert_eq!(uses["h"]["words"], "Gemini 4 Neon high");
+        assert_eq!(uses.as_object().unwrap().len(), 2);
     }
 
     #[test]
