@@ -985,6 +985,23 @@ class UpkeepTests(unittest.TestCase):
                 [sys.executable, "-I", "-S", "-c", "import time;time.sleep(15)"], self.root, timeout=0.1
             )
 
+    def test_incomplete_homebrew_release_metadata_is_named(self):
+        formula = u.Install("gemini", "0.73.0", "homebrew-formula", self.bin / "gemini", self.brew, "0.73.0")
+        cask = u.Install("devin", "3000.12.32", "homebrew-cask", self.brew / "bin/devin", self.brew, "3000.12.32")
+        cases = (
+            (formula, {"name": "gemini-cli", "tap": "homebrew/core"}),
+            (formula, {"name": "gemini-cli", "tap": "homebrew/core", "versions": []}),
+            (formula, {"name": "gemini-cli", "tap": "homebrew/core", "versions": {"stable": None}}),
+            (cask, {"token": "devin-cli", "tap": "homebrew/cask"}),
+        )
+        for install, meta in cases:
+            with (
+                self.subTest(meta=meta),
+                patch.object(u, "public", return_value=json.dumps(meta).encode()),
+                self.assertRaisesRegex(u.Refusal, "invalid_metadata"),
+            ):
+                u.release(install, "latest", self.root)
+
     def test_malformed_metadata_fails_closed(self):
         for data in (b'{"a":1,"a":2}', b'{"error":"PRIVATE"}', b"[]", b"x" * (u.LIMIT + 1)):
             with self.assertRaises(u.Refusal):

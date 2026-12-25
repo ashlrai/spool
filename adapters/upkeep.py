@@ -576,6 +576,14 @@ def catalog(install):
     meta = decode(public("formulae.brew.sh", f"/api/{kind}/{token}.json"))
     require(meta.get(key) == token and meta.get("tap") == tap)
     require(not any(meta.get(k) for k in ("disabled", "deprecated", "pinned")), "unsupported_package")
+    if formula:
+        versions = meta.get("versions")
+        require(
+            isinstance(versions, dict) and isinstance(versions.get("stable"), str),
+            "invalid_metadata",
+        )
+    else:
+        require(isinstance(meta.get("version"), str), "invalid_metadata")
     return meta
 
 
