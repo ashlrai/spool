@@ -155,7 +155,7 @@ def run(exe, tool, args, folder, deadline):
                 child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
             with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.25)
-        if reader is None or not getattr(reader, "started", False):
+        if not getattr(reader, "started", False):
             with suppress(OSError):
                 child.stdout.close()
         raise
@@ -243,14 +243,11 @@ def advertised(text, usage, name=None):
         return False
     if name is None:
         return True
-    headings = {"commands:", "subcommands:"}
+    heading = "flags:" if usage == "agy login" else "(?:sub)?commands:"
     if usage == "devin":
-        headings.add("setup:")
+        heading += "|setup:"
     if agy_root:
-        headings.add("available subcommands:")
-    if usage == "agy login":
-        headings = {"flags:"}
-    heading = "|".join(map(re.escape, headings))
+        heading += "|available subcommands:"
     return bool(re.search(
         rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{re.escape(name)}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
         text,
@@ -279,9 +276,8 @@ def inspect(tool, deadline):
         said = command("--version")[1]
         require(re.fullmatch(version, said))
         # Some CLIs treat an unknown subcommand as a model prompt.
-        if not advertised(command("--help")[1], tool, group):
-            return result(evidence="unsupported")
-        if not advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:]):
+        if not (advertised(command("--help")[1], tool, group)
+                and advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:])):
             return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": re.search(VERSION, said).group()}
 
