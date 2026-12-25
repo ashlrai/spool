@@ -394,6 +394,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let valid_paths = state.symlink_metadata().is_ok_and(|m| m.is_dir());
     let token = env::var(TOKEN)
         .ok()
+        .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
     let unclaimed_only = matches!(
         opts.action,

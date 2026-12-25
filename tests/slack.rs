@@ -681,6 +681,20 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_token_with_a_trailing_line_break_still_authorizes_slack() {
+        let f = Fixture::simulated();
+        fs::write(f.root.path().join("runtime/mode"), "ok").unwrap();
+        let mut cmd = f.slack("check");
+        cmd.env(TOKEN, format!("{FAKE}\r\n"))
+            .stdin(Stdio::null());
+        assert_eq!(
+            receipt(cmd, 0),
+            json!({"state":"connected","sender":SENDER})
+        );
+        f.unclaimed();
+    }
+
+    #[test]
     fn checked_sender_digest_and_pagination_keep_reply_text_local() {
         let f = Fixture::simulated();
         assert_eq!(
