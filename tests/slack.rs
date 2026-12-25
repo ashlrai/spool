@@ -249,6 +249,21 @@ fn a_message_link_timestamp_explains_the_form_reconcile_needs() {
 }
 
 #[test]
+fn an_invalid_local_message_id_explains_where_to_find_one() {
+    let f = Fixture::setup();
+    let output = f.slack_for("invalid/id", "check").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("copy id from bus status"), "{error}");
+    // Following the message gets past this check.
+    let status = f.get("bus status");
+    let id = status["outbox"][0]["id"].as_str().unwrap();
+    assert_eq!(receipt(f.slack_for(id, "check"), 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn a_missing_pool_digest_explains_where_to_find_it() {
     let f = Fixture::setup();
     let output = f.command("bus slack --id handoff check").output().unwrap();
