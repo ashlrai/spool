@@ -1168,6 +1168,13 @@ fn plain_ascii_is_quoted_without_checking_each_character() {
 }
 
 #[test]
+fn repeated_unicode_letters_are_checked_once_when_text_is_quoted() {
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert_eq!(view::quote("ééé café", 80), "\"ééé café\"");
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 1);
+}
+
+#[test]
 fn menu_titles_are_quoted_only_when_shown() {
     let menu = view::Part {
         role: "MenuBarItem".into(),
