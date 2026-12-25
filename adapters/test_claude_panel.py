@@ -906,6 +906,15 @@ for sibling in [blank,settings] {
     precondition((try? View())?.rows == [week] && reads[note] == 2)
 }
 extraPages = []
+let deepDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
+    node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],[card(week[0],week[1],week[2])])])
+var shell = deepDialog
+for _ in 0..<12 { shell = node("AXGroup",[:],[shell]) }
+let deepMain = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[shell])
+page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[deepMain])
+parentReads = [:]
+precondition((try? View())?.rows == [week])
+precondition(parentReads.values.reduce(0,+) == 0)
 // Never enumerate chats, forms, input fields or nested web areas on Claude.
 let chat = node("AXStaticText",["AXValue":"Secret chat"])
 let chatList = node("AXList",[:],[chat])
