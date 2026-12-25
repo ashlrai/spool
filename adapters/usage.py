@@ -13,6 +13,7 @@ from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 import json
 import os
 import re
@@ -111,6 +112,7 @@ _STAMP = re.compile(
 )
 
 
+@lru_cache(maxsize=64)
 def reset_seconds(text):
     # Absolute RFC 3339 timestamps only. A countdown in an old snapshot
     # would incorrectly extend the window if added to the current time.

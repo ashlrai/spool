@@ -954,6 +954,16 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         self.assertEqual(readings, [RESET] * 64)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_reset_seconds_reuses_timestamp_conversion(self):
+        clear = getattr(usage.reset_seconds, "cache_clear", None)
+        parse = Mock(side_effect=usage.datetime.fromisoformat)
+        with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
+            if clear:
+                clear()
+            readings = [usage.reset_seconds(STAMP) for _ in range(64)]
+        self.assertEqual(readings, [RESET] * 64)
+        self.assertEqual(parse.call_count, 1)
+
     def test_agy_exact_named_group_and_window(self):
         data = agy()
         self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
