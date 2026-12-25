@@ -383,6 +383,8 @@ def answer(args):
                     target=dict(kind="hosted_session", provider=args.maker))
     try:
         job = json.load(sys.stdin)
+        if not isinstance(job, dict):
+            raise ValueError("expected a JSON object")
     except ValueError as failed:
         why = f"The job is not valid JSON: {failed}."
         if args.action == "start":
