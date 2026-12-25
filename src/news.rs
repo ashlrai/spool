@@ -623,7 +623,11 @@ fn safe_link(url: String, site: Option<&str>) -> String {
     let same_site = host(&url)
         .zip(site)
         .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
-    if clean && same_site { url } else { String::new() }
+    if clean && same_site {
+        url
+    } else {
+        String::new()
+    }
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
