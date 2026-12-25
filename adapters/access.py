@@ -154,19 +154,22 @@ def run(exe, tool, args, folder, deadline):
         if selectable:
             with child.stdout as stream, selectors.DefaultSelector() as selector:
                 selector.register(stream, selectors.EVENT_READ)
-                pieces, received = [], 0
+                pieces, received, delay = [], 0, 0.1
                 while received <= limit:
                     remaining = until - time.monotonic()
                     if remaining <= 0:
                         break
-                    if selector.select(min(0.1, remaining)):
+                    if selector.select(min(delay, remaining)):
                         piece = stream.read1(limit + 1 - received)
                         if not piece:
                             break
                         pieces.append(piece)
                         received += len(piece)
+                        delay = 0.1
                     elif child.poll() is not None:
                         break
+                    else:
+                        delay *= 3
                 body = b"".join(pieces)
         else:
             reader = background(read)

@@ -591,6 +591,39 @@ class Readiness(unittest.TestCase):
                              (1, "Not logged in"))
         self.assertEqual(thread.call_count, 0)
 
+    @unittest.skipIf(access.WINDOWS, "POSIX pipe")
+    def test_waiting_on_a_silent_posix_probe_backs_off_select_polls(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "rb")
+        self.addCleanup(stream.close)
+        self.addCleanup(os.close, write_fd)
+        now = [0.0]
+        selects = []
+
+        class FakeSelector:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def register(self, fileobj, events):
+                pass
+
+            def select(self, timeout=None):
+                selects.append(timeout)
+                now[0] += timeout
+                return []
+
+        fake = Mock(returncode=0, stdout=stream)
+        fake.poll.return_value = None
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access.selectors, "DefaultSelector", FakeSelector), \
+                patch.object(access.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(access.Unavailable):
+                access.run(self.root, "codex", ("login", "status"), self.root, 5.0)
+        self.assertLessEqual(len(selects), 5)
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:
