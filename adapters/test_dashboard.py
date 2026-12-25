@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+from fractions import Fraction
 import io
 import json
 import os
@@ -61,6 +62,29 @@ class Dashboard(unittest.TestCase):
         pending = datetime.datetime(2030, 3, 10, 1, 45, tzinfo=ZONE)
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 2:30 AM", ZONE, int(pending.timestamp()))
+
+    def test_meter_numbers_do_not_build_fraction_objects(self):
+        calls = []
+
+        def counted(value):
+            calls.append(value)
+            return Fraction(value)
+
+        rows = [
+            [
+                f"Meter {i}",
+                "36.123% used" if i % 2 == 0 else "$3.48 / $15 USD used",
+                "Resets Thursday 6:00 PM",
+            ]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        with mock.patch.dict(D["normalize"].__globals__, {"Fraction": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 6387)
+        self.assertEqual(result["windows"]["win_1"]["remaining_bps"], 7680)
+        self.assertEqual(calls, [])
 
     def test_claude_daily_reset_never_borrows_a_weekly_deadline(self):
         def read(key, label):
