@@ -464,11 +464,9 @@ class Door(BaseHTTPRequestHandler):
         if not empty and (answer.status == 206 or answer.getheader("Content-Range")):
             raise Refused(502, "the service sent a part of an answer, where a key could not be seen")
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
-        clean = lambda text: scrub.feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         stream = not empty and self.request_version != "HTTP/1.0"
         drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
-        self.started = True
-        self.send_response_only(answer.status, clean(answer.reason or ""))
+        kept = []
         for name, value in answer.getheaders():
             if name.lower() in drop:
                 continue
@@ -477,7 +475,28 @@ class Door(BaseHTTPRequestHandler):
                 here = f"http://{self.headers['Host']}/{host}"
                 there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
                 value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
-            self.send_header(name, clean(value))
+            kept.append((name, value))
+        raw = [
+            (answer.reason or "").encode("latin-1", "replace"),
+            *(value.encode("latin-1", "replace") for _, value in kept),
+        ]
+        if len(raw) < 2:
+            cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
+        else:
+            joined = b"".join(raw)
+            boundary = next(
+                (bytes((n,)) for n in range(256)
+                 if n not in joined and all(n not in form and n not in label for form, label in scrub.keys)),
+                None,
+            )
+            if boundary is None:
+                cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
+            else:
+                cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
+        self.started = True
+        self.send_response_only(answer.status, cleaned[0])
+        for (name, _), value in zip(kept, cleaned[1:]):
+            self.send_header(name, value)
         if stream:
             self.send_header("Transfer-Encoding", "chunked")
         elif empty and lengths:

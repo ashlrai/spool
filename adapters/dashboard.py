@@ -96,6 +96,12 @@ def date_time(value, zone):
         int(minute),
     )
     if shown not in zone_names(local, zone):
+        require(
+            re.fullmatch(
+                r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-]\d{1,2}(?::\d{2})?)",
+                shown,
+            )
+        )
         key = getattr(zone, "key", str(zone))
         raise TimeZoneMismatch(
             f"displayed time zone {shown!r} does not match --timezone {key!r}"

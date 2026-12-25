@@ -249,6 +249,14 @@ class UpkeepTests(unittest.TestCase):
             actual = u.release(self.claude, "stable", self.root)
             self.assertEqual(actual, "2.1.346")
 
+    def test_non_ascii_claude_release_is_refused_as_invalid_version(self):
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "public", return_value=b"\xff"),
+        ):
+            row = self.cli("--check", "--tool", "claude")["claude"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_version"))
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
@@ -951,6 +959,28 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.quiet(bot, self.root, False)
         self.assertEqual(path.call_count, 0)
+
+    def test_quiet_normalizes_duplicate_process_images_once(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [
+            f"10 1 02-01:00:00 {main}",
+            *(f"{100 + i} 1 01:00:00 /usr/bin/python3" for i in range(50)),
+        ]
+        raw = "\n".join(lines).encode()
+        calls = []
+        convert = u.path_key
+
+        def counted(value, platform_name=None):
+            calls.append(value)
+            return convert(value, platform_name)
+
+        with (
+            patch.object(u, "command", return_value=raw),
+            patch.object(u, "path_key", counted),
+        ):
+            u.quiet(bot, self.root, False)
+        self.assertEqual(calls, [str(bot.path), main, "/usr/bin/python3"])
 
     @unittest.skipIf(os.name == "nt", "only a Mac asks this")
     def test_a_program_that_ended_is_not_alive(self):

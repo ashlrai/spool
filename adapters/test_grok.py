@@ -737,6 +737,37 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
 
+    def test_a_stalled_local_cli_is_reported_as_timeout(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        child = Mock()
+        child.stdout = io.BytesIO(b"")
+        future = Mock()
+        future.result.side_effect = concurrent.futures.TimeoutError()
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.background", return_value=future),
+            patch("grok.stop_child"),
+        ):
+            dry = self.invoke(["inventory"])
+            self.assertEqual((dry["cli"], dry["usage"]), ("timeout", "offline"))
+            full = self.invoke(["inventory", "--usage"])
+            self.assertEqual((full["cli"], full["usage"]), ("timeout", "timeout"))
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", return_value=child),
+            patch(
+                "grok.background",
+                side_effect=[Mock(result=Mock(return_value=b"grok 1.0.0")), future],
+            ),
+            patch("grok.local_scan", return_value=True),
+            patch("grok.stop_child"),
+        ):
+            usage = self.invoke(["inventory", "--usage"])
+            self.assertEqual((usage["cli"], usage["usage"]), ("ok", "timeout"))
+
     def test_cloud_decoder_value_errors_are_invalid_responses(self):
         client = self.reply(200, [{"id": MODEL}])
         with patch("grok.decode", side_effect=ValueError("bad input")):

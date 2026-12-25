@@ -382,14 +382,19 @@ def quiet(install, cwd, now):
     prefix = root.rstrip(os.sep) + os.sep
     rows = {}
     children = {}
+    seen = {}
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
         young = "-" not in age and not hours and minutes < 15
-        norm = path_key(image)
+        own = seen.get(image)
+        if own is None:
+            norm = path_key(image)
+            own = norm == root or norm.startswith(prefix)
+            seen[image] = own
         pid_num, parent_num = int(pid), int(parent)
-        rows[pid_num] = young, norm == root or norm.startswith(prefix)
+        rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)
     inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
     queue = list(inside)
@@ -616,7 +621,7 @@ def release(install, channel, cwd):
         return None
     if tool == "claude" and install.manager == "native":
         value = public("downloads.claude.ai", "/claude-code-releases/" + channel)
-        return version(tool, value.decode("ascii").strip())
+        return version(tool, value.decode("ascii", "replace").strip())
     if tool == "grok" and install.manager == "native":
         raw = command([install.path, "--no-auto-update", "update", "--check", "--json"], cwd, timeout=12)
         info = decode(raw, allow_empty_error=True)

@@ -661,6 +661,23 @@ class Dashboard(unittest.TestCase):
         self.assertIn("Correct --timezone", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_unexpected_date_suffix_never_leaks_page_text_to_the_log(self):
+        row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM page-secret-token"]
+        argv = [
+            "dashboard.py", "openai", "--browser", "safari", "--account", "Example",
+            "--timezone", "America/New_York", "--map", "credit=grant",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: [row]}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertNotIn("page-secret-token", raised.exception.code)
+        self.assertIn("Check the focused page", raised.exception.code)
+
     def test_clock_and_currency_ambiguity_fail_closed(self):
         for value in [
             "Mar 10, 2030, 2:35 AM EST",

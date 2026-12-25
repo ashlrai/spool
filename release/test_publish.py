@@ -513,6 +513,17 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.head, NEW)
         self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
 
+    def test_a_release_that_github_does_not_list_after_publication_is_named(self):
+        listed = publish.releases
+
+        def releases():
+            return [] if self.out else listed()
+
+        with patch.object(publish, "releases", releases):
+            with self.assertRaisesRegex(publish.ReleaseError, f"does not list v{self.now} after publication"):
+                self.run_all()
+        self.assertEqual(self.out, [f"v{self.now}"])
+
     def test_the_website_leads_to_a_release_as_soon_as_it_is_public(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         new = publish.successor(self.now)

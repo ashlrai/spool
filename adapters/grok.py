@@ -189,7 +189,7 @@ class JsonScan(UsageScan):
 
 
 def local_process(binary, args, cwd, env, deadline, consume):
-    require(time.monotonic() < deadline)
+    require(time.monotonic() < deadline, "timeout")
     try:
         child = subprocess.Popen(
             [binary, "--no-auto-update", *args],
@@ -210,6 +210,8 @@ def local_process(binary, args, cwd, env, deadline, consume):
 
     try:
         return bounded(read, deadline - time.monotonic())
+    except (concurrent.futures.TimeoutError, TimeoutError, subprocess.TimeoutExpired):
+        raise Problem("timeout") from None
     finally:
         stop_child(child)
 
@@ -332,6 +334,11 @@ def inventory(usage):
     except Problem as exc:
         if str(exc) == "missing":
             return unavailable("missing")
+        if str(exc) == "timeout":
+            if info["cli"] == "ok":
+                info["usage"] = "timeout"
+            else:
+                return unavailable("timeout")
         if str(exc) == "oversized" and info["cli"] == "ok":
             info["usage"] = "invalid_response"
     except Exception:
