@@ -537,6 +537,7 @@ for (const bad of [
   t=>t.closest=s=>s.includes("aria-busy"), t=>t.closest=s=>s.includes("form"),
   t=>t.querySelector=s=>s.includes("form"), t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
+  (_,r,c)=>{ c.value=""; c.getAttribute=()=>" Next\n  page "; },
 ]) if (project(bad)!=="") process.exit(2);
 """
         self.node(harness, body)
