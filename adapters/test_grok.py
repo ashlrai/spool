@@ -422,6 +422,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.end())
         self.assertLess(step.call_count * 10, len(description))
 
+    def test_help_fast_path_resets_at_newline_without_extra_token_scan(self):
+        scan = grok.UsageScan()
+        with patch("grok.TOKEN_START", wraps=grok.TOKEN_START) as start:
+            scan.feed(b"  usage    p.\n  other    plan\n")
+        self.assertFalse(scan.end())
+        start.assert_not_called()
+        multi = grok.UsageScan()
+        multi.feed(b"  usage    p..\n  other    plan\n")
+        self.assertFalse(multi.end())
+
     def test_help_probes_stop_reading_at_the_flag_line(self):
         class Pipe(io.BytesIO):
             def __init__(self, raw):

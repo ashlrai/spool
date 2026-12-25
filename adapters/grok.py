@@ -105,10 +105,11 @@ class UsageScan:
                         return
                     self.plan = 0
                     pos = finish.start()
-                start = TOKEN_START(chunk, pos)
-                if start is None:
-                    return
-                pos = start.start()
+                if chunk[pos] != 10:
+                    start = TOKEN_START(chunk, pos)
+                    if start is None:
+                        return
+                    pos = start.start()
             byte = chunk[pos]
             pos += 1
             if byte == 10:
