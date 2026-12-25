@@ -455,6 +455,9 @@ class Door(BaseHTTPRequestHandler):
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
+        # A part of an answer can start in the middle of a key.
+        if not empty and answer.getheader("Content-Range"):
+            raise Refused(502, "the service sent a part of an answer, where a key could not be seen")
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         clean = lambda text: scrub.feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         stream = not empty and self.request_version != "HTTP/1.0"
