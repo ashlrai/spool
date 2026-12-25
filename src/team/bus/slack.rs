@@ -448,6 +448,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     if token.is_none()
         && valid_paths
+        && matches!(opts.action, Action::Check { pending: true, .. })
+        && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
+        && pending["sender_sha256"].as_str().is_none()
+    {
+        return Ok(hold("sender_unbound"));
+    }
+    if token.is_none()
+        && valid_paths
         && matches!(opts.action, Action::Replies { .. })
         && !delivered(pool, &state, scope, &opts.id)
     {

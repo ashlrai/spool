@@ -363,7 +363,7 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
     assert_eq!(receipt(f.slack("check"), 1), hold("local_hold"));
     assert_eq!(
         receipt(f.slack("check --pending"), 1),
-        hold("missing_oauth")
+        hold("sender_unbound")
     );
 }
 
@@ -378,6 +378,19 @@ fn an_unbound_reconcile_reports_sender_before_slack_authorization() {
         f.digest
     );
     assert_eq!(receipt(f.slack(&reconcile), 1), hold("sender_unbound"));
+}
+
+#[test]
+fn an_unbound_pending_check_reports_sender_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let pending = f.get("bus pending --id handoff");
+    assert!(pending.get("sender_sha256").is_none());
+    assert_eq!(
+        receipt(f.slack("check --pending"), 1),
+        hold("sender_unbound")
+    );
+    assert_eq!(f.get("bus pending --id handoff"), pending);
 }
 
 #[test]
