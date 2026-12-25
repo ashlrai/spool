@@ -244,6 +244,9 @@ def formula(release):
     needed = {names(tag, target)[0] for _, _, target in BREW} | {"SHA256SUMS"}
     if not needed <= files:
         return None  # Somebody made it by hand.
+    path = ROOT / FORMULA
+    if path.is_file() and f"https://github.com/{REPO}/releases/download/{tag}/" in path.read_text(encoding="utf-8"):
+        return None
     text = formula_text(tag, checksums(tag))
     return put(f"Spool {tag} in Homebrew", FORMULA, text)
 

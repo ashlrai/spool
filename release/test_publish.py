@@ -394,6 +394,12 @@ class PublishTests(unittest.TestCase):
             self.assertIsNone(self.run_all())
         self.assertEqual(read.call_count, 1)
 
+    def test_the_formula_checksums_are_not_downloaded_when_already_current(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}
+        with patch.object(self, "sums", wraps=self.sums) as read:
+            self.assertIsNone(self.run_all())
+        self.assertEqual(read.call_count, 0)
+
     def test_a_young_release_is_not_followed_by_another_at_once(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for hours, published in ((23, False), (25, True)):
