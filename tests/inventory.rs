@@ -1961,6 +1961,27 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     assert_eq!(p.ok(&["access"])["machines"]["local"]["scan_failed"], true);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_truncated_sign_in_scan_marker_cannot_clear_the_failure() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    write(&path, sign_ins(p.now).to_string());
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    p.ok(&["access", "--host", PEER, "--refresh"]);
+    let marker = path.with_extension("failed");
+    let started = fs::read_to_string(&marker).unwrap();
+    write(&marker, &started[..started.len() / 2]);
+    let peer = &p.ok(&["access", "--host", PEER])["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+    write(&marker, json!([p.now - 5]).to_string());
+    let peer = &p.ok(&["access", "--host", PEER])["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+}
+
 #[test]
 fn an_unreadable_sign_in_predecessor_keeps_only_its_replacement() {
     let p = Pool::new();

@@ -123,7 +123,7 @@ fn refresh_host(
         Ok(None) => 0,
         Err(_) => u64::MAX,
     };
-    save(&failed, &previous)?;
+    save(&failed, &[previous])?;
     let programs: Vec<_> = agents::programs()
         .map(|(_, name)| name.to_owned())
         .collect();
@@ -226,7 +226,13 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     let started = (meta.file_type().is_file() && meta.len() <= 64)
                         .then(|| fs::read_to_string(&failed).ok())
                         .flatten()
-                        .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
+                        .and_then(|text| {
+                            let text = text.trim();
+                            serde_json::from_str::<[u64; 1]>(text)
+                                .map(|started| started[0])
+                                .or_else(|_| serde_json::from_str::<u64>(text))
+                                .ok()
+                        });
                     let row = Access::read_path(&path)?;
                     let replaced = modified(&path)
                         .zip(modified(&failed))
