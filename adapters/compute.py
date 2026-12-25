@@ -50,6 +50,10 @@ def pages(value, size):
     return value * size if value is not None and value >= 0 and size and size > 0 else None
 
 
+def within(value, total):
+    return value if value is not None and total is not None and 0 <= value <= total else None
+
+
 def busy(first, last):
     # Both samples are cumulative (busy, idle). Regressions and stale samples
     # do not mean a machine is idle.
@@ -671,14 +675,10 @@ def sample(machine):
               "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
         raise ValueError
     memory["ram_total_bytes"] = total
-    available = memory.get("ram_available_bytes")
-    if available is not None and not 0 <= available <= total:
-        memory["ram_available_bytes"] = None
+    available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
     if memory.get("memory_pressure") == "unknown":
-        memory["memory_pressure"] = memory_signal(total, memory.get("ram_available_bytes"))
-    used, swap = memory.get("swap_used_bytes"), memory.get("swap_total_bytes")
-    if used is not None and (swap is None or not 0 <= used <= swap):
-        memory["swap_used_bytes"] = None
+        memory["memory_pressure"] = memory_signal(total, available)
+    memory["swap_used_bytes"] = within(memory.get("swap_used_bytes"), memory.get("swap_total_bytes"))
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
         load = None
