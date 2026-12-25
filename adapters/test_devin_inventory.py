@@ -148,6 +148,10 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan: Max\n\x1b(BPlan: Free",
             "Logged in\nPlan: Max\n\x1b(BExpired",
             "\x1b_Logged in\x1b\\\nPlan: Max",
+            "\x1b_Logged in\nPlan: Max",
+            "\x1b]Logged in\nPlan: Max",
+            "\x1b_Logged in\nPlan: Max\x1b[0m",
+            "\x9d0;title\nLogged in\nPlan: Max",
             "Logged in\n\u2028Plan: Max",
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
