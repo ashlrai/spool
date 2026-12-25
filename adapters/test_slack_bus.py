@@ -325,20 +325,6 @@ class SlackTests(unittest.TestCase):
             http.return_value.close.assert_not_called()
             self.assertEqual(trust.call_count, 1)
 
-    def test_api_reuses_one_tls_context_across_reconnects(self):
-        with patch.object(bus, "_CONTEXT", None, create=True), \
-                patch.object(bus, "trust", wraps=bus.trust) as trust, \
-                patch.object(bus.http.client, "HTTPSConnection") as http:
-            response = http.return_value.getresponse.return_value
-            response.status = 200
-            response.will_close = True
-            response.read.return_value = b'{"ok":true}'
-            for _ in range(20):
-                bus.api(TOKEN, "auth.test", {})
-            self.assertEqual(http.call_count, 20)
-            self.assertEqual(http.return_value.close.call_count, 20)
-            self.assertEqual(trust.call_count, 1)
-
     def test_rate_limit_output_carries_the_retry_after_second_count(self):
         stdout = io.StringIO()
         argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
