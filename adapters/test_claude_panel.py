@@ -708,6 +708,7 @@ FileHandle.standardOutput.write(result)
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
@@ -722,6 +723,7 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     if key == "AXValue" { valueReads[node,default:0] += 1 }
+    if key == "AXParent" { parentReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
@@ -900,11 +902,16 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
                      [reset] + ["Weekly reset",expires].map { node("AXStaticText",["AXValue":$0]) })
     precondition(rows([["This week","100% used",week[2]]],[offer]) != nil)
     let confirm = node("AXButton",["AXTitle":"Reset for free"])
+    var branch = node("AXGroup",[:],[confirm])
+    for _ in 0..<12 { branch = node("AXGroup",[:],[branch]) }
     modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog","AXTitle":title],
-                 [node("AXStaticText",["AXValue":"Use your weekly reset?"]),confirm] + extra)
+                 [node("AXStaticText",["AXValue":"Use your weekly reset?"]),branch] + extra)
+    guard let view = try? View() else { return false }
     pressed = []
-    let done = (try? redeem(View(),deadline:deadline,remaining:0)) != nil
+    parentReads = [:]
+    let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
+    precondition(parentReads.values.reduce(0,+) == 0)
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))

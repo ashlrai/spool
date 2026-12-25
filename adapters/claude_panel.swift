@@ -955,7 +955,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
 func parentArea(_ n: AXUIElement) throws -> AXUIElement {
     var p=n
     for _ in 0..<40 {
-        p=try parent(p)
+        if let known=knownParents[p] {p=known} else {p=try parent(p)}
         if role(p)=="AXWebArea" {return p}
     }
     throw PanelError.unavailable
