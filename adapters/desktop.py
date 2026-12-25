@@ -98,6 +98,9 @@ def regular_file(path):
     # lstat so a symlink, writable helper, or writable folder cannot run beside this adapter.
     try:
         mode = path.lstat().st_mode
+    except OSError:
+        return None
+    try:
         folder = path.parent.lstat().st_mode
     except OSError:
         return False
@@ -284,18 +287,19 @@ def main(argv):
                 "Use an offline mode listed in --help."
             )
             require(sys.platform == "darwin")
-            if not regular_file(HELPER):
+            status = regular_file(HELPER)
+            if not status:
                 # Tell a missing helper from one refused for what it is.
-                if os.path.lexists(HELPER):
+                if status is None:
+                    message = (
+                        "No display reading. desktop.swift is missing beside this adapter. "
+                        "Restore the original file there or use an offline mode listed in --help."
+                    )
+                else:
                     message = (
                         "No display reading. desktop.swift beside this adapter is a link, is not "
                         "readable, or others can write or replace it. Restore the original file "
                         "and run chmod u+r,go-w on it and chmod go-w on its folder."
-                    )
-                else:
-                    message = (
-                        "No display reading. desktop.swift is missing beside this adapter. "
-                        "Restore the original file there or use an offline mode listed in --help."
                     )
                 raise ValueError()
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."

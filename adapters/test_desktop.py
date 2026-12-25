@@ -502,6 +502,35 @@ class DesktopTests(unittest.TestCase):
             self.display([WEEK], {"weekly": weekly})
         self.assertEqual(reads, ["lstat", "lstat"])
 
+    def test_missing_or_refused_helper_reads_status_once(self):
+        reads = []
+        real_lstat = Path.lstat
+        real_lexists = os.path.lexists
+
+        def note_lstat(path, *args, **kwargs):
+            if os.fspath(path) == os.fspath(desktop.HELPER):
+                reads.append("lstat")
+            return real_lstat(path, *args, **kwargs)
+
+        def note_lexists(path):
+            if os.fspath(path) == os.fspath(desktop.HELPER):
+                reads.append("lexists")
+            return real_lexists(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "desktop.swift"
+            writable = Path(tmp) / "writable.swift"
+            writable.write_text('print("[]")\n')
+            writable.chmod(0o666)
+            with (
+                patch.object(Path, "lstat", note_lstat),
+                patch("desktop.os.path.lexists", side_effect=note_lexists),
+            ):
+                for helper in (missing, writable):
+                    with patch("desktop.HELPER", helper):
+                        self.display([WEEK])
+        self.assertEqual(reads, ["lstat", "lstat"])
+
     def test_report_reuses_compiled_patterns(self):
         calls = []
         real_fullmatch = desktop.re.fullmatch
