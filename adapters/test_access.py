@@ -152,6 +152,8 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Not logged in.\nFailed to fetch from server: Connection failed"),
             ("devin", 0, "Logged in (via Devin).\nToken expired"),
             ("devin", 0, "Logged in (via Devin).\nFailed to fetch from server: Invalid token"),
+            ("devin", 0, "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)."
+             " Token expired\nLogged in (via Devin)."),
             ("devin", 0, "Authentication failed"), ("devin", 1, "Logged in"),
             ("devin", 2, "Not logged in."), ("devin", 0, ""),
             ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
