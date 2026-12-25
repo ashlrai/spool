@@ -20,6 +20,7 @@ pub(crate) use receipt::open_receipt;
 
 use crate::{
     activity::{self, Spent},
+    models::name,
     patch, show,
     spec::*,
     store::*,
@@ -222,6 +223,9 @@ pub(crate) struct Entry {
     pub(crate) units: u64,
     pub(crate) action: Option<String>,
     pub(crate) writer: Option<String>,
+    /// What its writer worked with. The same worker can have another model by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<name::Use>,
     pub(crate) handoffs: u64,
     binding: Option<String>,
     pub(crate) reason: Option<String>,
@@ -251,6 +255,7 @@ impl Entry {
     fn update_route(&mut self, rec: &Record) {
         let (writer, handoffs) = rec.route();
         self.writer = writer.map(str::to_owned);
+        self.used = writer.and_then(|id| rec.worked_with(id));
         self.handoffs = handoffs;
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
@@ -843,6 +848,13 @@ impl Queue<'_> {
         if !active && e.why.as_deref() == Some(work::BUSY) {
             view.as_object_mut().map(|row| row.remove("why"));
         }
+        view.as_object_mut().map(|row| row.remove("used"));
+        let tell = |view: &mut Value, used: Option<name::Use>| {
+            if let Some(words) = used.and_then(|used| name::in_words(&used)) {
+                view["uses"] = words;
+            }
+        };
+        tell(&mut view, e.used.clone());
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -861,6 +873,7 @@ impl Queue<'_> {
             view["writer"] = json!(writer);
             view["handoffs"] = json!(handoffs);
             view["units"] = json!(rec.units);
+            tell(&mut view, writer.and_then(|id| rec.worked_with(id)));
         }
         if let Some(call) = call {
             view["units"] = json!(call.total_units);
@@ -1271,6 +1284,7 @@ impl Queue<'_> {
             units: 0,
             action: None,
             writer: None,
+            used: None,
             handoffs: 0,
             binding: None,
             reason: None,
