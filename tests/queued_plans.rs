@@ -1040,6 +1040,27 @@ fn cancelling_an_unreadable_registration_does_not_call_the_plan_missing() {
 }
 
 #[test]
+fn a_plan_that_cannot_be_opened_is_not_reported_as_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    let mode = fs::metadata(&file).unwrap().permissions();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root is not held back by a missing permission.
+    if fs::read(&file).is_ok() {
+        fs::set_permissions(&file, mode).unwrap();
+        return;
+    }
+    let error = d.refused(&["cancel-plan", "fix"]);
+    fs::set_permissions(&file, mode).unwrap();
+    assert!(error.contains("Permission denied"), "{error}");
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+    assert_eq!(d.run(&["work"])["jobs"], json!([]));
+    assert_eq!(d.calls(), 0);
+}
+
+#[test]
 fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
     let d = Shift::new(&["fix"]);
     d.enqueue("fix", false);

@@ -202,6 +202,10 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         !entry_missing(&file)?,
         "there is no plan called {id}. `spool queue status` lists them"
     );
+    // One that cannot be opened may be whole, and would go on once it can be.
+    if file.symlink_metadata()?.is_file() {
+        fs::File::open(&file)?;
+    }
     let Ok(mut t) = ticket(q, id) else {
         // A damaged registration publishes nothing, but a begun child could go on.
         retract(q, id, 32)?;
