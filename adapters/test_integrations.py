@@ -666,6 +666,32 @@ class Integrations(unittest.TestCase):
             tracemalloc.stop()
         self.assertLess(peak, scan.MAX_ROWS * 8)
 
+    def test_codex_plugins_avoid_copying_single_or_overflowing_marketplaces(self):
+        import tracemalloc
+
+        unknown = {"name": PRIVATE, "installed": True}
+        single = {"marketplaces": [{"plugins": [unknown] * scan.MAX_ROWS}]}
+        overflow = {
+            "marketplaces": [
+                {"plugins": [CODEX_PLUGIN] * scan.MAX_ROWS},
+                {"plugins": [CODEX_PLUGIN]},
+            ]
+        }
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            result = scan.codex_plugins(single)
+            _, single_peak = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            with self.assertRaises(ValueError):
+                scan.codex_plugins(overflow)
+            _, overflow_peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(result, {"state": "ok", "items": [], "other": scan.MAX_ROWS})
+        self.assertLess(single_peak, scan.MAX_ROWS * 2)
+        self.assertLess(overflow_peak, scan.MAX_ROWS * 2)
+
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [
             b'[{"id":"github","id":"canva"}]',
