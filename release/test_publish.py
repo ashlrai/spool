@@ -655,6 +655,25 @@ class PublishTests(unittest.TestCase):
         self.run_all()
         self.assertFalse([d for d in self.did if f"-m Spool v{self.now}\n" in d])
 
+    def test_an_entry_without_a_cutoff_ends_at_the_commit_that_added_it(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Documented")
+        (repo / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nBy hand.\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "--quiet", "-m", "Notes by hand")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Late")
+
+        def run(*argv, **_):
+            return "[]" if argv[0] == "gh" else git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run), patch.object(publish, "written", return_value=None) as asked:
+            publish.entry("v0.1.1", "v0.1.0")
+        self.assertEqual([change["title"] for change in asked.call_args[0][1]], ["Late"])
+
     def test_a_pull_request_is_one_change_and_each_of_the_loop_too(self):
         repo, pulls = self.root / "repo", []
         repo.mkdir()

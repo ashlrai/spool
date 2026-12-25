@@ -413,8 +413,10 @@ def entry(tag, before):
     if not before:
         return "The first release."
     # Up to there the last entry goes. Some of what came later was released with it.
-    noted = run("git", "log", "-1", "--format=%(trailers:key=Changes-Until,valueonly)", "-S", f"## {before} (", "--", CHANGELOG)
-    sent, own = merged(noted or before)
+    found = run("git", "log", "-1", "--format=%H%x00%(trailers:key=Changes-Until,valueonly)",
+                "-S", f"## {before} (", "--", CHANGELOG)
+    added, _, noted = found.partition("\0")
+    sent, own = merged(noted or added or before)
     text = written(before, sent + own) or changelog.titles(sent + own, before, tag)
     # The Git author name used for grouping does not establish who made a change or how it was verified.
     return text.strip()
