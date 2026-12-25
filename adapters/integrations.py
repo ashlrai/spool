@@ -227,9 +227,9 @@ def codex_plugins(result):
     require(isinstance(result["marketplaces"], list) and len(result["marketplaces"]) <= MAX_ROWS)
     rows = []
     for market in result["marketplaces"]:
-        require(isinstance(market["plugins"], list))
-        rows.extend(market["plugins"])
-        require(len(rows) <= MAX_ROWS)
+        plugins = market["plugins"]
+        require(isinstance(plugins, list) and len(rows) + len(plugins) <= MAX_ROWS)
+        rows.extend(plugins)
 
     def project(row):
         require(row["installed"] is True and isinstance(row["name"], str))

@@ -510,6 +510,20 @@ class Integrations(unittest.TestCase):
             {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 0},
         )
 
+    def test_oversized_codex_marketplace_is_rejected_without_copying_rows(self):
+        import tracemalloc
+
+        oversized = {"marketplaces": [{"plugins": [CODEX_PLUGIN] * (scan.MAX_ROWS * 100)}]}
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            with self.assertRaises(ValueError):
+                scan.codex_plugins(oversized)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, scan.MAX_ROWS * 8)
+
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [
             b'[{"id":"github","id":"canva"}]',
