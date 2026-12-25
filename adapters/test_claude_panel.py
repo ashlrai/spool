@@ -1269,6 +1269,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }

@@ -1009,11 +1009,13 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
         let modal = try only(next)
+        try check(!isBusy(modal))
         // Walk every allowed role inside the confirmation so nothing hides inside a heading, image or button.
         let allowed = ["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"]
         var todo = try children(modal).map { ($0, false) }, items = [AXUIElement](), proseNodes = [AXUIElement]()
         for _ in 0..<1800 {
             guard let (n, inButton) = todo.popLast() else { break }
+            try check(!isBusy(n))
             let r = role(n)
             let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
             try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind))
