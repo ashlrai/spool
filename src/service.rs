@@ -1118,14 +1118,17 @@ impl Keeper<'_> {
                         .and_then(|_| serde_json::from_slice(raw).ok())
                         .unwrap_or(Value::Null)
                 };
-                let mut error = told(&out.stderr)["error"].take();
-                if error.is_null() && !out.status.success() {
-                    let said = String::from_utf8_lossy(&out.stderr);
-                    error = json!(cause(&out.status, said.trim()));
-                }
+                let stderr = told(&out.stderr);
+                let error = (!out.status.success()).then(|| match stderr["error"].as_str() {
+                    Some(error) => error.chars().take(500).collect(),
+                    None => {
+                        let said = String::from_utf8_lossy(&out.stderr);
+                        cause(&out.status, said.trim())
+                    }
+                });
                 (told(&out.stdout), error)
             }
-            Err(err) => (Value::Null, json!(err.to_string())),
+            Err(err) => (Value::Null, Some(err.to_string())),
         };
         self.log(json!({"event":"upkeep", "status":done["status"], "error":error}));
         Ok(())

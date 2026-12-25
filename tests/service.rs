@@ -1513,3 +1513,30 @@ fn status_says_why_an_unreadable_record_could_not_be_read() {
     assert!(says(&status, "summary", "unknown form"), "{status}");
     assert!(says(&status, "summary", "spool service start"), "{status}");
 }
+
+#[test]
+fn upkeep_caps_json_errors_in_the_log() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    let long = "x".repeat(700);
+    let broken = format!(
+        r#"#!/bin/sh
+here=${{0%/*}}
+case "$*" in
+*" upkeep "*) printf '%s\n' '{{"error":"{long}"}}' >&2; exit 1;;
+esac
+exec "$here/real" "$@"
+"#
+    );
+    let new = place.tools().join("broken");
+    executable(&new, &broken);
+    fs::rename(new, place.program()).unwrap();
+    let before = place.events("upkeep").len();
+    place.until("two more upkeeps", || {
+        place.events("upkeep").len() >= before + 2
+    });
+    let last = place.events("upkeep").pop().unwrap();
+    let error = last["error"].as_str().unwrap();
+    assert_eq!(error.chars().count(), 500, "{last}");
+    place.end();
+}
