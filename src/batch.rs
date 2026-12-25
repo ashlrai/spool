@@ -489,15 +489,63 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         // A job whose agent may still work is uncertain and never enters this
         // set. Only an explicit resume may recover running work.
         if !resuming.is_empty() {
+            projection = Ledger::load(state)?;
+            let at = now();
+            let mut ready = vec![];
+            for &i in &resuming {
+                let action = &pool.actions[&manifest.started[&tasks[i].run]];
+                if action.readers.iter().chain([&action.writer]).all(granted)
+                    && tasks[i].project(&mut projection, action, at).is_ok()
+                {
+                    ready.push(i);
+                    if ready.len() == usize::from(options.jobs) {
+                        break;
+                    }
+                }
+            }
             attempted_at = now();
-        }
-        for i in std::mem::take(&mut resuming) {
-            let had_paused = !paused.is_empty();
-            results[i] = tasks[i].execute(None, &manifest)?;
-            if results[i]["status"] == "paused" {
-                paused.insert(i);
-            } else if had_paused {
-                siblings_finished = true;
+            if ready.is_empty() {
+                for i in std::mem::take(&mut resuming) {
+                    let had_paused = !paused.is_empty();
+                    results[i] = tasks[i].execute(None, &manifest)?;
+                    if results[i]["status"] == "paused" {
+                        paused.insert(i);
+                    } else if had_paused {
+                        siblings_finished = true;
+                    }
+                }
+            } else {
+                for &i in &ready {
+                    resuming.remove(&i);
+                }
+                let mut finished = false;
+                thread::scope(|scope| -> Result<()> {
+                    let bound = &manifest;
+                    let handles: Vec<_> = ready
+                        .into_iter()
+                        .map(|i| {
+                            let task = &tasks[i];
+                            (i, scope.spawn(move || task.execute(None, bound)))
+                        })
+                        .collect();
+                    for (i, h) in handles {
+                        results[i] = h
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("batch worker panicked"))??;
+                        if results[i]["status"] == "paused" {
+                            paused.insert(i);
+                        } else {
+                            finished = true;
+                        }
+                    }
+                    Ok(())
+                })?;
+                if finished && !paused.is_empty() {
+                    siblings_finished = true;
+                }
+                if !resuming.is_empty() {
+                    continue;
+                }
             }
         }
         if !options.plan {

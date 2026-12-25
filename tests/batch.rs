@@ -1610,3 +1610,112 @@ fn an_interrupted_manifest_write_names_the_file_on_resume() {
     assert!(stderr.contains("manifest.json"), "{stderr}");
     assert_eq!(batch.calls(), "a writer\n");
 }
+
+#[test]
+fn resume_runs_ready_jobs_in_parallel_across_groups() {
+    let mut ids: Vec<String> = (0..10).map(|i| format!("job-{i}")).collect();
+    let mut actions: Vec<String> = (0..10).map(|i| format!("w{i}")).collect();
+    ids.push("recovery".into());
+    actions.push("rec".into());
+    let spec: Vec<(&str, &str)> = ids
+        .iter()
+        .zip(&actions)
+        .map(|(id, a)| (id.as_str(), a.as_str()))
+        .collect();
+    let mut batch = Batch::new(&spec);
+    batch.jobs.pop();
+    let root = batch.root();
+    let worker = r#"
+from pathlib import Path
+import json, sys, time
+root = Path(__file__).parent
+name, group = sys.argv[1:3]
+req = json.load(sys.stdin)
+with (root / "calls").open("a") as out:
+    print(name, req["role"], file=out)
+if not (root / "found").exists():
+    print('{"version":1,"status":"worker_stopped","stage":"deadline"}')
+    sys.exit(68)
+if (root / "barrier").exists():
+    (root / f"{group}.ready").touch()
+    deadline = time.monotonic() + 5
+    while len(list(root.glob("g*.ready"))) < 10:
+        if (root / "timed_out").exists() or time.monotonic() >= deadline:
+            (root / "timed_out").touch()
+            break
+        time.sleep(0.01)
+    (root / f"{group}.overlap").write_text(str(len(list(root.glob("g*.ready")))))
+print(json.dumps(dict(brief="reviewed", edits=dict(code="fixed"))))
+"#;
+    fs::write(root.join("worker.py"), worker).unwrap();
+    let mut groups = serde_json::Map::new();
+    let mut resources = serde_json::Map::new();
+    let mut pool_actions = serde_json::Map::new();
+    for i in 0..10 {
+        let g = format!("g{i}");
+        let w = format!("w{i}");
+        groups.insert(
+            g.clone(),
+            json!({"billing":"local","spare":false,"slots":1,"limit":2}),
+        );
+        resources.insert(
+            w.clone(),
+            json!({"command":["python3","-I","-S",root.join("worker.py"),&w,&g],
+                   "group":g,"units":1,"context_bytes":8192}),
+        );
+        pool_actions.insert(w.clone(), json!({"writer":w}));
+    }
+    groups.insert(
+        "rec".into(),
+        json!({"billing":"local","spare":false,"slots":1,"limit":1}),
+    );
+    resources.insert(
+        "rec".into(),
+        json!({"command":["python3","-I","-S",root.join("worker.py"),"rec","rec"],
+               "group":"rec","units":1,"context_bytes":8192}),
+    );
+    pool_actions.insert("rec".into(), json!({"writer":"rec"}));
+    let pool = json!({
+        "version": 1,
+        "default": "w0",
+        "groups": groups,
+        "resources": resources,
+        "actions": pool_actions
+    });
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+
+    let first = batch.run(&["--jobs", "10"], 1);
+    assert_eq!(first["status"], "held");
+    assert_eq!(first["units"], 10);
+
+    fs::write(root.join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "rec",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+
+    fs::write(root.join("barrier"), "").unwrap();
+    let done = batch.run(&["--resume", "--jobs", "10"], 0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 20);
+    assert_eq!(batch.calls().lines().count(), 21);
+    let overlap: Vec<usize> = (0..10)
+        .map(|i| {
+            fs::read_to_string(root.join(format!("g{i}.overlap")))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(overlap, vec![10; 10]);
+}
