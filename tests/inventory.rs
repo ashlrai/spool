@@ -2142,6 +2142,35 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
 }
 
 #[test]
+fn a_same_second_sign_in_replacement_counts_when_its_file_follows_the_marker() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    write(&path, sign_ins(p.now).to_string());
+    write(&marker, json!(p.now).to_string());
+    write(&path, sign_ins(p.now).to_string());
+    stamp(&marker, 1_700_000_000);
+    stamp(&path, 1_700_000_010);
+    let home = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(home["scan_failed"], false);
+    assert_eq!(home["fresh"], true);
+    assert_eq!(home["observed_at"], p.now);
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_020);
+    let held = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(held["scan_failed"], true);
+    assert_eq!(held["fresh"], false);
+}
+
+#[test]
 fn an_unreadable_sign_in_predecessor_keeps_only_its_replacement() {
     let p = Pool::new();
     let path = p.cache("access", "local");
