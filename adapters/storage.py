@@ -367,7 +367,7 @@ class Models:
 
     def omlx(self, base):
         settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")
-        if os.path.exists(usage):
+        if os.path.exists(usage) and os.path.realpath(usage) == os.path.abspath(usage):
             with contextlib.suppress(ImportError):
                 import sqlite3  # Not every Python has it.
                 # Half written, locked or not to be opened. The models are still listed, only not when each was last used.

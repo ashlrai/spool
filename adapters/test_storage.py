@@ -1092,6 +1092,26 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual([row["name"] for row in report["models"]], ["own"])
                 self.assertEqual(report["refused"], {})
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_usage_list_behind_a_link_is_not_read(self):
+        import sqlite3
+        base = self.home / ".omlx"
+        self.file(base / "models/own/model.safetensors")
+        outside = self.root / "usage.sqlite3"
+        with contextlib.closing(sqlite3.connect(outside)) as db:
+            db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
+            db.execute("insert into model_usage_hourly values (7200, 'own')")
+            db.commit()
+        (base / "usage.sqlite3").symlink_to(outside)
+        self.assertIsNone(self.models()["own"]["used_at"])
+        (base / "usage.sqlite3").unlink()
+        linked = self.root / "linked"
+        self.file(linked / "models/own/model.safetensors")
+        shutil.copy2(outside, linked / "usage.sqlite3")
+        shutil.rmtree(base)
+        base.symlink_to(linked, target_is_directory=True)
+        self.assertIsNone(self.models()["own"]["used_at"])
+
     def test_a_server_of_ollama_is_asked_and_one_that_is_gone_says_nothing(self):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
