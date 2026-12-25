@@ -430,6 +430,25 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_unreadable_helper_is_refused_and_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o000)
+            self.read.return_value = json.dumps([WEEK]).encode()
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("desktop.HELPER", helper),
+                patch("desktop.os.access", return_value=False),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("is not readable", err.getvalue())
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_refused_helper_file_is_named(self):
         def failure(path):
             out, err = io.StringIO(), io.StringIO()
@@ -439,9 +458,9 @@ class DesktopTests(unittest.TestCase):
             return err.getvalue()
 
         refused = (
-            "No display reading. desktop.swift beside this adapter is a link, or others "
-            "can write or replace it. Restore the original file and run chmod go-w "
-            "on it and its folder.\n"
+            "No display reading. desktop.swift beside this adapter is a link, is not "
+            "readable, or others can write or replace it. Restore the original file "
+            "and run chmod u+r,go-w on it and chmod go-w on its folder.\n"
         )
         missing = (
             "No display reading. desktop.swift is missing beside this adapter. "

@@ -105,6 +105,7 @@ def regular_file(path):
     return (
         stat.S_ISREG(mode)
         and stat.S_ISDIR(folder)
+        and os.access(path, os.R_OK)
         and not (mode & writable)
         and not (folder & writable)
     )
@@ -287,9 +288,9 @@ def main(argv):
                 # Tell a missing helper from one refused for what it is.
                 if os.path.lexists(HELPER):
                     message = (
-                        "No display reading. desktop.swift beside this adapter is a link, or others "
-                        "can write or replace it. Restore the original file and run chmod go-w "
-                        "on it and its folder."
+                        "No display reading. desktop.swift beside this adapter is a link, is not "
+                        "readable, or others can write or replace it. Restore the original file "
+                        "and run chmod u+r,go-w on it and chmod go-w on its folder."
                     )
                 else:
                     message = (
