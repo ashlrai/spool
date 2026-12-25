@@ -213,8 +213,11 @@ class PublishTests(unittest.TestCase):
     def test_failed_checks_leave_the_version_free_until_its_checked_commit_is_published(self):
         tag = f"v{self.now}"
         self.release_checks = "failure"
-        with self.assertRaisesRegex(publish.ReleaseError, "ended with failure"):
+        with self.assertRaises(publish.ReleaseError) as stopped:
             self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         "the packages and the checks ended with failure: u. "
+                         "Open the link, repair the cause, then run this again.")
         self.assertEqual(len(self.tags), 0, self.tags)
         self.assertEqual(self.out, [])
         self.assertEqual(self.rows, [])

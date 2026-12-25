@@ -39,6 +39,7 @@ func address(_ node: AXUIElement) -> String? { (attr(node, "AXURL") as? URL)?.ab
 func named(_ node: AXUIElement, _ label: String) -> Bool {
     text(node,"AXDescription") == label || text(node,"AXTitle") == label
 }
+func isBusy(_ node: AXUIElement) -> Bool { attr(node, kAXElementBusyAttribute) as? Bool == true }
 func only<T>(_ items: [T]) throws -> T {
     guard items.count == 1, let first = items.first else { throw PanelError.unavailable }
     return first
@@ -89,7 +90,7 @@ func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     }
     throw PanelError.unavailable
 }
-func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUIElement] {
+func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false) throws -> [AXUIElement] {
     var todo = try children(root)
     for item in todo {knownParents[item]=root}
     var out = [AXUIElement]()
@@ -104,7 +105,13 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
         // A confirmation can be inside the dialog that it covers.
         if dialog && !findDialogs {continue}
-        if dialog == findDialogs {out.append(n)}
+        if dialog == findDialogs {
+            if singleDialog {
+                try check(out.isEmpty)
+                try check(!ancestors(of: n, in: root).dropLast().contains(where: isBusy))
+            }
+            out.append(n)
+        }
         if (["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || (r == "AXList" && !findDialogs)) || frame || dialog {
             let items=try children(n)
             for item in items {knownParents[item]=n}
@@ -125,9 +132,11 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
     // confirmation) covers Usage. Do not dismiss it or reload underneath it.
     if url != nil { try check(candidates.count == 1) }
     if let prior, candidates.count == 1, CFEqual(candidates[0], prior) { throw PanelError.unavailable }
+    let single = candidates.count == 1
+    if single { try check(!isBusy(candidates[0])) }
     var dialogs = [(AXUIElement, AXUIElement)]()
     for area in candidates {
-        let found = try descendants(area,findDialogs:true)
+        let found = try descendants(area,findDialogs:true,singleDialog:single)
         if url != nil { try check(found.count == 1) }
         dialogs.append(contentsOf: found.map { (area,$0) })
     }
@@ -155,6 +164,14 @@ func parent(_ n: AXUIElement) throws -> AXUIElement {
         throw PanelError.unavailable
     }
     return value as! AXUIElement
+}
+func ancestors(of panel: AXUIElement, in area: AXUIElement) throws -> [AXUIElement] {
+    var around = [panel]
+    while let p = around.last, !CFEqual(p, area) {
+        try check(around.count <= 40)
+        around.append(try parent(p))
+    }
+    return around
 }
 
 func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skipping: AXUIElement? = nil) throws -> [AXUIElement] {
@@ -210,12 +227,8 @@ struct View {
         self.area=area
         self.panel=panel
         // A page that says it is loading can show 0% before the real number.
-        var around=[panel]
-        while let p=around.last, !CFEqual(p,area) {
-            try check(around.count <= 40)
-            around.append(try parent(p))
-        }
-        try check(!(around+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
+        let around = try ancestors(of: panel, in: area)
+        try check(!(around+nodes).contains(where: isBusy))
         let grouped=try Dictionary(grouping:nodes){try knownParents[$0].unwrap()}
         let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
         let sections=nodes.filter{role($0)=="AXGroup" && subrole($0)=="AXApplicationGroup"}

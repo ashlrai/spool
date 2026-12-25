@@ -279,6 +279,7 @@ def inventory(usage):
     )
     def unavailable(reason):
         info["cli"] = reason
+        info["cli_version"] = None
         if usage:
             info["usage"] = reason
         return info

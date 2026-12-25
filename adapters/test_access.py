@@ -166,6 +166,25 @@ class Readiness(unittest.TestCase):
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
 
+    def test_inspect_rejects_an_executable_replaced_during_a_probe(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"],
+                      "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status",
+                      "Logged in using ChatGPT"])
+
+        def fake(exe, tool, args, folder, deadline):
+            text = next(steps)
+            if args == ("login", "status"):
+                replacement = self.root / "replacement-codex"
+                replacement.touch()
+                os.replace(replacement, exe)
+            return 0, text
+
+        with patch.object(access, "run", side_effect=fake):
+            with self.assertRaises(access.Unavailable):
+                access.inspect("codex", 100)
+
     def test_probe_checks_both_help_levels_before_the_only_permitted_status_command(self):
         for tool, last in STATUS.items():
             group, exe = last[0], self.stub(tool)
@@ -901,6 +920,23 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 1)
         self.assertIn("could not write its usage: standard output is closed",
                       stderr.getvalue())
+
+    def test_a_closed_pipe_on_both_streams_still_exits_with_status_one(self):
+        class Closed(io.StringIO):
+            def write(self, s):
+                raise BrokenPipeError()
+
+        patches = (patch.object(sys, "argv", [access.__file__, "--help"]),
+                   patch.object(sys, "stdout", Closed()),
+                   patch.object(sys, "stderr", Closed()))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        source = Path(access.__file__).read_text()
+        with self.assertRaises(SystemExit) as ended:
+            exec(compile(source, access.__file__, "exec"),
+                 {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
 
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],

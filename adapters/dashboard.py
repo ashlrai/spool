@@ -230,6 +230,10 @@ class CaptureFailed(ValueError):
     """The page reader raised an error before returning any readings."""
 
 
+class ReadingsMalformed(ValueError):
+    """The page reader returned rows outside the provider's format."""
+
+
 class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
 
@@ -390,7 +394,9 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                         today = datetime.fromtimestamp(now, zone).date()
                     end = resets[reset] = next_reset(reset, zone, now, today=today)
                 if key == "24-hour limit":
-                    require(end <= now + 86400)
+                    end_local = datetime.fromtimestamp(end, zone).replace(tzinfo=None)
+                    now_local = datetime.fromtimestamp(now, zone).replace(tzinfo=None)
+                    require(end <= now + 86400 or end_local <= now_local + timedelta(days=1))
             else:
                 require(value.endswith("% used"))
                 match = re.fullmatch(
@@ -479,9 +485,14 @@ def main():
             rows = capture(args.browser, args.source, args.account)
         except (Exception, SystemExit):
             raise CaptureFailed() from None
-    observation = json.dumps(
-        normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
-    )
+    try:
+        observation = json.dumps(
+            normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
+        )
+    except ValueError as error:
+        if type(error) is ValueError:
+            raise ReadingsMalformed() from None
+        raise
     try:
         # print() silently does nothing when standard output was closed at startup.
         require(sys.stdout is not None)
@@ -512,6 +523,11 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page reader raised an error before returning readings. "
             "Check the browser connection and the focused page, then run again."
+        )
+    except ReadingsMalformed:
+        sys.exit(
+            "No observation. The page was read, but its rows do not match the provider's format. "
+            "Check the focused page, account, grant and displayed time zone."
         )
     except MeterMissing as error:
         sys.exit(

@@ -1328,6 +1328,62 @@ page = staleClaude
 extraPages = [siblingBlank]
 precondition((try? usage(at:nil,replacing:staleClaude)) == nil)
 extraPages = []
+// Refresh polling skips walking a busy Claude page or dialog until it settles.
+let busyClaude = claudePage("85% used", 40)
+fields[busyClaude]![kAXElementBusyAttribute] = true
+page = staleClaude
+priorArea = nil
+poll = 0
+var busyPageReads = 0, busyPageRoles = 0, busyPageChildren = 0
+let refreshedBusyClaude = try refreshed(selected:{ claudeTab }, prior:{ url in
+    let old = try usage(at:url)
+    priorArea = old.area
+    return Render(area:old.area,panel:old.panel)
+}, reload:{ _ in
+    page = busyClaude
+    attrReads = 0
+    reads = [:]
+    childReads = [:]
+    return true
+}, read:{ url in
+    defer { poll += 1 }
+    if poll == 10 {
+        busyPageReads = attrReads
+        busyPageRoles = reads.values.reduce(0, +)
+        busyPageChildren = childReads.values.reduce(0, +)
+        fields[busyClaude]![kAXElementBusyAttribute] = nil
+    }
+    guard let view = try? View(at:url,replacing:priorArea), let data = try? panelData(view.payload()) else { return nil }
+    return Render(area:view.area,panel:view.panel,data:data)
+}, pause:{ poll < 16 })
+precondition(poll == 12 && busyPageReads == 20 && busyPageRoles == 0 && busyPageChildren == 0)
+precondition(String(data:refreshedBusyClaude,encoding:.utf8)?.contains("85% used") == true)
+let busyDialogPage = claudePage("90% used", 40)
+let busyMain = (fields[busyDialogPage]!["AXChildren"] as! [AXUIElement])[0]
+let busyDialog = (fields[busyMain]!["AXChildren"] as! [AXUIElement])[0]
+page = busyDialogPage
+extraPages = []
+fields[busyDialog]![kAXElementBusyAttribute] = true
+attrReads = 0
+reads = [:]
+childReads = [:]
+precondition((try? View(at:claudeURL)) == nil)
+precondition(attrReads == 9 && reads.values.reduce(0, +) == 2 && childReads[busyDialog] == nil)
+fields[busyDialog]![kAXElementBusyAttribute] = nil
+fields[busyMain]![kAXElementBusyAttribute] = true
+attrReads = 0
+reads = [:]
+childReads = [:]
+precondition((try? View(at:claudeURL)) == nil)
+precondition(attrReads == 10 && reads.values.reduce(0, +) == 2 && childReads[busyDialog] == nil)
+fields[busyMain]![kAXElementBusyAttribute] = nil
+let busySibling = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!,kAXElementBusyAttribute:true])
+extraPages = [busySibling]
+precondition((try? View())?.rows == [["This week","90% used",week[2]]])
+fields[busyDialogPage]![kAXElementBusyAttribute] = true
+precondition((try? View()) == nil)
+fields[busyDialogPage]![kAXElementBusyAttribute] = nil
+extraPages = []
 func grokPage(_ used: String, _ count: Int) -> AXUIElement {
     let extra = (0..<count).map { _ in node("AXStaticText",["AXValue":"Note"]) }
     let account = node("AXPopUpButton",["AXTitle":"Example Plan"])

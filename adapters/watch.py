@@ -264,20 +264,28 @@ class Mission:
                     require(stat.S_ISDIR(folder.lstat().st_mode))
                     seen[key] = True
             marks = []
+            updates = {}
             remaining = MAX
             for path in self.sources:
-                if path not in seen:
+                entry = seen.get(path) or updates.get(path)
+                if entry is None:
                     mark = stamp(path)
                     require(mark[2] <= remaining and mark[5] == 1)
                     if path not in self.cache or self.cache[path][0] != mark:
                         entry = fingerprint(path)
                         require(entry[0][5] == 1)
-                        self.cache[path] = entry
-                    seen[path] = self.cache[path]
-                entry = seen[path]
+                        updates[path] = entry
+                    else:
+                        entry = self.cache[path]
+                        seen[path] = entry
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
+            if updates:
+                for folder in self.dirs:
+                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                self.cache.update(updates)
+                seen.update(updates)
             return marks
         except (OSError, ValueError, RuntimeError):
             return None

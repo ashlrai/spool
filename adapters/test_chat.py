@@ -1446,6 +1446,19 @@ class ChatTests(unittest.TestCase):
                 self.trouble("offline", lambda: list(box.read()))
             self.assertEqual(mail.left, 1, bad)
 
+    def test_a_rebuilt_mailbox_clears_old_fetch_misses(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        old = self.mailbox(8, 6, {5: None})
+        with patch.object(box, "inbox", return_value=old):
+            for _ in range(chat.Email.fetches - 1):
+                self.assertEqual(list(box.read()), [])
+        rebuilt = self.mailbox(9, 5, {5: None})
+        with patch.object(box, "inbox", return_value=rebuilt):
+            rows = list(box.read())
+        self.assertEqual(rows, [dict(event="cursor", cursor="9:4")])
+        self.assertEqual(box.after, 4)
+        self.assertEqual(box.misses, {5: 1})
+
 
 if __name__ == "__main__":
     unittest.main()

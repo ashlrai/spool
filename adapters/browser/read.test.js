@@ -262,6 +262,23 @@ test("offer capture scans usage dialog nodes once for both group titles", () => 
   assert.equal(scans, extra.length + 1);
 });
 
+test("offer capture takes reset buttons from the single dialog pass", () => {
+  const p = panel([week]);
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [button("Reset for free")], "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  reset.parentElement = p;
+  p.children.push(reset);
+  let scans = 0;
+  const query = reset.querySelectorAll;
+  reset.querySelectorAll = function (selector) {
+    if (selector === "button") scans++;
+    return query.call(this, selector);
+  };
+  const result = run("claude", [p], { offers: true });
+  assert.equal(result.offer.weekly_reset, "Dec 25, 2:59 AM EST");
+  assert.equal(scans, 0);
+});
+
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";
@@ -704,4 +721,32 @@ test("Claude usage checks only capped meters when verifying card wrappers", () =
   ], [week[0], week[2]].join("\n"));
   const dialog = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), nested]);
   assert.equal(run("claude", [dialog]), null);
+});
+
+test("account matching scans only buttons with the expected label for unsafe children", () => {
+  let scans = 0, roleChecks = 0;
+  const watch = node => {
+    const query = node.querySelector;
+    node.querySelector = function (selector) {
+      scans++;
+      return query.call(this, selector);
+    };
+    const matches = node.matches;
+    node.matches = function (selector) {
+      if (selector === 'button,[role="button"]') roleChecks++;
+      return matches.call(this, selector);
+    };
+    return node;
+  };
+  const account = watch(button());
+  const nav = Array.from({ length: 20 }, (_, i) => watch(button("Nav " + i)));
+  const links = Array.from({ length: 20 }, (_, i) =>
+    watch(element("a", { href: "#help-" + i }, [], "Help " + i)));
+  assert.deepEqual(run("openai", [account, ...nav, ...links, table()]), [credit]);
+  assert.equal(scans, 1);
+  assert.equal(roleChecks, 1);
+
+  const unsafeAccount = element("button", {}, [element("input")], org);
+  assert.equal(run("openai", [unsafeAccount, table()]), null);
+  assert.equal(run("openai", [element("a", { href: "#org" }, [], org), table()]), null);
 });

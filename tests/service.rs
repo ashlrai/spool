@@ -1820,3 +1820,37 @@ fn a_paused_command_does_not_run_empty_rounds_and_upkeep() {
     assert_eq!(place.events("upkeep").len(), before);
     place.end();
 }
+
+#[test]
+fn a_paused_short_command_does_not_restart_endless_commands_every_second() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "1",
+        "missing.json",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    let next_at = book["commands"]["improve"]["next_at"].as_u64().unwrap();
+    book["commands"]["improve"]["next_at"] = json!(next_at + 60);
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+
+    let before = place.events("upkeep").len();
+    place.system("sign-in");
+    place.until("next supervisor", || place.events("began").len() == 2);
+    place.until_status("usage", "running");
+    let pid = place.pid("usage");
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(place.pid("usage"), pid);
+    assert_eq!(place.events("upkeep").len(), before);
+    place.end();
+}

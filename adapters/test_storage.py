@@ -549,6 +549,17 @@ class StorageTests(unittest.TestCase):
             remove.return_value = 1
             self.assertEqual(self.freed("--free", 1), {"work", "caches"})
 
+    @unittest.skipUnless(POSIX, "hard links")
+    def test_a_file_linked_from_outside_counts_as_no_free_space(self):
+        plain, linked = self.target("plain"), self.target("linked")
+        self.file(plain / "debug/deps/shared.rlib")
+        os.link(self.precious, linked / "debug/deps/shared.rlib")
+        told = storage.Storage(60)
+        with self.later(24):
+            plain_row = told.look(storage.Row("caches", str(plain), storage.tagged))
+            linked_row = told.look(storage.Row("caches", str(linked), storage.tagged))
+        self.assertLess(linked_row.bytes, plain_row.bytes)
+
     @unittest.skipUnless(POSIX, "links")
     def test_no_link_leads_anywhere(self):
         elsewhere = self.root / "elsewhere"
@@ -1329,9 +1340,16 @@ class StorageTests(unittest.TestCase):
             free.bind(("127.0.0.1", 0))
             self.assertEqual(self.ask(free.getsockname()[1], "tags"), [])
         with patch.object(storage.http.client, "HTTPConnection") as server:
-            server.return_value.getresponse.return_value.read.return_value = b'{"models": [{"name": "m"}]}'
-            self.assertEqual(self.ask(11435, "ps"), [{"name": "m"}])
+            server.return_value.getresponse.return_value.read.return_value = b'{"models": [{"name": "m", "size": 1}]}'
+            self.assertEqual(self.ask(11435, "ps"), [{"name": "m", "size": 1}])
             server.return_value.request.assert_called_once_with("GET", "/api/ps")
+
+    def test_malformed_model_entries_from_a_server_are_skipped(self):
+        payload = (b'{"models": [null, {"name": "bad"}, {"name": "bad-size", "size": "big"},'
+                   b'{"name": "good:latest", "size": 50000}]}')
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read.return_value = payload
+            self.assertEqual(self.ask(11435, "ps"), [{"name": "good:latest", "size": 50000}])
 
     def test_a_server_of_ollama_with_null_models_says_nothing(self):
         with patch.object(storage.http.client, "HTTPConnection") as server:

@@ -775,6 +775,21 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
 
+    def test_a_cli_that_disappears_during_usage_clears_cli_version(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+            patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual(
+            (result["cli"], result["cli_version"], result["usage"]),
+            ("missing", None, "missing"),
+        )
+
     def test_a_stalled_local_cli_is_reported_as_timeout(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)

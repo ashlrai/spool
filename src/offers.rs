@@ -687,18 +687,15 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         !options.redeem_free || (options.refresh && options.all_in),
         "free weekly reset requires a native refresh with --all-in"
     );
-    let mut saved = None;
-    if options.refresh || options.capture {
-        ensure!(account(pool), "Track the Claude weekly subscription first");
+    let supported = account(pool);
+    let evidence = if options.refresh || options.capture {
+        ensure!(supported, "Track the Claude weekly subscription first");
         ensure!(
             !options.redeem_free || meter::collected_by(pool, "claude", WEEK),
             "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
         );
-        let redeem = cfg!(target_os = "macos")
-            && options.refresh
-            && options.redeem_free
-            && options.all_in
-            && meter::collected_by(pool, "claude", WEEK);
+        let redeem = cfg!(target_os = "macos") && options.redeem_free;
+        let mut saved = None;
         let mut updated = false;
         let (p, _guard) = if options.capture {
             let p = capture(input)?;
@@ -771,12 +768,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 })?;
             }
         }
-    }
-    let supported = account(pool);
-    let evidence = match saved {
-        Some(offer) => Some(offer),
-        None if supported => load_offer(state)?,
-        None => None,
+        saved
+    } else if supported {
+        load_offer(state)?
+    } else {
+        None
     }
     .filter(|e| e.pool_sha256 == key);
     let at = now();

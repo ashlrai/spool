@@ -72,7 +72,7 @@ function readDashboard(source, account, labels, offers) {
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
-      const controls = [...item[0].querySelectorAll("button")].filter(b =>
+      const controls = nodes.filter(b => b.matches("button") && item[0].contains(b) &&
         rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
         (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
       const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
@@ -95,7 +95,7 @@ function readDashboard(source, account, labels, offers) {
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
-    const pass = [heading, busy, meter, unsafe, group].join(",");
+    const pass = [heading, busy, meter, unsafe, group, "button"].join(",");
     const looks = [...document.querySelectorAll(dialog)].filter(d => rendered(d) && !d.closest(unsafe)).map(d => {
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
@@ -185,7 +185,7 @@ function readDashboard(source, account, labels, offers) {
       if (!container) {
         const label = text(b);
         if (tableButtons && turnsPage(b, label)) return false;
-        if ((!tableButtons || b.matches(button)) && !b.querySelector(unsafe) && label === wanted) count++;
+        if (label === wanted && (!tableButtons || b.matches(button)) && !b.querySelector(unsafe)) count++;
       } else if (tableButtons) {
         let tables = owners.get(container);
         if (tables === undefined) {

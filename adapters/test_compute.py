@@ -1109,6 +1109,13 @@ class ComputeTests(unittest.TestCase):
         again.assert_not_called()
         self.assertEqual((usage.total, usage.used, usage.free), (10 * m.GIB, 4 * m.GIB, 3 * m.GIB))
 
+    def test_windows_pagefile_sizes_are_pages_and_not_bytes(self):
+        counters = m.Performance(physical=1_000_000, available=900_000, limit=2_000_000,
+                                 committed=100, page_size=4096)
+        report = m.windows_memory(counters, (500_000, 100))
+        self.assertEqual(report["swap_total_bytes"], 500_000 * 4096)
+        self.assertEqual(report["swap_used_bytes"], 100 * 4096)
+
     def test_dynamic_commit_limit_keeps_physical_and_pagefile_observations(self):
         counters = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
                                  committed=900_001, page_size=4096)

@@ -191,7 +191,8 @@ def eligible(report, uid, preview):
             (family["id"], tier)
             for family in report["families"]
             for tier, names in family["tiers"].items()
-            if uid in names
+            for name in names
+            if name == uid
         ]
         if len(matches) != 1 or matches[0][1] != "free":
             return False
@@ -252,6 +253,8 @@ def inventory(included_only=False):
                         timeout=remaining,
                         **detached
                     )
+                except subprocess.TimeoutExpired as err:
+                    raise TimeoutError("Devin inventory deadline exceeded") from err
                 except TimeoutError:
                     raise
                 except OSError as err:

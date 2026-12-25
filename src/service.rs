@@ -1051,7 +1051,11 @@ impl Keeper<'_> {
                 })?;
                 *writes += 1;
             }
-            let longest = book.wanted().map(|(_, kept)| kept.order.seconds).max();
+            let longest = book
+                .wanted()
+                .filter(|(name, kept)| runs.contains_key(*name) || kept.due())
+                .map(|(_, kept)| kept.order.seconds)
+                .max();
             let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
             let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
             // One without an end of its own goes on until the others are done.
@@ -1103,7 +1107,7 @@ impl Keeper<'_> {
             if let Some(err) = failed {
                 return Err(err);
             }
-            if runs.is_empty() && (left == 0 || longest.is_none()) {
+            if runs.is_empty() && (left == 0 || book.wanted().next().is_none()) {
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(500));

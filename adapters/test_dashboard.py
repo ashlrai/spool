@@ -153,6 +153,22 @@ class Dashboard(unittest.TestCase):
                 read("24-hour limit", label)
             self.assertEqual(read("This week", label)["remaining_bps"], 10000)
 
+    def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
+        start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
+        end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())
+        self.assertGreater(end - start, 86400)
+        rows = [["24-hour limit", "0% used", "Resets at 9:08 AM"]]
+        result = D["normalize"]("claude", rows, ZONE, start, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], end)
+
+    def test_claude_daily_reset_crossing_spring_forward_is_not_rejected(self):
+        start = int(datetime.datetime(2030, 3, 9, 9, 8, tzinfo=ZONE).timestamp())
+        end = int(datetime.datetime(2030, 3, 10, 10, 8, tzinfo=ZONE).timestamp())
+        self.assertEqual(end - start, 86400)
+        rows = [["24-hour limit", "0% used", "Resets Sunday 10:08 AM"]]
+        result = D["normalize"]("claude", rows, ZONE, start, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], end)
+
     def test_grok_included_plan_reset_is_distinct_from_api_credit(self):
         def read(value, reset="Resets Jan 7, 2030 (UTC)"):
             return D["normalize"](
@@ -239,6 +255,23 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("Check the focused page, account, grant", raised.exception.code)
+
+    def test_command_says_when_page_rows_are_malformed(self):
+        rows = [["This week", None, "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("rows do not match the provider's format", raised.exception.code)
+        self.assertIn("Check the focused page", raised.exception.code)
 
     def test_page_reader_exit_is_reported_as_a_capture_failure(self):
         def capture(browser, source, account):

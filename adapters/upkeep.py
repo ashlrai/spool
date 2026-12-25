@@ -416,6 +416,11 @@ def restart(install, target, now):
             cwd = Path(scratch)
             require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
             quiet(install, cwd, now)
+            plist = install.path / "Contents/Info.plist"
+            stamp = None
+            with suppress(OSError):
+                item = plist.lstat()
+                stamp = item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
             said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
@@ -435,9 +440,14 @@ def restart(install, target, now):
             deadline = time.monotonic() + PATIENCE
             while observed == install:
                 # The app can be gone for a moment.
+                overdue = time.monotonic() > deadline
                 with suppress(Exception):
-                    observed = mac_app(install.tool) or observed
-                if time.monotonic() > deadline:
+                    item = plist.lstat()
+                    marker = item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
+                    if overdue or marker != stamp:
+                        observed = mac_app(install.tool) or observed
+                        stamp = marker
+                if overdue or observed != install:
                     break
                 time.sleep(0.5)
             # What is there now has to be by the same maker, even if it reads as before.

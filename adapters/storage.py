@@ -284,7 +284,10 @@ def ask(port, what):
     try:
         conn.request("GET", "/api/" + what)
         models = json.loads(conn.getresponse().read())["models"]
-        return models if isinstance(models, list) else []
+        if not isinstance(models, list):
+            return []
+        return [model for model in models if isinstance(model, dict) and isinstance(model.get("name"), str)
+                and isinstance(model.get("size"), int)]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return []
     finally:
@@ -446,7 +449,7 @@ class Storage:
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
             return
-        stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], set()
+        stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], {}
         while stack:
             if time.monotonic() >= self.end:
                 raise TimeoutError(path)
@@ -473,10 +476,17 @@ class Storage:
                     if moved and (row.active or since is not None and row.used > since):
                         return
                     if s.st_nlink > 1 and not folder:
-                        if s.st_ino in once:
+                        size = s.st_size if WINDOWS else s.st_blocks * 512
+                        shared = once.setdefault(key(s), [0, s.st_nlink, size])
+                        shared[0] += 1
+                        if shared[0] > 1:
                             continue
-                        once.add(s.st_ino)
                     row.bytes += s.st_size if WINDOWS else s.st_blocks * 512
+        for count, copies, size in once.values():
+            if count < copies:
+                row.bytes -= size
+        if not stat.S_ISDIR(top.st_mode) and top.st_nlink > 1:
+            row.bytes = 0
 
     def look(self, row):
         """Measure a row and tell whether it can go. None when that is unknown."""
