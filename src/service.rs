@@ -572,7 +572,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         };
         bail!("{name} is not kept going. {names}");
     }
-    let (mut stopped, mut finishing) = (vec![], vec![]);
+    let (mut stopped, mut finishing, mut already) = (vec![], vec![], vec![]);
     for (id, kept) in &mut book.commands {
         if name.is_some_and(|name| name != id) {
             continue;
@@ -580,6 +580,8 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         if !kept.stopped {
             kept.stopped = true;
             stopped.push(id.clone());
+        } else {
+            already.push(id.clone());
         }
         if kept.stopped && alive && (kept.since.is_some() || kept.after) {
             finishing.push(id.clone());
@@ -608,13 +610,14 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     };
     let lines = [
         said("Stopped for good", &stopped),
+        said("Already stopped", &already),
         said("Still finishing what it began", &finishing),
     ];
     let mut text = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
     if text.is_empty() {
         text = "Nothing is kept going.".into();
     }
-    Ok(json!({"version":1, "stopped":stopped, "finishing":finishing, "summary":text}))
+    Ok(json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}))
 }
 
 /// Whether the pool is there. A disk can come later than the sign-in, but what

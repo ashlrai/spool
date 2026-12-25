@@ -970,6 +970,24 @@ fn stop_does_not_list_a_stopping_command_as_kept_going() {
 }
 
 #[test]
+fn a_repeated_stop_says_what_was_already_stopped() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],"stopped":true},
+        "remote":{"args":["remote","serve","--port","0"]}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let answer = place.json(&["service", "stop", "improve"]);
+
+    assert_eq!(answer["stopped"], json!([]));
+    assert_eq!(answer["already"], json!(["improve"]));
+    assert_eq!(answer["summary"], "Already stopped: improve");
+    assert!(place.record()["commands"]["remote"].is_object());
+}
+
+#[test]
 fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
     let place = Place::new();
     let gh = place.0.path().join("bin/gh");
