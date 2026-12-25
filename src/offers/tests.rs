@@ -900,3 +900,56 @@ fn capturing_after_a_pool_change_explains_what_happened_and_what_to_do() {
         "pool changed since this browser reading started; review the pool and take a new reading"
     );
 }
+
+#[test]
+fn browser_capture_requires_a_pool_pin_and_never_runs_as_native_refresh() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let key = hash(&p).unwrap();
+
+    let unpinned = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: None,
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap_err();
+    assert_eq!(unpinned.to_string(), "browser reading requires a pool pin");
+    assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
+
+    let mixed = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key),
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed.to_string(),
+        "cannot combine a browser capture with a native refresh"
+    );
+    assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
+}

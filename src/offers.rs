@@ -566,6 +566,16 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
 
 fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Result<Value> {
     let key = pool_hash(pool)?;
+    if options.capture {
+        ensure!(
+            !options.refresh,
+            "cannot combine a browser capture with a native refresh"
+        );
+        ensure!(
+            options.pool_sha256.is_some(),
+            "browser reading requires a pool pin"
+        );
+    }
     if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(
             pin == key,
