@@ -314,14 +314,17 @@ def thread(row):
 def received(folder):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
     root = Path(folder).resolve()
-    for path in Path(folder).rglob("result.json"):
+    for system in SYSTEMS:
+        path = Path(folder) / system / "result.json"
+        if not path.is_symlink() and not path.exists():
+            continue
         try:
             if not path.resolve().is_relative_to(root):
                 raise ValueError("outside results folder")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)
-                    or path.relative_to(Path(folder)).parts != (row.get("system"), "result.json")
+                    or row.get("system") != system
                     or any(step not in STEPS or not isinstance(log, str)
                            for step, log in row["failed"].items())):
                 raise ValueError("not a result")
