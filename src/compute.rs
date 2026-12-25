@@ -366,9 +366,9 @@ fn owned(path: &Path, dir: bool, label: &str) -> Result<Option<fs::Metadata>> {
                 "not a regular file or directory"
             };
             let want = if dir { "a directory" } else { "a regular file" };
+            let name = path.file_name().map(Path::new).unwrap_or(path).display();
             Err(anyhow!(
-                "{label}: {} is {kind}, expected {want}; remove or replace it",
-                path.display()
+                "{label}: {name} is {kind}, expected {want}; remove or replace it"
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

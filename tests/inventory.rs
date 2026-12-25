@@ -3647,3 +3647,48 @@ fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
     }
     assert_eq!(rewrites, 0);
 }
+
+#[test]
+fn invalid_machine_history_path_errors_omit_parent_directories() {
+    let p = Pool::new();
+    let home = p.root().file_name().unwrap().to_str().unwrap();
+    let path = p.cache("compute", "local");
+    let name = format!("compute-{}.json", p.revision);
+    fs::create_dir_all(&path).unwrap();
+    let out = p.command(&["compute"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "invalid machine history: {name} is a directory, expected a regular file; remove or replace it"
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(home), "{stderr}");
+    #[cfg(unix)]
+    {
+        p.stub("ssh", &sample(p.now));
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let error = report["history_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid machine history: {name} is a directory, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        assert!(!error.contains(home), "{error}");
+    }
+    let dir = p.state().join("inventory");
+    fs::remove_dir_all(&dir).unwrap();
+    write(&dir, "not a directory");
+    let out = p.command(&["compute"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "invalid machine history: inventory is a regular file, expected a directory; remove or replace it"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(home), "{stderr}");
+}
