@@ -128,7 +128,8 @@ fn page(result: &Value, width: usize) -> String {
     if let Some(says) = result["says"].as_str() {
         out.insert_str(0, &format!("{says}\n\n"));
     }
-    if out.is_empty() {
+    let time = ["As", "of", "now"];
+    if out.is_empty() || out.split_whitespace().eq(time) {
         out = "Nothing yet.".into();
     }
     if result["check_local_receipt"] == true {
@@ -608,6 +609,12 @@ Jobs
         // Half of a command is another command.
         let narrow = page(&json!({"verify":["python3", "-c", "assert 1 == 1"]}), 24);
         assert_eq!(narrow, "Verify  python3 -c 'assert 1 == 1'");
+    }
+
+    #[test]
+    fn a_report_with_only_its_time_says_that_there_is_nothing() {
+        let empty = json!({"as_of": crate::store::now(), "offered": [], "work": []});
+        assert_eq!(page(&empty, 80), "Nothing yet.");
     }
 
     #[test]
