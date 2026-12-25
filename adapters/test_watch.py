@@ -1163,26 +1163,33 @@ class WatchTests(unittest.TestCase):
         # First file walks 15 dirs + root (16); each of the other 99 stops at d14 (99).
         self.assertEqual(steps, 115)
 
-    def test_replaced_source_root_is_followed_and_retargeted_one_refused(self):
+    def test_source_root_replaced_with_symlink_is_refused(self):
         outside = self.root / "outside"
         outside.mkdir()
-        ticks = iter(range(2))
+        moved = self.root / "moved"
+        for target in (outside, moved):
+            with self.subTest(target=target.name):
+                ticks = iter(range(1))
 
-        def edit(_):
-            count = next(ticks)
-            self.source.parent.rename(self.root / f"moved-{count}")
-            if count:
-                self.source.parent.symlink_to(outside)
-            else:
-                self.source.parent.mkdir()
-                self.source.write_text("PRIVATE text")
+                def edit(_):
+                    next(ticks)
+                    self.source.parent.rename(moved)
+                    self.source.parent.symlink_to(target)
 
-        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
-            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
-                with self.assertRaises(watch.Refused) as raised:
-                    watch.main()
-        self.assertEqual(raised.exception.fields["component"], "source_root")
-        self.assertFalse(self.calls.exists())
+                try:
+                    with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(
+                        io.StringIO()
+                    ):
+                        with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                            with self.assertRaises(watch.Refused) as raised:
+                                watch.main()
+                finally:
+                    if self.source.parent.is_symlink():
+                        self.source.parent.unlink()
+                    if moved.exists():
+                        moved.rename(self.source.parent)
+                self.assertEqual(raised.exception.fields["component"], "source_root")
+                self.assertFalse(self.calls.exists())
 
     def test_replaced_source_root_is_refused_before_submission(self):
         ticks = iter(range(1))
