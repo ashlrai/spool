@@ -255,9 +255,12 @@ def describe(failing, link):
     most = min(2000, 16000 // sum(map(len, failing.values())))
     parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
              f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
+    grouped = {}
     for system, failed in failing.items():
-        parts.append(f"### {system}")
-        for step, log in failed.items():
+        grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
+    for systems in grouped.values():
+        parts.append("### " + ", ".join(systems))
+        for step, log in failing[systems[0]].items():
             parts += [STEPS[step], tail(log, most)]
     return "\n\n".join(part for part in parts if part)
 

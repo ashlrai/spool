@@ -129,6 +129,15 @@ class IssueTests(unittest.TestCase):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 
+    def test_identical_failures_on_every_system_are_described_once(self):
+        same = {system: {"demo": "no Python anywhere"} for system in newcomer.SYSTEMS}
+        issue = newcomer.describe(same, LINK)
+        visible = issue.split("-->\n", 1)[1]
+        self.assertEqual(visible.count("no Python anywhere"), 1)
+        self.assertEqual(visible.count(newcomer.STEPS["demo"]), 1)
+        for system in newcomer.SYSTEMS:
+            self.assertIn(system, visible)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
