@@ -231,8 +231,10 @@ def api(host, name, method, path, body=None, headers=None):
 
 
 def pull_request(items, field, remote):
+    if not isinstance(items, list) or not items:
+        return
     own = repository(remote)
-    for item in items if isinstance(items, list) else ():
+    for item in items:
         link = item.get(field) if isinstance(item, dict) else None
         found = isinstance(link, str) and re.fullmatch(
             r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)

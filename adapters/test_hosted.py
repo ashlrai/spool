@@ -653,6 +653,14 @@ class ServiceTests(unittest.TestCase):
                 self.replies = [reply]
                 self.assertEqual(self.say(*args, "start")["url"], hosted.PAGES[maker])
 
+    def test_looks_without_pull_requests_do_not_scan_the_remote(self):
+        self.replies = [(200, dict(status="running", pull_requests=[])), (200, dict(latestRunId="run-1")),
+                        (200, dict(status="RUNNING", git=dict(branches=[])))]
+        with patch.object(hosted, "repository", wraps=hosted.repository) as scan:
+            self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="working", pull_request=None))
+            self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
+        self.assertEqual(scan.call_count, 0)
+
     def test_look_skips_non_dict_pull_request_entries(self):
         wrong = "https://github.com/a/b/pull/1"
         self.replies = [(200, dict(status="exit", pull_requests=[None, "bad", dict(pr_url=wrong), dict(pr_url=PULL)]))]
