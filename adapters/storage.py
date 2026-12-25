@@ -531,9 +531,7 @@ class Storage:
 
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
-        found = {}
-        seen = set()
-        roots = []
+        found, seen, roots = {}, set(), {}
         # The last is what an interrupted build of Spool itself leaves.
         for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
             root = os.path.normpath(self.home + given[1:] if given.startswith("~/") else given)
@@ -541,7 +539,6 @@ class Storage:
             if marker in seen:
                 continue
             seen.add(marker)
-            why = None
             if not os.path.isdir(root):
                 why = "is not there"
             elif os.path.realpath(root) != root:
@@ -549,16 +546,15 @@ class Storage:
                        else "is not an absolute path, list its full path instead")
             elif (self.home + os.sep).startswith(root.rstrip(os.sep) + os.sep):
                 why = "holds a whole home folder"
-            if why:
-                if given in (GIVEN["CACHES"] or []):
-                    self.refused[given] = why
+            else:
+                roots[marker] = root
                 continue
-            roots.append(root)
-        listed = {os.path.normcase(root) for root in roots}
-        unseen = set(listed)
+            if given in (GIVEN["CACHES"] or []):
+                self.refused[given] = why
+        unseen = set(roots)
         model_paths = {os.path.normcase(model) for model in models.found if isinstance(model, str)}
-        for root in sorted(roots, key=len):
-            if os.path.normcase(root) not in unseen:
+        for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
+            if marker not in unseen:
                 continue
             disk, stack = os.lstat(root).st_dev, [root]
             while stack:
@@ -582,7 +578,7 @@ class Storage:
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
                 if not half and TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
                     continue
-                if marker not in listed and (half or TAG in names and tagged(path)):
+                if marker not in roots and (half or TAG in names and tagged(path)):
                     row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
                         found[path] = row
