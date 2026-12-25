@@ -395,6 +395,14 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
 }
 
 #[test]
+fn an_unresolved_post_holds_replies_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    assert_eq!(receipt(f.slack("replies"), 1), hold("local_hold"));
+    assert_eq!(receipt(f.slack("replies --replay"), 1), hold("local_hold"));
+}
+
+#[test]
 fn an_unbound_reconcile_reports_sender_before_slack_authorization() {
     let f = Fixture::setup();
     f.get(&format!("bus claim --id handoff --expect {}", f.digest));

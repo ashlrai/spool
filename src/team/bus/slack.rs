@@ -430,6 +430,19 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     {
         return Ok(hold("local_hold"));
     }
+    if token.is_none()
+        && valid_paths
+        && matches!(opts.action, Action::Replies { .. })
+        && load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.pool_sha256 == scope
+                && t.bus
+                    .deliveries
+                    .get(opts.id.as_str())
+                    .is_some_and(|d| d.delivered.is_none())
+        })
+    {
+        return Ok(hold("local_hold"));
+    }
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));
     };
