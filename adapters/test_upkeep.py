@@ -648,6 +648,24 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(u.downloaded(install)[0], "1.261244")
         self.assertEqual(calls, [sparkle])
 
+    def test_downloaded_converts_the_installed_version_once(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        for index in range(30):
+            self.bundle(sparkle / f"{index}/x/Aibo.app", "claude-duet", f"1.{261215 + index}")
+        install = u.mac_app("claude-duet")
+        calls = []
+        convert = u.number
+
+        def counted(value):
+            if value == install.current:
+                calls.append(value)
+            return convert(value)
+
+        with patch.object(u, "number", counted):
+            self.assertEqual(u.downloaded(install)[0], "1.261244")
+        self.assertEqual(calls, [install.current])
+
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"

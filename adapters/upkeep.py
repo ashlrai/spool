@@ -320,6 +320,7 @@ def downloaded(install):
             apps.append((app, order, order.parent))
     ready = []
     roots = {}
+    installed = number(install.current)
     for root in dict.fromkeys(root for _, _, root in apps):
         with suppress(Exception):
             roots[root] = root.resolve(strict=True)
@@ -328,8 +329,9 @@ def downloaded(install):
         with suppress(Exception):
             require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
             _, new = bundle_info(app, install.tool)
-            if number(new) > number(install.current):
-                ready.append((number(new), new, int(mark.stat().st_mtime)))
+            newer = number(new)
+            if newer > installed:
+                ready.append((newer, new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
 
 
