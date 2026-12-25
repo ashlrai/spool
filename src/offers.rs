@@ -132,10 +132,20 @@ fn touch(state: &Path) -> Result<()> {
     if marker_age(state).is_some_and(|ago| ago < 3_600) {
         return Ok(());
     }
+    let path = state.join(OWN);
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            !meta.is_dir(),
+            "reset marker path {} is a directory; remove it and retry",
+            path.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
     #[cfg(test)]
     MARKER_WRITES.with(|count| count.set(count.get() + 1));
     tempfile::NamedTempFile::new_in(state)?
-        .persist(state.join(OWN))
+        .persist(path)
         .map_err(|err| err.error)?;
     Ok(())
 }

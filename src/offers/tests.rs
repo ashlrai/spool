@@ -1318,3 +1318,22 @@ fn reserve_waits_for_an_active_reset_hold_to_end() {
     assert!(receipt(d.path(), 1300).exists());
     assert_eq!(e.claim.as_ref().unwrap().expires_at, 1300);
 }
+
+#[test]
+fn touch_reports_the_path_and_remedy_for_a_directory_marker() {
+    let d = tempfile::tempdir().unwrap();
+    let marker = d.path().join(OWN);
+    fs::create_dir(&marker).unwrap();
+    MARKER_WRITES.with(|count| count.set(0));
+
+    let error = touch(d.path()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "reset marker path {} is a directory; remove it and retry",
+            marker.display()
+        )
+    );
+    assert_eq!(MARKER_WRITES.with(|count| count.get()), 0);
+    assert!(!by_itself(d.path()));
+}
