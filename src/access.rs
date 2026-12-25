@@ -257,9 +257,8 @@ fn scan_with_hash(
                     .is_some_and(|(report, marker)| report > marker);
                 let finished = match (&row, started) {
                     (Some(saved), Some(prior)) if prior < u64::MAX => {
-                        saved.observed_at > prior
-                            || (saved.observed_at == prior && written_after)
-                    },
+                        saved.observed_at > prior || (saved.observed_at == prior && written_after)
+                    }
                     // The unreadable sentinel is above every observation time. The replacement
                     // is the cache file written after that marker.
                     (Some(_), Some(_)) => written_after,
