@@ -420,7 +420,7 @@ def html_text(raw):
     """Words a person would read. Styles, scripts and marked quotes are not."""
 
     class Plain(HTMLParser):
-        skip = {"script", "style", "head", "title"}
+        skip = {"script", "style", "head", "template", "title"}
         blocks = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table"}
         # These do not end. Leaving <br> on the stack would hide the rest.
         void = {"br", "img", "hr", "meta", "link", "wbr"}
