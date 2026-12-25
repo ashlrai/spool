@@ -405,6 +405,27 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(mail.fetches, [5])
         self.assertEqual(mail.left, 1)
 
+    def test_a_non_ok_fetch_is_offline_and_not_a_hole(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 6, {5: self.letter(box)})
+        mail.left = 0
+        mail.logout = lambda: setattr(mail, "left", mail.left + 1)
+        real = mail.uid
+
+        def uid(command, *args):
+            if command == "FETCH":
+                mail.fetches.append(int(args[0]))
+                return ("NO", [b"unavailable"])
+            return real(command, *args)
+
+        mail.uid = uid
+        with patch.object(box, "inbox", return_value=mail):
+            self.trouble("offline", lambda: list(box.read()))
+        self.assertEqual(box.after, 4)
+        self.assertEqual(box.misses, {})
+        self.assertEqual(mail.fetches, [5])
+        self.assertEqual(mail.left, 1)
+
     def mailbox(self, validity, uidnext, rows):
         class Mailbox:
             def __init__(self):
