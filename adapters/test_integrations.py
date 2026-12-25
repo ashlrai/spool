@@ -1025,6 +1025,33 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_node_sdks_never_follow_symlinked_module_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            outside = root / "outside"
+            (outside / "openai").mkdir(parents=True)
+            (outside / "openai" / "package.json").write_text(PRIVATE)
+            (root / "lib").mkdir()
+            (root / "lib" / "node_modules").symlink_to(outside, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+            (root / "lib" / "node_modules").unlink()
+            (root / "lib").rmdir()
+            outside_lib = root / "outside-lib"
+            (outside_lib / "node_modules" / "openai").mkdir(parents=True)
+            (outside_lib / "node_modules" / "openai" / "package.json").write_text(PRIVATE)
+            (root / "lib").symlink_to(outside_lib, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+
 
 FAKE = (
     "#!"
