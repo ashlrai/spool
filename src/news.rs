@@ -296,8 +296,7 @@ impl News {
     fn load(state: &Path) -> Result<Self> {
         match fs::read(state.join("news.json")) {
             Ok(raw) => {
-                let news: Self =
-                    transport::object(&raw).context("invalid changelog record")?;
+                let news: Self = transport::object(&raw).context("invalid changelog record")?;
                 ensure!(news.version == 1, "unsupported changelog record version");
                 Ok(news)
             }
