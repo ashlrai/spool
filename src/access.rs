@@ -97,11 +97,11 @@ fn refresh_host(pool: &Pool, path: &Path, host: &str) -> Result<(Access, Option<
     let _scan = lock(&scan_lock)?;
     let failed = path.with_extension("failed");
     fleet::check_file(&failed)?;
-    // An unreadable report must not look newer than this scan.
+    // An unreadable or far-future report must not look newer than this scan.
     let previous = match Access::open(path) {
-        Ok(Some(row)) => row.observed_at,
+        Ok(Some(row)) if row.observed_at.saturating_sub(now()) <= 300 => row.observed_at,
+        Ok(Some(_)) | Err(_) => u64::MAX,
         Ok(None) => 0,
-        Err(_) => u64::MAX,
     };
     save(&failed, &previous)?;
     let programs: Vec<_> = agents::programs()

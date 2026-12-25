@@ -1004,7 +1004,7 @@ impl Keeper<'_> {
         stop_checks: &mut u64,
         writes: &mut u64,
     ) -> Result<()> {
-        let began = Instant::now();
+        let mut began: Option<Instant> = None;
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
         let record = self.state.join(RECORD);
@@ -1053,7 +1053,7 @@ impl Keeper<'_> {
             }
             let longest = book.wanted().map(|(_, kept)| kept.order.seconds).max();
             let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
-            let left = length.saturating_sub(began.elapsed().as_secs());
+            let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
             // One without an end of its own goes on until the others are done.
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
             for (name, run) in &mut runs {
@@ -1070,6 +1070,9 @@ impl Keeper<'_> {
             } else {
                 vec![]
             };
+            if !start.is_empty() && began.is_none() {
+                began = Some(Instant::now());
+            }
             let mut started = vec![];
             let mut failed = None;
             for (name, order) in start {

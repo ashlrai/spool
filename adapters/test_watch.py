@@ -1023,11 +1023,41 @@ class WatchTests(unittest.TestCase):
         ):
             with patch.object(subprocess, "run", run), patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        self.assertEqual(resolves, 84)
+        self.assertEqual(resolves, 623)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["queued"] * 50,
         )
+
+    def test_verify_file_containment_is_checked_for_every_mission(self):
+        nested = self.root / "nested"
+        (nested / "src").mkdir(parents=True)
+        (nested / "src" / "a b").write_text("ok")
+        guard = nested / "guard.py"
+        guard.write_text("ok")
+        mission = nested / "mission.json"
+        mission.write_bytes(self.mission.read_bytes())
+        second = nested / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        outside = self.root / "outside.py"
+        outside.write_text("PRIVATE")
+        real_sample = watch.Mission.sample
+        swapped = False
+
+        def swap(mission, seen):
+            nonlocal swapped
+            result = real_sample(mission, seen)
+            if not swapped:
+                swapped = True
+                guard.unlink()
+                guard.symlink_to(outside)
+            return result
+
+        pins = watch.Pins()
+        with patch.object(watch.Mission, "sample", swap):
+            watch.Mission(mission, pins, {})
+            with self.assertRaises(ValueError):
+                watch.Mission(second, pins, {})
 
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
@@ -1481,6 +1511,14 @@ class WatchTests(unittest.TestCase):
             ):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(sum(reads), mission_size)
+
+    def test_mission_already_pinned_as_verify_file_is_still_loaded(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["guard.py", "second.json"])))
+        events = self.once("--mission", second)
+        self.assertEqual([e["event"] for e in events], ["queued", "queued"])
 
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"

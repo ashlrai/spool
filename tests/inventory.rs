@@ -2173,6 +2173,39 @@ fn an_unreadable_sign_in_predecessor_keeps_only_its_replacement() {
     assert_eq!(home["providers"]["devin"]["state"], "signed_in");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_future_sign_in_predecessor_does_not_mask_a_current_replacement() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    write(&path, sign_ins(p.now + 3600).to_string());
+    p.stub("ssh", &json!({"unexpected": "output"}));
+    let failed = p.ok(&["access", "--host", PEER, "--refresh"]);
+    assert_eq!(failed["machines"][PEER]["scan_failed"], true);
+    assert!(marker.is_file());
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_010);
+    let before = &p.ok(&["access", "--host", PEER])["machines"][PEER];
+    assert_eq!(before["scan_failed"], true);
+    assert_eq!(before["fresh"], false);
+    // Removal of the marker was interrupted after a current replacement was saved.
+    write(&path, sign_ins(p.now).to_string());
+    stamp(&path, 1_700_000_020);
+    let after = &p.ok(&["access", "--host", PEER])["machines"][PEER];
+    assert_eq!(after["scan_failed"], false);
+    assert_eq!(after["fresh"], true);
+    assert_eq!(after["observed_at"], p.now);
+}
+
 #[test]
 fn a_windows_program_suffix_does_not_hide_the_provider() {
     let mut p = Pool::new();
@@ -3295,4 +3328,23 @@ fn compute_rejects_out_of_order_machine_history_trends() {
         report["machines"][PEER]["trend"].as_array().unwrap().len(),
         2
     );
+}
+
+#[test]
+fn compute_rejects_malformed_spool_versions() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for bad in ["", ".", ".1", "1.", "1..2"] {
+        let mut row = sample(p.now);
+        row["spool"] = json!(bad);
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut good = sample(p.now);
+    good["spool"] = json!("1.2.3");
+    let history = json!({"machines":{"local":{"trend":[good],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["sample"]["spool"], "1.2.3");
 }

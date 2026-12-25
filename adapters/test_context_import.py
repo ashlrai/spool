@@ -226,6 +226,17 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_archive_directory_count_mismatch_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        end = raw.rfind(b"PK\x05\x06")
+        damaged = raw[:end + 8] + b"\x02\x00\x02\x00" + raw[end + 12:]
+        bundle.write_bytes(damaged)
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_corrupted_archive_member_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
@@ -631,6 +642,15 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
         self.note.write_text("GitLab feed tokens use the glft- prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_gitlab_pipeline_trigger_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Trigger uses glptt-PRIVATE0abcdefghj0123", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("GitLab pipeline trigger tokens use the glptt- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
     def test_telegram_bot_token_without_label_is_refused(self):

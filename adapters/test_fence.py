@@ -363,6 +363,44 @@ class CommandTests(unittest.TestCase):
         answer = json.loads(said.getvalue())
         self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
 
+    def test_a_long_input_line_in_chunks_is_not_copied_on_every_read(self):
+        copied = [0]
+
+        class Counted:
+            def __init__(self, size):
+                self.size = size
+
+            def __len__(self):
+                return self.size
+
+            def __contains__(self, item):
+                return False
+
+            def __add__(self, right):
+                copied[0] += self.size + len(right)
+                return Counted(self.size + len(right))
+
+            def __radd__(self, left):
+                copied[0] += len(left) + self.size
+                return Counted(len(left) + self.size)
+
+            def split(self, sep):
+                return [self]
+
+        chunks = [Counted(1000) for _ in range(100)]
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[*chunks, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(copied[0], 0)
+
+        line = json.dumps(dict(id=1, method="ping")).encode() + b"\n"
+        parts = [line[at:at + 3] for at in range(0, len(line), 3)]
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[*parts, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {}})
+
     def test_cancelling_with_true_does_not_stop_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         cancel = dict(method="notifications/cancelled", params=dict(requestId=True))

@@ -188,9 +188,9 @@ def main(argv=None):
                                       "equal to 'Spool iMessage - %s'; create or rename one if needed, "
                                       "remove or rename any duplicates, then submit again." % args.target),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
-                              "not symlinks, not writable by everyone, and owned by the operator "
+                              "not symlinks, not writable by the group or others, and owned by the operator "
                               "or root, so this run wrote no claim and sent nothing. Resolve both "
-                              "paths to real files, then retry."),
+                              "paths to real files, remove write permission for the group and others, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
                                "run wrote no claim and sent nothing. Point --spool at that file, "
                                "make it executable if needed, then retry."),

@@ -289,7 +289,7 @@ class Call:
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-    calls, by_id, rest, cancelled = set(), {}, b"", object()
+    calls, by_id, rest, rest_size, cancelled = set(), {}, [], 0, object()
     deadlines = []
     overlong = False
 
@@ -389,17 +389,38 @@ def serve(folders, room):
                     if at < 0:
                         continue
                     said, overlong = said[at + 1:], False
-                *lines, rest = (rest + said).split(b"\n")
-                for line in lines:
+                if b"\n" not in said:
+                    rest_size += len(said)
+                    if rest_size > LONGEST_LINE:
+                        say(None, error={"code": -32700, "message": "Parse error"})
+                        rest.clear()
+                        rest_size, overlong = 0, True
+                    else:
+                        rest.append(said)
+                    continue
+                first, *lines, tail = said.split(b"\n")
+                if rest:
+                    if rest_size + len(first) > LONGEST_LINE:
+                        first = None
+                    else:
+                        rest.append(first)
+                        first = b"".join(rest)
+                    rest.clear()
+                    rest_size = 0
+                for line in (first, *lines):
                     try:
-                        if len(line) > LONGEST_LINE:
+                        if line is None or len(line) > LONGEST_LINE:
                             raise ValueError(line)
                         take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
-                if len(rest) > LONGEST_LINE:
-                    say(None, error={"code": -32700, "message": "Parse error"})
-                    rest, overlong = b"", True
+                if tail:
+                    if len(tail) > LONGEST_LINE:
+                        say(None, error={"code": -32700, "message": "Parse error"})
+                        overlong = True
+                    else:
+                        rest.append(tail)
+                        rest_size = len(tail)
     for call in calls:
         call.stop()
     for call in calls:

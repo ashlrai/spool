@@ -53,9 +53,10 @@ def locate(path, kind):
 def contained(parent, name, kind, cache=None):
     candidate = parent / name
     key = (parent, candidate)
-    if cache is not None and key in cache:
+    resolved = candidate.resolve()
+    require(resolved.is_relative_to(parent))
+    if cache is not None and key in cache and cache[key][1] == resolved:
         return cache[key]
-    require(candidate.resolve().is_relative_to(parent))
     require((found := locate(candidate, kind)).is_relative_to(parent))
     if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
         raise Refused("invalid", "mission")
@@ -201,12 +202,14 @@ class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
+        raw = pins.contents.get(path)
         fd = os.open(self.path, open_flags())
-        with os.fdopen(fd, "rb"):
+        with os.fdopen(fd, "rb") as stream:
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+            if raw is None:
+                raw = stream.read(MAX + 1)
         require(stamp(self.path) == before)
-        raw = pins.contents[path]
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)

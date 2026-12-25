@@ -33,7 +33,7 @@ JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|AIza|AKIA|ASIA|gl(?:pat|rt|dt|ft)-|xai-|hf_)[a-z0-9_-]{10,}"
+    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|AIza|AKIA|ASIA|gl(?:pat|rt|dt|ft|ptt)-|xai-|hf_)[a-z0-9_-]{10,}"
     r"|\b[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
@@ -162,6 +162,7 @@ def archive_entries(stream):
     stream.seek(base)
     tail = stream.read(width)
     start, span = 0, size
+    entries = None
     end = len(tail)
     while end:
         pos = tail.rfind(b"PK\x05\x06", 0, end)
@@ -172,9 +173,10 @@ def archive_entries(stream):
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
             if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+                entries = int.from_bytes(tail[pos + 10:pos + 12], "little")
                 if offset >= base:
                     require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
-                    return
+                    return entries
                 start, span = offset, directory
                 break
         end = pos
@@ -189,6 +191,7 @@ def archive_entries(stream):
         seen += data.count(b"PK\x01\x02")
         require(seen <= 4096, "archive_size")
         carry = data[-3:]
+    return entries
 
 
 def archive_file(path, name, limit):
@@ -210,9 +213,11 @@ def archive_member(stream, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
     # Cap directory entries before constructing Python ZipInfo objects.
-    archive_entries(stream)
+    expected = archive_entries(stream)
     with zipfile.ZipFile(stream) as archive:
-        item = only([entry for entry in archive.infolist() if entry.filename == name], "select_one_member")
+        members = archive.infolist()
+        require(expected is None or len(members) == expected, "unsupported_format")
+        item = only([entry for entry in members if entry.filename == name], "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)

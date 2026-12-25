@@ -356,6 +356,8 @@ def report(folder):
     run_id = os.environ.get("GITHUB_RUN_ID")
     if not run_id:
         return "GITHUB_RUN_ID is not set. Set it to the GitHub Actions run ID before running report."
+    if not (run_id.isascii() and run_id.isdigit()):
+        return "GITHUB_RUN_ID must be digits only."
     if not Path(folder).is_dir():
         return f"{folder} is not a directory. Pass the directory with the result.json files."
     failing = trouble(received(folder))

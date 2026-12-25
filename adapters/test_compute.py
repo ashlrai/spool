@@ -391,7 +391,8 @@ class ComputeTests(unittest.TestCase):
             return listing()
 
         mac = m.Mac.__new__(m.Mac)
-        with patch.object(m.subprocess, "run", side_effect=run), \
+        with patch.object(m, "mac_idle", side_effect=OSError), \
+                patch.object(m.subprocess, "run", side_effect=run), \
                 patch.object(m.subprocess, "Popen", side_effect=popen):
             self.assertEqual(list(m.running()), [])
             self.assertIsNone(m.optional(mac.idle))
@@ -441,11 +442,73 @@ class ComputeTests(unittest.TestCase):
 
     def test_a_mac_says_how_long_nobody_touched_it(self):
         mac = m.Mac.__new__(m.Mac)
-        for said, idle in ((b'  "HIDIdleTime" = 9000000000\n  "HIDIdleTime" = 61500000000\n', 9), (b"", None)):
-            with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, said)):
-                self.assertEqual(m.optional(mac.idle), idle)
+        with patch.object(m, "mac_idle", side_effect=OSError):
+            for said, idle in ((b'  "HIDIdleTime" = 9000000000\n  "HIDIdleTime" = 61500000000\n', 9), (b"", None)):
+                with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, said)):
+                    self.assertEqual(m.optional(mac.idle), idle)
         # No other system tells it, and that is not zero seconds.
         self.assertIsNone(sample(Fixture())["idle_seconds"])
+
+    def test_mac_idle_reads_the_hid_property_without_starting_ioreg(self):
+        events = []
+
+        class CoreFoundation:
+            @staticmethod
+            def CFStringCreateWithCString(_allocator, text, encoding):
+                if (text, encoding) != (b"HIDIdleTime", 0x08000100):
+                    raise AssertionError("wrong HID property key")
+                events.append("key")
+                return 11
+
+            @staticmethod
+            def CFNumberGetValue(number, kind, output):
+                if (number, kind) != (22, 4):
+                    raise AssertionError("wrong number conversion")
+                output._obj.value = 9 * 10**9
+                events.append("value")
+                return True
+
+            @staticmethod
+            def CFRelease(reference):
+                events.append(("release", reference))
+
+        class IOKit:
+            @staticmethod
+            def IOServiceMatching(name):
+                if name != b"IOHIDSystem":
+                    raise AssertionError("wrong HID service")
+                events.append("matching")
+                return 33
+
+            @staticmethod
+            def IOServiceGetMatchingService(port, matching):
+                if port != 0 or matching != 33:
+                    raise AssertionError("wrong HID lookup")
+                events.append("service")
+                return 44
+
+            @staticmethod
+            def IORegistryEntryCreateCFProperty(service, key, allocator, options):
+                if (service, key, allocator, options) != (44, 11, None, 0):
+                    raise AssertionError("wrong HID property read")
+                events.append("property")
+                return 22
+
+            @staticmethod
+            def IOObjectRelease(service):
+                events.append(("object", service))
+
+        libraries = {
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation": CoreFoundation(),
+            "/System/Library/Frameworks/IOKit.framework/IOKit": IOKit(),
+        }
+        with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]), \
+                patch.object(m.subprocess, "run", side_effect=AssertionError("ioreg started")):
+            self.assertEqual(m.mac_idle(), 9)
+        self.assertEqual(events.count("value"), 1)
+        self.assertEqual(events.count(("release", 22)), 1)
+        self.assertEqual(events.count(("release", 11)), 1)
+        self.assertEqual(events.count(("object", 44)), 1)
 
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):

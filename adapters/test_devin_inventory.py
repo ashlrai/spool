@@ -159,6 +159,11 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plan_accepts_checkmarked_plan_lines(self):
+        colored = "\x1b[32m✓\x1b[0m Logged in\n\x1b[32m✓\x1b[0m Plan: Max\n"
+        self.assertEqual(devin.parse_plan(colored), "max")
+        self.assertEqual(devin.parse_plan("✔ Logged in\n✔ Plan: Pro\n"), "pro")
+
     def test_plan_checks_each_status_line_once(self):
         lines = ["Workspace busy"] * 50 + ["Logged in", "Plan: Max"]
         calls = 0

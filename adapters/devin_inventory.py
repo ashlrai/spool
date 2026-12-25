@@ -77,7 +77,7 @@ def parse_plan(text):
         ):
             continue
         match = re.match(
-            r"([ \t]*plan[ \t]*:)|([ \t]*plan\b(?![ \t]*:))|"
+            r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
             r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b)",
             line,
             re.I,
@@ -85,7 +85,7 @@ def parse_plan(text):
         if not match:
             continue
         if match[1]:
-            found = line.strip()[5:].strip().lower()
+            found = line.lstrip(" \t✓✔")[5:].strip().lower()
             if plan is not None or found not in PLANS:
                 return "unknown"
             plan = found

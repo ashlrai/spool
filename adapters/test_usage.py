@@ -1590,6 +1590,31 @@ print(json.dumps(%r))
             models = usage.agy_models("agy", ".", {})
         self.assertEqual(len(models), 2000)
 
+    def test_agy_models_decodes_only_rows_up_to_the_wire_limit(self):
+        rows = "".join(
+            f"gemini-4-neon-{i:05d}\tLabel\n" for i in range(20000)
+        ).encode()
+        decoded = []
+
+        class Rows(bytes):
+            def decode(self, errors="strict"):
+                decoded.append(len(self))
+                return super().decode(errors=errors)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return type(self)(part) if isinstance(key, slice) else part
+
+        child = Mock(
+            stdout=Mock(read=Mock(return_value=Rows(rows))), wait=Mock(return_value=0)
+        )
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(len(models), 2000)
+        self.assertLess(sum(decoded), len(rows) // 2)
+
     def test_agy_models_joins_timer_before_reaping_child(self):
         events = []
         child = Mock(
