@@ -941,6 +941,16 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 0)
                 self.assertEqual(json.loads(out.getvalue()), {"version": 1, **({"spool": said} if said else {})})
 
+    def test_an_oversized_spool_update_record_is_left_out(self):
+        record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}},
+                  "padding": "x" * 70000}
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home, ".local/share/spool/updates")
+            folder.mkdir(parents=True)
+            (folder / "auto.json").write_text(json.dumps(record))
+            with patch.object(m.Path, "home", return_value=Path(home)):
+                self.assertIsNone(m.optional(m.spool))
+
     def test_a_non_text_spool_version_never_hides_the_compute_sample(self):
         with tempfile.TemporaryDirectory() as home, contextlib.redirect_stdout(io.StringIO()) as out, \
                 patch.object(m.Path, "home", return_value=Path(home)), \

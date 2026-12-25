@@ -732,7 +732,11 @@ def collect(disk_only=False):
 
 def spool():
     # What Spool's own updater wrote down about the command line here.
-    record = json.loads((home() / ".local/share/spool/updates/auto.json").read_bytes())
+    with (home() / ".local/share/spool/updates/auto.json").open("rb") as file:
+        raw = file.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise ValueError
+    record = json.loads(raw)
     version = next(place["version"] for place in record["places"].values() if place["kind"] == "cli")
     if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
         return {"spool": version}
