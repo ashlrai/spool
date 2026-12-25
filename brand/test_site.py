@@ -510,6 +510,16 @@ class Site(unittest.TestCase):
             self.assertNotIn("data-latest-receipt", diagnostic)
             self.assertNotRegex(diagnostic, r'<script[^>]+src="/latest-numbers\.\w+\.mjs"')
 
+    def test_public_run_count_requires_qualified_producer(self):
+        subprocess.run(["node", "--test", SITE / "test-public-runs.mjs"], check=True,
+                       stdout=subprocess.DEVNULL, env=ENV)
+        text = (OUT / "numbers.md").read_text()
+        page = (OUT / "numbers.html").read_text()
+        self.assertIn("A qualified public total of distinct agent runs is not available yet.", text)
+        self.assertIn("Historical runs are unknown, not zero", page)
+        self.assertNotIn('class="run-curve"', page)
+        self.assertNotIn('id="observed-agent-runs"', page)
+
     def test_the_page_of_the_numbers_says_what_was_counted(self):
         page, text = PAGES["/numbers"], (OUT / "numbers.md").read_text()
         self.assertEqual(json.loads((OUT / "numbers.json").read_text()), COUNTED)

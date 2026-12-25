@@ -13,6 +13,7 @@ import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
+import { approvedRunProducers, publicRunReceipt, runMarkdown, decorateRunHtml } from './public-runs.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
@@ -69,13 +70,26 @@ if (numbers) {
   write('numbers.json', counted)
 }
 
+/* The distinct public run count is separate from the Git/CI numbers branch.
+   Its reviewed producer is not yet qualified, so no read or fetch happens
+   until the explicit allowlist is populated. No local factory is accessed. */
+let publicRuns = null
+if (approvedRunProducers.length) {
+  const RUNS = 'refs/remotes/origin/public-runs'
+  if (process.env.VERCEL) git('fetch', '--quiet', '--depth=1', REPO, `+refs/heads/public-runs:${RUNS}`)
+  const sourceCommit = git('rev-parse', '--verify', RUNS)
+  const bytes = sourceCommit ? Number(git('cat-file', '-s', `${sourceCommit}:runs.json`)) : 0
+  if (Number.isSafeInteger(bytes) && bytes > 0 && bytes <= 512_000)
+    publicRuns = publicRunReceipt(git('show', `${sourceCommit}:runs.json`), sourceCommit, approvedRunProducers)
+}
+
 /* The changelog up to the version that people can get. A newer one is in the file
    while its packages are built. */
 const release = JSON.parse(read('site/release.json')), CHANGELOG = 'CHANGELOG.md'
 const long = date => new Date(date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const [lead, ...versions] = read(CHANGELOG).split(/^(?=## v)/m)
 const newest = Math.max(0, versions.findIndex(text => text.startsWith(`## v${release.version} `)))
-const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof : read(file)
+const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof + runMarkdown(publicRuns) : read(file)
 
 /* Every page: the Markdown it is made from, its address and its place in the list. */
 const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
@@ -315,6 +329,7 @@ for (const [file, text] of texts) {
 /* What is proven has a page of its own kind. */
 const markOf = id => table.filter(one => one.id === id && one.mark).map(({ mark }) => logo(mark))[0] ?? '<i></i>'
 const told = toHtml(NUMBERS)
+told.body = decorateRunHtml(told.body, publicRuns)
 page(NUMBERS, '/numbers', {
   words: told.title, title: `${told.title} in Spool`, about: told.about, nodes: crumbs(['Spool', '/'], [told.title, '/numbers']),
   main: `<link rel="stylesheet" href="${papers}">\n<main id="content" class="doc numbers">\n${numbers ? draw(numbers, told.body, markOf) : told.body}\n<script type="module" src="${named('pace.mjs')}"></script>\n</main>`,
