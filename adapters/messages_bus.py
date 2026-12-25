@@ -192,8 +192,7 @@ def main(argv=None):
                                "compatible spool binary and that the queued message is non-empty text "
                                "within 4096 UTF-8 bytes without control or invisible characters, then retry.")
         }
-        if str(reason) in guidance:
-            result["next"] = guidance[str(reason)]
+        result["next"] = guidance[str(reason)]
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:
