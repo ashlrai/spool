@@ -438,6 +438,13 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
                 self.assertNotIn(b"not within the next 100 days", bad.stderr)
 
+    def test_clock_change_in_a_later_year_does_not_reject_a_distant_date(self):
+        utc = datetime.timezone.utc
+        now = int(datetime.datetime(2025, 1, 1, 19, 0, tzinfo=utc).timestamp())
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), now)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
     def test_ambiguous_clock_change_date_is_not_reported_as_out_of_range(self):
         with self.assertRaises(ValueError) as exc:
             D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
