@@ -346,6 +346,12 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "root of job {} is outside the batch file's folder",
             job.id
         );
+        // The state folder holds the ledger and every other run's files.
+        ensure!(
+            !state.canonicalize().is_ok_and(|s| root.starts_with(s)),
+            "root of job {} is inside Spool's state folder",
+            job.id
+        );
         mission.check_public(&dir)?;
         missions.push((mission, dir));
     }
