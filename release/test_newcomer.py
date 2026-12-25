@@ -163,6 +163,14 @@ class IssueTests(unittest.TestCase):
             (folder / "spool-demo.json").write_text(json.dumps(stray), encoding="utf-8")
             self.assertEqual(list(newcomer.received(room)), [row])
 
+    def test_a_result_cannot_speak_for_another_system(self):
+        row = {"system": FEDORA, "failed": {}}
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(room) / DEBIAN
+            folder.mkdir()
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            self.assertEqual(list(newcomer.received(room)), [])
+
     def test_a_result_that_was_cut_short_does_not_silence_the_report(self):
         for cut in (0, 20):
             calls, log = [], io.StringIO()
