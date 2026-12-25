@@ -214,11 +214,12 @@ def api(host, name, method, path, body=None, headers=None):
     return json.loads(raw or b"{}")
 
 
-def pull_request(links, remote):
+def pull_request(items, field, remote):
     own = repository(remote)
-    links = (link for link in links if isinstance(link, str))
-    for link in links:
-        found = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
+    for item in items if isinstance(items, list) else ():
+        link = item.get(field) if isinstance(item, dict) else None
+        found = isinstance(link, str) and re.fullmatch(
+            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
         if found and own.isascii() and found[1].casefold() == own.casefold():
             return link
 
@@ -257,10 +258,8 @@ def devin_look(args, job):
     detail = now.get("status_detail")
     detail = detail if isinstance(detail, str) else ""
     over = status in ("exit", "error", "suspended") or detail == "finished"
-    pulls = now.get("pull_requests")
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request((p.get("pr_url") for p in (pulls if isinstance(pulls, list) else ())
-                                          if isinstance(p, dict)), job["remote"]))
+                pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
 
 
 def devin_stop(args, job):
@@ -295,10 +294,8 @@ def grok_look(args, job):
         raise ValueError("odd status")
     works = status in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
     git = now.get("git")
-    branches = git.get("branches") if isinstance(git, dict) else None
     return dict(state="working" if works else "ended",
-                pull_request=pull_request((b.get("prUrl") for b in (branches if isinstance(branches, list) else ())
-                                          if isinstance(b, dict)), job["remote"]))
+                pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))
 
 
 def grok_stop(args, job):
