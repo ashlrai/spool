@@ -76,6 +76,13 @@ class Service(BaseHTTPRequestHandler):
             if self.command != "HEAD":
                 self.wfile.write(b"abcde")
             return
+        if self.path == "/upgrade":
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "upgrade")
+            self.end_headers()
+            self.close_connection = True
+            return
         if self.path == "/hop":
             self.send_response(200)
             self.send_header("Connection", "X-Hop")
@@ -638,6 +645,10 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
         with self.assertRaises(http.client.IncompleteRead):
             reply.read()
+
+    def test_an_answer_that_switches_protocols_is_refused(self):
+        reply = self.ask(f"/{self.host}/upgrade", Authorization=TICKET)
+        self.assertEqual((reply.status, b"protocol" in reply.read()), (502, True))
 
     def test_programs_that_offer_http_2_or_plain_letters_are_served(self):
         # Java offers to change to HTTP/2, and an offer may be ignored.
