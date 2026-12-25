@@ -632,9 +632,11 @@ impl<'a> Project<'a> {
         let tests: Vec<_> = tests.map(|(path, text)| (*path, text)).collect();
         // One that needs pytest does not run without it.
         let brings = |text: &str, what: &str| {
-            // One line can go on in the next.
-            let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
+            // One line can go on in the next, but no comment does.
             let lines = text.lines().map(str::trim);
+            let code = lines.filter(|line| !line.starts_with('#'));
+            let text = code.collect::<Vec<_>>().join("\n").replace("\\\n", " ");
+            let lines = text.lines();
             let mut lines = lines.filter(|l| l.starts_with("import ") || l.starts_with("from "));
             lines.any(|line| line.split([' ', ',', '.']).any(|word| word == what))
         };
@@ -1462,6 +1464,12 @@ mod tests {
         let one = |all: &[(&str, &str)]| look(all).0;
         assert_eq!(
             one(&[("tests/test_a.py", unit), ("a.py", "")]),
+            ["unittest: python3 -m unittest discover -s tests, "]
+        );
+        // A comment ends with its line, whatever it ends with.
+        let said = "# For example: \\\r\nimport unittest\r\n";
+        assert_eq!(
+            one(&[("tests/test_a.py", said)]),
             ["unittest: python3 -m unittest discover -s tests, "]
         );
         assert_eq!(

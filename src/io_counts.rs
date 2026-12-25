@@ -1,4 +1,4 @@
-//! Counts payload I/O and file locks at instrumented boundaries.
+//! Counts payload I/O, file locks and what is hashed at instrumented boundaries.
 use std::{
     path::PathBuf,
     sync::{
@@ -17,6 +17,7 @@ struct Counts {
     locks_taken: AtomicU64,
     bytes_read: AtomicU64,
     bytes_written: AtomicU64,
+    bytes_hashed: AtomicU64,
 }
 
 static ENABLED: OnceLock<Option<(PathBuf, Counts)>> = OnceLock::new();
@@ -45,6 +46,12 @@ pub(crate) fn written(bytes: usize) {
     count(|c| {
         c.files_written.fetch_add(1, Relaxed);
         c.bytes_written.fetch_add(bytes as u64, Relaxed);
+    });
+}
+
+pub(crate) fn hashed(bytes: usize) {
+    count(|c| {
+        c.bytes_hashed.fetch_add(bytes as u64, Relaxed);
     });
 }
 
@@ -79,6 +86,7 @@ pub(crate) fn finish() -> std::io::Result<()> {
         "locks_taken": c.locks_taken.load(Relaxed),
         "bytes_read": c.bytes_read.load(Relaxed),
         "bytes_written": c.bytes_written.load(Relaxed),
+        "bytes_hashed": c.bytes_hashed.load(Relaxed),
     });
     std::fs::write(path, report.to_string())
 }

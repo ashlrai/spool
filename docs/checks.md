@@ -125,9 +125,9 @@ that decide which ones these are, and Spool installs them once:
 
 `first` runs again when one of these files changes, or the version of Node or of the
 command itself, if `tools` names it. It also runs again after a check failed, because
-the packages can be the reason. On a Mac, groups that install the same way get a copy
-of the same packages, which takes about a second. Elsewhere each group installs them
-once for itself.
+the packages can be the reason. On macOS and Linux, groups that install the same way get
+a copy of the same packages, which takes about a second. On most Linux disks each copy
+takes its full room. On Windows each group installs them once for itself.
 
 Name every file that `first` reads, also a `package.json` in a workspace and a script
 that runs after the install. Spool does not notice one that is missing here. The list

@@ -71,16 +71,17 @@ for your other computers.
 
 | Tool | Sign in with | Spool can see |
 | --- | --- | --- |
-| Claude Code | `claude auth login` | `signed_in` or `signed_out` |
-| Codex | `codex login` | `signed_in` or `signed_out` |
-| Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
-| Antigravity | `agy login` | `signed_in` or `signed_out` |
-| Grok Build | `grok login` | `signed_in` or `signed_out` |
-| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
+| Claude Code | `claude auth login` | signed in or signed out |
+| Codex | `codex login` | signed in or signed out |
+| Devin CLI | `devin auth login` | signed in or signed out |
+| Antigravity | `agy login` | signed in or signed out |
+| Grok Build | `grok login` | signed in or signed out |
+| [Any other agent](#use-any-other-agent) | its own way | does not say, once it is installed |
 
 
-`missing` means the tool is not on the path. `unknown` means it gave no clear
-answer. A sign-in says nothing about the plan, its limits or its models.
+**Not installed** means the tool is not on the path. Those that no agent here needs are only
+counted. With `--json` each has its `state`: `signed_in`, `signed_out`, `missing`, or
+`unknown` when it gave no clear answer. A sign-in says nothing about the plan, its limits or its models.
 
 Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
 computer. **Sign in** opens a terminal with the tool's own command, also for another
