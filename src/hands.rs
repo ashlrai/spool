@@ -375,6 +375,14 @@ type Answer = (String, Option<PathBuf>);
 
 impl Hands {
     fn new(options: &Options, pool: &Path, state: &Path) -> Result<Self> {
+        let worker = options
+            .worker
+            .clone()
+            .context("say whose apps with --worker")?;
+        ensure!(
+            !worker.chars().any(char::is_control),
+            "worker names with control characters are not allowed"
+        );
         fs::create_dir_all(state)?;
         let folder = match &options.run {
             Some(run) => run_dir(state, run)?,
@@ -385,10 +393,7 @@ impl Hands {
             pool: pool.into(),
             shared: options.shared.clone().map_or_else(home, Ok)?,
             record: folder.join("hands.jsonl"),
-            worker: options
-                .worker
-                .clone()
-                .context("say whose apps with --worker")?,
+            worker,
             copy: options
                 .copy
                 .as_ref()

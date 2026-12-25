@@ -845,6 +845,24 @@ fn failed_hands_logs_strip_control_characters_from_app_names() {
 }
 
 #[test]
+fn a_worker_name_with_control_characters_is_refused_before_logging() {
+    let project = Project::new();
+    let bad = "worker\u{1b}[31m\r\nfake";
+    let (code, _, why) = project.spool(&["hands", "--worker", bad, "see", "Mail"]);
+    assert_eq!(code, 2);
+    assert!(
+        why.contains("worker names with control characters are not allowed"),
+        "{why}"
+    );
+    let without_end = why.strip_suffix('\n').unwrap_or(why.as_str());
+    assert!(
+        !without_end.chars().any(char::is_control),
+        "{why:?}"
+    );
+    assert!(!project.path().join(".spool/hands.jsonl").exists());
+}
+
+#[test]
 fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
     let part = |role: &str, value: &str| view::Part {
         role: role.into(),
