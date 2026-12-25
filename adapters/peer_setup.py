@@ -206,7 +206,7 @@ def setup(worker_sha256, expected, payload_hex):
             info = os.fstat(fd)
             owned(info)
             require(info.st_mode & 0o500 == 0o500)
-            return fd
+            return fd, identity(info)
 
         # A symlink in any part would name a different folder.
         flags = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW
@@ -216,7 +216,7 @@ def setup(worker_sha256, expected, payload_hex):
             for part in ("/", *parts[1:-1]):
                 parent = os.open(part, flags, dir_fd=parent)
                 handles.callback(os.close, parent)
-            root = directory(parts[-1], parent)
+            root, root_id = directory(parts[-1], parent)
         except FileNotFoundError:
             require(lookup(None, home) is not None)
             raise
@@ -233,9 +233,9 @@ def setup(worker_sha256, expected, payload_hex):
                 os.mkdir(FOLDER, mode=0o700, dir_fd=root)
             finally:
                 os.umask(umask)
-        folder = directory(FOLDER, root)
+        folder, folder_id = directory(FOLDER, root)
         if initial is not None:
-            unchanged(identity(initial) == identity(os.fstat(folder)))
+            unchanged(identity(initial) == folder_id)
         lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
         # Another check or install holds this only briefly. Nothing has changed yet.
         for retries in range(10, -1, -1):
@@ -250,9 +250,9 @@ def setup(worker_sha256, expected, payload_hex):
         backup = None
 
         def guard():
-            for parent, name, fd in ((None, home, root), (root, FOLDER, folder)):
+            for parent, name, seen in ((None, home, root_id), (root, FOLDER, folder_id)):
                 current = lookup(parent, name)
-                unchanged(current is not None and identity(current) == identity(os.fstat(fd)))
+                unchanged(current is not None and identity(current) == seen)
                 owned(current)
             if backup is not None:
                 # Any write or change of mode moves ctime, so the bytes need no second read.

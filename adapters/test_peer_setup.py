@@ -873,3 +873,21 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("upgraded", current, data.hex(), current=sha, backup=current, sha=sha)
                 current = sha
         self.assertLessEqual(load.call_count, 1)
+
+    def test_guards_do_not_restat_open_directories(self):
+        self.prior()
+        self.fence(b"old fence", b"old fence")
+        home_id = (self.home.stat().st_dev, self.home.stat().st_ino)
+        folder_id = (self.folder.stat().st_dev, self.folder.stat().st_ino)
+        original = os.fstat
+        stats = []
+
+        def count(fd):
+            info = original(fd)
+            if (info.st_dev, info.st_ino) in (home_id, folder_id):
+                stats.append((info.st_dev, info.st_ino))
+            return info
+
+        with patch.object(os, "fstat", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(stats, [home_id, folder_id])
