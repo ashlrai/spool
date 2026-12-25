@@ -405,12 +405,30 @@ fn load_cache<T: Default + serde::de::DeserializeOwned>(
     read(file).map_err(|_| anyhow!("{parse}"))
 }
 
-/// The newest crowded sample of each computer, so routing skips quiet hosts and trends.
+/// Only what routing needs for a crowded computer, without the full sample.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Hint {
+    observed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpu_busy_bps: Option<u16>,
+}
+impl Hint {
+    fn valid(&self) -> bool {
+        self.observed_at > 0 && self.cpu_busy_bps.is_none_or(|n| n <= 10_000)
+    }
+    fn recent(&self, at: u64) -> bool {
+        at.checked_sub(self.observed_at)
+            .is_some_and(|age| age <= 120)
+    }
+}
+
+/// The newest crowded hint of each computer, so routing skips quiet hosts and full samples.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Routing {
     #[serde(deserialize_with = "unique_map")]
-    machines: Map<Sample>,
+    machines: Map<Hint>,
 }
 impl Routing {
     fn file_for(history: &Path) -> Option<PathBuf> {
@@ -426,7 +444,7 @@ impl Routing {
         let label = "invalid routing cache";
         let data: Self = load_cache(file, 256 * 1024, label, label)?;
         ensure!(
-            data.machines.len() <= 65 && data.machines.values().all(Sample::valid),
+            data.machines.len() <= 65 && data.machines.values().all(Hint::valid),
             "{label}"
         );
         Ok(data)
@@ -440,7 +458,15 @@ impl Routing {
                     .trend
                     .last()
                     .filter(|sample| sample.crowded(at))
-                    .map(|sample| (host.clone(), sample.clone()))
+                    .map(|sample| {
+                        (
+                            host.clone(),
+                            Hint {
+                                observed_at: sample.observed_at,
+                                cpu_busy_bps: sample.cpu_busy_bps,
+                            },
+                        )
+                    })
             })
             .collect();
         let routing = Self { machines };
@@ -453,9 +479,7 @@ impl Routing {
         Ok(())
     }
     fn crowded(&self, host: &str, at: u64) -> bool {
-        self.machines
-            .get(host)
-            .is_some_and(|sample| sample.crowded(at))
+        self.machines.get(host).is_some_and(|hint| hint.recent(at))
     }
 }
 

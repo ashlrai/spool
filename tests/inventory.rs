@@ -3583,3 +3583,67 @@ fn invalid_inventory_path_names_the_path_type_and_fix() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let crowded = |ram: u64| {
+        let mut row = sample(p.now);
+        row["ram_available_bytes"] = json!(ram);
+        row["model"] = json!("MacBook Pro, M5 Max");
+        row["processor"] = json!("Apple M5 Max");
+        row["model_servers"] = json!([
+            {"name": "Ollama", "memory_bytes": 4_u64 << 30, "cpu_ms": 100},
+            {"name": "LM Studio", "memory_bytes": 2_u64 << 30, "cpu_ms": 200}
+        ]);
+        row
+    };
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend": [crowded(256)], "scan_failed": false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend": [crowded(256)], "scan_failed": false}),
+        );
+    }
+    write(&path, json!({"machines": machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &crowded(256));
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 10 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 20);
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
+    assert!(cached["machines"][PEER].get("model_servers").is_none());
+    let mut rewrites = 0;
+    for step in 1..=10 {
+        p.stub("ssh", &crowded(256 + step));
+        let marked = fs::read_to_string(&routing).unwrap() + "\n\n\n";
+        write(&routing, &marked);
+        let report = p.ok(&refresh);
+        assert_eq!(
+            report["machines"][PEER]["sample"]["ram_available_bytes"],
+            256 + step
+        );
+        if fs::read_to_string(&routing).unwrap() != marked {
+            rewrites += 1;
+        }
+    }
+    assert_eq!(rewrites, 0);
+}
