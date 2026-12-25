@@ -1079,6 +1079,22 @@ class StorageTests(unittest.TestCase):
         inside = [path for path in scanned if path == str(model) or path.startswith(str(model) + os.sep)]
         self.assertEqual(len(inside), 0)
 
+    def test_a_cache_scan_reads_the_list_of_models_once(self):
+        class Counting(dict):
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+        models = storage.argparse.Namespace(found=Counting())
+        for n in range(12):
+            models.found[str(self.root / f"models/{n}")] = {}
+        for n in range(4):
+            self.target(f"{n}/target")
+        models.found.reads = 0
+        list(storage.Storage(60).caches(models))
+        self.assertLessEqual(models.found.reads, 12)
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
