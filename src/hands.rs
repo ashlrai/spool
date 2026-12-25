@@ -1181,13 +1181,7 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
     );
     let mut report = json!(status);
     report["host"] = json!(host);
-    report["workers"] = pool
-        .resources
-        .into_iter()
-        .filter(|(_, r)| !r.disabled && r.host.as_deref() == Some(host) && !r.apps.is_empty())
-        .map(|(id, r)| (id, json!(r.apps)))
-        .collect::<serde_json::Map<_, _>>()
-        .into();
+    report["workers"] = workers(pool, Some(host));
     Ok(report)
 }
 
@@ -1198,6 +1192,17 @@ fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
     let receipt: StopReceipt = transport::object(&reply).with_context(|| unconfirmed.clone())?;
     ensure!(receipt.version == 1 && receipt.stopped, "{unconfirmed}");
     Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
+}
+
+fn workers(pool: Pool, host: Option<&str>) -> Value {
+    pool.resources
+        .into_iter()
+        .filter(|(_, r)| {
+            !r.disabled && !r.apps.is_empty() && host.is_none_or(|h| r.host.as_deref() == Some(h))
+        })
+        .map(|(id, r)| (id, json!(r.apps)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
@@ -1246,14 +1251,8 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             Ok(json!(readiness(&shared)?))
         }
         (Command::Status(_), None) => {
-            let mut workers = json!({});
-            for (id, r) in read::<Pool>(pool)?.resources {
-                if !r.disabled && !r.apps.is_empty() {
-                    workers[id] = json!(r.apps);
-                }
-            }
             let mut report = json!(readiness(&shared)?);
-            report["workers"] = workers;
+            report["workers"] = workers(read(pool)?, None);
             Ok(report)
         }
     }
