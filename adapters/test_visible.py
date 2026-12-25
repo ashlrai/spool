@@ -455,6 +455,29 @@ if (split.reads !== 2) process.exit(4);
 """
         self.node(harness, body)
 
+    def test_surrounding_whitespace_does_not_count_toward_the_line_limit(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const data = " ".repeat(80) + "Promotional credits: $5" + " ".repeat(80);
+    const nodes = [{data, length:data.length, parentElement:root}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
+"""
+        self.node(harness, body)
+
     def test_capture_reuses_one_range_across_text_nodes(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
