@@ -112,7 +112,7 @@ pub(super) fn challenges() -> impl Iterator<Item = Challenge> {
 
 /// Three sizes of each kind to begin with. Once all of these are solved the
 /// next one follows, so there is something to solve until a kind ends.
-pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
+pub(super) fn offered(mut solved: impl FnMut(Challenge) -> bool) -> Vec<Challenge> {
     let mut found = Vec::new();
     for rule in RULES {
         let (first, last) = rule.sizes();
@@ -120,7 +120,9 @@ pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
         for n in first..=last {
             let c = Challenge { rule, n };
             found.push(c);
-            all &= solved(c);
+            if all {
+                all = solved(c);
+            }
             if n >= first + 2 && !all {
                 break;
             }
@@ -844,6 +846,17 @@ mod tests {
         the_engine_agrees_on_every_deadline_tie: Tie,
         the_engine_agrees_on_every_slower_worker: Turn,
         the_engine_agrees_on_every_weekly_plan: Weekly,
+    }
+
+    #[test]
+    fn offered_checks_only_through_the_first_open_size() {
+        let mut calls = BTreeMap::new();
+        let found = offered(|c| {
+            *calls.entry(c.rule).or_insert(0) += 1;
+            false
+        });
+        assert_eq!(found.len(), RULES.len() * 3);
+        assert!(RULES.into_iter().all(|rule| calls[&rule] == 1));
     }
 
     #[test]
