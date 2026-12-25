@@ -1177,12 +1177,21 @@ impl Keeper<'_> {
         command.envs(path.map(|path| ("PATH", path)));
         let (done, error) = match command.stdin(Stdio::null()).output() {
             Ok(out) => {
+                let done = told(&out.status, &out.stdout);
                 let stderr = told(&out.status, &out.stderr);
-                let said = String::from_utf8_lossy(&out.stderr);
-                (
-                    told(&out.status, &out.stdout),
-                    cause(&out.status, &stderr, said.trim()),
-                )
+                let why = if stderr["error"].is_string() {
+                    &stderr
+                } else {
+                    &done
+                };
+                let err = String::from_utf8_lossy(&out.stderr);
+                let std = String::from_utf8_lossy(&out.stdout);
+                let said = [err.trim(), std.trim()]
+                    .into_iter()
+                    .find(|text| !text.is_empty())
+                    .unwrap_or("");
+                let error = cause(&out.status, why, said);
+                (done, error)
             }
             Err(err) => (Value::Null, Some(err.to_string())),
         };
