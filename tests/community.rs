@@ -1457,3 +1457,22 @@ fn changed_file_replay_walks_the_dependency_graph_once() {
     assert_eq!(per_replay, 1, "called runs {per_replay} times before loop");
     assert_eq!(per_side, 0, "called runs {per_side} times per side");
 }
+
+#[test]
+fn next_worker_replays_name_no_project_files_or_verify_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+    let source = include_str!("../src/community/cases.rs");
+    let mission = source
+        .split_once("let mission = serde_json::from_value(json!({")
+        .unwrap()
+        .1
+        .split_once("}))?;")
+        .unwrap()
+        .0;
+    assert!(mission.contains("\"files\":[]"), "{mission}");
+    assert!(mission.contains("\"verify\":[]"), "{mission}");
+}
