@@ -55,6 +55,45 @@ last saved more than a day before the first day is not even read.
 The names of your workers, accounts and models are in the report. Goals, code and
 replies are not.
 
+## Check a proposed public-run enrollment
+
+This is a draft validator, not enrollment or run collection. Use
+`spool analytics --check-run-enrollment` with your selected local pool. It looks
+only for the fixed local `.spool/run-enrollment.draft.json` file alongside the
+selected pool and checks its fingerprint. Supplied ancestor paths are
+canonicalized as in ordinary pool selection; final pool, state and draft opens
+do not follow links and are revalidated through directory descriptors. It
+creates no factory files, reads no run history, skips automatic upkeep and
+contacts nobody in its ordinary path. If you explicitly set the global debug
+variable `SPOOL_IO_COUNTS_FILE`, Spool still writes the requested local I/O
+report at exit, as for other commands. It is
+separate from `--days` and `--all`. On systems where private local file ownership
+cannot yet be qualified, it reports unavailable. This first check supports
+Linux owner/mode and no-follow file checks only. macOS needs proved extended ACL
+checks and Windows needs proved owner-only ACL checks in addition to no-follow
+or reparse-point protection; neither has a weaker fallback.
+
+A draft describes a proposal for Ashlr's public Spool build only (not a general
+telemetry setting). Its v1 fields are:
+
+- `version`: 1; `state`: `review_only`; `scope`: `ashlr_public_build`;
+  `repository`: `ashlrai/spool`; `consent_epoch`: `ashlr-public-build-v1`.
+- `factory_id`: proposed private 32-character lowercase hexadecimal identity;
+  `pool_sha256`: the exact selected pool digest. Neither is returned.
+- `not_before_utc`: proposed future start boundary in Unix seconds (not a
+  claim of earlier observed work).
+- `routes`: 1–64 distinct selected local resources, each with `resource`,
+  `route`: `engine_local`, `provider`: `codex`, `proof_protocol`: 1,
+  `adapter_sha256` and `executable_sha256` (declared lowercase 64-digit
+  hexadecimal pins). This review step does not verify those executables.
+
+A missing draft returns `not_configured`. An unsafe file, invalid draft, changed
+pool or elapsed boundary returns `unavailable`. A structurally valid draft
+returns `draft_valid_no_collection`. Every result says both collection and
+export are disabled. A valid draft is not consent, a verified route, coverage,
+or an actual run count; it cannot activate anything. Ordinary analytics
+continues to work as before.
+
 ## See what a change waits for
 
 The report begins with the last day, whatever `--days` says:

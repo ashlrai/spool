@@ -591,6 +591,11 @@ fn app(cli: Cli) -> Result<Value> {
         }
         other => other,
     };
+    if let Command::Analytics(options) = &cmd
+        && options.check_run_enrollment
+    {
+        return Ok(analytics::check_run_enrollment(&cli.pool));
+    }
     let wakes = matches!(
         cmd,
         Command::Service {
@@ -1110,6 +1115,7 @@ impl Command {
     fn inner(&self) -> bool {
         match self {
             Self::Upkeep { command } => !matches!(command, upkeep::Action::Status(_)),
+            Self::Analytics(options) if options.check_run_enrollment => true,
             other => matches!(
                 other,
                 Self::Prove(_)
