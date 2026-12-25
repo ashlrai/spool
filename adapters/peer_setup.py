@@ -173,7 +173,7 @@ def works():
                                           capture_output=True, env={}, timeout=20, check=True).stdout
         # A small Linux has no ps.
         for number in filter(str.isdecimal, os.listdir("/proc")):
-            with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
+            with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                 if name in called.read():
                     return True
     except FileNotFoundError:

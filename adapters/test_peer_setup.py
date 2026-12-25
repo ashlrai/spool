@@ -224,6 +224,21 @@ class PeerSetupTests(unittest.TestCase):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertFalse(self.folder.exists())
 
+    def test_an_unreadable_process_entry_is_unsafe_not_ignored(self):
+        original = open
+
+        def deny(path, *args, **kwargs):
+            if path == "/proc/1/cmdline":
+                raise PermissionError("private diagnostic")
+            return original(path, *args, **kwargs)
+
+        with patch.object(peer, "works", self.works):
+            with patch.object(peer.sys, "platform", "linux"), \
+                    patch.object(peer.os, "listdir", return_value=["1"]), \
+                    patch("builtins.open", side_effect=deny):
+                self.call("unsafe", "absent", PAYLOAD)
+        self.assertFalse(self.folder.exists())
+
     def test_malformed_requests_never_create_directories(self):
         for expected, payload in (("absent", None), (None, PAYLOAD), ("absent", OLD.hex()),
                                   ("absent", "00 11"), ("absent", "xyz"), ("absent", ""),
