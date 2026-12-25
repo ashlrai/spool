@@ -1064,6 +1064,22 @@ fn actions_over_a_mission_budget_never_cause_polls_or_waits() {
 }
 
 #[test]
+fn an_oversized_mission_never_polls_for_writer_capacity_it_cannot_use() {
+    let batch = Batch::with_passive_window(&[("oversized", "credit")]);
+    fs::write(batch.root().join("queue/oversized/code"), "x".repeat(9000)).unwrap();
+    let result = batch.run(&["--refresh", "--allow", "credit"], 1);
+    assert_eq!(result["status"], "blocked");
+    let log = batch.root().join("polls");
+    let polls = if log.exists() {
+        fs::read_to_string(log).unwrap().lines().count()
+    } else {
+        0
+    };
+    assert_eq!(polls, 0);
+    assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
 fn oversized_missions_never_cause_polls_or_waits() {
     let batch = Batch::with_passive_window(&[("oversized", "a")]);
     fs::write(batch.root().join("queue/oversized/code"), "x".repeat(9000)).unwrap();

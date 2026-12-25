@@ -78,6 +78,7 @@ struct Task<'a> {
     run: String,
     engine: Engine<'a>,
     input: String,
+    input_bytes: usize,
 }
 
 impl Task<'_> {
@@ -348,7 +349,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let files = mission
             .snapshot(dir)
             .with_context(|| format!("cannot read the mission files of job {}", job.id))?;
-        bytes += files.values().map(String::len).sum::<usize>();
+        let input_bytes = files.values().map(String::len).sum::<usize>();
+        bytes += input_bytes;
         ensure!(bytes <= 64 * 1024 * 1024, "batch inputs exceed 64 MiB");
         let engine = Engine {
             pool,
@@ -361,6 +363,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         tasks.push(Task {
             run: format!("{}-{}", options.id, job.id),
             input: engine.input_hash()?,
+            input_bytes,
             engine,
         });
     }
@@ -533,6 +536,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         !chosen.iter().any(|(j, _)| *j == i)
                             && pin.is_none_or(|id| name == id)
                             && action.funded_attempts(pool, &missions[i].0) > 0
+                            && tasks[i].input_bytes as u128
+                                <= pool.resources[&action.writer].context_bytes as u128
                             && keys.clone().all(|key| allowed(i, key))
                     });
                     (keys.clone().all(granted) && requested && !fits(pool, basis, pair, at))
