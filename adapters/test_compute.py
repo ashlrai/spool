@@ -1276,3 +1276,8 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.label("MacBook Pro"), "MacBook Pro")
         for bad in ("MacBook\x7fPro", "MacBook\x9b31mPro", "MacBook\u202ePro"):
             self.assertIsNone(m.label(bad))
+
+    def test_linux_stalls_skips_malformed_lines_and_keeps_valid_readings(self):
+        raw = "some avg10=bad avg60=0.00\nfull avg10=2.50 avg60=0.00\n"
+        self.assertEqual(m.linux_stalls(raw), "critical")
+        self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
