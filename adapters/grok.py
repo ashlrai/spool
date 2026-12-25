@@ -82,6 +82,7 @@ class UsageScan:
     # One help line: indented WORD, a column gap, then text that contains "plan" as a word.
     # A column gap is a tab or two spaces. One space is prose, not a command.
     WORD = b"usage"
+    LINE = re.compile(rb"^[ \t]+usage(?:\t|[ \t]{2})", re.MULTILINE).search
 
     def __init__(self):
         self.reset()
@@ -97,6 +98,18 @@ class UsageScan:
         pos = 0
         fast = isinstance(chunk, bytes)
         while pos < len(chunk):
+            if fast and self.state == 0:
+                match = self.LINE(chunk, pos)
+                if match is not None:
+                    self.state = 4
+                    self.plan = 0
+                    pos = match.end()
+                    continue
+                last_nl = chunk.rfind(10, pos)
+                if last_nl >= 0:
+                    pos = last_nl + 1
+                    if pos >= len(chunk):
+                        return
             if self.state == 5:
                 # The rest of this line cannot matter. Jump to its end.
                 pos = chunk.find(10, pos)
@@ -186,6 +199,7 @@ class UsageScan:
 # The --json flag's help line has the same shape.
 class JsonScan(UsageScan):
     WORD = b"--json"
+    LINE = re.compile(rb"^[ \t]+--json(?:\t|[ \t]{2})", re.MULTILINE).search
 
 
 def local_process(binary, args, cwd, env, deadline, consume):

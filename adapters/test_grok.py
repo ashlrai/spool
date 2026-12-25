@@ -471,6 +471,27 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.end())
         self.assertLess(steps[0] * 10, len(padding))
 
+    def test_help_non_matching_lines_are_skipped_in_one_scan(self):
+        steps = [0]
+
+        class Counted(bytes):
+            def __getitem__(self, at):
+                steps[0] += 1
+                return super().__getitem__(at)
+
+        noise = b"  --verbose    Log every tool call\n" * 2048
+        scan = grok.UsageScan()
+        scan.feed(Counted(noise + b"  usage    Show the plan\n"))
+        self.assertTrue(scan.done())
+        self.assertLess(steps[0] * 10, 2048)
+
+        steps[0] = 0
+        split = grok.JsonScan()
+        split.feed(Counted(noise + b"  --js"))
+        split.feed(Counted(b"on   Print plan JSON\n"))
+        self.assertTrue(split.done())
+        self.assertLess(steps[0] * 10, 2048)
+
     def test_help_short_words_are_matched_without_walking_each_byte(self):
         description = (b"p " * 1024) + b"plan"
         line = b"  usage    " + description + b"\n"
