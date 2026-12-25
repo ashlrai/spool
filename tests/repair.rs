@@ -1224,7 +1224,12 @@ fn blank_repair_verifier_executable_is_refused_before_checking() {
 #[test]
 fn worker_file_as_verifier_executable_is_refused_before_checking() {
     let r = Repo::new();
-    let mut exes = vec!["src/quota.py", "./src/quota.py", "private.txt", "./private.txt"];
+    let mut exes = vec![
+        "src/quota.py",
+        "./src/quota.py",
+        "private.txt",
+        "./private.txt",
+    ];
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("src/quota.py", r.root().join("run_link.py")).unwrap();
