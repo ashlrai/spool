@@ -1233,9 +1233,8 @@ fn invalid_peer_port_names_the_peer_and_valid_range() {
             2,
         );
         let text = err.as_str().unwrap();
-        let expected = format!(
-            "invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535"
-        );
+        let expected =
+            format!("invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535");
         assert!(text.contains(&expected), "{spec}: {text}");
         assert!(!root.join("kit").exists());
     }
