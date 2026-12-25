@@ -190,6 +190,22 @@ class Integrations(unittest.TestCase):
         self.assertEqual(python_result, scan.sdks(()))
         self.assertEqual(node_result, scan.sdks(()))
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_python_sdks_never_follow_symlinked_site_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            outside = root / "outside"
+            (outside / "openai-1.2.3.dist-info").mkdir(parents=True)
+            linked = root / "site-packages"
+            linked.symlink_to(outside, target_is_directory=True)
+            for candidate in (str(linked), str(linked) + os.sep):
+                with (
+                    patch("integrations.sysconfig.get_path", return_value=candidate),
+                    patch("integrations.site.getusersitepackages", return_value=candidate),
+                    patch("integrations.site.getsitepackages", return_value=[candidate]),
+                ):
+                    self.assertEqual(scan.python_sdks(), scan.sdks(()))
+
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

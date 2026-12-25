@@ -288,7 +288,10 @@ def python_sdks():
                         yield PYTHON[name]
 
     return sdks(
-        label for root in roots if root and os.path.isabs(root) for label in scan(root)
+        label
+        for root in roots
+        if root and os.path.isabs(root) and not os.path.islink(os.path.normpath(root))
+        for label in scan(root)
     )
 
 
