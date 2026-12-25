@@ -193,6 +193,10 @@ class ReaderUnavailable(ValueError):
     """The page reader beside this file is missing or damaged."""
 
 
+class CaptureFailed(ValueError):
+    """The page reader raised an error before returning any readings."""
+
+
 class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
 
@@ -427,7 +431,10 @@ def main():
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
     with discard_output():
-        rows = capture(args.browser, args.source, args.account)
+        try:
+            rows = capture(args.browser, args.source, args.account)
+        except Exception:
+            raise CaptureFailed() from None
     observation = json.dumps(
         normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
     )
@@ -456,6 +463,11 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page was not read because visible.py could not be loaded. "
             "Restore it beside dashboard.py."
+        )
+    except CaptureFailed:
+        sys.exit(
+            "No observation. The page reader raised an error before returning readings. "
+            "Check the browser connection and the focused page, then run again."
         )
     except MeterMissing as error:
         sys.exit(
