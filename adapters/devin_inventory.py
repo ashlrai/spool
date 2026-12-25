@@ -257,8 +257,15 @@ def newest(report, name):
     if not SWE_FAMILY.fullmatch(name):
         return name
     suffix = name[3:]
-    best = getattr(report, "_latest", {}).get(suffix)
-    return best[1] if best else name
+    latest = getattr(report, "_latest", None)
+    if latest is not None:
+        best = latest.get(suffix)
+        return best[1] if best else name
+    free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
+    swe = filter(None, map(SWE.fullmatch, free))
+    same = (m for m in swe if (m[3] or "") + (f"-{m[4]}" if m[4] else "") == suffix)
+    best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
+    return best[0] if best else name
 
 
 def permit(uid, preview=None):

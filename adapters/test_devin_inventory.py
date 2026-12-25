@@ -392,6 +392,12 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
         self.assertEqual(calls, 0)
 
+    def test_newest_falls_back_to_families_for_plain_dict_reports(self):
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        report = json.loads(json.dumps(devin.project(payload(family("swe", *models)), "max")))
+        self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+        self.assertEqual(devin.newest(report, "swe-max"), "swe-max")
+
     def test_eligible_skips_catalog_scan_for_ineligible_plan_or_model(self):
         class CountingList(list):
             def __init__(self, items):
