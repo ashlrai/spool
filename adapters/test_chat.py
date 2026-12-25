@@ -111,6 +111,22 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()), [])
             self.assertEqual(wire.sent[-1][3]["offset"], 10)
 
+    def test_telegram_ignores_an_ack_for_a_cursor_it_never_sent(self):
+        def update(n, text):
+            return dict(update_id=n, message=dict(
+                **{"from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                   "date": 1000, "text": text}))
+
+        wire, on = through((200, dict(ok=True, result=[update(5, "one")])),
+                           (200, dict(ok=True, result=[])))
+        bot = chat.Telegram(TELEGRAM)
+        with on:
+            self.assertEqual([m["text"] for m in bot.read()], ["one"])
+            bot.confirm("6")
+            bot.confirm("100")
+            self.assertEqual(list(bot.read()), [])
+        self.assertEqual(wire.sent[-1][3]["offset"], 6)
+
     def test_telegram_converts_each_update_once(self):
         def update(n, text=None):
             row = dict(update_id=n)
