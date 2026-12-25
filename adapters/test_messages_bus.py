@@ -44,6 +44,26 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaises((bus.Hold, ValueError)):
                     bus.packet(self.args, "preview")
 
+    def test_blank_check_scans_the_body_without_stripping_a_copy(self):
+        class Counted(str):
+            calls = []
+
+            def strip(self):
+                self.calls.append("strip")
+                return super().strip()
+
+            def isspace(self):
+                self.calls.append("isspace")
+                return super().isspace()
+
+        row = dict(self.row, text=Counted(BODY))
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        Counted.calls = []
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], BODY)
+        self.assertEqual(Counted.calls, ["isspace"])
+
     def test_invisible_formatting_is_rejected_before_the_shortcut(self):
         for text in ["approve\u200b now", "approve\u202e now", "approve\U000e0020 now",
                      "approve\u2028 now", "approve\u2029 now"]:

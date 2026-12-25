@@ -76,7 +76,8 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and len(body) <= 4096 and body.strip()
+    check(isinstance(body, str) and len(body) <= 4096 and body
+          and not body.isspace()
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body))
     if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
