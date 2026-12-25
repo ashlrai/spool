@@ -1296,6 +1296,23 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(result["sources"]["node_sdks"], scan.source("failed"))
                 self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_node_sdks_check_shared_scope_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            scope = root / "lib" / "node_modules" / "@openai"
+            for name in ("agents", "codex-sdk"):
+                package = scope / name
+                package.mkdir(parents=True)
+                (package / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.real_directory", wraps=scan.real_directory) as check,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["openai-agents", "codex"]))
+            self.assertEqual(sum(call.args[0] == scope for call in check.call_args_list), 1)
+
     def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
