@@ -757,3 +757,62 @@ test("account matching scans only buttons with the expected label for unsafe chi
   assert.equal(run("openai", [unsafeAccount, table()]), null);
   assert.equal(run("openai", [element("a", { href: "#org" }, [], org), table()]), null);
 });
+
+test("Claude usage caches dialog and unsafe ancestry inside the dialog instead of climbing per meter", () => {
+  const extra = Array.from({ length: 24 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const cards = [week, ...extra].map(([key, amount, reset]) => element("div", {}, [
+    element("div", { role: "meter", "aria-valuetext": amount }),
+  ], [key, reset].join("\n")));
+  const inner = [];
+  let list = element("div", {}, cards);
+  inner.push(list);
+  for (let i = 0; i < 9; i++) {
+    list = element("div", {}, [list]);
+    inner.push(list);
+  }
+  const dialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [], "Usage"),
+    element("input"),
+    list,
+  ]);
+  const outer = [];
+  let root = dialog;
+  for (let i = 0; i < 20; i++) {
+    root = element("div", {}, [root]);
+    outer.push(root);
+  }
+  let unsafeChecks = 0, dialogChecks = 0, climbs = 0;
+  for (const node of [...outer, ...inner]) {
+    const orig = node.matches;
+    node.matches = function (selector) {
+      if (selector.startsWith("input,")) unsafeChecks++;
+      else if (selector === '[role="dialog"]') dialogChecks++;
+      return orig.call(this, selector);
+    };
+  }
+  for (const node of inner.slice(3)) {
+    const parent = node.parentElement;
+    Object.defineProperty(node, "parentElement", {
+      configurable: true,
+      get() { climbs++; return parent; },
+    });
+  }
+  assert.deepEqual(run("claude", [root]), [week]);
+  assert.equal(unsafeChecks, outer.length);
+  assert.equal(dialogChecks, outer.length + inner.length);
+  assert.equal(climbs, inner.slice(3).length * 2);
+
+  const nestedOffer = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [button("Reset for free")], "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  const nestedMeter = element("div", {}, [
+    element("div", { role: "meter", "aria-valuetext": daily[1] }),
+  ], [daily[0], daily[2]].join("\n"));
+  const nestedDialog = element("div", { role: "dialog" }, [nestedMeter, nestedOffer]);
+  const host = panel([week]);
+  nestedDialog.parentElement = host;
+  host.children.push(nestedDialog);
+  assert.equal(run("claude", [host], { labels: [week[0], daily[0]] }), null);
+  assert.deepEqual(run("claude", [host], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  assert.deepEqual(run("claude", [element("div", { role: "dialog" }, [panel([week])])]), [week]);
+});
