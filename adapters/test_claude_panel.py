@@ -378,6 +378,134 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
+// Chrome quitting during open or refresh stops polling right away with chromeNotRunning.
+do {
+    _ = try chrome.selected()
+    preconditionFailure("Expected chromeNotRunning after Chrome quits")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && claudeReadExitCode(["--reload"], error) == 43)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var compileQuitAlive = true
+let compileQuitChrome = ChromeUsage(site: .claude, allowOpen: false, alive: { compileQuitAlive }) { _ -> () throws -> NSAppleEventDescriptor in
+    compileQuitAlive = false
+    throw PanelError.unavailable
+}
+do {
+    _ = try compileQuitChrome.selected()
+    preconditionFailure("Expected chromeNotRunning when Chrome quits during compile")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var quitAlive = true, quitPauses = 0, quitRuns = 0
+let quitChrome = ChromeUsage(site: .claude, allowOpen: false, alive: { quitAlive }) { source in
+    return {
+        if source == findUsageTab {
+            quitRuns += 1
+            if quitRuns == 4 {
+                quitAlive = false
+                throw PanelError.unavailable
+            }
+            return tabDescriptor(quitRuns == 3 ? busy : tab, tabs: 2)
+        }
+        precondition(source == reloadSource)
+        return NSAppleEventDescriptor(boolean: true)
+    }
+}
+do {
+    _ = try refreshed(selected: quitChrome.selected, prior: { _ in old }, reload: { target in
+        try quitChrome.execute(target.reloadScript(dedicated: quitChrome.dedicated)).booleanValue
+    }, read: { _ in fresh }, pause: {
+        quitPauses += 1
+        return true
+    })
+    preconditionFailure("Expected chromeNotRunning on refresh")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && quitRuns == 4 && quitPauses == 1)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var confirmQuitPauses = 0, confirmQuitLookups = 0
+do {
+    _ = try refreshed(selected: {
+        confirmQuitLookups += 1
+        if confirmQuitLookups == 4 { throw PanelError.chromeNotRunning }
+        return tab
+    }, prior: { _ in old }, reload: { _ in true }, read: { _ in fresh }, pause: {
+        confirmQuitPauses += 1
+        return true
+    })
+    preconditionFailure("Expected chromeNotRunning on refresh confirmation")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && confirmQuitLookups == 4 && confirmQuitPauses == 0)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+let quitRead: (String) throws -> Screen? = { _ in throw PanelError.chromeNotRunning }
+var refreshReadQuitPauses = 0
+do {
+    _ = try refreshed(selected: { tab }, prior: { _ in old }, reload: { _ in true },
+                      read: quitRead, pause: {
+        refreshReadQuitPauses += 1
+        return true
+    })
+    preconditionFailure("Expected chromeNotRunning from refresh read")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && refreshReadQuitPauses == 0)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var openQuitAlive = true, openQuitPauses = 0, openQuitRuns = 0
+let openQuitChrome = ChromeUsage(site: .grok, allowOpen: true, alive: { openQuitAlive }) { source in
+    precondition(source == UsageSite.grok.findUsageTab)
+    return {
+        openQuitRuns += 1
+        if openQuitRuns == 2 {
+            openQuitAlive = false
+            return descriptor([])
+        }
+        return tabDescriptor(grokBusy)
+    }
+}
+do {
+    _ = try opened(target: grokBusy, lookup: openQuitChrome.lookup, read: { _ in fresh }, pause: {
+        openQuitPauses += 1
+    })
+    preconditionFailure("Expected chromeNotRunning on open")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && openQuitRuns == 2 && openQuitPauses == 2)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var openReadQuitPauses = 0
+do {
+    _ = try opened(target: grokTab, lookup: { grokTab }, read: quitRead, pause: {
+        openReadQuitPauses += 1
+    })
+    preconditionFailure("Expected chromeNotRunning from open read")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && openReadQuitPauses == 1)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var openConfirmQuitPauses = 0, openConfirmQuitLookups = 0
+do {
+    _ = try opened(target: grokTab, lookup: {
+        openConfirmQuitLookups += 1
+        if openConfirmQuitLookups == 2 { throw PanelError.chromeNotRunning }
+        return grokTab
+    }, read: { _ in fresh }, pause: {
+        openConfirmQuitPauses += 1
+    })
+    preconditionFailure("Expected chromeNotRunning on open confirmation")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && openConfirmQuitLookups == 2 && openConfirmQuitPauses == 1)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 print("ok")
 """
 
