@@ -182,15 +182,20 @@ def eligible(report, uid, preview):
     elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
         return False
     free = getattr(report, "_free", None)
-    if free is None:
-        free = {
-            variant: family["id"]
+    if free is not None:
+        family = free.get(uid)
+        if family is None:
+            return False
+    else:
+        matches = [
+            (family["id"], tier)
             for family in report["families"]
-            for variant in family["tiers"].get("free", [])
-        }
-    family = free.get(uid)
-    if family is None:
-        return False
+            for tier, names in family["tiers"].items()
+            if uid in names
+        ]
+        if len(matches) != 1 or matches[0][1] != "free":
+            return False
+        family = matches[0][0]
     return preview is None or not re.match(r"swe(?:$|[._-])", family)
 
 
