@@ -135,6 +135,9 @@ pub(crate) fn next(state: &str) -> &'static str {
         "missing_oauth" => {
             "Put the token of your Slack app into SPOOL_SLACK_TOKEN and run it again."
         }
+        "invalid_token" => {
+            "SPOOL_SLACK_TOKEN is not a usable Slack token. Copy it from your Slack app again."
+        }
         "invalid_auth" | "token_revoked" => {
             "Slack does not take the token in SPOOL_SLACK_TOKEN. Copy it from your Slack app again."
         }
@@ -255,6 +258,7 @@ fn accepted(
             && matches!(
                 err.state.as_str(),
                 "missing_oauth"
+                    | "invalid_token"
                     | "rate_limited"
                     | "service_unavailable"
                     | "not_in_channel"
@@ -393,8 +397,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     let token = env::var(TOKEN)
         .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
+        .map(|v| v.trim().to_owned());
+    let malformed = token.as_deref().is_some_and(|v| {
+        !v.is_empty()
+            && (v.len() >= 2048 || v.bytes().any(|b| !b.is_ascii_graphic()))
+    });
+    let token = token.filter(|v| !v.is_empty() && !malformed);
     let unclaimed_only = matches!(
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
@@ -456,7 +464,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("local_hold"));
     }
     let Some(token) = token else {
-        return Ok(hold("missing_oauth"));
+        let state = if malformed {
+            "invalid_token"
+        } else {
+            "missing_oauth"
+        };
+        return Ok(hold(state));
     };
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
