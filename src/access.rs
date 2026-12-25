@@ -70,7 +70,7 @@ impl Snapshot for Access {
                 && matches!(self.platform.as_str(), "linux" | "macos" | "windows")
                 && self.providers.values().all(|s| matches!(
                     (s.state.as_str(), s.evidence.as_str(), s.ends_at, &s.version),
-                    ("signed_in", "status", _, _)
+                    ("signed_in", "status", None | Some(1..), _)
                         | ("signed_out", "status", None, _)
                         | ("unknown", "unsupported" | "unavailable", None, None)
                         | ("missing", "missing", None, None)
