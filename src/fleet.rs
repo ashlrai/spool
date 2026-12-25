@@ -187,6 +187,32 @@ pub fn deliver<T: DeserializeOwned>(
     object(&out.stdout).context("invalid inventory response")
 }
 
+pub(crate) fn check_dir(path: &Path) -> Result<bool> {
+    let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(true);
+    };
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            ensure!(meta.file_type().is_dir(), "invalid inventory directory");
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
+    if !check_dir(path)? {
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        ensure!(
+            fs::symlink_metadata(dir)?.file_type().is_dir(),
+            "invalid inventory directory"
+        );
+    }
+    Ok(())
+}
+
 pub trait Snapshot: Serialize + DeserializeOwned {
     const NAME: &'static str;
     fn observed_at(&self) -> u64;
@@ -205,6 +231,9 @@ pub trait Snapshot: Serialize + DeserializeOwned {
         Self::open(&Self::path(state, pool, host)?)
     }
     fn open(path: &Path) -> Result<Option<Self>> {
+        if !check_dir(path)? {
+            return Ok(None);
+        }
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -222,7 +251,7 @@ pub trait Snapshot: Serialize + DeserializeOwned {
             now().abs_diff(self.observed_at()) <= 300,
             "machine clock mismatch"
         );
-        fs::create_dir_all(path.parent().unwrap())?;
+        ensure_dir(path)?;
         let _lock = lock(&path.with_extension("lock"))?;
         if let Ok(Some(prev)) = Self::open(path)
             && prev.observed_at() > self.observed_at()

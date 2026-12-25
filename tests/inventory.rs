@@ -170,6 +170,14 @@ mod fleet {
         Ok(())
     }
 
+    pub fn check_dir(_: &Path) -> Result<bool> {
+        Ok(true)
+    }
+
+    pub fn ensure_dir(_: &Path) -> Result<()> {
+        Ok(())
+    }
+
     pub trait Snapshot: Sized {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
@@ -2391,6 +2399,76 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
     std::os::unix::fs::symlink(&target, &path).unwrap();
     let report = p.ok(&["access"]);
     let local = &report["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_inventory_never_follows_a_symlinked_inventory_directory() {
+    let p = Pool::new();
+    let outside = p.root().join("outside");
+    let access = p.cache("access", "local");
+    let providers_path = p.cache("providers", "local");
+    write(
+        &outside.join(access.file_name().unwrap()),
+        sign_ins(p.now).to_string(),
+    );
+    write(
+        &outside.join(providers_path.file_name().unwrap()),
+        providers(p.now).to_string(),
+    );
+    fs::create_dir_all(p.state()).unwrap();
+    std::os::unix::fs::symlink(&outside, p.state().join("inventory")).unwrap();
+    let report = p.ok(&["access"]);
+    let local = &report["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
+    assert_eq!(
+        p.ok(&["providers"])["machines"]["local"],
+        json!({"scan_failed":true})
+    );
+    p.stub("ssh", &sign_ins(p.now));
+    let refreshed = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let peer = &refreshed["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory directory")
+    );
+    let peer_access = p.cache("access", PEER);
+    for ext in ["json", "lock", "scan.lock", "failed"] {
+        assert!(
+            !outside
+                .join(peer_access.with_extension(ext).file_name().unwrap())
+                .exists()
+        );
+    }
+    p.stub("ssh", &integrations(p.now));
+    let refreshed = p.ok(&["integrations", "--host", PEER, "--refresh"]);
+    let peer = &refreshed["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert!(peer["cache_error"].is_string());
+    let peer_integrations = p.cache("integrations", PEER);
+    for ext in ["json", "lock"] {
+        assert!(
+            !outside
+                .join(peer_integrations.with_extension(ext).file_name().unwrap())
+                .exists()
+        );
+    }
+    let p2 = Pool::new();
+    let target = p2.root().join("outside.txt");
+    write(&target, "0");
+    let failed = p2.cache("access", "local").with_extension("failed");
+    fs::create_dir_all(failed.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &failed).unwrap();
+    write(&p2.cache("access", "local"), sign_ins(p2.now).to_string());
+    let local = &p2.ok(&["access"])["machines"]["local"];
     assert_eq!(local["scan_failed"], true);
     assert_eq!(local["fresh"], false);
     assert_eq!(local["providers"]["devin"]["state"], "unknown");
