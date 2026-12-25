@@ -1104,6 +1104,7 @@ class UpkeepTests(unittest.TestCase):
             (False, {"pinned": True}),
             (False, {"artifacts": [dict(info["artifacts"][0], generate_completions_from_executable=True)]}),
             (False, {"artifacts": [{"binary": ["bin/devin"], "target": "other/devin"}]}),
+            (False, {"artifacts": [{"command_wrapper": ["bin/devin"], "target": str(path)}]}),
         ]:
             listing = json.dumps({"casks": [dict(info, **overlay)], "formulae": []}).encode()
             with patch.object(u, "command", side_effect=[b"Homebrew 7.0.1", listing, plan]) as cli:

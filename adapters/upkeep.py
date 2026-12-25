@@ -872,7 +872,7 @@ def validate_cask(install, cask, target):
     for item in cask["artifacts"]:
         require(
             set(item) <= {
-                "app", "binary", "command_wrapper", "target", "zap",
+                "app", "binary", "target", "zap",
                 "uninstall",
             },
             "unsupported_plan",
