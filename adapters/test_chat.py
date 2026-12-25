@@ -217,9 +217,10 @@ class ChatTests(unittest.TestCase):
         _, on = through((429, {}, {"Retry-After": stamp}))
         with on, patch.object(chat.time, "time", return_value=1700000000):
             self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 7)
-        _, on = through((429, {}, {"Retry-After": "soon"}))
-        with on:
-            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)
+        for header in ("soon", "NaN"):
+            _, on = through((429, {}, {"Retry-After": header}))
+            with on:
+                self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)
         # A redirect is an answer, not a place to send the token.
         wire, on = through((302, {}, {"Location": "https://evil.example"}))
         with on:
@@ -650,7 +651,7 @@ class ChatTests(unittest.TestCase):
 
     def test_a_rate_limit_with_no_usable_delay_waits_thirty_seconds(self):
         bot = chat.Telegram(TELEGRAM)
-        for delay in ([1], {"seconds": 1}, 10 ** 400):
+        for delay in ([1], {"seconds": 1}, 10 ** 400, "nan"):
             _, on = through((429, dict(ok=False, parameters=dict(retry_after=delay))))
             with on:
                 self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)

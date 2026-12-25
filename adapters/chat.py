@@ -119,7 +119,10 @@ def call(host, method, path, headers, body=None, timeout=20):
             except STRANGE:
                 pass
         try:
-            wait = min(300, max(1, float(30 if retry is None else retry)))
+            seconds = float(30 if retry is None else retry)
+            if seconds != seconds:
+                raise ValueError("nan")
+            wait = min(300, max(1, seconds))
         except (TypeError, ValueError, OverflowError):
             try:
                 when = parsedate_to_datetime(str(retry)).timestamp() - time.time()
