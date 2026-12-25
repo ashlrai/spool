@@ -1215,3 +1215,21 @@ fn the_log_does_not_write_through_a_link() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "untouched\n");
     place.end();
 }
+
+#[test]
+fn a_rotated_log_drops_a_line_that_was_not_finished() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let row = format!("{}\n", json!({"old":" ".repeat(90)}));
+    let mut text = row.repeat((1 << 20) / row.len() + 1);
+    text.push_str(&row[..row.len() - 2]);
+    fs::write(&log, text).unwrap();
+
+    place.start("usage --watch 60");
+
+    let text = fs::read_to_string(&log).unwrap();
+    let rows = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert_eq!(rows.filter(|row| row["event"] == "began").count(), 1);
+    place.end();
+}

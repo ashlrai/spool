@@ -406,7 +406,9 @@ fn log(state: &Path, mut row: Value) {
         {
             let newer = &text[text.len() / 2..];
             let line = newer.iter().position(|byte| *byte == b'\n');
-            let half = &newer[line.map_or(0, |at| at + 1)..];
+            let half = &newer[line.map_or(newer.len(), |at| at + 1)..];
+            let end = half.iter().rposition(|byte| *byte == b'\n');
+            let half = &half[..end.map_or(0, |at| at + 1)];
             if let Ok(mut new) = tempfile::NamedTempFile::new_in(state)
                 && new.write_all(half).is_ok()
                 && writeln!(new, "{row}").is_ok()
