@@ -524,7 +524,7 @@ class StorageTests(unittest.TestCase):
         report = self.sweep("--free", "all")
         self.assertEqual(report["refused"], {
             str(self.work / "link"): f"is a link to {elsewhere}", str(self.root / "nothing"): "is not there",
-            "~/away": f"is a link to {elsewhere}", str(self.root): "holds a whole home folder",
+            "~/away": f"is a link to {elsewhere}", str(self.root): "holds a whole home folder, list a smaller folder instead",
             str(self.checks): f"is a link to {self.root / 'moved'}"})
         self.assertEqual(report["kinds"], {})
         self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
@@ -533,6 +533,11 @@ class StorageTests(unittest.TestCase):
         self.given["CACHES"] = ["."]
         report = self.sweep("--free", "all")
         self.assertEqual(report["refused"], {".": "is not an absolute path, list its full path instead"})
+
+    def test_a_cache_root_named_home_says_to_list_a_smaller_folder(self):
+        self.given["CACHES"] = ["~"]
+        report = self.sweep("--free", "all")
+        self.assertEqual(report["refused"], {"~": "holds a whole home folder, list a smaller folder instead"})
 
     @unittest.skipUnless(POSIX, "links")
     def test_builds_behind_a_link_are_not_those_of_a_check_cache(self):

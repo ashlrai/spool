@@ -554,7 +554,7 @@ class Storage:
         found, seen, roots = {}, set(), {}
         # The last is what an interrupted build of Spool itself leaves.
         for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
-            root = os.path.normpath(self.home + given[1:] if given.startswith("~/") else given)
+            root = os.path.normpath(self.home + given[1:] if given == "~" or given.startswith("~/") else given)
             marker = os.path.normcase(root)
             if marker in seen:
                 continue
@@ -565,7 +565,7 @@ class Storage:
                 why = ("is a link to " + os.path.realpath(root) if os.path.isabs(root)
                        else "is not an absolute path, list its full path instead")
             elif (self.home + os.sep).startswith(root.rstrip(os.sep) + os.sep):
-                why = "holds a whole home folder"
+                why = "holds a whole home folder, list a smaller folder instead"
             else:
                 roots[marker] = root
                 continue
