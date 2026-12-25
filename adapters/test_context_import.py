@@ -419,6 +419,14 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen["memories"][0]["source"], "instinct")
         self.assertNotIn("PRIVATE", str(chosen))
 
+    def test_underscored_transcript_requires_a_single_selected_answer(self):
+        self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
+        args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
+        self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
+
     def test_copied_chat_page_requires_a_single_selected_answer(self):
         for mark in ("", "##### "):
             self.note.write_text(mark + "You said:\nPRIVATE_QUESTION\n" + mark + "ChatGPT said:\n" + ANS)
