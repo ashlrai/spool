@@ -108,12 +108,12 @@ NODE = {
 }
 
 
-class Unsupported(Exception):
-    pass
-
-
 class MethodFailed(Exception):
-    pass
+    state = "failed"
+
+
+class Unsupported(MethodFailed):
+    state = "unsupported"
 
 
 def require(value):
@@ -379,10 +379,8 @@ def server(child, found):
     ):
         try:
             result = request(method, params)
-        except Unsupported:
-            found[key] = source("unsupported")
-        except MethodFailed:
-            found[key] = source("failed")
+        except MethodFailed as error:
+            found[key] = source(error.state)
         else:
             try:
                 found[key] = project(result)
@@ -394,11 +392,8 @@ def server(child, found):
     for _ in range(MAX_PAGES):
         try:
             page = request("mcpServerStatus/list", params)
-        except Unsupported:
-            found["codex_mcp"] = source("unsupported")
-            return
-        except MethodFailed:
-            found["codex_mcp"] = source("failed")
+        except MethodFailed as error:
+            found["codex_mcp"] = source(error.state)
             return
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])
