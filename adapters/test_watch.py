@@ -211,6 +211,30 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_touch_during_inspection_retries_add_on_next_tick(self):
+        self.mock_spool(after="if action == 'inspect': source.touch()")
+        real = subprocess.run
+        # Let inspect succeed (touching source), fail the first add, then let the retry succeed.
+        blocked = iter([False, True, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["add_failed", "queued"],
+        )
+
     def test_drift_stops_submission(self):
         for path in (self.guard, self.pool, self.mission, self.controller):
             with self.subTest(path=path.name):

@@ -323,6 +323,7 @@ class Mission:
         if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
             return "unstable", 1
+        self.previous = after
         self.pending = (contents, data)
         # Rust owns the content hashes and checks all three again at publication.
         identity = json.dumps([str(self.path), source, pool, definition]).encode()
@@ -349,7 +350,7 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid_reply", "spool") from None
         self.sent.add(contents)
-        self.previous = self.settled = after
+        self.settled = after
         event("duplicate" if receipt["duplicate"] else "queued", mission=index, id=job)
         return None, 0
 
