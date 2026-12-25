@@ -1306,6 +1306,36 @@ assert sys.stdin.read() == ""
         self.assertEqual(len(models), 21)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_read_codex_never_validates_efforts_it_drops(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level} for level in ("low", "ultra", "persistent")
+                ],
+            }
+            for i in range(8)
+        ]
+        checked = []
+        pattern = usage._EFFORT
+
+        class Efforts:
+            def fullmatch(self, value):
+                checked.append(value)
+                return pattern.fullmatch(value)
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage, "_EFFORT", Efforts()):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 9)
+        self.assertEqual(checked, ["medium", "low"] * 8)
+
     def test_agy_models_reuses_compiled_model_pattern(self):
         payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
