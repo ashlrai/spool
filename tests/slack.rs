@@ -418,6 +418,17 @@ fn an_unpreviewable_post_or_check_reports_hold_before_slack_authorization() {
 }
 
 #[test]
+fn missing_local_state_is_an_invalid_path_before_slack_authorization() {
+    let f = Fixture::setup();
+    fs::rename(
+        f.root.path().join(".spool"),
+        f.root.path().join("state-away"),
+    )
+    .unwrap();
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("invalid_paths"));
+}
+
+#[test]
 fn missing_local_state_is_an_invalid_path() {
     let f = Fixture::setup();
     fs::rename(

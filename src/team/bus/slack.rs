@@ -461,12 +461,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     {
         return Ok(hold("local_hold"));
     }
-    let Some(token) = token else {
-        return Ok(hold("missing_oauth"));
-    };
     if !valid_paths {
         return Ok(hold("invalid_paths"));
     }
+    let Some(token) = token else {
+        return Ok(hold("missing_oauth"));
+    };
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
