@@ -580,7 +580,7 @@ def windows_memory(stats, pagefiles):
     # remaining observations if the pair is temporarily inconsistent.
     if used is not None and (limit is None or used > limit):
         used = None
-    swap_total, swap_used = pagefiles or (None, None)
+    swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used,
                 commit_limit_bytes=limit, commit_used_bytes=used, memory_pressure=signal)
@@ -608,7 +608,7 @@ class Windows:
         totals = [0, 0]
 
         # Do not decode filenames. The callback receives the unused name
-        # as an opaque pointer, and only retains aggregate byte counts.
+        # as an opaque pointer, and only retains aggregate page counts.
         @c.WINFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(PageFile), c.c_void_p)
         def count(_context, info, _name):
             if not totals or not info or info.contents.cb < c.sizeof(PageFile):
