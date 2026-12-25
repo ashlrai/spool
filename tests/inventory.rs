@@ -56,15 +56,15 @@ mod agents {
 
 #[allow(dead_code)]
 mod store {
-    use anyhow::{Result, bail};
+    use anyhow::Result;
     use std::{fs::File, path::Path};
 
     pub fn lock(_: &Path) -> Result<File> {
-        bail!("offline")
+        Ok(tempfile::tempfile()?)
     }
 
     pub fn save<T>(_: &Path, _: &T) -> Result<()> {
-        bail!("offline")
+        Ok(())
     }
 
     pub fn now() -> u64 {
@@ -1091,6 +1091,25 @@ fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
     assert_eq!(
         fleet::ALLOWED_CALLS.load(std::sync::atomic::Ordering::SeqCst),
         1
+    );
+}
+
+#[test]
+fn a_failed_sign_in_refresh_reads_each_saved_report_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, true);
+    assert_eq!(view.len(), 3);
+    for host in &hosts {
+        assert_eq!(view[host]["scan_failed"], true);
+        let error = view[host]["scan_error"].as_str().unwrap();
+        assert!(error.contains("sign-in scan failed: offline"), "{error}");
+    }
+    assert_eq!(
+        fleet::READS.load(std::sync::atomic::Ordering::SeqCst),
+        hosts.len()
     );
 }
 
