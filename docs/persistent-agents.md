@@ -103,6 +103,29 @@ This does the same once, without a queue. **It can send a message to each agent 
 spool teammates --go-on
 ```
 
+## Write to it yourself
+
+What you write goes out once and as it is, from your own account in Messages, and stands in the
+talk:
+
+```sh
+printf '%s\n' '{"text": "The name is fine, go on."}' | spool teammates --write dot
+```
+
+## When it asks something
+
+An agent that writes "Waiting for" in an issue stops there. If Spool keeps it supplied, and the
+shift is [all-in](all-in.md), [the leader](lead.md#when-agents-ask) hears that first. What it can
+answer goes to the agent in Messages at once, with the question before it. The agent goes on, or
+Spool asks how far it is after four hours.
+
+Only what is yours comes to your inbox: money, accounts, keys, the way into something, other
+people, and the direction of the project. Write your answer there, and Spool sends it.
+
+The leader reads only this one question then, and nothing of your jobs, because its answer leaves
+this computer. **Undo** below what it decided tells the agent that the answer no longer holds, and
+asks you.
+
 ## When it needs you
 
 Four things only you can do. Each stands in [the inbox](inbox.md) with one button, and
@@ -112,7 +135,7 @@ goes from there by itself once it is over:
 | --- | --- |
 | macOS did not let Spool write in Messages, or Messages did not take it | Allow it where the entry says, then **Send it now** |
 | It gave no answer to two questions and lost its issue | See what is wrong in its app or chat, then **Give it work again** |
-| It wrote "Waiting for" on GitHub | **Answer it on GitHub**. Spool cannot see your answer before the agent goes on, so **I answered it** takes the entry away |
+| It wrote "Waiting for" on GitHub, and Spool [does not answer it](#when-it-asks-something) | **Answer it on GitHub**. Spool cannot see your answer before the agent goes on, so **I answered it** takes the entry away |
 | It wrote "Waiting for" in Messages | Answer it there, then **I answered it** |
 
 The buttons for the first two do this. **It can send one message to each agent that you name:**
