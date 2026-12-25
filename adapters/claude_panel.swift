@@ -144,6 +144,7 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
         }
     }
     let match = try only(matches)
+    try check(dialogs.filter { CFEqual($0.0, match.0) }.count == 1)
     if let url { try check(address(match.0) == url) }
     if let prior { try check(!CFEqual(match.0, prior)) }
     return match

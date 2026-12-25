@@ -781,16 +781,16 @@ precondition(rows([week,["Extra usage","2% used",""]]) == [week])
 precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
-precondition(rows([week],[confirmation]) == nil)
+precondition(rows([week],[confirmation]) == nil && (try? View()) == nil)
 for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
                  node("AXApplicationAlertDialog"),node("AXGroup",["AXSubrole":"AXSheet"])] {
-    precondition(rows([week],[covering]) == nil)
+    precondition(rows([week],[covering]) == nil && (try? View()) == nil)
 }
 precondition(rows([week]) == [week])
 let sheet = node("AXSheet")
 fields[page]!["AXChildren"] = try children(page) + [sheet]
 fields[sheet]!["AXParent"] = page
-precondition((try? View(at:UsageSite.claude.urls[0])) == nil)
+precondition((try? View(at:UsageSite.claude.urls[0])) == nil && (try? View()) == nil)
 // Two walks read each role. Heading, meters and offers reuse the second.
 let note = node("AXStaticText",["AXValue":"Note"])
 var spare = [AXUIElement]()
