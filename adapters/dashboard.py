@@ -23,6 +23,10 @@ import time
 from zoneinfo import ZoneInfo
 
 
+MONTHS = tuple("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())
+WEEKDAYS = tuple("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split())
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -69,17 +73,28 @@ def zone_names(local, zone):
 def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
-    if re.fullmatch(r"[A-Z][a-z]{2} \d{1,2}, \d{4}", value):
+    parts = re.fullmatch(r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4})", value)
+    if parts:
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
-        day = datetime.strptime(value, "%b %d, %Y")
-        return int(day.replace(tzinfo=zone, fold=0).timestamp())
+        month, day, year = parts.groups()
+        first = datetime(int(year), MONTHS.index(month) + 1, int(day))
+        return int(first.replace(tzinfo=zone, fold=0).timestamp())
     clock, shown = value.rsplit(" ", 1)
-    require(
-        re.fullmatch(
-            r"[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M", clock
-        )
+    parts = re.fullmatch(
+        r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4}), (\d{1,2}):(\d{2}) ([AP]M)",
+        clock,
     )
-    local = datetime.strptime(clock, "%b %d, %Y, %I:%M %p")
+    require(parts)
+    month, day, year, hour, minute, marker = parts.groups()
+    hour = int(hour)
+    require(1 <= hour <= 12)
+    local = datetime(
+        int(year),
+        MONTHS.index(month) + 1,
+        int(day),
+        hour % 12 + (12 if marker == "PM" else 0),
+        int(minute),
+    )
     if shown not in zone_names(local, zone):
         key = getattr(zone, "key", str(zone))
         raise TimeZoneMismatch(
@@ -94,11 +109,17 @@ def next_reset(line, zone, now):
     )
     require(match)
     day, label = match.groups()
-    clock = datetime.strptime(label, "%I:%M %p").time()
+    hour, minute = label[:-3].split(":")
+    hour = int(hour)
+    require(1 <= hour <= 12)
+    clock = datetime(
+        2000, 1, 1, hour % 12 + (12 if label.endswith("PM") else 0), int(minute)
+    ).time()
     today = datetime.fromtimestamp(now, zone).date()
     for offset in range(8):
         date = today + timedelta(days=offset)
-        if day and day not in (date.strftime("%A"), date.strftime("%a")):
+        name = WEEKDAYS[date.weekday()]
+        if day and day not in (name, name[:3]):
             continue
         local = datetime.combine(date, clock)
         if offset == 0:
