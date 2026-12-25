@@ -2401,6 +2401,7 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     p.ok(&["access", "--host", PEER, "--refresh"]);
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();
     assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
+    assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
 }
 
 #[cfg(unix)]

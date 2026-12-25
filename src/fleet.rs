@@ -156,6 +156,7 @@ pub fn deliver<T: DeserializeOwned>(
                 "-oBatchMode=yes".into(),
                 "-oForwardAgent=no".into(),
                 "-oClearAllForwardings=yes".into(),
+                "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
                 "-oConnectTimeout=8".into(),
                 "--".into(),
