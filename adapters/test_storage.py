@@ -506,6 +506,11 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["kinds"], {})
         self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
 
+    def test_a_relative_cache_root_says_to_list_its_full_path(self):
+        self.given["CACHES"] = ["."]
+        report = self.sweep("--free", "all")
+        self.assertEqual(report["refused"], {".": "is not an absolute path, list its full path instead"})
+
     @unittest.skipUnless(POSIX, "links")
     def test_builds_behind_a_link_are_not_those_of_a_check_cache(self):
         (self.root / "clones/app").mkdir(parents=True)
