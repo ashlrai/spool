@@ -823,6 +823,24 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(list(folder.parent.iterdir()), [folder])
             shutil.rmtree(folder)
 
+    def test_a_build_whose_list_is_written_in_the_middle_stays(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        build = self.cache(self.root / "clones/app") / "built/unit/0"
+        listed = build.with_suffix(".json")
+        told, row = self.seen(build, "checks", build=True)
+        rename = os.rename
+
+        def meanwhile(source, target):
+            moved = rename(source, target)
+            if source == build.name:
+                self.file(listed, b"new list")
+            return moved
+
+        with patch.object(storage.os, "rename", meanwhile):
+            self.assertEqual(told.remove(row), 0)
+        self.assertEqual(listed.read_bytes(), b"new list")
+        self.assertTrue((build / "target/debug/spool").exists())
+
     def test_a_new_file_created_in_the_middle_is_not_overwritten(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         told, row = self.seen(image, "leftovers")

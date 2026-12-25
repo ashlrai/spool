@@ -663,6 +663,7 @@ class Storage:
         """Take one folder away, or leave it as it was."""
         parent, name = os.path.split(row.path)
         held, aside, was = [], ".spool-removing-" + secrets.token_hex(16), (row.key, row.used)
+        listed = None
         try:
             # From here on a name means what it means in this very folder,
             # whatever takes the folder's own place.
@@ -675,14 +676,26 @@ class Storage:
                 held.append(hold(name + lock, name))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
-            if row.build and laid(name) > was[1]:
-                return 0
+            if row.build:
+                with contextlib.suppress(OSError):
+                    listed = os.lstat(name + ".json")
+                if (listed.st_mtime if listed else laid(name)) > was[1]:
+                    return 0
             patiently(os.rename, name, aside)
             try:
                 busy = opened()
                 if busy is None or not row.fits(aside):
                     raise PermissionError(name)
                 self.measure(row, aside, busy, moved=True, since=was[1])
+                if row.build:
+                    same = listed is None
+                    with contextlib.suppress(OSError):
+                        now = os.lstat(name + ".json")
+                        same = listed is not None and (
+                            (key(now), now.st_size, now.st_mtime_ns, now.st_ctime_ns)
+                            == (key(listed), listed.st_size, listed.st_mtime_ns, listed.st_ctime_ns))
+                    if not same:
+                        raise PermissionError(name)
                 if row.active or row.key != was[0] or row.used > was[1]:
                     raise PermissionError(name)
             except OSError:
