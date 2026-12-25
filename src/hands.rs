@@ -230,6 +230,10 @@ fn ten() -> u64 {
     10
 }
 
+fn verb_schema() -> Value {
+    json!(schemars::schema_for!(Verb))
+}
+
 impl Verb {
     fn parts(&self) -> (&'static str, &str) {
         match self {

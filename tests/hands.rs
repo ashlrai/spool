@@ -36,6 +36,56 @@ mod team {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Default)]
+pub struct Client {
+    pub closed: std::sync::atomic::AtomicBool,
+    pub cancelled: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+#[allow(dead_code)]
+pub struct Hands {
+    pub client: Option<std::sync::Arc<Client>>,
+    pub request: String,
+}
+
+impl Hands {
+    pub fn apps(&self) -> anyhow::Result<Vec<String>> {
+        Ok(vec!["build/Demo.app".into()])
+    }
+
+    pub fn call(
+        &mut self,
+        _: &Verb,
+    ) -> anyhow::Result<(String, Option<std::path::PathBuf>)> {
+        unreachable!()
+    }
+}
+
+#[allow(dead_code)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "name", content = "arguments", rename_all = "lowercase")]
+pub enum Verb {
+    See { app: String },
+}
+
+pub fn app_name(listed: &str) -> &str {
+    let file = listed.rsplit('/').next().unwrap_or(listed);
+    file.strip_suffix(".app").unwrap_or(file)
+}
+
+static SCHEMA_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn verb_schema() -> Value {
+    let _ = SCHEMA_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    json!(schemars::schema_for!(Verb))
+}
+
+#[allow(dead_code)]
+#[path = "../src/hands/serve.rs"]
+mod serve;
+
 // Stands in for an agent. It talks to the server it was given and keeps the
 // answers for the test.
 const WORKER: &str = r#"
@@ -664,6 +714,17 @@ fn an_older_protocol_version_that_was_negotiated_is_accepted() {
     assert_eq!(said[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(said[1]["error"], Value::Null);
     assert!(said[1]["result"].is_object());
+}
+
+#[test]
+fn twelve_tool_listings_build_the_schema_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    SCHEMA_CALLS.store(0, Relaxed);
+    for _ in 0..12 {
+        assert_eq!(serve::tools(&["Demo"])[0]["name"], "see");
+    }
+    assert_eq!(SCHEMA_CALLS.load(Relaxed), 1);
 }
 
 #[test]
