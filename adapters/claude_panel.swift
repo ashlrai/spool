@@ -102,11 +102,9 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
             continue
         }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
-        if dialog {
-            // A confirmation can be inside the dialog that it covers.
-            if findDialogs {out.append(n)} else {continue}
-        }
-        if !findDialogs {out.append(n)}
+        // A confirmation can be inside the dialog that it covers.
+        if dialog && !findDialogs {continue}
+        if dialog == findDialogs {out.append(n)}
         if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || frame || dialog {
             let items=try children(n)
             for item in items {knownParents[item]=n}
