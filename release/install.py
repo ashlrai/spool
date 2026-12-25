@@ -1501,16 +1501,21 @@ class Keeper:
         with contextlib.ExitStack() as held:
             try:
                 for state in states:
-                    # Where this person may not even open a lock, nobody works for them.
-                    with contextlib.suppress(OSError):
-                        if exists(state / "software.lock"):
-                            held.enter_context(exclusive(state / "software.lock", wait))
-                        if exists(state / "queue/worker.lock"):
-                            with exclusive(state / "queue/worker.lock", wait):
+                    # An absent lock can belong to an old registration, but an
+                    # unreadable lock cannot prove that its owner stopped working.
+                    for path in (state / "software.lock", state / "queue/worker.lock"):
+                        try:
+                            path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if path.name == "software.lock":
+                            held.enter_context(exclusive(path, wait))
+                        else:
+                            with exclusive(path, wait):
                                 pass
                 # An agent of the computer that sent this can have come since.
                 require(not (PARCEL and worker_active()), "at_work")
-            except Stop as error:
+            except (Stop, OSError) as error:
                 raise Stop("at_work") from error
             yield
 
