@@ -1231,6 +1231,7 @@ fn serve() -> std::process::ExitCode {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),
         Some(Command::Map(_)) if person => Some(map::text),
+        Some(Command::Access(o)) if person && o.sign_in.is_none() => Some(sign_ins::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
