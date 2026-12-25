@@ -126,10 +126,12 @@ test('Queue opens reported receipts including long model labels at full width',a
   await wraps(wide.getByText(long.words,{exact:true}));await close()
 })
 test('The smallest window opens the same selected, unknown and long receipt models',async({page,native})=>{
+  await page.setViewportSize({width:585,height:900})
   const {row,recorded,unknown,active,paused,close,long}=await setup(page,native)
+  await expect(page.getByRole('table',{name:'Recent work'})).toBeVisible()
+  await expect(page.getByRole('button',{name:'Dismiss leader'})).toBeHidden()
   await visit(page,'Queue')
   const working=page.getByRole('table',{name:'Working now'}),done=page.getByRole('table',{name:'Done'})
-  await page.setViewportSize({width:585,height:900})
   await expect.poll(()=>page.getByRole('main').evaluate(e=>e.clientWidth)).toBeLessThanOrEqual(560)
   await expect(row(working,'running-model').locator('td').nth(2)).toBeHidden()
   await active(working)
