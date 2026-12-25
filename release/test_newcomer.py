@@ -437,6 +437,10 @@ class PersonTests(unittest.TestCase):
         self.assertIn("It exited 0, and nothing is at ~/.local/bin/spool", failed["install"])
         self.assertIn("The line has to put the program there.", failed["install"])
 
+    def test_an_installer_that_leaves_a_directory_is_an_install_failure(self):
+        self.installer = "mkdir -p ~/.local/bin; mkdir ~/.local/bin/spool"
+        self.assertEqual(list(self.tried()), ["install"])
+
     def test_what_is_installed_gets_no_token_and_cannot_steer_the_job(self):
         steers = self.root / "steers"
         steers.touch()

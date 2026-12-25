@@ -65,7 +65,7 @@ PREPARE = ("if grep -q bullseye /etc/os-release; then "
 LOOK = """
 import hashlib, json, os, sys
 path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
-if os.path.exists(path):
+if os.path.isfile(path):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         for piece in iter(lambda: file.read(2**16), b""):
