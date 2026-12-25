@@ -357,7 +357,25 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "glm-5.3"), "glm-5.3")
             self.assertEqual(calls, 0)
             self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
-            self.assertEqual(calls, 100)
+            self.assertEqual(calls, 0)
+
+    def test_newest_reads_one_index_entry_instead_of_scanning_free_models(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.reads = 0
+
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        report = devin.project(payload(family("swe", *models)), "max")
+        free = report["families"][0]["tiers"]["free"]
+        report["families"][0]["tiers"]["free"] = CountingList(free)
+        self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+        self.assertEqual(report["families"][0]["tiers"]["free"].reads, 0)
 
     def test_newest_matches_family_without_rescanning_uids_with_regex(self):
         models = [model(f"swe-{i}-high") for i in range(1, 101)]
