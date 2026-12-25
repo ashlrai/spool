@@ -1264,3 +1264,44 @@ fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
     }
     assert!(!root.join("PRIVATE missing").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_through_a_missing_parent_traversal_refuses_before_creating_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    for dir in ["PRIVATE missing/../work", "PRIVATE missing/../sub/work"] {
+        assert_eq!(
+            refusal(
+                root,
+                &[
+                    "--pool",
+                    "PRIVATE missing-pool.json",
+                    "community",
+                    "prepare",
+                    &id,
+                    dir,
+                    "--resource",
+                    "search",
+                ]
+            ),
+            "cannot create the parent directory. Choose another path for the challenge."
+        );
+    }
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "community",
+                "prepare",
+                "alias-1",
+                "PRIVATE missing/../work",
+                "--practice",
+            ]
+        ),
+        "cannot create the parent directory. Choose another path for the challenge."
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+    assert!(!root.join("work").exists());
+}

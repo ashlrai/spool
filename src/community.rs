@@ -418,9 +418,19 @@ fn fresh(dir: &Path) -> Result<()> {
     if dir.file_name().is_none() || dir.symlink_metadata().is_ok() {
         bail!("choose a new directory for this challenge");
     }
-    match folder(dir).metadata() {
+    let parent = folder(dir);
+    match parent.metadata() {
         Ok(meta) if meta.is_dir() => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !dangling(folder(dir)) => Ok(()),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && !dangling(parent)
+                && !parent.ancestors().any(|p| {
+                    p.components().next_back() == Some(std::path::Component::ParentDir)
+                        && !p.is_dir()
+                }) =>
+        {
+            Ok(())
+        }
         _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
 }
