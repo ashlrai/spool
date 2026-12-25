@@ -615,6 +615,14 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
 
+    def test_cloud_decoder_value_errors_are_invalid_responses(self):
+        client = self.reply(200, [{"id": MODEL}])
+        with patch("grok.decode", side_effect=ValueError("bad input")):
+            self.assertEqual(
+                self.invoke(["cloud"])["state"], "invalid_response"
+            )
+        client.request.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

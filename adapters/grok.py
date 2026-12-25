@@ -335,7 +335,10 @@ def exchange(path):
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(LIMIT + 1)
             require(size is None or size == len(raw))
-            return decode(raw)
+            try:
+                return decode(raw)
+            except ValueError:
+                raise Problem("invalid_response") from None
         finally:
             conn.close()
 
