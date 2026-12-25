@@ -139,7 +139,8 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
-    # The log is only added to, so only lines not looked at yet are read.
+    # The log is only added to. An unfinished line is read again only when
+    # its end arrives.
     path = codex_log(job)
     mark = codex_mark(path)
     try:
@@ -147,23 +148,38 @@ def codex_look(args, job):
         at, ended = old["at"], old["end"]
         if type(at) is not int or at < 0 or type(ended) is not bool:
             raise ValueError
+        if ended:
+            return dict(state="ended")
         seen = old.get("seen")
+        if type(seen) is not int or seen < at:
+            raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
-    if ended:
-        return dict(state="ended")
     size = path.stat().st_size
     if size == seen:
         return dict(state="working")
-    if at is None or at > size or size - at > (1 << 16):
+    if at is None or at > size or seen is None or seen > size or size - at > (1 << 16):
         at = max(0, size - (1 << 16))
-    if at < size:
+        seen = at
+    last = seen
+    fresh = b""
+    if last < size:
+        with path.open("rb") as log:
+            log.seek(last)
+            fresh = log.read()
+    if not fresh or fresh.splitlines() == [fresh]:
+        seen = last + len(fresh)
+        try:
+            mark.write_text(json.dumps(dict(at=at, end=False, seen=seen)))
+        except OSError:
+            pass
+        return dict(state="working")
+    data = fresh
+    if at < last:
         with path.open("rb") as log:
             log.seek(at)
-            data = log.read()
-    else:
-        data = b""
-    seen = at + len(data)
+            data = log.read(last - at) + fresh
+    seen = last + len(fresh)
     lines = data.splitlines(True)
     said = {event.get("type") for event in codex_events(lines, "turn.completed", "turn.failed")}
     ended = bool(said)

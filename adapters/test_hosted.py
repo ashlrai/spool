@@ -161,6 +161,38 @@ class CodexTests(unittest.TestCase):
             log.write(b'leted"}\n')
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
+    def test_codex_look_reads_an_unfinished_line_again_only_when_it_ends(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        first = b'{"type":"turn.completed","text":"' + b"x" * 4096
+        path.write_bytes(first)
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        chunks = [b"x" * 16] * 32 + [b'"}\n']
+        with patch.object(Path, "open", opened):
+            for chunk in chunks[:-1]:
+                with real(path, "ab") as log:
+                    log.write(chunk)
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+            with real(path, "ab") as log:
+                log.write(chunks[-1])
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertLessEqual(sum(read), 2 * path.stat().st_size)
+
     def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
