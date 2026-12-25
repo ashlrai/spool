@@ -276,6 +276,9 @@ class Import(unittest.TestCase):
         self.note.write_text("# Summary\nfirst\n# Summary #\nsecond\n", encoding="utf-8")
         with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
             self.convert(*args)
+        self.note.write_text("# #\n" + ANS + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
+            self.convert(*self.args("markdown", self.note, "--heading", "#"))
         self.note.write_text("# Notes on C#\n" + ANS + "\n", encoding="utf-8")
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
