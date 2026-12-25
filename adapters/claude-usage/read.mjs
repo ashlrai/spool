@@ -375,7 +375,12 @@ async function main() {
   if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
   const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
   if (windows) {
-    check(SYSTEMROOT && isAbsolute(SYSTEMROOT));
+    if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
+      throw told(
+        "Claude Code needs a full path in SYSTEMROOT to run on Windows. " +
+          "Include SYSTEMROOT in env for this collector in pool.json.",
+      );
+    }
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
   }
   const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {

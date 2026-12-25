@@ -197,6 +197,14 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
       version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
     });
   }
+
+  writeFileSync(join(root, "claude.exe"), "", { mode: 0o700 });
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  const end = spawnSync(process.execPath, ["--import", asWindows, join(root, "read.mjs")], {
+    cwd: root, env: { ...base, SYSTEMROOT: "relative" }, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  assert.match(JSON.parse(end.stdout).reason, /full path in SYSTEMROOT.*pool\.json/);
 });
 
 test("pass the resolved temporary folder to Claude Code in its environment", (t) => {
