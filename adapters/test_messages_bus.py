@@ -643,6 +643,18 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
             self.assertEqual(stated.call_count + listed.call_count, 2)
 
+    def test_relative_paths_are_rejected_without_lstat(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            for spool, pool, expected_calls in [(Path("spool"), engine, 0),
+                                                (engine, Path("pool.json"), 1)]:
+                self.args.__dict__.update(action="preview", spool=spool, pool=pool)
+                with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                        bus.bridge(self.args)
+                self.assertEqual(listed.call_count, expected_calls)
+
     def test_foreign_owned_trusted_files_are_held_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
