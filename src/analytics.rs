@@ -627,8 +627,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         if saved < floor {
             return Ok(None);
         }
+        ensure!(meta.len() <= MAX_BODY);
         let min = MIN_BODY + 2 * id.len() as u64;
-        let intact = (min..=MAX_BODY).contains(&meta.len());
+        let intact = meta.len() >= min;
         #[cfg(unix)]
         let intact = intact && std::os::unix::fs::MetadataExt::nlink(&meta) == 1;
         Ok(Some((std::cmp::Reverse(saved), id, intact)))

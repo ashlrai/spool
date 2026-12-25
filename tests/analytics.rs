@@ -1505,3 +1505,32 @@ fn skips_opening_truncated_receipts_shorter_than_a_valid_plan() {
     assert_eq!(r["coverage"]["reads"], 2);
     assert_eq!(r["workload"]["calls"], 1);
 }
+
+#[test]
+fn an_oversized_receipt_does_not_hide_the_oldest_valid_receipt() {
+    let p = Fleet::new();
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let first = p.now - 20_000;
+    for i in 0..10_000 {
+        let id = format!("limited_{i}");
+        let path = p.save(&id, &record(&id, &p.current, p.now, vec![]));
+        stamp(path, first + i);
+    }
+    let oversized = p.save("oversized", &json!({}));
+    fs::File::create(oversized.join("record.json"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    stamp(oversized, first + 10_000);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 10_000);
+    assert_eq!(r["coverage"]["reads"], 10_000);
+}
