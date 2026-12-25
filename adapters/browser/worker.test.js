@@ -930,3 +930,44 @@ test("alarms still recover after a startup or install storage error", async () =
   assert.equal(w.badges.at(-1), "!");
   assert.equal(w.sent.length, 1);
 });
+
+test("an alarm after a failed startup or install re-reads disabled settings and clears itself", async () => {
+  for (const event of ["onStartup", "onInstalled"]) {
+    const w = worker({ local: { enabled: false } });
+    await w.chrome.alarms.create("spool-usage", { periodInMinutes: 2 });
+    const old = w.timer();
+    const { get } = w.chrome.storage.local;
+    w.chrome.storage.local.get = async () => { throw Error("private"); };
+    await w.chrome.runtime[event].fire();
+    assert.equal(w.badges.at(-1), "!");
+    assert.deepEqual(w.timer(), old);
+    await w.tick();
+    assert.equal(w.badges.at(-1), "!");
+    assert.deepEqual(w.opened, []);
+    assert.deepEqual(w.sent, []);
+    w.chrome.storage.local.get = get;
+    await w.tick();
+    assert.equal(w.timer(), undefined);
+    assert.equal(w.badges.at(-1), "OFF");
+    assert.match(w.titles.at(-1), /Spool usage off/);
+    assert.deepEqual(w.opened, []);
+    assert.deepEqual(w.sent, []);
+    let reads = 0;
+    w.chrome.storage.local.get = async key => { reads++; return get(key); };
+    await w.chrome.alarms.onAlarm.fire(old);
+    assert.equal(reads, 0);
+  }
+
+  const clearFail = worker({ local: { enabled: false } });
+  await clearFail.chrome.alarms.create("spool-usage", { periodInMinutes: 2 });
+  const { clear } = clearFail.chrome.alarms;
+  clearFail.chrome.alarms.clear = async () => { throw Error("private"); };
+  await clearFail.restart();
+  assert.equal(clearFail.badges.at(-1), "!");
+  clearFail.chrome.alarms.clear = clear;
+  await clearFail.tick();
+  assert.equal(clearFail.timer(), undefined);
+  assert.equal(clearFail.badges.at(-1), "OFF");
+  assert.deepEqual(clearFail.opened, []);
+  assert.deepEqual(clearFail.sent, []);
+});

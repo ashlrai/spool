@@ -291,5 +291,11 @@ chrome.runtime.onStartup.addListener(() => configure(false));
 chrome.action.onClicked.addListener(() => configure(true));
 chrome.alarms.onAlarm.addListener(alarm => {
   const ticket = generation;
-  if (alarm.name === alarmName) return settings.then(on => on !== false && poll(ticket)).catch(() => {});
+  if (alarm.name !== alarmName) return;
+  const prior = settings;
+  return prior.then(on => {
+    if (ticket !== generation) return;
+    if (on === true) return poll(ticket);
+    if (on === null && settings === prior) return configure(false);
+  }).catch(() => {});
 });
