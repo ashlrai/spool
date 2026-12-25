@@ -20,9 +20,15 @@ as the solo ways. Seconds are the sum of call durations, not time on the clock.
 This asks real agents and uses up your plans. It stops once a limit named by --until is used up
 to that many percent. The same command goes on where it stopped, and tells the result so far.
 FACTORY stays as it is, except that an old reading of its limits is renewed.
+
+Use --report-only instead of --until to inspect saved attempts as JSON without running
+anything. Recorded outcomes and joined call durations are not a wall-time or learning receipt.
 """
 
 import argparse
+from contextlib import ExitStack
+import errno
+import os
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
@@ -30,6 +36,7 @@ import math
 from pathlib import Path
 import re
 import statistics
+import stat
 import subprocess
 import sys
 from threading import Lock
@@ -192,7 +199,10 @@ def outcome(home):
 def proof_outcome(home):
     if not record(home).exists():
         return None
-    events = events_of([record(home)])
+    return proof_from_events(events_of([record(home)]))
+
+
+def proof_from_events(events):
     told = [name for name, _ in events]
     if not {"check", "proposal_rejected", "edit_rejected"} & set(told):
         return None
@@ -298,6 +308,253 @@ def report(args, tasks):
     return "\n".join(lines)
 
 
+# Report only the evidence already present. A missing file is not proof no call ran.
+SAVED_LIMIT = 16 * 1024 * 1024
+
+
+# Unsupported platforms fail closed; no pathname fallback or alias-following open.
+SAVED_DESCRIPTOR_IO = (os.name == "posix" and all(hasattr(os, flag) for flag in
+    ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "geteuid"))
+    and os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks)
+
+
+def saved_json(root, path):
+    """Read a bounded, stable, singly linked file beneath owned directory descriptors."""
+    if not SAVED_DESCRIPTOR_IO:
+        return "unsupported", None
+
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate JSON key")
+            value[key] = item
+        return value
+
+    def directory_identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid)
+
+    def file_identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_nlink,
+                info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    seen_file = False
+    try:
+        if not root.is_absolute():
+            return "invalid", None
+        relative = path.relative_to(root)
+        if not relative.parts or any(x in (".", "..") for x in (*root.parts[1:], *relative.parts)):
+            return "invalid", None
+        uid = os.geteuid()
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        with ExitStack() as close:
+            # Walk from the absolute anchor, not a pathname containing unverified ancestors.
+            directory = os.open(root.anchor, dir_flags)
+            close.callback(os.close, directory)
+            chain = []
+            device = None
+            root_depth = len(root.parts) - 1
+            for depth, name in enumerate((*root.parts[1:], *relative.parts[:-1]), 1):
+                child = os.open(name, dir_flags, dir_fd=directory)
+                close.callback(os.close, child)
+                info = os.fstat(child)
+                identity = directory_identity(info)
+                if identity != directory_identity(os.stat(name, dir_fd=directory, follow_symlinks=False)):
+                    return "invalid", None
+                if depth == root_depth:
+                    device = info.st_dev
+                if depth >= root_depth and (info.st_uid != uid or info.st_mode & 0o022
+                                             or info.st_dev != device):
+                    return "invalid", None
+                chain.append((directory, name, child, identity))
+                directory = child
+            # Never treat the filesystem anchor itself as an output directory.
+            if device is None:
+                return "invalid", None
+
+            def stable_directories():
+                return all(directory_identity(os.fstat(fd)) == identity ==
+                           directory_identity(os.stat(name, dir_fd=parent, follow_symlinks=False))
+                           for parent, name, fd, identity in chain)
+
+            name = relative.parts[-1]
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            seen_file = True
+            identity = file_identity(info)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1
+                    or info.st_dev != device or info.st_size > SAVED_LIMIT or info.st_mode & 0o022):
+                return "invalid", None
+            file = os.open(name, file_flags, dir_fd=directory)
+            close.callback(os.close, file)
+            # Reject a path swapped to a link, FIFO, different file or directory before reading.
+            if (file_identity(os.fstat(file)) != identity or not stable_directories()
+                    or file_identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) != identity):
+                return "invalid", None
+            data = bytearray()
+            while len(data) <= SAVED_LIMIT:
+                block = os.read(file, min(65536, SAVED_LIMIT + 1 - len(data)))
+                if not block:
+                    break
+                data.extend(block)
+            if (len(data) != info.st_size or len(data) > SAVED_LIMIT
+                    or file_identity(os.fstat(file)) != identity or not stable_directories()
+                    or file_identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) != identity):
+                return "invalid", None
+        return "read", json.loads(data, object_pairs_hook=unique)
+    except FileNotFoundError:
+        return ("invalid" if seen_file else "missing"), None
+    except OSError as error:
+        return ("invalid" if error.errno in (errno.ELOOP, errno.ENOTDIR) else "unreadable"), None
+    except (ValueError, UnicodeError, RecursionError):
+        return "invalid", None
+
+
+def saved_events(root, path):
+    state, data = saved_json(root, path)
+    if state != "read":
+        return state, None
+    try:
+        entries = data["events"]
+        if type(entries) is not list:
+            raise ValueError("events must be a list")
+        events = []
+        for entry in entries:
+            name, detail = entry["event"], entry["detail"]
+            if type(name) is not str or type(detail) is not dict:
+                raise ValueError("event shape")
+            if name == "joined" and (type(detail["elapsed_ms"]) is not int or not 0 <= detail["elapsed_ms"] < 2**64):
+                raise ValueError("elapsed time")
+            if name == "reply" and detail.get("tokens") is not None and (
+                    type(detail["tokens"]) is not int or not 0 <= detail["tokens"] < 2**64):
+                raise ValueError("tokens")
+            if name == "check" and type(detail["passed"]) is not bool:
+                raise ValueError("proof")
+            events.append((name, detail))
+        return "read", events
+    except (TypeError, KeyError, ValueError):
+        return "invalid", None
+
+
+def saved_attempt(args, home, way):
+    paths = [record(home)]
+    outcome_state = "missing"
+    passed = None
+    diagnostics = {}
+    if "&" in way:
+        state, batch = saved_json(args.out, home / "batch.json")
+        diagnostics["batch"] = state
+        if state == "read":
+            try:
+                jobs = batch["jobs"]
+                ids = [job["id"] for job in jobs]
+                expected = [f"writer-{n}" for n in range(1, len(way.split("&")) + 1)]
+                if type(jobs) is not list or ids != expected:
+                    raise ValueError("job IDs")
+                paths += [record(home, f"{BATCH}-{job_id}") for job_id in ids]
+            except (TypeError, KeyError, ValueError):
+                diagnostics["batch"] = "invalid"
+        state, result = saved_json(args.out, home / "result.json")
+        diagnostics["result"] = state
+        if state == "read":
+            if type(result) is dict and type(result.get("passed")) is bool:
+                passed, outcome_state = result["passed"], "conclusive"
+            else:
+                diagnostics["result"] = "invalid"
+    events = []
+    assembly = None
+    component_answers = []
+    for n, path in enumerate(paths):
+        state, found = saved_events(args.out, path)
+        diagnostics[f"record-{n}"] = state
+        if state == "read":
+            events.extend(found)
+            if n == 0:
+                assembly = found
+            else:
+                answer = proof_from_events(found)
+                if answer is not None:
+                    component_answers.append(answer["passed"])
+    if "&" not in way and assembly is not None:
+        answer = proof_from_events(assembly)
+        if answer is not None:
+            passed, outcome_state = answer["passed"], "conclusive"
+        else:
+            outcome_state = "inconclusive"
+    elif "&" in way:
+        if passed is not None and diagnostics["batch"] != "read":
+            passed, outcome_state = None, "invalid"
+        elif passed is not None:
+            assembly_answer = proof_from_events(assembly) if assembly is not None else None
+            if passed is True and (not assembly_answer or assembly_answer["passed"] is not True
+                    or len(component_answers) != len(way.split("&")) or not all(component_answers)):
+                passed, outcome_state = None, "invalid"
+            elif passed is False and ((assembly_answer and assembly_answer["passed"] is True)
+                    or not ((assembly_answer and assembly_answer["passed"] is False) or False in component_answers)):
+                passed, outcome_state = None, "invalid"
+        elif passed is None and any(state == "read" for state in diagnostics.values()):
+            outcome_state = "inconclusive"
+    if any(state in ("invalid", "unreadable", "unsupported") for state in diagnostics.values()):
+        passed, outcome_state = None, next(state for state in ("unsupported", "invalid", "unreadable")
+                                           if state in diagnostics.values())
+    joins = [detail["elapsed_ms"] for name, detail in events if name == "joined"]
+    replies = [detail.get("tokens") for name, detail in events if name == "reply"]
+    known = [value for value in replies if value is not None]
+    return dict(state=outcome_state, passed=passed, files=diagnostics,
+                observed_joined_ms=sum(joins) if joins else None, observed_tokens=sum(known) if known else None,
+                replies_with_unknown_tokens=replies.count(None),
+                # Even a fully readable artifact does not establish all calls were recorded.
+                usage_complete=False)
+
+
+def saved_report(args, tasks):
+    """No writes or agent calls: enumerate saved attempts, not a trial receipt."""
+    if not SAVED_DESCRIPTOR_IO:
+        raise ValueError("report-only requires descriptor-relative, non-following file reads on this platform")
+    if type(tasks) is not list or not tasks:
+        raise ValueError("tasks must be a nonempty list")
+    commits = [task.get("commit") if type(task) is dict else None for task in tasks]
+    if any(type(commit) is not str or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit)
+           for commit in commits) or len({commit[:12] for commit in commits}) != len(commits):
+        raise ValueError("tasks need unique full commit IDs and 12-character output prefixes")
+    worker = r"[A-Za-z0-9_-]{1,96}(?:\+tools)?"
+    if (not args.ways or any(not (re.fullmatch(rf"{worker}(?::{worker})*", way)
+                    or re.fullmatch(rf"{worker}(?:&{worker}){{1,15}}", way)) for way in args.ways)
+            or len({way.replace(":", "-then-").casefold() for way in args.ways}) != len(args.ways)):
+        raise ValueError("ways need safe unique output names")
+    assigned = {}
+    for commit, task in zip(commits, tasks):
+        assigned[commit] = {way: [saved_attempt(args, home, way) for home in homes(args, task, way)]
+                            for way in args.ways}
+    shared = []
+    for arms in assigned.values():
+        row = [next((attempt["passed"] for attempt in arms[way] if attempt["state"] == "conclusive"), None)
+               for way in args.ways]
+        if all(answer is not None for answer in row):
+            shared.append(row)
+    # Readable, first conclusive answer only; counts are diagnostics, not acceptance.
+    paired = {way: dict(passed=sum(row[n] for row in shared), answered=len(shared))
+              for n, way in enumerate(args.ways)}
+    summary = {}
+    for way in args.ways:
+        attempts = [attempt for arms in assigned.values() for attempt in arms[way]]
+        first = [next((a["passed"] for a in arms[way] if a["state"] == "conclusive"), None)
+                 for arms in assigned.values()]
+        summary[way] = dict(assigned=len(tasks), first_readable_passed=sum(v is True for v in first),
+            first_readable_failed=sum(v is False for v in first), without_readable_answer=first.count(None),
+            attempt_states={state: sum(a["state"] == state for a in attempts) for state in
+                            ("missing", "invalid", "unreadable", "unsupported", "inconclusive", "conclusive")},
+            observed_joined_ms=sum(a["observed_joined_ms"] for a in attempts if a["observed_joined_ms"] is not None)
+                                if any(a["observed_joined_ms"] is not None for a in attempts) else None,
+            observed_tokens=sum(a["observed_tokens"] for a in attempts if a["observed_tokens"] is not None)
+                                if any(a["observed_tokens"] is not None for a in attempts) else None,
+            usage_complete=False)
+    return dict(kind="saved artifact inventory; not an execution or learning receipt",
+                assigned=assigned, summary=summary, shared_readable_answers=paired, usage_complete=False,
+                elapsed_wall_seconds=None, actual_cost=None, snapshot_consistent=False)
+
+
 def limits(text):
     return {name: float(share) for name, share in (each.split("=") for each in text.split(","))}
 
@@ -307,10 +564,20 @@ def main():
     for name in ("spool", "factory", "project", "tasks", "out"):
         options.add_argument(name, type=lambda text: Path(text).resolve())
     options.add_argument("--ways", type=lambda text: text.split(","), required=True)
-    options.add_argument("--until", type=limits, required=True, metavar="LIMIT=PERCENT,...")
+    options.add_argument("--until", type=limits, metavar="LIMIT=PERCENT,...")
+    options.add_argument("--report-only", action="store_true", help="read saved attempts without running anything")
     options.add_argument("--at-once", type=int, default=2)
     args = options.parse_args()
-    args.stop, args.turn, tasks = None, Lock(), load(args.tasks)
+    if args.until is None and not args.report_only:
+        options.error("--until is required unless --report-only is used")
+    tasks = load(args.tasks)
+    if args.report_only:
+        try:
+            print(json.dumps(saved_report(args, tasks), indent=2))
+        except ValueError as error:
+            options.error(str(error))
+        return
+    args.stop, args.turn = None, Lock()
     for way in args.ways:
         if "&" in way:
             for task in tasks:
