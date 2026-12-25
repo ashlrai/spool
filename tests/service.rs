@@ -1925,3 +1925,32 @@ fn a_command_from_status_can_be_given_to_start_with_its_leading_spool() {
     );
     place.end();
 }
+
+#[test]
+fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
+    let place = Place::new();
+    let arg = "missing 'x' $HOME $(touch touched).json";
+    let out = place.run(&["service", "start", "improve", "run", arg]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let status = place.status();
+    for row in [&row, &status] {
+        let line = row["summary"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("To try now: "))
+            .unwrap();
+        let script = format!("spool() {{ printf '%s\\n' \"$@\"; }}; {line}");
+        let out = Command::new("sh")
+            .current_dir(place.pool())
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{line}");
+        let words = String::from_utf8(out.stdout).unwrap();
+        assert!(words.lines().any(|word| word == arg), "{words}");
+    }
+    assert!(!place.at("touched").exists());
+    place.end();
+}
