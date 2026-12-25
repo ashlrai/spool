@@ -165,6 +165,7 @@ mod fleet {
     pub const LOCAL: &str = "local";
     pub static READS: AtomicUsize = AtomicUsize::new(0);
     pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static CHECK_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
@@ -182,6 +183,7 @@ mod fleet {
     }
 
     pub fn check_dir(_: &Path) -> Result<bool> {
+        CHECK_DIR_CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
 
@@ -962,6 +964,27 @@ fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
     assert_eq!(
         spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
         1
+    );
+}
+
+#[test]
+fn a_sign_in_scan_checks_the_inventory_directory_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let empty = access::scan(&pool, Path::new(""), &[], false);
+    assert!(empty.is_empty());
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
 }
 

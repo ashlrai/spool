@@ -186,6 +186,10 @@ fn scan_with_hash(
                 .push(worker.as_str());
         }
     }
+    let dir_ready = (!refresh && !hosts.is_empty())
+        .then_some(pool_sha256)
+        .flatten()
+        .map(|sha| fleet::check_dir(&Access::place(state, sha, LOCAL)).ok());
     fleet::parallel(hosts, |host| {
         let path = match pool_sha256 {
             Some(sha) => {
@@ -213,7 +217,12 @@ fn scan_with_hash(
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
             path.and_then(|path| {
-                if !fleet::check_dir(&path)? {
+                if let Some(ready) = dir_ready {
+                    ensure!(ready.is_some(), "invalid inventory directory");
+                    if ready == Some(false) {
+                        return Ok((None, true));
+                    }
+                } else if !fleet::check_dir(&path)? {
                     return Ok((None, true));
                 }
                 let failed = path.with_extension("failed");
