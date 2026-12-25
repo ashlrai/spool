@@ -261,6 +261,26 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(runner.call_count, runs)
                 self.assertEqual(scan.call_count, 1)
 
+    def test_interrupted_claim_says_nothing_was_sent_and_how_to_recover(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+
+            def claim_timeout(args, action, reviewed=None):
+                if action == "claim":
+                    raise subprocess.TimeoutExpired(["spool"], 10)
+                return self.row
+
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus, "packet", side_effect=claim_timeout):
+                code, result = bus.bridge(self.args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["state"], "claim_uncertain")
+        self.assertIn("nothing was sent", result["next"])
+        self.assertIn("claim may have been written", result["next"])
+        self.assertIn("Check the local receipt", result["next"])
+
     def test_oversized_body_is_rejected_without_scanning_it(self):
         data = json.dumps(dict(self.row, text="a" * 30000)).encode()
         with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \

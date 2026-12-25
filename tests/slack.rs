@@ -395,6 +395,14 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
 }
 
 #[test]
+fn an_unresolved_post_holds_replies_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    assert_eq!(receipt(f.slack("replies"), 1), hold("local_hold"));
+    assert_eq!(receipt(f.slack("replies --replay"), 1), hold("local_hold"));
+}
+
+#[test]
 fn an_unbound_reconcile_reports_sender_before_slack_authorization() {
     let f = Fixture::setup();
     f.get(&format!("bus claim --id handoff --expect {}", f.digest));
@@ -427,6 +435,18 @@ fn missing_local_state_is_an_invalid_path() {
     let mut cmd = f.slack(&f.post());
     cmd.env(TOKEN, FAKE);
     assert_eq!(receipt(cmd, 1), hold("invalid_paths"));
+}
+
+#[test]
+fn missing_local_state_reports_invalid_paths_before_slack_authorization() {
+    let f = Fixture::setup();
+    fs::rename(
+        f.root.path().join(".spool"),
+        f.root.path().join("state-away"),
+    )
+    .unwrap();
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("invalid_paths"));
+    assert_eq!(receipt(f.slack("check"), 1), hold("invalid_paths"));
 }
 
 #[test]
@@ -983,6 +1003,18 @@ sys.exit(code)
         f.call(&f.post(), "ok", 0);
         let scan = f.call("replies", "ok", 0);
         assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
+    fn an_empty_reply_replay_preserves_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(
+            f.call("replies --replay", "fake_checked", 0),
+            json!({"state":"checked","matched":0,"imported":0,"replay":true,"more":false,"after":null})
+        );
         assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
     }
 

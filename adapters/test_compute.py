@@ -553,6 +553,34 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_cpu(Lines()), (6, 4))
         self.assertEqual(visited, ["cpu 1 2 3 4"])
 
+    def test_proc_reads_only_the_lines_a_counter_parser_needs(self):
+        read = []
+
+        class File:
+            def __init__(self):
+                self.lines = iter([b"cpu 1 2 3 4\n"] + [b"cpu0 1 0 0 1\n"] * 100)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                pass
+
+            def read(self, _size=-1):
+                lines = list(self.lines)
+                read.extend(lines)
+                return b"".join(lines)
+
+            def readline(self, _size=-1):
+                line = next(self.lines, b"")
+                if line:
+                    read.append(line)
+                return line
+
+        with patch.object(m.Path, "open", return_value=File()):
+            self.assertEqual(m.linux_cpu(m.proc("stat")), (6, 4))
+        self.assertEqual(read, [b"cpu 1 2 3 4\n"])
+
     def test_linux_uses_only_aggregate_interfaces_and_page_equivalent_io(self):
         files = {
             "stat": "cpu 10 0 0 20\ncpu0 8 0 0 9\ncpu1 2 0 0 11\n",

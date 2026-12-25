@@ -209,13 +209,10 @@ def pick(row, keys):
 def profile(row):
     require(matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
             and matches(row["channel"], KEY) and matches(row["role"], KEY))
-    if row.get("reporting") is not None:
-        require(row["reporting"] in ("root", "unknown", "configured"))
-    if row.get("pending") is not None:
-        require(number(row["pending"], 0, 2048))
+    require(row.get("reporting") is None or row["reporting"] in ("root", "unknown", "configured"))
+    require(row.get("pending") is None or number(row["pending"], 0, 2048))
     for key, pattern in (("parent", KEY), ("worker", r"[A-Za-z0-9_-]{1,96}")):
-        if row.get(key) is not None:
-            require(matches(row[key], pattern))
+        require(row.get(key) is None or matches(row[key], pattern))
     return pick(row, ("id", "provider", "channel", "role", "reporting", "pending", "parent", "worker"))
 
 
@@ -223,8 +220,7 @@ def note(row, revision):
     require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
             and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
             and plain(row["text"]) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
-    if row.get("expires_at") is not None:
-        require(number(row["expires_at"], row["updated_at"] + 1))
+    require(row.get("expires_at") is None or number(row["expires_at"], row["updated_at"] + 1))
     return pick(row, ("id", "author", "source", "revision", "updated_at", "text", "sha256", "expires_at"))
 
 
@@ -232,8 +228,7 @@ def message(row, actor):
     require(matches(row["id"], KEY) and matches(row["from"], KEY)
             and row["to"] == actor and row["from"] != actor
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"]))
-    if row.get("reply_to") is not None:
-        require(matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
+    require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
     # Relay bodies are external content; keep the warning on partial responses.
     reserved = matches(row["id"], RELAY)

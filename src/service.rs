@@ -1000,10 +1000,13 @@ impl Keeper<'_> {
 
     fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<()> {
         let line = run.last_line();
-        let told: Value = serde_json::from_str(&line).unwrap_or_default();
+        // Nothing that it said can be about the signal that ended it.
+        let told: Value = status
+            .code()
+            .and_then(|_| serde_json::from_str(&line).ok())
+            .unwrap_or_default();
         let error = (!status.success()).then(|| match told["error"].as_str() {
             Some(error) => error.chars().take(500).collect(),
-            // Nothing that it said can be about the signal that ended it.
             None => cause(&status, &line),
         });
         // One that was asked to end, or had less time than that, was not quick.
@@ -1079,7 +1082,12 @@ impl Keeper<'_> {
         command.envs(path.map(|path| ("PATH", path)));
         let (done, error) = match command.stdin(Stdio::null()).output() {
             Ok(out) => {
-                let told = |raw: &[u8]| serde_json::from_slice(raw).unwrap_or(Value::Null);
+                let told = |raw: &[u8]| {
+                    out.status
+                        .code()
+                        .and_then(|_| serde_json::from_slice(raw).ok())
+                        .unwrap_or(Value::Null)
+                };
                 let mut error = told(&out.stderr)["error"].take();
                 if error.is_null() && !out.status.success() {
                     let said = String::from_utf8_lossy(&out.stderr);

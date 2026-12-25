@@ -306,6 +306,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(checked), 4)
         self.assertEqual(len(set(checked)), 4)
 
+    def test_repeated_mac_computer_use_resolves_home_once(self):
+        reads = []
+
+        def home():
+            reads.append(1)
+            return self.root
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", home), \
+                patch.object(Path, "is_file", return_value=False):
+            for _ in range(16):
+                self.assertEqual(cloud.computer_use(),
+                                 {"freefall": False, "noca": False, "chatgpt_desktop": False})
+        self.assertEqual(len(reads), 1)
+
     def test_computer_use_detection_never_starts_clients(self):
         for name in ("freefall","noca"):
             path = self.root / name

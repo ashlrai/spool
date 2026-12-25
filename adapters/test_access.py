@@ -648,6 +648,40 @@ class Readiness(unittest.TestCase):
                 access.run(self.root, "codex", ("login", "status"), self.root, 5.0)
         self.assertLessEqual(len(selects), 5)
 
+    @unittest.skipIf(access.WINDOWS, "POSIX pipe")
+    def test_posix_probe_drains_output_written_just_before_exit(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "rb")
+        self.addCleanup(stream.close)
+        wrote = False
+
+        class FakeSelector:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def register(self, fileobj, events):
+                pass
+
+            def select(self, timeout=None):
+                nonlocal wrote
+                if not wrote:
+                    wrote = True
+                    os.write(write_fd, b"Not logged in\n")
+                    os.close(write_fd)
+                    return []
+                return [(None, access.selectors.EVENT_READ)]
+
+        fake = Mock(returncode=1, stdout=stream)
+        fake.poll.return_value = 1
+        fake.wait.return_value = 1
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access.selectors, "DefaultSelector", FakeSelector):
+            self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
+                             (1, "Not logged in"))
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:

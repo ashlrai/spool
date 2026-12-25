@@ -65,6 +65,12 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 1:15 AM", ZONE, int(fold.timestamp()))
 
+    def test_repeated_reset_minutes_are_reported_as_reset_due(self):
+        for fold in (0, 1):
+            moment = datetime.datetime(2030, 11, 3, 1, 15, tzinfo=ZONE, fold=fold)
+            with self.assertRaises(D["ResetDue"]):
+                D["next_reset"]("Resets at 1:15 AM", ZONE, int(moment.timestamp()))
+
     def test_spring_forward_skip_is_over_when_the_clock_has_jumped(self):
         # 2:30 AM does not occur. Once the clock shows 3:15, that reset is finished.
         jumped = datetime.datetime(2030, 3, 10, 3, 15, tzinfo=ZONE)

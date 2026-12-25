@@ -2621,3 +2621,66 @@ fn future_machine_samples_are_not_treated_as_recent() {
     assert_eq!(machines[PEER]["fresh"], false);
     assert_eq!(machines[PEER]["cpu_busy_bps"], 10000);
 }
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_skips_quiet_machines_and_avoids_rewrites() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let quiet = |busy: u64| {
+        let mut row = sample(p.now);
+        row["cpu_busy_bps"] = json!(busy);
+        row
+    };
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend":[quiet(500)],"scan_failed":false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend":[quiet(500)],"scan_failed":false}),
+        );
+    }
+    write(&path, json!({"machines":machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &quiet(1000));
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 100 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert!(cached["machines"].as_object().unwrap().is_empty());
+    let mut rewrites = 0;
+    for step in 1..=10 {
+        let busy = 1000 + step * 100;
+        p.stub("ssh", &quiet(busy));
+        let marked = fs::read_to_string(&routing).unwrap() + "\n\n\n";
+        write(&routing, &marked);
+        let report = p.ok(&refresh);
+        assert_eq!(report["machines"][PEER]["sample"]["cpu_busy_bps"], busy);
+        if fs::read_to_string(&routing).unwrap() != marked {
+            rewrites += 1;
+        }
+    }
+    assert_eq!(rewrites, 0);
+    p.stub("ssh", &sample(p.now));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 1);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
+    assert!(fs::metadata(&routing).unwrap().len() * 10 <= history_len);
+    p.stub("ssh", &quiet(1000));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert!(cached["machines"].as_object().unwrap().is_empty());
+}

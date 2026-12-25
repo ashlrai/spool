@@ -366,9 +366,11 @@ def macos_key(value):
     return value.lower() if value.isascii() else unicodedata.normalize("NFD", value).casefold()
 
 
-def path_key(value):
+def path_key(value, platform_name=None):
     value = os.path.normcase(os.path.normpath(value))
-    if PLATFORM != "macos":
+    if platform_name is None:
+        platform_name = PLATFORM
+    if platform_name != "macos":
         return value
     return macos_key(value)
 

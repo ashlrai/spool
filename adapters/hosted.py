@@ -249,6 +249,13 @@ def started(maker, session_id, link=None):
     return dict(state="started", id=identity(session_id), url=url)
 
 
+def status_is_working(now, working, ended):
+    found = now["status"]
+    if not isinstance(found, str) or found not in working + ended:
+        raise ValueError("odd status")
+    return found in working
+
+
 def claude_start(args, job):
     """`claude --cloud` starts nothing without somebody at the keyboard. A
     routine is its maker's way for a program. It keeps the repository, the model
@@ -271,12 +278,7 @@ def devin_start(args, job):
 
 def devin_look(args, job):
     now = devin(args, "GET", "/" + identity(job["id"]))
-    status = now["status"]
-    if not isinstance(status, str):
-        raise ValueError("odd status")
-    over = status in ("exit", "error", "suspended")
-    if not over and status not in ("new", "claimed", "running", "resuming"):
-        raise ValueError("odd status")
+    over = not status_is_working(now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended"))
     detail = now.get("status_detail")
     detail = detail if isinstance(detail, str) else ""
     over = over or detail == "finished"
@@ -311,12 +313,7 @@ def grok_run(job):
 
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
-    status = now["status"]
-    if not isinstance(status, str):
-        raise ValueError("odd status")
-    works = status in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
-    if not works and status not in ("FINISHED", "FAILED"):
-        raise ValueError("odd status")
+    works = status_is_working(now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED"))
     git = now.get("git")
     return dict(state="working" if works else "ended",
                 pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))

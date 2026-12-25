@@ -114,6 +114,8 @@ def next_reset(line, zone, now):
             if real:
                 if max(real) // 60 < now // 60:
                     continue
+                if any(epoch // 60 == now // 60 for epoch in real):
+                    raise ResetDue()
             else:
                 lo, hi = min(bounds), max(bounds)
                 base = datetime.fromtimestamp(lo, zone).utcoffset()

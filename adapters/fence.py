@@ -249,13 +249,9 @@ class Call:
         """Take what it said by now. That is nothing only at its end."""
         said = os.read(self.output, 1 << 16)
         size = len(said)
-        if size >= KEPT:
-            kept = said[-KEPT:]
-        elif size:
-            kept = (self.kept + said)[-KEPT:]
-        else:
-            kept = self.kept
-        self.size, self.kept = self.size + size, kept
+        if size:
+            self.kept = (said if size >= KEPT else self.kept + said)[-KEPT:]
+        self.size += size
         return said
 
     def stop(self):
@@ -279,9 +275,6 @@ def serve(folders, room):
     deadlines = []
     overlong = False
 
-    def not_json(value):
-        raise ValueError(value)
-
     def finite_float(value):
         number = float(value)
         if not math.isfinite(number):
@@ -298,14 +291,11 @@ def serve(folders, room):
             return dict, frozenset((key, frozen(item)) for key, item in value.items())
         return ("number" if type(value) in (int, float) else type(value)), value
 
-    def slot(request):
-        return frozen(request)
-
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
         if method == "notifications/cancelled" and "requestId" in given:
-            for call in by_id.pop(slot(given["requestId"]), ()):
+            for call in by_id.pop(frozen(given["requestId"]), ()):
                 call.request = cancelled
                 call.stop()
         if "id" not in frame:
@@ -332,8 +322,7 @@ def serve(folders, room):
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
-                    if key := slot(call.request):
-                        by_id.setdefault(key, set()).add(call)
+                    by_id.setdefault(frozen(call.request), set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
                     text = f"The command did not start: {error}"
@@ -362,7 +351,7 @@ def serve(folders, room):
                 if call != 0 and not call.read():
                     calls.remove(call)
                     request = call.request
-                    if group := by_id.get(key := slot(request)):
+                    if group := by_id.get(key := frozen(request)):
                         group.discard(call)
                         if not group:
                             del by_id[key]
@@ -380,11 +369,10 @@ def serve(folders, room):
                     said, overlong = said[at + 1:], False
                 *lines, rest = (rest + said).split(b"\n")
                 for line in lines:
-                    if len(line) > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
-                        continue
                     try:
-                        take(json.loads(line, parse_constant=not_json, parse_float=finite_float))
+                        if len(line) > LONGEST_LINE:
+                            raise ValueError(line)
+                        take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
                 if len(rest) > LONGEST_LINE:

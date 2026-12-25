@@ -260,6 +260,7 @@ thread_local! {
     static POOL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MARKER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LEDGER_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn load_offer(state: &Path) -> Result<Option<Evidence>> {
@@ -483,6 +484,21 @@ fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
     }
 }
 
+fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
+    if let Some(prev) = Ledger::load(state)?.claude_page
+        && prev.why == why
+        && at.checked_sub(prev.at).is_some_and(|ago| ago < VALID)
+    {
+        return Ok(());
+    }
+    #[cfg(test)]
+    MISSED_WRITES.with(|count| count.set(count.get() + 1));
+    store::change(state, |ledger| {
+        ledger.claude_page = Some(Missed { at, why });
+        Ok(())
+    })
+}
+
 fn receipt(state: &Path, end: u64) -> std::path::PathBuf {
     state.join("offers").join(format!("claude-week-{end}.json"))
 }
@@ -596,10 +612,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 let why = crate::browser::access::obstacle().unwrap_or_else(|| {
                     "Spool did not find Claude's usage page in Google Chrome. Check offers in Usage opens it.".into()
                 });
-                store::change(state, |ledger| {
-                    ledger.claude_page = Some(Missed { at: now(), why });
-                    Ok(())
-                })?;
+                record_missed(state, now(), why)?;
             }
             let parsed = parsed?;
             updated = meter::claude(pool, state)?;

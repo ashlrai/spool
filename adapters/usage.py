@@ -436,7 +436,7 @@ def read_codex(child, *, want_models=True):
     ask("initialize", 1, {"clientInfo": client})
     send("initialized")
     limits, models = ask("account/rateLimits/read", 2, {}), {}
-    if want_models and os.environ.get("SPOOL_MODELS"):
+    if want_models and os.environ.get("SPOOL_MODELS") == "1":
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
@@ -608,7 +608,7 @@ def fetch(provider, timeout, *, want_models=True):
                 return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
-            if want_models and os.environ.get("SPOOL_MODELS"):
+            if want_models and os.environ.get("SPOOL_MODELS") == "1":
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
