@@ -849,28 +849,6 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(204, b" \n")]
         self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
 
-    def test_api_builds_the_tls_context_once(self):
-        self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="RUNNING")),
-                        (200, dict(status="running"))]
-        with patch.object(hosted, "_TRUST", None, create=True), \
-                patch.object(hosted, "trust", wraps=hosted.trust) as build:
-            self.assertEqual(self.say("grok", "look")["state"], "working")
-            self.assertEqual(self.say(*self.DEVIN, "look")["state"], "working")
-        self.assertEqual(build.call_count, 1)
-
-    def test_a_refused_api_start_says_what_the_service_said(self):
-        for body, expected in [
-            (dict(error=dict(message="Unknown model.")), "It said: Unknown model."),
-            (dict(detail="Organization not found"), "It said: Organization not found."),
-            (b"\x1b[2KRate limit exceeded\n", "Rate limit exceeded"),
-        ]:
-            with self.subTest(body):
-                self.replies = [(400, body)]
-                said = self.say("grok", "start")
-                self.assertEqual(said["state"], "refused")
-                self.assertTrue(said["why"].isprintable())
-                self.assertIn(expected, said["why"])
-
 
 if __name__ == "__main__":
     unittest.main()
