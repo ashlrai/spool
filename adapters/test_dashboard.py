@@ -449,6 +449,30 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(scans, 1)
 
+    def test_shared_grant_balances_are_scanned_once_per_table(self):
+        scans = 0
+        real_fullmatch = D["re"].fullmatch
+
+        def counted(pattern, value):
+            nonlocal scans
+            if value.startswith("$"):
+                scans += 1
+            return real_fullmatch(pattern, value)
+
+        class Regex:
+            @staticmethod
+            def fullmatch(pattern, value):
+                return counted(pattern, value)
+
+        rows = [
+            [f"Nov {day}, 2029", "Inactive", "$0.00 / $120.00", "-"]
+            for day in range(1, 21)
+        ]
+        with mock.patch.dict(D["dollars"].__globals__, {"re": Regex}), \
+                self.assertRaises(D["NoEligibleGrant"]):
+            D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(scans, 2)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [

@@ -208,12 +208,19 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     active = {}
     issued = {}
     times = {}
+    amounts = {}
 
     def when(value):
         instant = times.get(value)
         if instant is None:
             instant = times[value] = date_time(value, zone)
         return instant
+
+    def cents(text, separator):
+        pair = amounts.get(text)
+        if pair is None:
+            pair = amounts[text] = cents_pair(text, separator)
+        return pair
 
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
@@ -224,7 +231,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
-            left, total = cents_pair(balance, " of ")
+            left, total = cents(balance, " of ")
             if name != grant:
                 continue
             scopes = [part.strip() for part in scope.split(",")]
@@ -234,7 +241,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             matched = True
         else:
             received, state, balance, expires = row
-            left, total = cents_pair(balance, " / ")
+            left, total = cents(balance, " / ")
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
                 start = when(received)
