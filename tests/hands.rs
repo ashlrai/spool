@@ -54,10 +54,7 @@ impl Hands {
         Ok(vec!["build/Demo.app".into()])
     }
 
-    pub fn call(
-        &mut self,
-        _: &Verb,
-    ) -> anyhow::Result<(String, Option<std::path::PathBuf>)> {
+    pub fn call(&mut self, _: &Verb) -> anyhow::Result<(String, Option<std::path::PathBuf>)> {
         unreachable!()
     }
 }
@@ -74,8 +71,7 @@ pub fn app_name(listed: &str) -> &str {
     file.strip_suffix(".app").unwrap_or(file)
 }
 
-static SCHEMA_CALLS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static SCHEMA_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn verb_schema() -> Value {
     let _ = SCHEMA_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
