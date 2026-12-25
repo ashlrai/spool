@@ -166,6 +166,34 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual((fence.read_bytes(), self.worker.read_bytes()), (b"new fence", NEW))
         self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
 
+    def test_a_fence_only_upgrade_can_leave_the_worker_payload_out(self):
+        self.prior()
+        large = b"raise RuntimeError('never execute the larger worker')\n" + b"#" * 512
+        sha = hashlib.sha256(large).hexdigest()
+        self.call("upgraded", BEFORE, large.hex(), current=sha, backup=BEFORE, sha=sha)
+        fence = self.fence(b"old fence", b"old fence")
+        self.call("fence", current=sha, sha=sha)
+        decoded = []
+        original = peer.unhex
+
+        def count(text, sha256):
+            decoded.append(len(text or "") // 2)
+            return original(text, sha256)
+
+        with patch.object(peer, "unhex", count):
+            self.call("upgraded", sha, large.hex(), current=sha, backup=sha, sha=sha)
+        before = sum(decoded)
+        fence.write_bytes(b"old fence")
+        self.call("fence", current=sha, sha=sha)
+        decoded.clear()
+        with patch.object(peer, "unhex", count):
+            self.call("upgraded", sha, None, current=sha, backup=sha, sha=sha)
+        after = sum(decoded)
+        self.assertEqual((before, after), (len(large) + len(b"new fence"), len(b"new fence")))
+        self.assertGreaterEqual(before, 10 * after)
+        self.assertEqual((fence.read_bytes(), self.worker.read_bytes()), (b"new fence", large))
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
+
     def test_nothing_changes_while_an_agent_works_there(self):
         self.prior()
         self.at_work.return_value = True
