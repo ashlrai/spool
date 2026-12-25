@@ -740,7 +740,10 @@ def spool():
     if len(raw) > 64 * 1024:
         raise ValueError
     record = json.loads(raw)
-    version = next(place["version"] for place in record["places"].values() if place["kind"] == "cli")
+    version = next(
+        place.get("version") for place in record["places"].values()
+        if isinstance(place, dict) and place.get("kind") == "cli"
+    )
     if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
         return {"spool": version}
     return {}
