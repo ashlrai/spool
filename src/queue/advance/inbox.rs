@@ -199,7 +199,7 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let _edit = q.edit()?;
     let file = path(q, id)?;
     ensure!(
-        file.symlink_metadata().is_ok(),
+        !entry_missing(&file)?,
         "there is no plan called {id}. `spool queue status` lists them"
     );
     let Ok(mut t) = ticket(q, id) else {

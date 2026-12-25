@@ -1020,6 +1020,26 @@ fn an_unreadable_registration_does_not_authorize_a_manual_producer() {
 }
 
 #[test]
+fn cancelling_an_unreadable_registration_does_not_call_the_plan_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    let registered = d.root().join(".spool/queue/registered");
+    let mode = fs::metadata(&registered).unwrap().permissions();
+    fs::set_permissions(&registered, fs::Permissions::from_mode(0o600)).unwrap();
+    // Root is not held back by a missing permission.
+    if registered.join("fix.json").symlink_metadata().is_ok() {
+        fs::set_permissions(&registered, mode).unwrap();
+        return;
+    }
+    let error = d.refused(&["cancel-plan", "fix"]);
+    fs::set_permissions(&registered, mode).unwrap();
+    assert!(!error.contains("there is no plan called"), "{error}");
+    assert!(error.contains("Permission denied"), "{error}");
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+}
+
+#[test]
 fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
     let d = Shift::new(&["fix"]);
     d.enqueue("fix", false);
