@@ -1114,6 +1114,7 @@ fn an_unclosed_call_before_a_new_dispatch_is_marked_lost() {
     assert_eq!(calls[0]["worker"], "a");
     assert_eq!(calls[0]["outcome"], "lost");
     assert_eq!(calls[0]["end"], at - 60);
+    assert_eq!(calls[0]["why"], "Spool went on without its answer");
     assert_eq!(calls[1]["worker"], "b");
     assert_eq!(calls[1]["outcome"], "working");
     assert!(calls[1]["end"].is_null());

@@ -194,8 +194,11 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         match kind {
             "dispatch" => {
                 for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    let used = trace::used(dir, call.event, &call.worker);
+                    call.bill.add_up(used.unwrap_or_default(), None, call.start);
                     call.outcome = "lost";
                     call.end = Some(call.start);
+                    call.why = Some("Spool went on without its answer".into());
                 }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
@@ -683,6 +686,18 @@ mod tests {
         let all = show(true);
         assert_eq!(calls(&all).iter().map(|run| run.1).sum::<usize>(), 27);
         assert!(all.get("older").is_none() && all["runs"][0].get("job").is_some());
+    }
+
+    #[test]
+    fn a_call_that_a_later_one_replaced_keeps_what_it_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let detail = json!({"step":1,"role":"writer","workers":["a"]});
+        let sent = json!({"event":"dispatch","at":10,"detail":detail});
+        let told = trace::path(dir.path(), 0, "a").with_extension("used");
+        fs::create_dir_all(told.parent().unwrap()).unwrap();
+        fs::write(told, r#"[{"input":500000}]"#).unwrap();
+        let (calls, _) = calls(&record(json!([sent, sent])), dir.path(), true);
+        assert_eq!(calls[0].bill.tokens, Some(500_000));
     }
 
     #[test]
