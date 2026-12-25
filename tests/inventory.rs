@@ -48,6 +48,50 @@ mod integrations {
 #[path = "../src/access.rs"]
 mod access;
 
+#[allow(dead_code)]
+#[path = "../src/fleet.rs"]
+mod real_fleet;
+
+#[allow(dead_code)]
+mod transport {
+    use anyhow::Result;
+    use serde::de::DeserializeOwned;
+    use std::path::Path;
+
+    pub const PYTHON: &str = "python3";
+
+    pub struct Output {
+        pub success: bool,
+        pub stdout: Vec<u8>,
+    }
+
+    pub fn with_runtime_bytes(body: &[u8]) -> Vec<u8> {
+        body.to_vec()
+    }
+
+    pub fn invoke(
+        argv: &[String],
+        _: &Path,
+        stdin: &[u8],
+        _: u64,
+        _: usize,
+        _: &[String],
+    ) -> Result<Output> {
+        let stdout = serde_json::to_vec(&serde_json::json!({
+            "argv": argv,
+            "stdin": String::from_utf8_lossy(stdin),
+        }))?;
+        Ok(Output {
+            success: true,
+            stdout,
+        })
+    }
+
+    pub fn object<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
 mod agents {
     pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
         [("claude", "claude"), ("devin", "devin")].into_iter()
@@ -98,6 +142,7 @@ mod spec {
     pub struct Pool {
         pub groups: Map<Group>,
         pub resources: Map<Resource>,
+        pub checks: Vec<String>,
     }
 
     pub struct Group {
@@ -130,9 +175,17 @@ mod spec {
 
     pub static HASH_CALLS: AtomicUsize = AtomicUsize::new(0);
 
+    pub fn digest(_: &[u8]) -> String {
+        String::new()
+    }
+
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
         HASH_CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(String::new())
+    }
+
+    pub fn read<T: serde::de::DeserializeOwned>(_: &std::path::Path) -> anyhow::Result<T> {
+        anyhow::bail!("offline")
     }
 
     pub fn unique_map<'de, D, T>(data: D) -> Result<Map<T>, D::Error>
@@ -2606,4 +2659,30 @@ fn first_machine_sample_ignores_claimed_model_server_idle_time() {
     assert_eq!(peer["scan_failed"], false);
     assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
     assert_eq!(peer["idle_models"], json!([]));
+}
+
+#[test]
+fn local_script_delivery_with_files_stops_reading_code_before_the_files() {
+    let pool = spec::Pool::default();
+    let script = b"print(1)\n";
+    let files = b"payload";
+    let args = ["one".to_owned()];
+    let plain: Value =
+        real_fleet::deliver(&pool, real_fleet::LOCAL, script, &[], &args, 1000).unwrap();
+    assert_eq!(plain["argv"], json!(["python3", "-I", "-S", "-", "one"]));
+    assert_eq!(plain["stdin"], "print(1)\n");
+    let with_files: Value =
+        real_fleet::deliver(&pool, real_fleet::LOCAL, script, files, &args, 1000).unwrap();
+    assert_eq!(
+        with_files["argv"],
+        json!([
+            "python3",
+            "-I",
+            "-S",
+            "-c",
+            format!("import sys;exec(sys.stdin.buffer.read({}))", script.len()),
+            "one"
+        ])
+    );
+    assert_eq!(with_files["stdin"], "print(1)\npayload");
 }
