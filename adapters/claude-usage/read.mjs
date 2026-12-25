@@ -338,7 +338,7 @@ export async function collect(query, options, config) {
     if (!answered) {
       throw late("Claude Code closed the connection before it answered /usage. " + RETRY);
     }
-    throw new Error("Missing result");
+    throw late("Claude Code closed the connection before it finished /usage. " + RETRY);
   };
   try {
     const timeout = new Promise((_, reject) => {
