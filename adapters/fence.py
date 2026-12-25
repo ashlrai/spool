@@ -35,7 +35,6 @@ import socket
 import subprocess
 import sys
 import time
-import weakref
 
 # The last rule that fits counts. Whoever cannot write here can ask a program
 # outside to do it, so mounting, preferences, other apps, their sockets and
@@ -303,8 +302,7 @@ def serve(folders, room):
                 try:
                     call = Call(frame["id"], folders, room, command, seconds)
                     calls.add(call)
-                    reference = weakref.ref(call)
-                    heapq.heappush(deadlines, (call.ends, id(reference), reference))
+                    heapq.heappush(deadlines, (call.ends, id(call), call))
                     if key := slot(call.request):
                         by_id.setdefault(key, set()).add(call)
                     return
@@ -322,8 +320,7 @@ def serve(folders, room):
                 deadlines.clear()
             now = time.monotonic() if deadlines else None  # Only a call that waits on time needs the clock.
             while deadlines:
-                ends, _, reference = deadlines[0]
-                call = reference()
+                ends, _, call = deadlines[0]
                 if call in calls:
                     if ends > now:
                         break
