@@ -320,6 +320,11 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.classify("devin", 0, text)
 
+    def test_devin_status_rejects_a_token_the_server_calls_unauthenticated(self):
+        text = "Logged in (via Devin).\n  Token unauthenticated"
+        with self.assertRaises(access.Unavailable):
+            access.classify("devin", 0, text)
+
     def test_devin_status_scans_extra_lines_together(self):
         lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
                  *[f"  Detail {i}: ok" for i in range(40)]]

@@ -300,7 +300,7 @@ def classify(tool, code, text):
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
-            require(not re.search(r"\b(?:logged in|authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
+            require(not re.search(r"\b(?:logged in|(?:un)?authenticated|signed in|invalid|expired|revoked|unauthorized|forbidden)\b", body, re.I))
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
