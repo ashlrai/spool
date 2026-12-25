@@ -2,6 +2,7 @@
 // It needs desktop/node_modules. Run node --test site/page.test.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -154,11 +155,33 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
-  test('Provider beads use a raster sheet and rebuild their marks when a phone restores the page', () => withPage({ ...phone, reducedMotion: 'reduce' }, async page => {
+  test('The story raster is pinned to the original SVG and shares its mark order', () => {
+    const sheet = readFileSync(at('logos.svg')), raster = readFileSync(at('story-logos.67746f1c.webp'))
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+    // Regenerate from logos.svg with Inkscape at 512×512, quantize the RGBA sheet
+    // to 256 colors without dithering, then encode the result as lossless WebP.
+    // Keep the exact source and asset hashes and the content-addressed URL in sync.
+    assert.equal(digest(sheet), 'e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707')
+    assert.equal(digest(raster), '67746f1c891b52fcbb2241b2107a569ba2118c11118685da964f8b8bcbcb6d5d')
+    assert.ok(raster.length < 40000, 'keep the full-resolution sheet small on first load')
+    assert.deepEqual([...sheet.toString().matchAll(/<view id="([\w-]+)"/g)].map(m => m[1]),
+      [...readFileSync(at('index.html'), 'utf8').matchAll(/data-mark="([\w-]+)"/g)].map(m => m[1]))
+  })
+
+  test('Provider beads load only the raster sheet, even without the shared SVG, and rebuild on history restore', () => withPage({ ...phone, reducedMotion: 'reduce', missing: /^\/logos\.svg$/ }, async page => {
     const ready = async () => {
       await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(0)
-      assert.equal(await page.evaluate(() => window.beadTrace.crops), 0, 'do not crop a vector image into a bead')
-      assert.ok(await page.evaluate(() => window.beadTrace.whole > 0))
+      assert.equal(await page.evaluate(() => window.beadTrace.vectors), 0, 'do not draw the shared vector resource into any canvas')
+      assert.ok(await page.evaluate(() => window.beadTrace.crops >= document.querySelectorAll('[data-mark]').length))
+      assert.ok(await page.evaluate(() => {
+        const atlas = window.beadTrace.atlas, c = atlas.getContext('2d')
+        return [...document.querySelectorAll('[data-mark]')].every((_, i) => {
+          const x = i % 8 * 128, y = Math.floor(i / 8) * 128
+          const background = c.getImageData(x + 64, y + 16, 1, 1).data
+          const ink = c.getImageData(x + 30, y + 30, 68, 68).data
+          return ink.some((v, j) => v !== background[j % 4])
+        })
+      }), 'each bead has distinct mark pixels')
     }
     await ready()
     // A synthetic damaged detached atlas: retain the bead circles but erase their marks.
@@ -182,12 +205,13 @@ describe('site pages', { concurrency: 6 }, () => {
     await page.reload()
     await ready()
   }, `const draw = CanvasRenderingContext2D.prototype.drawImage
-    window.beadTrace = { whole: 0, crops: 0, last: 0 }
+    window.beadTrace = { vectors: 0, crops: 0, last: 0 }
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
       const trace = window.beadTrace
-      if (source instanceof HTMLImageElement && new URL(source.src).pathname === '/logos.svg') {
-        if (args.length === 8) trace.crops++
-        else trace.whole++
+      if (source instanceof HTMLImageElement) {
+        const path = new URL(source.src).pathname
+        if (path === '/logos.svg') trace.vectors++
+        if (path === '/story-logos.67746f1c.webp' && args.length === 8) trace.crops++
       }
       if (source instanceof HTMLCanvasElement && source.width === 128 && source.height === 128 && this.canvas.width === 1024 && args.length === 2) {
         trace.atlas = this.canvas
@@ -487,7 +511,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await context.close()
     const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
-    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg'), files.join())
+    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 

@@ -97,7 +97,8 @@ spend](all-in.md) first.
 | Read what a job is | `spool queue describe ID` |
 | See who got a job and why, or what it waits for | `spool queue status ID` |
 | See what happened in a job so far | `spool trace q-ID` |
-| Put one first | `--priority 10` with `spool queue add`, up to 255 |
+| Put a new one before others | `--priority 10` with `spool queue add`, up to 255 |
+| Put one that waits before all others | `spool queue first ID`, and `--back` puts it where it was |
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |

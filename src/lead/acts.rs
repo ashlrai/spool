@@ -11,6 +11,9 @@ const MOST: usize = 8;
 /// After that, nobody wants an old step any more.
 const DAY: u64 = 24 * 3600;
 
+const LOOP_PAUSE: &str = "loop_pause";
+const LOOP_CONTINUE: &str = "loop_continue";
+
 struct Can {
     what: &'static str,
     /// What it is about: a job, an agent or an area. Nothing, if it is about all.
@@ -27,7 +30,7 @@ struct Can {
 }
 
 #[rustfmt::skip]
-const CAN: [Can; 12] = [
+const CAN: [Can; 17] = [
     Can { what: "pause", of: "", text: false, run: &["queue", "pause"], back: Some("resume"),
         does: "start no new jobs, those that run may finish", says: ["Pause the queue", "Paused the queue"] },
     Can { what: "resume", of: "", text: false, run: &["queue", "resume"], back: Some("pause"),
@@ -42,6 +45,16 @@ const CAN: [Can; 12] = [
         does: "put a held job back in line, or a cancelled one that had not begun", says: ["Put TO back in line", "Put TO back in line"] },
     Can { what: "cancel", of: "job", text: false, run: &["queue", "cancel", TO], back: Some("retry"),
         does: "cancel a job, also while its agent works", says: ["Cancel TO", "Cancelled TO"] },
+    Can { what: "first", of: "job", text: false, run: &["queue", "first", TO], back: Some("not_first"),
+        does: "put a job that waits before all others", says: ["Put TO first in line", "Put TO first in line"] },
+    Can { what: "not_first", of: "job", text: false, run: &["queue", "first", TO, "--back"], back: Some("first"),
+        does: "put such a job back where it was in line", says: ["Put TO back where it was in line", "Put TO back where it was in line"] },
+    Can { what: "again", of: "", text: false, run: &["queue", "again"], back: None,
+        does: "start a shift or an improvement loop again that ended without being told to", says: ["Start again what ended by itself", "Started again what ended by itself"] },
+    Can { what: LOOP_PAUSE, of: "", text: false, run: &["improve", "pause"], back: Some(LOOP_CONTINUE),
+        does: "let the improvement loop begin nothing new, what it has begun is finished", says: ["Pause the improvement loop", "Paused the improvement loop"] },
+    Can { what: LOOP_CONTINUE, of: "", text: false, run: &["improve", "continue"], back: Some(LOOP_PAUSE),
+        does: "let the improvement loop begin new work again", says: ["Let the improvement loop go on", "The improvement loop goes on"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
     Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
@@ -92,7 +105,7 @@ impl Step {
     }
 
     /// The command for it, or why there is none.
-    fn command(&self, pool: &Pool) -> Result<(Vec<String>, Option<String>)> {
+    fn command(&self, pool: &Pool, state: &Path) -> Result<(Vec<String>, Option<String>)> {
         let can = can(&self.what).with_context(|| format!("there is no step {}", self.what))?;
         if can.of.is_empty() {
             ensure!(
@@ -115,6 +128,12 @@ impl Step {
             can.text != self.text.trim().is_empty(),
             "a note, an idea and an answer need text, and nothing else has some"
         );
+        if [LOOP_PAUSE, LOOP_CONTINUE].contains(&can.what) {
+            ensure!(
+                state.join("improve").join("main").is_dir(),
+                "there is no improvement loop here"
+            );
+        }
         if matches!(self.what.as_str(), "answer" | "reopen") {
             return Ok((vec![], can.text.then(|| self.text.clone())));
         }
@@ -243,12 +262,12 @@ fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()
     note(state, row, State::Began)?;
     let done = row
         .step
-        .command(pool)
+        .command(pool, state)
         .and_then(|(_, text)| match row.step.what.as_str() {
             "answer" => inbox::answered(state, path, &row.step.to, text.as_deref().unwrap_or("")),
             "reopen" => inbox::reopen(state, path, &row.step.to),
             _ => {
-                let (run, text) = row.step.command(pool)?;
+                let (run, text) = row.step.command(pool, state)?;
                 inbox::spool(path, &run, text)
             }
         });
@@ -294,7 +313,7 @@ pub(super) fn take(
             undo: false,
             step,
         };
-        match row.step.command(pool) {
+        match row.step.command(pool, state) {
             Err(why) => {
                 row.failed = Some(why.to_string());
                 note(state, &mut row, State::Failed)?;
@@ -342,7 +361,7 @@ pub(super) fn press(
         if back == "reopen" {
             inbox::reopen(state, path, &step.to)?;
         } else {
-            let (run, text) = step.command(pool)?;
+            let (run, text) = step.command(pool, state)?;
             inbox::spool(path, &run, text)?;
         }
         note(state, row, State::Undone)?;

@@ -84,6 +84,13 @@ pub enum Command {
     Again,
     /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
+    /// Put a job that waits before all others.
+    First {
+        id: String,
+        /// Put it back where it was in line.
+        #[arg(long)]
+        back: bool,
+    },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
     /// Put a held job back in line after you fixed what held it.
@@ -206,6 +213,9 @@ pub(crate) struct Entry {
     plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
+    /// When somebody put it first in line, after it had come. The last one wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<u64>,
     pub(crate) submitted_ns: u64,
     pub(crate) updated_at: u64,
     pub(crate) status: Status,
@@ -258,6 +268,12 @@ impl Entry {
     /// a message of a team. Any other job outlives an edit of the pool.
     fn pinned(&self) -> bool {
         self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
+    }
+
+    /// Whether nobody put it before others. A judge has a priority, as has what a person
+    /// puts first.
+    fn ordinary(&self) -> bool {
+        self.priority == 0 && self.first.is_none()
     }
 
     /// Whether something can still become of it.
@@ -668,7 +684,10 @@ impl Queue<'_> {
 
     fn order(entries: &mut [Entry]) {
         // Entries are large, so sort their keys and move each entry once.
-        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
+        entries.sort_by_cached_key(|e| {
+            let first = e.first.filter(|_| e.open());
+            (Reverse((first, e.priority)), e.submitted_ns, e.id.clone())
+        });
     }
 
     fn active_dir(&self) -> PathBuf {
@@ -1241,6 +1260,7 @@ impl Queue<'_> {
             grant_sha256: grant.map(hash).transpose()?,
             plan,
             priority,
+            first: None,
             run,
             submitted_ns: SystemTime::now()
                 .duration_since(UNIX_EPOCH)?
@@ -1336,6 +1356,27 @@ impl Queue<'_> {
         e.set(Status::Queued, None);
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
+        self.save_receipt(&old, &e)?;
+        Ok(serde_json::to_value(e)?)
+    }
+
+    /// Put a job before all others that wait, or back where it was.
+    fn put_first(&self, id: &str, back: bool) -> Result<Value> {
+        let _lock = self.edit()?;
+        let old = self.get(id)?;
+        ensure!(
+            old.resumable() && !matches!(old.status, Status::Running | Status::Uncertain),
+            "only a job that waits has a place in line. A held one gets it back with spool \
+             queue retry"
+        );
+        let mut e = old.clone();
+        if back {
+            ensure!(e.first.is_some(), "nobody put it first");
+            e.first = None;
+        } else {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            e.first = Some(since.as_nanos().try_into()?);
+        }
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
@@ -1738,6 +1779,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             Ok(view)
         }
         Command::Cancel { id } => queue.control(&id, false),
+        Command::First { id, back } => queue.put_first(&id, back),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
         Command::Retry { id } => queue.control(&id, true),
         Command::Note { id, text } => queue.add_note(&id, &text.map_or_else(notes::stdin, Ok)?),

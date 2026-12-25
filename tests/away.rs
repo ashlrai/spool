@@ -590,6 +590,7 @@ fn a_failure_there_counts_once_the_same_tests_have_passed_there() {
 #[test]
 fn a_change_that_is_not_proven_there_is_proven_here() {
     let hangs = "there && { echo $$ > \"$top/pid\"; sleep 60; }";
+    let rests = "nothing, it had no room or did not answer";
     for test in ["there && exit 1", hangs] {
         let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
         let args = change(&place, &format!("{test}\ngrep -q fixed code.sh"));
@@ -600,6 +601,8 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             if test == hangs {
                 until(|| place.read("pid").ends_with('\n'));
                 place.write("cut", "");
+                // Let the disconnect be recorded before a local turn can cancel the loan.
+                until(|| place.other(&[])["could_take"] == rests);
             }
             until(|| place.read("log").contains("there"));
             drop(door);
@@ -622,7 +625,6 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
         let other = place.other(&[]);
         assert_eq!(other["last_hour"], "nothing", "{other}");
         if test == hangs {
-            let rests = "nothing, it had no room or did not answer";
             assert_eq!(other["could_take"], rests, "{other}");
             until(|| !alive(&place));
         }
