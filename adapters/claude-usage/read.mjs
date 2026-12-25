@@ -218,9 +218,10 @@ function showsOnly({ type, subtype }) {
   return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
 }
 
+const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
 const namesUsage = (value) => {
   check(typeof value === "string");
-  return value.trim().replace(/^\/+/, "").toLowerCase() === "usage";
+  return USAGE_NAME.test(value);
 };
 
 export async function collect(query, options, config) {
