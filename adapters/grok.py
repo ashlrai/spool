@@ -153,7 +153,6 @@ class UsageScan:
                     self.at += 1
                     if self.at == len(self.WORD):
                         self.state = 3
-                        self.gap = 0
                 else:
                     self.state = 5
             elif self.state == 3:
