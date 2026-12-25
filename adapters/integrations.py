@@ -134,7 +134,7 @@ def decode(raw):
 def label(name):
     if not isinstance(name, str) or not name.isascii() or len(name) > 128:
         return None
-    return ALIASES.get(re.sub("[ _]", "-", name.lower()))
+    return ALIASES.get(name) or ALIASES.get(re.sub("[ _]", "-", name.lower()))
 
 
 def item(key, *, enabled=None, reachable=None, callable=None, auth="unknown", tools=None):
@@ -311,6 +311,8 @@ def node_sdks(path=None):
         if os.path.isdir(directory)
         for package, label in NODE.items()
         if real_file(directory / package / "package.json")
+        and real_directory(directory / package)
+        and ("/" not in package or real_directory((directory / package).parent))
     )
 
 

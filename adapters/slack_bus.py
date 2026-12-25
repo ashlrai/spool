@@ -39,12 +39,6 @@ class Hold(Exception):
         self.details = details
 
 
-class ReconcileRequired(Hold):
-    def __init__(self, pending):
-        super().__init__("reconcile_required")
-        self.pending = pending
-
-
 def check(ok, why="invalid_receipt"):
     if not ok:
         raise Hold(why)
@@ -240,7 +234,7 @@ class Local:
             if item["state"] == "reconcile_required":
                 pending = item.get("pending_id")
                 check(isinstance(pending, str) and re.fullmatch(NAME, pending) and pending != msg)
-                raise ReconcileRequired(pending)
+                raise Hold("reconcile_required", id=pending)
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
@@ -259,6 +253,7 @@ def proof(packet, row, reply=False, senders=None):
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
           and row.get("channel", packet["target"]) == packet["target"]
+          and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
                or reply and row.get("subtype") == "thread_broadcast")
@@ -462,9 +457,6 @@ def main():
             result = receive(local, token, args.id, args.after, args.replay)
         print(json.dumps(result))
         return 0
-    except ReconcileRequired as err:
-        print(json.dumps({"state": str(err), "id": err.pending, "check_local_receipt": True}))
-        return 2
     except Hold as err:
         state = str(err)
         details = err.details

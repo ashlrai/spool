@@ -498,6 +498,29 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
 
+    def test_speaker_scan_stops_at_the_second_match(self):
+        class Counted:
+            def __init__(self, pattern):
+                self.pattern = pattern
+                self.matches = 0
+
+            def findall(self, text):
+                found = self.pattern.findall(text)
+                self.matches += len(found)
+                return found
+
+            def finditer(self, text):
+                for match in self.pattern.finditer(text):
+                    self.matches += 1
+                    yield match
+
+        self.note.write_text("User: turn\n" * 20 + ANS)
+        counted = Counted(converter.SPEAKER)
+        with mock.patch.object(converter, "SPEAKER", counted):
+            with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*self.args("markdown", self.note))
+        self.assertEqual(counted.matches, 2)
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
@@ -746,6 +769,14 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "output_path"):
                     self.convert(*save)
                 self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
+
+    def test_expect_without_output_reports_output_path(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        missing_out = [*args, "--expect", key]
+        with self.assertRaisesRegex(converter.Refused, "^output_path$"):
+            self.convert(*missing_out)
+        self.assertEqual(self.run_adapter(missing_out, ok=False)["reason"], "output_path")
 
     def test_missing_or_file_source_path_reports_source_path(self):
         for path in (self.root / "missing.md", self.note / "missing.md"):

@@ -221,18 +221,13 @@ fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), a
 // shared ledger here, each time it is saved and on every whole second, when
 // windows reset. An unrelated write must not repeat probes or collectors.
 // Normal placement and the locked reservation still decide whether to launch.
-fn wait_for_capacity<'a>(
+fn wait_for_capacity(
     pool: &Pool,
     state: &Path,
-    projection: &Ledger,
-    at: u64,
-    candidates: impl Iterator<Item = (&'a [String], &'a String)>,
+    blocked: &[(&[String], &String)],
     limit: Duration,
 ) -> Result<Duration> {
     let start = Instant::now();
-    let blocked: Vec<_> = candidates
-        .filter(|&a| !fits(pool, projection, a, at))
-        .collect();
     let path = state.join("capacity.json");
     let mut last = None;
     loop {
@@ -243,7 +238,7 @@ fn wait_for_capacity<'a>(
         thread::sleep(left.min(LOOK));
         let at = now();
         let seen = Some((at, saved(&path)));
-        if blocked.is_empty() || seen == last {
+        if seen == last {
             continue;
         }
         last = seen;
@@ -542,9 +537,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 break;
             }
         }
-        let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
+        let (blocked, just_reset) = if before.is_some() || chosen.is_empty() {
             let basis = before.as_ref().unwrap_or(&projection);
-            let pending: Vec<_> = pool
+            let mut blocked: Vec<_> = pool
                 .actions
                 .iter()
                 .filter_map(|(name, action)| {
@@ -560,13 +555,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         !chosen.iter().any(|(j, _)| *j == i)
                             && pin.is_none_or(|id| name == id)
                             && action.funded_attempts(pool, &missions[i].0) > 0
-                            && action.readers.iter().all(|reader| {
-                                tasks[i].input_bytes as u128
-                                    <= pool.resources[reader].context_bytes as u128
+                            && keys.clone().all(|key| {
+                                allowed(i, key)
+                                    && tasks[i].input_bytes as u128
+                                        <= pool.resources[key].context_bytes as u128
                             })
-                            && tasks[i].input_bytes as u128
-                                <= pool.resources[&action.writer].context_bytes as u128
-                            && keys.clone().all(|key| allowed(i, key))
                     });
                     (keys.clone().all(granted) && requested && !fits(pool, basis, pair, at))
                         .then_some(pair)
@@ -592,17 +585,27 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         .filter(|key| allowed(i, key) && granted(key)),
                 );
             }
-            let handoffs: Vec<_> = watched
-                .into_iter()
-                .map(|key| (&[] as &[String], key))
-                .collect();
-            (pending, handoffs)
+            // wait_for_capacity only detects blocked -> available changes
+            // after this snapshot. A short cooldown can expire during the
+            // worker's join and checkpoint writes, before waiting even starts.
+            let just_reset = watched.iter().any(|&key| {
+                basis
+                    .paused_until(&pool.resources[key].group, attempted_at)
+                    .is_some_and(|end| end <= at)
+            });
+            blocked.extend(
+                watched
+                    .into_iter()
+                    .map(|key| (&[] as &[String], key))
+                    .filter(|&a| !fits(pool, basis, a, at)),
+            );
+            (blocked, just_reset)
         } else {
-            (vec![], vec![])
+            (vec![], false)
         };
         if let Some(before) = before
             && chosen.len() < usize::from(options.jobs)
-            && (!pending.is_empty() || handoffs.iter().any(|&a| !fits(pool, &before, a, at)))
+            && !blocked.is_empty()
         {
             projection = before;
             crate::meter::refresh(pool, state)?;
@@ -614,47 +617,28 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             continue;
         }
         if chosen.is_empty() {
-            // wait_for_capacity only detects blocked -> available changes
-            // after this snapshot. A short cooldown can expire during the
-            // worker's join and checkpoint writes, before waiting even starts.
-            let just_reset = handoffs.iter().any(|&(_, key)| {
-                projection
-                    .paused_until(&pool.resources[key].group, attempted_at)
-                    .is_some_and(|end| end <= at)
-            });
             // A sibling may also have released a slot before this snapshot.
             // Recheck once, then wait for a capacity transition.
             let retry_now = just_reset || (siblings_finished && !paused.is_empty());
-            let blocked =
-                !pending.is_empty() || handoffs.iter().any(|&a| !fits(pool, &projection, a, at));
             // Waiting cannot help when no remaining or paused job has a blocked
             // granted action or resource within its mission's allowed resources.
-            if waiting.is_zero() || (!retry_now && !blocked) {
+            if waiting.is_zero() || (!retry_now && blocked.is_empty()) {
                 break;
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
             save_report(&dir.join("report.json"), &snapshot)?;
-            let interval = if retry_now {
-                Duration::ZERO
-            } else if let Some(last) = refreshed {
-                Duration::from_secs(
-                    REFRESH_INTERVAL
-                        .as_secs()
-                        .saturating_sub(now().saturating_sub(last)),
-                )
-                .max(CAPACITY_INTERVAL)
-            } else {
-                REFRESH_INTERVAL
-            };
-            let elapsed = wait_for_capacity(
-                pool,
-                state,
-                &projection,
-                at,
-                pending.into_iter().chain(handoffs),
-                waiting.min(interval),
-            )?;
-            waiting = waiting.saturating_sub(elapsed);
+            if !retry_now {
+                let interval = refreshed.map_or(REFRESH_INTERVAL, |last| {
+                    Duration::from_secs(
+                        REFRESH_INTERVAL
+                            .as_secs()
+                            .saturating_sub(now().saturating_sub(last)),
+                    )
+                    .max(CAPACITY_INTERVAL)
+                });
+                let elapsed = wait_for_capacity(pool, state, &blocked, waiting.min(interval))?;
+                waiting = waiting.saturating_sub(elapsed);
+            }
             resuming = std::mem::take(&mut paused);
             siblings_finished = false;
             continue;

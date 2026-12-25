@@ -574,6 +574,34 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
 
+    def test_a_cask_managed_app_never_uses_a_downloaded_self_update(self):
+        app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        (self.brew / "Caskroom/claude-duet/1.261214,123").mkdir(parents=True)
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
+        image = str(app / "Contents/MacOS/main")
+        with (
+            patch.object(u, "process_images", return_value=[image]),
+            patch.object(u, "release", return_value="1.261220") as release,
+            patch.object(
+                u,
+                "restart",
+                return_value=u.report("updated", "verified", None, "1.261220"),
+            ) as restart,
+        ):
+            row = self.cli(
+                "--apply",
+                "--tool",
+                "claude-duet",
+                "--expect-current",
+                "1.261214",
+                "--expect-available",
+                "1.261220",
+            )["claude-duet"]
+        self.assertEqual((row["state"], row["detail"]), ("running", "process_running"))
+        release.assert_called_once()
+        restart.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"
@@ -1315,6 +1343,29 @@ class UpkeepTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                         u.validate_zip(archive, "Claude.app")
+
+    def test_archive_link_targets_must_be_valid_utf8(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        link = zipfile.ZipInfo("Claude.app/link")
+        link.external_attr = 0o120777 << 16
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(link, b"\xff")
+        with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+            u.validate_zip(archive, "Claude.app")
+
+    def test_archive_link_targets_must_be_nonempty_and_bounded(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        for target in ("", "a" * 4096):
+            link = zipfile.ZipInfo("Claude.app/link")
+            link.external_attr = 0o120777 << 16
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(link, target)
+            with self.subTest(size=len(target)), self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+                u.validate_zip(archive, "Claude.app")
 
     def test_archive_links_cannot_climb_out_through_another_link(self):
         import zipfile

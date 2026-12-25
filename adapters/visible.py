@@ -488,7 +488,9 @@ def main(argv):
                    "with --help, correct them, and retry.")
     except Exception as error:
         problem = _problem(error, "--url page",
-                           "No observation. Check the focused usage page, label and options.")
+                           "No visible amount matched the case-sensitive label exactly once. "
+                           "Open the exact page given by --url in the front tab, keep that tab "
+                           "focused, check the exact label given by --label, and retry.")
     print(problem, file=sys.stderr)
     return 1
 

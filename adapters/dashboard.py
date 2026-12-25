@@ -167,11 +167,18 @@ def discard_output():
                 copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
             except OSError:
                 pass
-        with open(os.devnull, "wb") as null:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            if null < 3:
+                duplicate = fcntl.fcntl(null, fcntl.F_DUPFD_CLOEXEC, 3)
+                os.close(null)
+                null = duplicate
             for fd in copies:
-                os.dup2(null.fileno(), fd)
+                os.dup2(null, fd)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 yield
+        finally:
+            os.close(null)
     finally:
         for fd, copy in copies.items():
             os.dup2(copy, fd)
@@ -184,6 +191,10 @@ class InvalidCommand(ValueError):
 
 class ReaderUnavailable(ValueError):
     """The page reader beside this file is missing or damaged."""
+
+
+class CaptureFailed(ValueError):
+    """The page reader raised an error before returning any readings."""
 
 
 class MeterMissing(ValueError):
@@ -420,7 +431,10 @@ def main():
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
     with discard_output():
-        rows = capture(args.browser, args.source, args.account)
+        try:
+            rows = capture(args.browser, args.source, args.account)
+        except Exception:
+            raise CaptureFailed() from None
     observation = json.dumps(
         normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
     )
@@ -449,6 +463,11 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page was not read because visible.py could not be loaded. "
             "Restore it beside dashboard.py."
+        )
+    except CaptureFailed:
+        sys.exit(
+            "No observation. The page reader raised an error before returning readings. "
+            "Check the browser connection and the focused page, then run again."
         )
     except MeterMissing as error:
         sys.exit(

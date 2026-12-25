@@ -451,9 +451,16 @@ impl News {
         let mine = used(pool);
         let mut findings: Vec<_> = self.findings.iter().filter(|f| !f.dismissed).collect();
         findings.sort_by_key(|f| std::cmp::Reverse(f.found_at));
+        let mut listed: Vec<_> = SOURCES
+            .iter()
+            .filter(|s| mine.contains(s.id) || self.sources.contains_key(s.id))
+            .collect();
+        if listed.is_empty() {
+            listed = SOURCES.iter().collect();
+        }
         let mut view = json!({
             "version":1, "checked_at":self.checked_at,
-            "sources":SOURCES.iter().map(|s| {
+            "sources":listed.iter().map(|s| {
                 let feed = self.sources.get(s.id);
                 let mut rows: Vec<_> = self.entries.values().filter(|e| e.source == s.id).collect();
                 rows.sort_by_key(|e| std::cmp::Reverse(e.age()));

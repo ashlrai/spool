@@ -301,6 +301,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["other"], 1)
         self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
 
+    def test_canonical_labels_do_not_scan_every_row_with_a_regex(self):
+        rows = [dict(SERVER, name="slack") for _ in range(32)]
+        with patch("integrations.re.sub", wraps=scan.re.sub) as substitute:
+            for row in rows:
+                scan.mcp(row)
+        self.assertEqual(substitute.call_count, 0)
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
@@ -983,6 +990,27 @@ class Integrations(unittest.TestCase):
                 (package / "package.json").write_text(PRIVATE)
                 self.assertEqual(scan.node_sdks(), scan.sdks(["openai"]))
                 self.assertEqual(check.call_count, len(scan.NODE))
+
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_node_sdks_never_follow_symlinked_package_or_scope_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            modules = root / "lib" / "node_modules"
+            modules.mkdir(parents=True)
+            outside_pkg = root / "outside-pkg"
+            outside_pkg.mkdir()
+            (outside_pkg / "package.json").write_text(PRIVATE)
+            (modules / "openai").symlink_to(outside_pkg, target_is_directory=True)
+            outside_scope = root / "outside-scope"
+            (outside_scope / "codex-sdk").mkdir(parents=True)
+            (outside_scope / "codex-sdk" / "package.json").write_text(PRIVATE)
+            (modules / "@openai").symlink_to(outside_scope, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
 
 FAKE = (

@@ -1217,6 +1217,19 @@ fn stopping_with_an_unreadable_record_says_how_to_begin_again() {
 }
 
 #[test]
+fn stopping_one_command_with_an_unreadable_record_says_so() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+
+    let error = place.error(&["service", "stop", "queue"]);
+
+    assert!(error.contains("the record cannot be read"), "{error}");
+    assert!(error.contains("spool service stop"), "{error}");
+    assert!(place.at(".spool/service.json").exists());
+}
+
+#[test]
 fn an_unreadable_record_is_not_mistaken_for_an_empty_one() {
     let place = Place::new();
     place.start("usage --watch 60");

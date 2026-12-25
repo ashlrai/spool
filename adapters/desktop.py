@@ -55,7 +55,7 @@ TOOLS_ERROR = (
 TOOLS_READY = False
 
 ERRORS = {
-    # Missing or unconfigured Apple developer tools fail before the panel is read.
+    # Missing or unconfigured Apple developer tools are named after a shim failure.
     subprocess.CalledProcessError: TOOLS_ERROR,
     FileNotFoundError: TOOLS_ERROR,
     # The tools check or Swift helper never finished, so the panel may be fine.
@@ -99,16 +99,7 @@ def read_rows():
         "env": {"PATH": "/usr/bin:/bin"},
         "cwd": "/",
     }
-    # Check that developer tools already exist before invoking the Swift shim.
-    if not TOOLS_READY:
-        subprocess.run(
-            ["/usr/bin/xcode-select", "--print-path"],
-            stdout=subprocess.DEVNULL,
-            timeout=2,
-            check=True,
-            **options,
-        )
-        TOOLS_READY = True
+    # A working Swift shim is itself proof that developer tools are ready.
     with subprocess.Popen(
         ["/usr/bin/swift", str(HELPER)],
         stdout=subprocess.PIPE,
@@ -124,6 +115,17 @@ def read_rows():
             except (ProcessLookupError, PermissionError):
                 pass
             raise
+        if code == 0:
+            TOOLS_READY = True
+        elif not TOOLS_READY:
+            subprocess.run(
+                ["/usr/bin/xcode-select", "--print-path"],
+                stdout=subprocess.DEVNULL,
+                timeout=2,
+                check=True,
+                **options,
+            )
+            TOOLS_READY = True
         require(code == 0)
         raw = os.read(child.stdout.fileno(), 513)
     if len(raw) > 512:

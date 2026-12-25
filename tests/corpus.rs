@@ -11,6 +11,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_spool");
 struct Alloc;
 
 static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ALLOCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[global_allocator]
 static ALLOC: Alloc = Alloc;
@@ -20,6 +21,7 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
         let ptr = unsafe { std::alloc::System.alloc(layout) };
         if !ptr.is_null() {
             LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+            ALLOCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         ptr
     }
@@ -33,6 +35,7 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
         let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+            ALLOCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         ptr
     }
@@ -40,6 +43,7 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
         let new_ptr = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
+            ALLOCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if new_size >= layout.size() {
                 LIVE.fetch_add(
                     new_size - layout.size(),
@@ -731,6 +735,35 @@ fn odd_each_memory_in_a_process_of_its_own() {
     assert!(
         kept < 8_000_000,
         "odd::each kept {kept} bytes in memory for {} texts of 2048 bytes",
+        odd::MANY
+    );
+}
+
+#[test]
+fn odd_each_reuses_one_buffer_for_generated_texts() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--test-threads=1",
+            "odd_each_allocations_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore]
+fn odd_each_allocations_in_a_process_of_its_own() {
+    let before = ALLOCS.load(std::sync::atomic::Ordering::Relaxed);
+    odd::each(vec!["[1, 2, 3]".to_string()], |_| true);
+    let allocs = ALLOCS
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(before);
+    assert!(
+        allocs < odd::MANY / 10,
+        "odd::each made {allocs} allocations for {} odd texts",
         odd::MANY
     );
 }

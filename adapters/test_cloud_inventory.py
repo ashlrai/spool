@@ -87,6 +87,14 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(row["local"])
         self.assertFalse(row["cloud"])
 
+    def test_flagless_codex_exec_help_still_proves_local_execution(self):
+        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec <prompt>\n",
+        })
+        self.assertTrue(row["local"])
+        self.assertEqual(row["evidence"], ["codex_exec"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_legacy_cloud_requires_exact_command_and_exec_subcommand(self):
         for subcmd, available in (("list", False), ("exec", True)):
             row = self.inspect("codex", "Commands:\n  cloud    Legacy cloud", {
@@ -133,6 +141,27 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("claude_agents_json", row["evidence"])
         self.assertIsNone(row["active_local"])
         self.assertNotIn(ACTIVE,self.calls)
+
+    def test_missing_home_database_entry_does_not_lose_inventory(self):
+        top = "Options:\n  -p, --print\nCommands:\n  agents [options]  Agents"
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                 "  --setting-sources <list>",
+            ACTIVE: "[]",
+        }
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", side_effect=KeyError("PRIVATE_uid")), \
+                patch.object(Path, "is_file", return_value=False):
+            row = self.inspect("claude", top, additional)
+            report = cloud.report()
+        self.assertNotIn("PRIVATE", json.dumps((row, report)))
+        self.assertEqual(row["state"], "ok")
+        self.assertTrue(row["local"])
+        self.assertIsNone(row["active_local"])
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertEqual(report["computer_use"],
+                         {"freefall": False, "noca": False, "chatgpt_desktop": False})
 
     def test_claude_active_count_ignores_relative_home(self):
         real = Path.is_dir

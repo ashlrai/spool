@@ -212,7 +212,7 @@ async function sample(profile, ticket) {
   };
   if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
   try {
-    const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
+    const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (!reading) return "dashboard unavailable. It retries automatically. If it continues, check the account text " +

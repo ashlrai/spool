@@ -581,6 +581,22 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_closed_stdout_is_reported_on_stderr_without_a_traceback(self):
+        class Closed:
+            def write(self, _):
+                pass
+
+            def flush(self):
+                raise BrokenPipeError(PRIVATE)
+
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        err = io.StringIO()
+        with redirect_stdout(Closed()), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):
@@ -693,6 +709,11 @@ class GlmTests(unittest.TestCase):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
+
+    def test_only_disabled_rows_report_disabled_not_missing(self):
+        for args in ((), ("--summary",), MAPS):
+            with self.subTest(args=args):
+                self.invoke(envelope(dict(SHORT, disabled=True), dict(WEEK, disabled=True)), *args, reason="disabled")
 
     def test_envelope_code_is_read_once_per_observation(self):
         class CountingDict(dict):

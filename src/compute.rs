@@ -335,6 +335,39 @@ impl Machine {
     }
 }
 
+fn owned_dir(file: &Path, label: &str) -> Result<bool> {
+    let Some(dir) = file.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(true);
+    };
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            ensure!(meta.is_dir(), "{label}");
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn load_cache<T: Default + serde::de::DeserializeOwned>(
+    file: &Path,
+    limit: u64,
+    label: &str,
+    parse: &str,
+) -> Result<T> {
+    if !owned_dir(file, label)? {
+        return Ok(T::default());
+    }
+    let meta = match fs::symlink_metadata(file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(meta.is_file() && meta.len() <= limit, "{label}");
+    // The parser quotes what it rejects, and that may be private.
+    read(file).map_err(|_| anyhow!("{parse}"))
+}
+
 /// The newest sample of each computer, so routing does not read the whole trend.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -353,21 +386,11 @@ impl Routing {
         Self::file_for(&history).ok_or_else(|| anyhow!("invalid machine history path"))
     }
     fn load(file: &Path) -> Result<Self> {
-        let meta = match fs::symlink_metadata(file) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            meta.is_file() && meta.len() <= 256 * 1024,
-            "invalid routing cache"
-        );
-        let data: Self = read(file).map_err(|_| anyhow!("invalid routing cache"))?;
+        let label = "invalid routing cache";
+        let data: Self = load_cache(file, 256 * 1024, label, label)?;
         ensure!(
             data.machines.len() <= 65 && data.machines.values().all(Sample::valid),
-            "invalid routing cache"
+            "{label}"
         );
         Ok(data)
     }
@@ -411,27 +434,16 @@ impl History {
             .join(format!("compute-{}.json", hash(pool)?)))
     }
     fn load(file: &Path) -> Result<Self> {
-        let meta = match fs::symlink_metadata(file) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            meta.is_file() && meta.len() <= 4 * 1024 * 1024,
-            "invalid machine history"
-        );
-        // The parser quotes what it rejects, and that may be private.
-        let data: Self = read(file)
-            .map_err(|_| anyhow!("invalid machine history: unreadable or duplicate entries"))?;
+        let label = "invalid machine history";
+        let parse = "invalid machine history: unreadable or duplicate entries";
+        let data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
         ensure!(
             data.machines.len() <= 65
                 && data
                     .machines
                     .values()
                     .all(|m| m.trend.len() <= HISTORY && m.trend.iter().all(Sample::valid)),
-            "invalid machine history"
+            "{label}"
         );
         Ok(data)
     }
@@ -443,7 +455,7 @@ impl History {
     /// Resolve the history once for the decision. Sampling can never block
     /// dispatch or run inside the queue's planning lock.
     pub fn for_route(state: &Path, pool: &Pool) -> Option<Self> {
-        if !state.join("inventory").is_dir() {
+        if !fs::symlink_metadata(state.join("inventory")).is_ok_and(|meta| meta.is_dir()) {
             return None;
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
@@ -538,9 +550,16 @@ fn sample_hosts(pool: &Pool, hosts: &[String]) -> (Readings, Map<String>) {
 }
 // The lock is held only here. A shift, the app and a person sample side by side.
 fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
-    let locked = fs::create_dir_all(file.parent().unwrap())
-        .map_err(anyhow::Error::from)
-        .and_then(|()| lock(&file.with_extension("lock")));
+    let locked = owned_dir(file, "invalid machine history").and_then(|exists| {
+        if !exists {
+            fs::create_dir_all(file.parent().unwrap())?;
+        }
+        let guard = file.with_extension("lock");
+        if let Ok(meta) = fs::symlink_metadata(&guard) {
+            ensure!(meta.is_file(), "invalid machine history");
+        }
+        lock(&guard)
+    });
     let mut h = History::load(file).unwrap_or_default();
     let before = serde_json::to_vec(&h).ok();
     h.receive(readings);

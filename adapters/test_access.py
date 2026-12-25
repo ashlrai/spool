@@ -256,6 +256,13 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_grok_status_accepts_crlf_line_endings(self):
+        for text, expected in [
+            ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),
+            ("You are not authenticated.\r\n\r\nDefault model: PRIVATE\r\n", OUT),
+        ]:
+            self.assertEqual(access.classify("grok", 0, text), expected)
+
     def test_devin_status_does_not_hide_extra_server_errors(self):
         text = ("Logged in (via Devin).\n"
                 "  Failed to fetch from server: Connection failed due to timeout")
@@ -340,6 +347,23 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "run", side_effect=fake):
             self.assertEqual(access.inspect("codex", 100), told("codex", IN))
         self.assertEqual(seen, [[], [], [], []])
+
+    def test_inspect_uses_an_absolute_folder_when_tmpdir_is_relative(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status", "Logged in using ChatGPT"])
+        seen = []
+
+        def fake(exe, tool, args, folder, deadline):
+            seen.append(folder)
+            access.environment(folder, args == ("login", "status"))
+            return 0, next(steps)
+
+        with patch.object(access.tempfile, "mkdtemp", return_value="relative_probe_dir"), \
+                patch.object(access, "run", side_effect=fake):
+            self.assertEqual(access.inspect("codex", 100), told("codex", IN))
+        self.assertEqual(len(seen), 4)
+        self.assertTrue(all(folder.is_absolute() for folder in seen))
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:

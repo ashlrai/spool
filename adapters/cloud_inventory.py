@@ -127,7 +127,7 @@ def computer_use():
             home = Path.home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except RuntimeError:
+        except (RuntimeError, KeyError):
             pass
 
         def installed(name):
@@ -301,11 +301,15 @@ def inspect(tool, exe, folder, deadline):
 
     flags, commands = help_for()
 
+    answered = set()
+
     def optional(*path):
         # Never request nested help for a command the top-level help omits.
         try:
             if path[0] in commands:
-                return help_for(*path)
+                result = help_for(*path)
+                answered.add(path)
+                return result
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         return set(), set()
@@ -320,7 +324,7 @@ def inspect(tool, exe, folder, deadline):
 
     if tool == "codex":
         command_flags, _ = optional("exec")
-        local = record(bool(command_flags), "codex_exec")
+        local = record(("exec",) in answered, "codex_exec")
         cloud = record("cloud" in command_flags, "codex_exec_cloud")
         record(cloud and "env" in command_flags, "codex_env")
         record("json" in command_flags, "codex_json")
@@ -340,7 +344,7 @@ def inspect(tool, exe, folder, deadline):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
-            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
                 pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")

@@ -411,6 +411,16 @@ print(json.dumps(packet))
         self.assertEqual([packet["result"]["isError"] for packet in replies], [True, True])
         self.native.call.assert_not_called()
 
+    def test_refused_docs_find_and_page_points_to_the_published_rule(self):
+        listing, refused = self.exchange(
+            request(1, "tools/list"),
+            request(2, "tools/call", name="spool_docs", arguments={"find": "queue", "page": "queue"}))
+        self.assertTrue(refused["result"]["isError"])
+        self.assertIn("descriptions", refused["result"]["content"][0]["text"])
+        [docs] = [t for t in listing["result"]["tools"] if t["name"] == "spool_docs"]
+        self.assertIn("not both", docs["description"])
+        self.native.call.assert_not_called()
+
     def test_untrusted_tool_input_stays_outside_native_args(self):
         self.native.contribute = True
         bad = [

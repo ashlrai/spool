@@ -407,14 +407,17 @@ impl Hands {
             copy: options
                 .copy
                 .as_ref()
-                .map(|c| {
-                    c.canonicalize().with_context(|| {
+                .map(|c| -> Result<PathBuf> {
+                    let unusable = || {
                         format!(
                             "--in {} cannot be used. Pass an existing folder where the agent \
                              builds its apps.",
                             c.display()
                         )
-                    })
+                    };
+                    let path = c.canonicalize().with_context(unusable)?;
+                    ensure!(path.is_dir(), "{}", unusable());
+                    Ok(path)
                 })
                 .transpose()?,
             held: HashMap::new(),

@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes as c
+import errno
 import io
 import json
 import os
@@ -1030,6 +1031,25 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.main(), 1)
         self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
                                          "because the reader closed the pipe.\n")
+
+    def test_a_full_output_device_is_explained_instead_of_crashing(self):
+        class Full:
+            def write(self, _text):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+            def flush(self):
+                pass
+
+            def close(self):
+                pass
+
+        err = io.StringIO()
+        with patch.object(m.sys, "stdout", Full()), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the output device is full.\n")
 
     def test_an_unsupported_system_says_where_sampling_works(self):
         out, err = io.StringIO(), io.StringIO()

@@ -238,6 +238,15 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(end)
 
+    def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
+        with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), \
+                patch("fence.enter") as enter, patch("os._exit", side_effect=SystemExit(69)):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "echo x", 1)
+        self.assertEqual(enter.call_args[0], (
+            {}, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", "echo x"], True))
+
     def test_a_call_without_an_object_for_its_arguments_is_answered(self):
         for given in "true", ["true"], 7:
             line = json.dumps(dict(id=1, method="tools/call", params=dict(name="run", arguments=given))).encode() + b"\n"
@@ -593,6 +602,21 @@ class CommandTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             fence.serve({}, 0)
         pop.assert_not_called()
+
+    def test_waiting_for_the_last_process_reads_no_proc_file_with_a_pidfd(self):
+        status, ours = os.pipe()
+        os.write(ours, b'{"child-pid": 7}\n')
+        pidfd, writer = os.pipe()
+        os.close(writer)
+        running, zombie = "7 (sh) R 0", "7 (sh) Z 0"
+        choose = fence.select.select
+        with patch.object(os, "pidfd_open", return_value=pidfd, create=True) as opened, \
+                patch.object(fence.select, "select", wraps=choose) as waiting, \
+                patch.object(Path, "read_text", side_effect=[running, running, zombie]) as read_text:
+            fence.wait_for_the_rest(status, ours)
+        read_text.assert_not_called()
+        opened.assert_called_once_with(7)
+        waiting.assert_called_once_with([pidfd], [], [])
 
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")

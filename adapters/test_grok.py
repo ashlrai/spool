@@ -444,6 +444,11 @@ print(commands[tuple(sys.argv[2:])])
         split.feed(b"n\n")
         self.assertTrue(split.done())
 
+    def test_embedded_plan_at_the_chunk_tail_is_not_a_word(self):
+        scan = grok.UsageScan()
+        scan.feed(b"  usage    " + b"x" * 64 + b"plan ")
+        self.assertFalse(scan.end())
+
     def test_help_fast_path_resets_at_newline_without_extra_token_scan(self):
         scan = grok.UsageScan()
         with patch("grok.TOKEN_START", wraps=grok.TOKEN_START) as start:
@@ -672,6 +677,11 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
+
+    def test_a_closed_cloud_connection_is_reported_as_offline(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.request.side_effect = OSError("unreachable")
+        self.assertEqual(self.invoke(["cloud"])["state"], "offline")
 
 
 if __name__ == "__main__":

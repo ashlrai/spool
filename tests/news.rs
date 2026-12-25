@@ -1733,3 +1733,12 @@ fn a_failed_software_check_reports_why_it_failed() {
         "{checked}"
     );
 }
+
+#[test]
+fn status_lists_only_followed_tools_before_any_check() {
+    let f = Factory::new();
+    let status = f.json(&["news", "status"]);
+    let rows = status["sources"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "ollama");
+}

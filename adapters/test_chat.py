@@ -111,6 +111,29 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()), [])
             self.assertEqual(wire.sent[-1][3]["offset"], 10)
 
+    def test_telegram_converts_each_update_once(self):
+        def update(n, text=None):
+            row = dict(update_id=n)
+            if text is not None:
+                row["message"] = dict(
+                    **{"from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                       "date": 1000, "text": text})
+            return row
+
+        rows = [update(5, "one"), update(6), update(7, "three")]
+        calls, real = 0, int
+
+        def counting(value):
+            nonlocal calls
+            calls += 1
+            return real(value)
+
+        wire, on = through((200, dict(ok=True, result=rows)))
+        bot = chat.Telegram(TELEGRAM)
+        with on, patch.dict(chat.__dict__, int=counting):
+            self.assertEqual([m["text"] for m in bot.read()], ["one", "three"])
+        self.assertEqual(calls, len(rows))
+
     def test_discord_and_slack_read_only_their_owner(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)
@@ -1227,6 +1250,13 @@ class ChatTests(unittest.TestCase):
 
     def test_truncated_or_empty_setup_line_exits_cleanly(self):
         for raw in (b"", b'{"service": "te', b"null\n", b"[]\n"):
+            with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \
+                 patch.object(chat, "say") as said:
+                chat.main()
+            said.assert_not_called()
+
+    def test_unknown_or_missing_service_in_setup_exits_cleanly(self):
+        for raw in (b"{}\n", b'{"service": "unknown"}\n', b'{"service": []}\n'):
             with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \
                  patch.object(chat, "say") as said:
                 chat.main()

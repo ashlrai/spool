@@ -101,7 +101,8 @@ def safe_text(text):
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
-    require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
+    speakers = SPEAKER.finditer(normalized)
+    require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
     for value in re.findall(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         require(not (any(c.isdigit() for c in value) and len(set(value)) >= 16), "sensitive_content")
 
@@ -402,11 +403,13 @@ def convert(args):
     # member or a worker whose resource name cannot be a team member ID.
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
         safe_text(args.author)
-    require((args.expect is None) == (args.out is None), "review_required")
     if args.out is not None:
+        require(args.expect is not None, "review_required")
         check_output(Path(args.out))
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
+    else:
+        require(args.expect is None, "output_path")
     check_selection(args)
     raw = read_source(args)
     source, text = selected_text(args, raw)

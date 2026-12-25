@@ -1329,3 +1329,50 @@ fn duplicate_repair_pin_hard_link_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn bad_repair_resource_names_enabled_alternatives_before_checking() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    let mut backup = pool["resources"]["rule"].clone();
+    backup["disabled"] = json!(false);
+    for res in pool["resources"].as_object_mut().unwrap().values_mut() {
+        res["disabled"] = json!(true);
+    }
+    pool["resources"]["backup"] = backup;
+    r.write("pool.json", &pool.to_string());
+    let unknown = r.repair(&["--resource", "ghost"], 2);
+    let error = unknown["error"].as_str().unwrap();
+    assert!(
+        error.contains("ghost")
+            && error.contains("choose an enabled resource: backup")
+            && !error.contains("rule"),
+        "{error}"
+    );
+    let disabled = r.repair(&[], 2);
+    let error = disabled["error"].as_str().unwrap();
+    assert!(
+        error.contains("disabled")
+            && error.contains("rule")
+            && error.contains("enable it in the pool or choose: backup"),
+        "{error}"
+    );
+    pool["resources"]["backup"]["disabled"] = json!(true);
+    r.write("pool.json", &pool.to_string());
+    let none_unknown = r.repair(&["--resource", "ghost"], 2);
+    let error = none_unknown["error"].as_str().unwrap();
+    assert!(
+        error.contains("ghost") && error.contains("no enabled resources"),
+        "{error}"
+    );
+    let none_disabled = r.repair(&[], 2);
+    let error = none_disabled["error"].as_str().unwrap();
+    assert!(
+        error.contains("disabled")
+            && error.contains("rule")
+            && error.contains("enable it in the pool"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

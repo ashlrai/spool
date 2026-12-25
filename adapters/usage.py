@@ -254,7 +254,12 @@ def agy_groups(data, wanted=_ALL):
 
 
 def agy_limits(data, group):
-    (selected,) = agy_groups(data, group)
+    require(group is not None)
+    matches = agy_groups(data, group)
+    if not matches:
+        raise Reason("The configured agy group is not in the usage report. List the exact "
+                     "group names with --inventory.")
+    (selected,) = matches
     require(selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
@@ -449,7 +454,13 @@ def read_codex(child, *, want_models=True):
                 # Persistent works on for hours.
                 efforts = [level for level in levels if level not in ("ultra", "persistent")]
                 require(effort not in ("ultra", "persistent"))
-                require(all(isinstance(level, str) and _EFFORT.fullmatch(level) for level in (effort, *efforts)))
+                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
+                checked = {effort}
+                for level in efforts:
+                    require(isinstance(level, str))
+                    if level not in checked:
+                        checked.add(level)
+                        require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses

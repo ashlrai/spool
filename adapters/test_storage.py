@@ -448,6 +448,22 @@ class StorageTests(unittest.TestCase):
             list(storage.Storage(60).caches(models))
         self.assertEqual(scanned.count(str(folder)), 1)
 
+    def test_a_cache_root_that_vanishes_as_the_scan_starts_is_skipped(self):
+        root = self.work / "gone"
+        root.mkdir()
+        self.given["CACHES"] = [str(root)]
+        realpath = os.path.realpath
+
+        def meanwhile(path):
+            if path == str(root) and root.exists():
+                root.rmdir()
+            return realpath(path)
+
+        models = storage.argparse.Namespace(found={})
+        told = storage.Storage(60)
+        with patch.object(storage.os.path, "realpath", meanwhile):
+            self.assertEqual(list(told.caches(models)), [])
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat
@@ -1088,6 +1104,25 @@ class StorageTests(unittest.TestCase):
             report = self.sweep("--free", 0)
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
+
+    def test_omlx_reads_the_list_of_known_models_once(self):
+        class Counting(dict):
+            def items(self):
+                for item in super().items():
+                    self.rows += 1
+                    yield item
+
+        models = storage.Models(str(self.home))
+        known = Counting()
+        models.found = known
+        for n in range(12):
+            models.add(str(self.root / f"kept/{n}"), str(n), "LM Studio", 10 * storage.MB)
+        base = self.home / ".omlx"
+        for n in range(12):
+            self.file(base / f"models/{n}/model.safetensors")
+        known.rows = 0
+        models.omlx(str(base))
+        self.assertLessEqual(known.rows, 12)
 
     def test_a_usage_list_that_cannot_be_read_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")

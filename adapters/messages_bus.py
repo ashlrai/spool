@@ -80,8 +80,9 @@ def packet(args, action, reviewed=None):
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body))
     if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
-        check(len(body.encode("utf-8")) <= 4096
-              and not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn")
+        check(len(body.encode("utf-8")) <= 4096)
+        if not body.isprintable():
+            check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn")
                           for char in set(body) if not char.isascii()))
     return row
 
@@ -192,8 +193,7 @@ def main(argv=None):
                                "compatible spool binary and that the queued message is non-empty text "
                                "within 4096 UTF-8 bytes without control or invisible characters, then retry.")
         }
-        if str(reason) in guidance:
-            result["next"] = guidance[str(reason)]
+        result["next"] = guidance[str(reason)]
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:

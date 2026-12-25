@@ -198,6 +198,25 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["observed_at"], NOW - 1)
         self.assertEqual(result["windows"]["main"], {"remaining_bps": 0, "reset_at": NOW})
 
+    def test_command_says_when_the_page_reader_fails_during_capture(self):
+        def capture(browser, source, account):
+            raise RuntimeError("connection closed")
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": capture}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("page reader raised an error before returning readings", raised.exception.code)
+        self.assertNotIn("Check the focused page, account, grant", raised.exception.code)
+
     def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
@@ -1103,10 +1122,8 @@ class Dashboard(unittest.TestCase):
                     os.close(closed_fd)
                     with D["discard_output"]():
                         os.write(open_fd, b"noise")
-                        try:
+                        with self.assertRaises(OSError):
                             os.write(closed_fd, b"leak")
-                        except OSError:
-                            pass
                     with self.assertRaises(OSError):
                         os.fstat(closed_fd)
                     os.write(open_fd, b"ok")

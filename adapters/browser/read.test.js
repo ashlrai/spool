@@ -33,6 +33,9 @@ function element(tag, attrs = {}, children = [], value = "") {
           (this.attrs[key] || "").toLowerCase().includes(val);
       });
     },
+    contains(node) {
+      return node === this || this.children.some(child => child.contains(node));
+    },
     closest(selector) {
       return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null;
     },
@@ -630,4 +633,20 @@ test("Claude usage counts only nearby ancestors of a deep meter card", () => {
   }
   assert.deepEqual(run("claude", [dialog]), [week]);
   assert.equal(looks, 7);
+});
+
+test("Claude usage stops at containers shared with a deeper meter card", () => {
+  const shallow = element("div", { role: "meter", "aria-valuetext": daily[1] });
+  const unrequested = element("div", {}, [shallow], [daily[0], daily[2]].join("\n"));
+  const bar = element("div", { role: "meter", "aria-valuetext": week[1] });
+  const card = element("div", {}, [bar], [week[0], week[2]].join("\n"));
+  let deep = card;
+  for (let i = 0; i < 6; i++) deep = element("div", {}, [deep]);
+  const shared = element("div", {}, [unrequested, deep],
+    [daily[0], daily[2], week[0], week[2]].join("\n"));
+  const dialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [], "Usage"),
+    shared,
+  ]);
+  assert.deepEqual(run("claude", [dialog]), [week]);
 });

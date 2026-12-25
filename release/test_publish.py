@@ -761,6 +761,62 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "run", return_value=answer):
             self.assertIsNone(publish.written("v0.1.0", []))
 
+    def test_the_docs_are_not_read_whole_for_their_titles(self):
+        root = self.root / "notes"
+        (root / "docs").mkdir(parents=True)
+        (root / publish.CHANGELOG).write_text(
+            "# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        whole = 0
+        for number in range(4):
+            text = f"# Page {number}\n" + ("x" * 99 + "\n") * 30
+            whole += len(text)
+            (root / "docs" / f"page{number}.md").write_text(text, encoding="utf-8")
+        consumed, captured = [], {}
+        real_open = Path.open
+
+        def opening(path, *args, **kwargs):
+            file = real_open(path, *args, **kwargs)
+            if path.parent != root / "docs":
+                return file
+
+            class Counted:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return file.__exit__(*args)
+
+                def read(self, *args, **kwargs):
+                    text = file.read(*args, **kwargs)
+                    consumed.append(len(text))
+                    return text
+
+                def readline(self, *args, **kwargs):
+                    text = file.readline(*args, **kwargs)
+                    consumed.append(len(text))
+                    return text
+
+            return Counted()
+
+        def run(*argv, **_):
+            if argv[1] == "factories":
+                return json.dumps({"factories": [dict(pool=str(root / "pool.json"), state="working")]})
+            if "add" in argv:
+                room = Path(argv[5]).parent
+                captured.update({path.name: path.read_text(encoding="utf-8") for path in room.iterdir()})
+            if "patch" in argv:
+                return '{"edits": {"entry.md": "Better."}}'
+            if "status" in argv:
+                return json.dumps({"status": "verified"})
+            return "{}"
+
+        with patch.multiple(publish, ROOT=root, run=run), \
+                patch.object(Path, "open", opening), patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.written("v0.1.0", []), "Better.")
+        self.assertEqual(json.loads(captured["pages.json"]),
+                         {f"page{number}": f"Page {number}" for number in range(4)})
+        self.assertLess(sum(consumed) * 10, whole)
+
     def test_a_release_waits_a_few_minutes_for_an_agent_and_no_longer(self):
         asked, states = [], []
 

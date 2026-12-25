@@ -334,11 +334,19 @@ export async function collect(query, options, config) {
       const models = names && (await Promise.race([names, undefined]));
       return models ? { ...sample, models: { claude: models } } : sample;
     }
+    if (!answered) {
+      throw late(
+        "Claude Code closed the connection before it answered /usage. Run spool usage --refresh " +
+          "again in a few minutes. Until then the last reading counts while it is fresh.",
+      );
+    }
     throw new Error("Missing result");
   };
   try {
     const timeout = new Promise((_, reject) => {
-      const why = "Claude Code did not answer in 30 seconds. The computer or the network may be busy.";
+      const why =
+        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. Run " +
+        "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
       timer = setTimeout(() => reject(late(why)), 30000);
     });
     return await Promise.race([run(), timeout]);

@@ -94,6 +94,7 @@ impl Part {
             && (self.selectable
                 || self.takes_text()
                 || self.takes_number()
+                || self.can("ShowMenu")
                 || PRESS.iter().any(|a| self.can(a)))
     }
 
@@ -618,7 +619,12 @@ impl View {
     }
 
     pub fn same(&self, other: &View) -> bool {
-        self.texts() == other.texts()
+        self.lines.len() == other.lines.len()
+            && self
+                .lines
+                .iter()
+                .zip(&other.lines)
+                .all(|(a, b)| a.text == b.text)
     }
 
     /// Nothing to read yet, or a web page that has not arrived.
@@ -815,46 +821,69 @@ impl View {
         Ok(Some(line))
     }
 
-    /// Whether something that is still there stands in another order.
-    fn moved(&self, after: &View) -> bool {
-        let mut seen = HashMap::<&str, [usize; 2]>::new();
-        for (i, view) in [self, after].into_iter().enumerate() {
-            for text in view.texts() {
-                seen.entry(text).or_default()[i] += 1;
-            }
-        }
-        let order = |mut texts: Vec<_>| {
-            texts.retain(|t| seen[t] == [1, 1]);
-            texts
-        };
-        order(self.texts()) != order(after.texts())
-    }
-
     /// What is different in a later view.
     pub fn changes(&self, after: &View) -> String {
         if after.quit {
             return after.show(None);
         }
-        let mut new = after.texts();
-        let mut gone = self.texts();
-        gone.retain(|line| match new.iter().position(|n| n == line) {
-            Some(at) => {
-                new.remove(at);
-                false
-            }
-            None => true,
-        });
         let nothing = self.same(after);
-        let mut text = match gone.len() {
-            0 if nothing => "Nothing changed in its windows.\n".into(),
-            0..=20 => list(&gone, "- ", ""),
-            // After a change of page only the new one matters.
-            n => format!("- {n} lines\n"),
+        let mut text = if nothing {
+            "Nothing changed in its windows.\n".into()
+        } else {
+            let mut seen =
+                HashMap::<&str, [usize; 2]>::with_capacity(self.lines.len().max(after.lines.len()));
+            for (i, view) in [self, after].into_iter().enumerate() {
+                for line in &view.lines {
+                    seen.entry(&line.text).or_default()[i] += 1;
+                }
+            }
+            let moved = !self
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .filter(|t| seen[t] == [1, 1])
+                .eq(after
+                    .lines
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .filter(|t| seen[t] == [1, 1]));
+            let gone: Vec<_> = self
+                .lines
+                .iter()
+                .filter_map(|l| {
+                    let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[1];
+                    if *left > 0 {
+                        *left -= 1;
+                        None
+                    } else {
+                        Some(l.text.as_str())
+                    }
+                })
+                .collect();
+            let new: Vec<_> = after
+                .lines
+                .iter()
+                .filter_map(|l| {
+                    let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[0];
+                    if *left > 0 {
+                        *left -= 1;
+                        None
+                    } else {
+                        Some(l.text.as_str())
+                    }
+                })
+                .collect();
+            let mut text = match gone.len() {
+                0..=20 => list(&gone, "- ", ""),
+                // After a change of page only the new one matters.
+                n => format!("- {n} lines\n"),
+            };
+            text += &list(&new, "+ ", " Use see to read them.");
+            if moved || text.is_empty() {
+                text += "Some lines are in another order now. Use see to read them.\n";
+            }
+            text
         };
-        text += &list(&new, "+ ", " Use see to read them.");
-        if self.moved(after) || text.is_empty() {
-            text += "Some lines are in another order now. Use see to read them.\n";
-        }
         if nothing && self.hidden && self.has("WebArea") {
             text += "The app is out of sight, where web pages do not animate. If this should have \
                      done something, open the app with shown and try again.\n";

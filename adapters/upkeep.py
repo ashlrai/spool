@@ -1143,10 +1143,13 @@ def validate_zip(archive, expected):
             names.add(key)
             mode = item.external_attr >> 16
             if stat.S_ISLNK(mode):
-                require(item.file_size < 4096 and parts[0] == expected)
-                dest = z.read(item).decode("utf-8")
+                require(item.file_size < 4096, "unsupported_package")
+                try:
+                    dest = z.read(item).decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise Refusal("unsupported_package") from exc
                 joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), dest))
-                require(joined.startswith(expected + "/") and "\0" not in dest, "unsupported_package")
+                require(dest and joined.startswith(expected + "/") and "\0" not in dest, "unsupported_package")
                 # A ".." after a name can follow another link, unlike the text above.
                 climbs = [p.split("/").count("..") for p in (dest, posixpath.normpath(dest))]
                 require(climbs[0] == climbs[1], "unsupported_package")
@@ -1466,7 +1469,7 @@ def inspect(tool, args, scan):
                 return None, report("missing", "not_found")
             if not install.current:
                 return install, report("manual", "version_not_reported", install)
-            ready = downloaded(install) if install.app else None
+            ready = downloaded(install) if install.app and install.manager == "app" else None
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)

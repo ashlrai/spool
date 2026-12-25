@@ -105,7 +105,7 @@ fn refresh_host(
     pool_sha256: Option<&str>,
 ) -> Result<(Access, Option<String>)> {
     let path = cache_path(pool, state, host, pool_sha256)?;
-    fs::create_dir_all(path.parent().unwrap())?;
+    fleet::ensure_dir(&path)?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
     let failed = path.with_extension("failed");
     // An unreadable report must not look newer than this scan.
@@ -152,12 +152,16 @@ pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Opti
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
-    fs::metadata(path).and_then(|meta| meta.modified()).ok()
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.file_type().is_file().then(|| meta.modified().ok())?
 }
 
 /// When Spool last asked the tools of a computer, even if it got no answer.
 pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
     let path = Access::path(state, pool, host).ok()?;
+    if !fleet::check_dir(&path).ok()? {
+        return None;
+    }
     let last = modified(&path).max(modified(&path.with_extension("failed")))?;
     Some(last.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
@@ -198,10 +202,21 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
             // accidentally clear a failure for an older row already in hand.
             cache_path(pool, state, host, pool_sha256.as_deref())
                 .and_then(|path| {
-                    let failed = path.with_extension("failed");
-                    if !failed.try_exists()? {
-                        return Ok((Access::open(&path)?, true));
+                    if !fleet::check_dir(&path)? {
+                        return Ok((None, true));
                     }
+                    let failed = path.with_extension("failed");
+                    let meta = match fs::symlink_metadata(&failed) {
+                        Ok(meta) => meta,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return Ok((Access::open(&path)?, true));
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                    ensure!(
+                        meta.file_type().is_file() && meta.len() <= 64,
+                        "invalid sign-in marker"
+                    );
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
                     let started = fs::read_to_string(&failed)

@@ -170,14 +170,38 @@ impl Options {
                 "duplicate --context file {name:?}; list each context file once"
             );
         }
+        let mut enabled: Vec<&str> = pool
+            .resources
+            .iter()
+            .filter(|(_, r)| !r.disabled)
+            .map(|(k, _)| k.as_str())
+            .collect();
+        enabled.sort();
         let mut resources = BTreeSet::new();
         for key in &self.resource {
             ensure!(resources.insert(key), "duplicate repair resource {key:?}");
-            let r = pool
-                .resources
-                .get(key)
-                .with_context(|| format!("unknown repair resource {key:?}"))?;
-            ensure!(!r.disabled, "disabled repair resource {key:?}");
+            let Some(r) = pool.resources.get(key) else {
+                if enabled.is_empty() {
+                    anyhow::bail!(
+                        "unknown repair resource {key:?}; no enabled resources in the pool"
+                    );
+                }
+                anyhow::bail!(
+                    "unknown repair resource {key:?}; choose an enabled resource: {}",
+                    enabled.join(", ")
+                );
+            };
+            if r.disabled {
+                if enabled.is_empty() {
+                    anyhow::bail!(
+                        "disabled repair resource {key:?}; enable it in the pool or add an enabled resource"
+                    );
+                }
+                anyhow::bail!(
+                    "disabled repair resource {key:?}; enable it in the pool or choose: {}",
+                    enabled.join(", ")
+                );
+            }
         }
         let least = pool
             .actions

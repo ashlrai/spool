@@ -123,13 +123,25 @@ function readDashboard(source, account, labels, offers) {
         counts.set(p, n + 1);
       }
     }
+    // The cap can miss a deep meter, so count a reached wrapper exactly before use.
+    const exact = new Map();
+    const count = p => {
+      const n = counts.get(p) || 0;
+      if (n > 1 || meters.length === 1) return n;
+      if (!exact.has(p)) {
+        let total = 0;
+        for (const bar of meters) if (p.contains(bar) && ++total > 1) break;
+        exact.set(p, total);
+      }
+      return exact.get(p);
+    };
     const found = new Map();
     for (const bar of meters) {
       if (!rendered(bar) || bar.closest(dialog) !== panel || (under.size && bar.closest(unsafe))) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || counts.get(p) !== 1 || under.has(p)) break;
+        if (!p || p === panel || count(p) !== 1 || under.has(p)) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));

@@ -206,11 +206,7 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root")
-        self.pin_keys = {
-            key
-            for key in (path, pins.roles.get("spool"), pins.roles.get("pool"))
-            if key is not None
-        }
+        self.pin_keys = {path, *pins.roles.values()}
         self.root_keys = {root}
         if (inode := directory(self.root)) is None:
             raise Refused("missing", "source_root")
