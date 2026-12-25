@@ -1727,6 +1727,42 @@ fn a_password_field_does_not_lend_its_context_menu_to_a_row() {
     assert!(password.part.does.is_empty());
 }
 
+#[test]
+fn a_fields_reference_does_not_depend_on_what_it_holds() {
+    let field = |value: &str| view::Part {
+        role: "TextField".into(),
+        name: "Name".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let view_for = |second: &str| {
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![field("Ada"), field(second)],
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let references = |view: &view::View| {
+        view.lines
+            .iter()
+            .filter(|line| line.part.role == "TextField")
+            .map(|line| line.reference.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = references(&view_for("Lee"));
+    let after = references(&view_for("Morgan"));
+    assert_ne!(before[0], before[1]);
+    assert_eq!(before, after);
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]

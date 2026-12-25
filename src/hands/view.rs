@@ -166,7 +166,10 @@ impl Part {
 
     /// What sets it apart from others in the same place.
     fn words(&self) -> impl Iterator<Item = &str> {
-        let value = self.value.as_deref().filter(|_| self.takes_text());
+        let value = self
+            .value
+            .as_deref()
+            .filter(|_| self.takes_text() && self.name.is_empty());
         let words = [&self.name, value.unwrap_or_default()];
         words.into_iter().filter(|w| !w.is_empty())
     }
