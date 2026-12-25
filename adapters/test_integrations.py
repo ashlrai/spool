@@ -229,6 +229,16 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(result))
         self.assertEqual(result["sources"]["python_sdks"], scan.source("failed"))
 
+    def test_python_sdks_with_no_global_site_locations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "openai-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=None),
+                patch("integrations.site.getsitepackages", return_value=None),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

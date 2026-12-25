@@ -277,7 +277,7 @@ def python_sdks():
         sysconfig.get_path("purelib"),
         sysconfig.get_path("platlib"),
         site.getusersitepackages(),
-        *site.getsitepackages(),
+        *(site.getsitepackages() or ()), 
     ):
         if root and os.path.isabs(root):
             stripped = root.rstrip(seps)
