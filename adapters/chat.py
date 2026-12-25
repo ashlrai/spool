@@ -700,7 +700,7 @@ class Email:
         letter_id = make_msgid("spool", self.me.partition("@")[2])
         # These stop this program, and other automatic ones, from answering.
         m["Message-ID"], m["X-Spool"], m["Auto-Submitted"] = letter_id, "1", "auto-replied"
-        if reply in self.subjects and re.fullmatch(r"<[!-;=?-~]{3,250}>", reply):
+        if reply and re.fullmatch(r"<[!-;=?-~]{3,250}>", reply):
             m["In-Reply-To"] = m["References"] = reply
         m.set_content(text)
         return m

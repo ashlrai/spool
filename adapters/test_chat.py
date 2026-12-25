@@ -1124,5 +1124,14 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(bot.after, snow + 500)
 
 
+    def test_mail_replies_stay_threaded_after_a_restart(self):
+        box = chat.Email(EMAIL)
+        box.parse(self.letter(box, Subject="Fix auth"))
+        restarted = chat.Email(EMAIL)
+        reply = restarted.letter("me@gmail.com", "Two jobs left.", "<a1@mail>")
+        self.assertEqual(reply["In-Reply-To"], "<a1@mail>")
+        self.assertEqual(reply["References"], "<a1@mail>")
+
+
 if __name__ == "__main__":
     unittest.main()
