@@ -1868,3 +1868,23 @@ fn a_running_supervisor_stops_cleanly_if_its_record_becomes_unreadable() {
     assert!(says(&rows[0], "error", "service.json"), "{rows:?}");
     place.end();
 }
+
+#[test]
+fn a_command_from_status_can_be_given_to_start_with_its_leading_spool() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let status = place.status();
+    let line = status["commands"]["usage"]["command"].as_str().unwrap();
+    assert_eq!(line, "spool usage --watch 60");
+    let row = place.start(line);
+    assert_eq!(row["name"], "usage");
+    assert_eq!(row["command"], "spool usage --watch 60");
+    assert_eq!(place.kept(), ["usage"]);
+
+    assert!(place.error(&["service", "start", "spool"]).contains("spool"));
+    place.end();
+}
