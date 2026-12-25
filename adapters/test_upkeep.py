@@ -960,6 +960,28 @@ class UpkeepTests(unittest.TestCase):
             u.quiet(bot, self.root, False)
         self.assertEqual(path.call_count, 0)
 
+    def test_quiet_normalizes_duplicate_process_images_once(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [
+            f"10 1 02-01:00:00 {main}",
+            *(f"{100 + i} 1 01:00:00 /usr/bin/python3" for i in range(50)),
+        ]
+        raw = "\n".join(lines).encode()
+        calls = []
+        convert = u.path_key
+
+        def counted(value, platform_name=None):
+            calls.append(value)
+            return convert(value, platform_name)
+
+        with (
+            patch.object(u, "command", return_value=raw),
+            patch.object(u, "path_key", counted),
+        ):
+            u.quiet(bot, self.root, False)
+        self.assertEqual(calls, [str(bot.path), main, "/usr/bin/python3"])
+
     @unittest.skipIf(os.name == "nt", "only a Mac asks this")
     def test_a_program_that_ended_is_not_alive(self):
         child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
