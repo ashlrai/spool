@@ -129,11 +129,14 @@ class Pins:
     def __init__(self):
         self.files = {}
         self.roots = {}
+        self.roles = {}
         self.pool_hash = None
         # Missions often list the same sources. Share their fingerprints to read each edit once.
         self.cache = {}
 
     def pin(self, path, kind="input"):
+        if kind in ("spool", "pool"):
+            self.roles[kind] = path
         if path in self.files:
             return self.files[path][0]
         target = locate(path, kind)
@@ -145,8 +148,11 @@ class Pins:
             raise Refused("unreadable", kind) from None
         return target
 
-    def check(self):
-        for path, (root, inode) in self.roots.items():
+    def check(self, keys=None, root_keys=None):
+        roots = self.roots.items() if root_keys is None else [
+            (key, self.roots[key]) for key in root_keys
+        ]
+        for path, (root, inode) in roots:
             try:
                 # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
                 if (found := directory(root)) != inode:
@@ -154,7 +160,10 @@ class Pins:
                     self.roots[path] = root, found
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", "source_root") from None
-        for path, (target, before, digest, kind) in self.files.items():
+        files = self.files.items() if keys is None else [
+            (key, self.files[key]) for key in keys
+        ]
+        for path, (target, before, digest, kind) in files:
             try:
                 if not unchanged(target, before):
                     require(path.resolve(strict=True) == target)
@@ -190,12 +199,20 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root")
+        self.pin_keys = {
+            key
+            for key in (path, pins.roles.get("spool"), pins.roles.get("pool"))
+            if key is not None
+        }
+        self.root_keys = {root}
         if (inode := directory(self.root)) is None:
             raise Refused("missing", "source_root")
         pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
-            pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
+            check_path = contained(self.path.parent, check, "verify_file")[0]
+            pins.pin(check_path, "verify_file")
+            self.pin_keys.add(check_path)
         self.sources = []
         self.dirs = []
         seen_dirs = {self.root}
@@ -278,7 +295,7 @@ class Mission:
                 return None, EX_TEMPFAIL
             finally:
                 seen.clear()
-                pins.check()
+                pins.check(self.pin_keys, self.root_keys)
             if result.returncode:
                 return None, result.returncode if result.returncode > 0 else 128 - result.returncode
             try:

@@ -755,10 +755,10 @@ class WatchTests(unittest.TestCase):
         real_check = watch.Pins.check
         checks = 0
 
-        def count(pins):
+        def count(pins, *args):
             nonlocal checks
             checks += 1
-            return real_check(pins)
+            return real_check(pins, *args)
 
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
@@ -768,6 +768,46 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(checks, 3)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_submission_checks_only_the_missions_own_pins(self):
+        extra = []
+        for i in range(49):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        hashes = dict(zip(watch.FIELDS, ("0" * 64, "1" * 64, "2" * 64)))
+
+        def run(argv, **kwargs):
+            reply = dict(version=1, **hashes)
+            if argv[2] == "add":
+                reply.update(
+                    id=argv[argv.index("--id") + 1], accepted=True, duplicate=False
+                )
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(reply).encode()
+            )
+
+        real_unchanged = watch.unchanged
+        checked = 0
+
+        def count(path, before):
+            nonlocal checked
+            checked += 1
+            return real_unchanged(path, before)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once", *extra)), contextlib.redirect_stdout(
+            output
+        ):
+            with patch.object(subprocess, "run", run), patch.object(
+                watch, "unchanged", count
+            ):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(checked, 453)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["queued"] * 50,
         )
 
     def test_idle_ticks_do_not_resolve_pinned_paths(self):
