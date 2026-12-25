@@ -225,7 +225,10 @@ def run(exe, tool, args, folder, deadline):
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
         require(status or code == 0)
-        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+        text = body.decode("utf8")
+        if "\x1b" in text:
+            text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+        return code, text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
     except Exception:
         if child.returncode is None or not WINDOWS:
             with suppress(OSError):
