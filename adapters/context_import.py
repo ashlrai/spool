@@ -7,7 +7,6 @@ See docs/team.md for the supported export subset and review steps.
 
 import argparse
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -114,15 +113,25 @@ def resolve_exact(path, reason):
         raise Refused(reason)
 
 
-def source_file(path, limit):
+def open_source(path, limit):
     resolve_exact(path, "source_path")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
     require(0 < info.st_size <= limit, "source_size")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    stream = os.fdopen(os.open(path, flags), "rb")
+    try:
         current = os.fstat(stream.fileno())
         require(os.path.samestat(info, current) and current.st_nlink == 1, "source_changed")
+    except BaseException:
+        stream.close()
+        raise
+    return stream, info
+
+
+def source_file(path, limit):
+    stream, info = open_source(path, limit)
+    with stream:
         raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
     require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
@@ -130,17 +139,61 @@ def source_file(path, limit):
     return raw
 
 
+def archive_entries(stream):
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    width = min(size, 65535 + 22)
+    stream.seek(size - width)
+    tail = stream.read(width)
+    start, span = 0, size
+    end = len(tail)
+    while end:
+        pos = tail.rfind(b"PK\x05\x06", 0, end)
+        if pos < 0:
+            break
+        if pos + 22 <= len(tail):
+            directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
+            offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
+            comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
+            if (pos + 22 + comment == len(tail)
+                    and offset + directory == size - width + pos):
+                start, span = offset, directory
+                break
+        end = pos
+    seen, carry = 0, b""
+    stream.seek(start)
+    while span:
+        chunk = stream.read(min(65536, span))
+        if not chunk:
+            break
+        span -= len(chunk)
+        data = carry + chunk
+        seen += data.count(b"PK\x01\x02")
+        require(seen <= 4096, "archive_size")
+        carry = data[-3:]
+
+
+def archive_file(path, name, limit):
+    stream, info = open_source(path, ARCHIVE_LIMIT)
+    with stream:
+        data = archive_member(stream, name, limit)
+        after = os.fstat(stream.fileno())
+    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
+            "source_changed")
+    return data
+
+
 def valid_member(name):
     require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
             and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
 
 
-def archive_member(raw, name, limit):
+def archive_member(stream, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
     # Cap directory entries before constructing Python ZipInfo objects.
-    require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+    archive_entries(stream)
+    with zipfile.ZipFile(stream) as archive:
         item = only([entry for entry in archive.infolist() if entry.filename == name], "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
@@ -171,11 +224,10 @@ def read_source(args):
     else:
         allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
         require(Path(name).suffix.lower() in allowed, "text_file")
-    data = source_file(path, ARCHIVE_LIMIT if archive else limit)
     if not archive:
-        return data
+        return source_file(path, limit)
     try:
-        return archive_member(data, args.member, limit)
+        return archive_file(path, args.member, limit)
     # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
     except (zipfile.BadZipFile, zlib.error, ValueError):
         raise Refused("unsupported_format")

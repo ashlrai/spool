@@ -149,6 +149,52 @@ class Import(unittest.TestCase):
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
 
+    def test_archive_member_read_skips_unselected_file_data(self):
+        class Counted:
+            def __init__(self, stream):
+                self.stream = stream
+                self.bytes = 0
+
+            def read(self, size=-1):
+                data = self.stream.read(size)
+                self.bytes += len(data)
+                return data
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self.stream.__exit__(*exc)
+
+        padding = zipfile.ZipInfo("padding.bin")
+        padding.compress_type = zipfile.ZIP_STORED
+        bundle = self.root / "large-export.zip"
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as target:
+            target.writestr("summary.md", ANS)
+            target.writestr(padding, b"x" * (3 * 1024 * 1024))
+        bundle.write_bytes(stream.getvalue())
+        opened = []
+        real = converter.os.fdopen
+
+        def counting(fd, mode, *args, **kwargs):
+            stream = real(fd, mode, *args, **kwargs)
+            if mode != "rb":
+                return stream
+            counted = Counted(stream)
+            opened.append(counted)
+            return counted
+
+        with mock.patch.object(converter.os, "fdopen", side_effect=counting):
+            note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
+        self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertTrue(opened)
+        self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))
