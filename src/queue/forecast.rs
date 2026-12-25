@@ -43,6 +43,26 @@ struct Detail {
     passed: Option<bool>,
 }
 
+fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
+    if std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    let Ok(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for part in rest.components() {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return false;
+        }
+        current.push(part.as_os_str());
+        if std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+            return false;
+        }
+    }
+    true
+}
+
 impl Timing {
     fn comparable(&self, engine: &Engine<'_>) -> bool {
         // Only a plan states its permissions. A lost plan is damage, not a mismatch.
@@ -159,7 +179,12 @@ pub(crate) fn forecast(
             continue;
         }
         if family_match.is_none() {
-            let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
+            let mission = queue.path(&e.id).join("mission.json");
+            if !inside(queue.state, &mission) {
+                damaged.push(e.id.as_str());
+                continue;
+            }
+            let Ok(family) = read::<Family>(&mission) else {
                 damaged.push(e.id.as_str());
                 continue;
             };
@@ -173,6 +198,10 @@ pub(crate) fn forecast(
             continue;
         }
         let path = run_dir(queue.state, &e.run)?.join("record.json");
+        if !inside(queue.state, &path) {
+            damaged.push(e.id.as_str());
+            continue;
+        }
         let Ok(record) = read::<Timing>(&path) else {
             damaged.push(e.id.as_str());
             continue;

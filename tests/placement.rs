@@ -352,6 +352,30 @@ fn forecast_rejects_a_run_that_starts_before_its_job_was_submitted() {
 }
 
 #[test]
+fn forecast_does_not_read_a_run_through_a_symlink() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    for job in ["one", "two", "three"] {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let before = f.cli(&args);
+    assert_eq!(before["forecast"]["actions"]["a"]["verified"], 3);
+    assert_eq!(before["forecast"]["unreadable"], 0);
+    let root = f.dir.path();
+    let run = root.join(".spool/runs/q-two");
+    let outside = root.join("outside-two");
+    fs::rename(&run, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &run).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 2);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+}
+
+#[test]
 fn a_later_failure_does_not_hide_a_verified_duration() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
