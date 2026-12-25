@@ -178,7 +178,6 @@ class Pins:
                     require(path.resolve(strict=True) == target)
                     now, current = fingerprint(target)
                     require(digest == current)
-                    self.files[path] = (target, now, digest, kind)
             except PermissionError:
                 raise Refused("unreadable", kind) from None
             except (OSError, ValueError, RuntimeError):
@@ -189,6 +188,8 @@ class Pins:
                 and not os.access(target, os.X_OK)
             ):
                 raise Refused("not_executable", "spool")
+            if changed:
+                self.files[path] = (target, now, digest, kind)
 
 
 class Mission:
