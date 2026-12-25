@@ -171,7 +171,7 @@ function Desktop(){
   const focusOrb=()=>document.getElementById('leader-orb')?.focus()
   const hideLeader=()=>{
     if(orb){flushSync(()=>app.setPanel(false));focusOrb()}
-    else{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
+    else{flushSync(()=>app.setPanel(false));document.querySelector<HTMLButtonElement>('.topbar button[aria-label="Show leader"]')?.focus()}
   }
   const dockLeader=()=>{
     flushSync(()=>{
@@ -230,7 +230,7 @@ function Desktop(){
           <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/>}
-        {(app.panel||orb)&&<Leader key={app.session.token} app={app} state={state} close={hideLeader} dock={dockLeader}/>}
+        <Leader key={app.session.token} app={app} state={state} close={hideLeader} dock={dockLeader}/>
         {orb&&!app.panel&&<LeaderOrb state={state} open={showLeader}/>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
