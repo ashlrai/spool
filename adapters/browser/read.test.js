@@ -269,6 +269,21 @@ test("offer capture scans usage dialog nodes once for both group titles", () => 
   assert.equal(scans, extra.length + 1);
 });
 
+test("offer capture ignores reset buttons inside nested dialogs", () => {
+  for (const nested of [false, true]) {
+    const p = panel([week]);
+    const control = button("Reset for free");
+    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+      [nested ? element("div", { role: "dialog" }, [control]) : control],
+      "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+    reset.parentElement = p;
+    p.children.push(reset);
+    const result = run("claude", [p], { offers: true });
+    assert.deepEqual(result.rows, [week]);
+    assert.equal(result.offer.weekly_reset, nested ? "" : "Dec 25, 2:59 AM EST");
+  }
+});
+
 test("offer capture takes reset buttons from the single dialog pass", () => {
   const p = panel([week]);
   const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
@@ -304,6 +319,7 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     r => { r.innerText += "\n" + reset; },
     r => { r.innerText = reset.replace("UTC", "EST"); },
     r => { r.attrs.hidden = ""; },
+    r => { r.children.push(element("div", { role: "progressbar" })); },
     r => { r.children.push(bar()); },
     r => { r.children[0].attrs["aria-valuenow"] = "25"; },
     r => { r.children[0].attrs["aria-valuemax"] = "99"; },

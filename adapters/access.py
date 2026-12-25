@@ -93,7 +93,6 @@ def cached(fn):
 
 
 join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
-resolve_profile = cached(lambda path: os.path.realpath(path))
 
 
 def executable(name):
@@ -174,7 +173,7 @@ def run(exe, tool, args, folder, deadline):
         profile = Path.home()
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + resolve_profile(profile), "-p", rule, *argv]
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,

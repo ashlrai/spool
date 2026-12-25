@@ -60,8 +60,8 @@ _PREAMBLE = r"""
             if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
             if (p === el && invisible.get(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
-            blank.set(p, [style.color, style.webkitTextFillColor].some(
-                c => c && c.startsWith('rgba(') && c.endsWith(', 0)')));
+            const fill = style.webkitTextFillColor || style.color;
+            blank.set(p, !!fill && fill.startsWith('rgba(') && fill.endsWith(', 0)')); 
         }
         for (const p of path) concealed.set(p, result);
         return invisible.get(el) || result;
@@ -359,12 +359,15 @@ def _read(browser, script, url, limit, *extra):
                 raise
             data = b""
             stream = process.stdout.fileno()
-            while len(data) <= limit and (chunk := os.read(stream, limit + 1 - len(data))):
+            utf8_limit = limit * 3 + 1
+            while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                 data += chunk
     except OSError:
         raise _ReadFailed() from None
-    require(len(data) <= limit and data.endswith(b"\n") and data.count(b"\n") == 1)
-    return data[:-1].decode("utf-8")
+    require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
+    result = data[:-1].decode("utf-8")
+    require(len(result.encode("utf-16-le")) // 2 <= limit)
+    return result
 
 
 def read_visible(browser, url, label):

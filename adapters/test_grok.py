@@ -650,6 +650,18 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
         self.assertEqual(seen, [("--version",), ("--help",)])
 
+    def test_failed_usage_probe_is_reported_as_invalid_response(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+            patch("grok.local_scan", side_effect=grok.Problem("invalid_response")),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
+
     def test_malformed_usage_json_is_reported_as_invalid_response(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
@@ -879,6 +891,15 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["cloud"])
         self.assertEqual((result["state"], result["models"]), ("ok", []))
         self.assertLess(match.call_count, 10)
+        client.request.assert_called_once()
+
+    def test_excess_cloud_models_stop_scanning_at_the_limit(self):
+        items = [{"id": f"grok-{index}"} for index in range(1, 513)]
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("invalid_response", []))
+        self.assertLess(match.call_count, 200)
         client.request.assert_called_once()
 
     def test_a_stalled_cloud_connection_is_reported_as_timeout(self):

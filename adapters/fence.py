@@ -192,7 +192,9 @@ def wait_for_the_rest(status, ours):
 def on_linux(folders, program, local=False):
     # An earlier command could have left a bwrap of its own where PATH looks.
     path = [os.path.realpath(place) for place in os.environ.get("PATH", os.defpath).split(os.pathsep) if place]
-    path = [place for place in path if not any(Path(place).is_relative_to(folder) for folder in folders)]
+    path = [place for place in path if not any(
+        Path(place).is_relative_to(folder) or Path(os.path.realpath(os.path.join(place, "bwrap"))).is_relative_to(folder)
+        for folder in folders)]
     bwrap = path and shutil.which("bwrap", path=os.pathsep.join(path))
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in")
@@ -277,9 +279,8 @@ class Call:
     def result(self):
         os.close(self.output)
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-        text, late = f"Exit code {code if code >= 0 else 128 - code}.", self.ends == float("inf")
-        if late:
-            text = f"Stopped after {self.seconds:g} seconds, with all that it started."
+        late = self.ends == float("inf")
+        text = f"Stopped after {self.seconds:g} seconds, with all that it started." if late else f"Exit code {code if code >= 0 else 128 - code}."
         if self.size > KEPT:
             text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end."
             text += " Write long output to a file and read that file in parts."

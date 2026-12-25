@@ -128,7 +128,7 @@ def safe_text(text):
 def resolve_exact(path, reason):
     try:
         require(path.is_absolute() and path.resolve(strict=True) == path, reason)
-    except OSError:
+    except (OSError, ValueError):
         raise Refused(reason)
 
 
@@ -153,8 +153,8 @@ def source_file(path, limit):
     with stream:
         raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-    require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
-            "source_changed")
+    require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns
+            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return raw
 
 
@@ -203,8 +203,8 @@ def archive_file(path, name, limit):
     with stream:
         data = archive_member(stream, name, limit)
         after = os.fstat(stream.fileno())
-    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
-            "source_changed")
+    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns
+            and info.st_ctime_ns == after.st_ctime_ns, "source_changed")
     return data
 
 
@@ -394,7 +394,7 @@ def selected_text(args, raw):
 
 
 def check_output(path):
-    require(path.suffix == ".json"
+    require(path.suffix == ".json" and "\x00" not in path.name
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
     resolve_exact(path.parent, "output_path")
     require(path.parent.is_dir(), "output_path")

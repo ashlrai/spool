@@ -98,9 +98,9 @@ def parse_plan(text):
     if plan is None or not positive:
         return "unknown"
     if re.search(
-        r"\b(?:not[ \t]+(?:currently[ \t]+)?(?:authenticated|(?:signed|logged)[ \t]+in)|unauthenticated|"
-        r"(?:signed|logged)[ \t]+in[ \t]*:[ \t]*(?:no|false)|"
-        r"(?:signed|logged)[ \t]+out|(?:authentication|login)[ \t]+failed|expired)\b",
+        r"\b(?:not[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[ \t\r\n]+in)|unauthenticated|"
+        r"(?:signed|logged)[ \t\r\n]+in[ \t\r\n]*:[ \t\r\n]*(?:no|false)|"
+        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login)[ \t\r\n]+failed|expired)\b",
         plain,
         re.I,
     ):
@@ -241,7 +241,14 @@ def inventory(included_only=False):
         else {"start_new_session": True}
     )
     deadline = time.monotonic() + 20
-    with tempfile.TemporaryDirectory(prefix="spool-devin-") as tmp:
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
+    except OSError as err:
+        raise FailedCommand(
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again"
+        ) from err
+    with scratch as tmp:
 
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()

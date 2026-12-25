@@ -90,7 +90,7 @@ def packet(args, action, reviewed=None):
 
 
 def available(name):
-    if sys.platform != "darwin" or not os.access(SHORTCUTS, os.X_OK):
+    if sys.platform != "darwin":
         return False
     # A missing Shortcut must not consume the only claim.
     try:
@@ -191,7 +191,8 @@ def main(argv=None):
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
                               "not symlinks, not writable by the group or others, and owned by the operator "
                               "or root, so this run wrote no claim and sent nothing. Resolve both "
-                              "paths to real files, remove write permission for the group and others, then retry."),
+                              "paths to real files, ensure they are owned by the operator or root, "
+                              "remove write permission for the group and others, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
                                "run wrote no claim and sent nothing. Point --spool at that file, "
                                "make it executable if needed, then retry."),

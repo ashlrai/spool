@@ -257,14 +257,14 @@ def sdks(labels):
 def real_directory(path):
     try:
         return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
 def real_file(path):
     try:
         return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
@@ -293,7 +293,7 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = lower[:-10].rpartition("-")
+                name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
                 name = name.replace("-", "_")
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (

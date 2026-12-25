@@ -244,6 +244,24 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
+    def test_bubblewrap_link_to_a_writable_folder_is_not_used(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, links, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "links", "tools"))
+            for folder in room, links, tools:
+                os.mkdir(folder)
+            for folder in room, tools:
+                Path(folder, "bwrap").write_text(NO_FENCE)
+                Path(folder, "bwrap").chmod(0o755)
+            os.symlink(os.path.join(room, "bwrap"), os.path.join(links, "bwrap"))
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            with patch.dict(os.environ, PATH=links + os.pathsep + tools), patch("fence.aside") as aside:
+                argv = fence.on_linux({room: held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
+
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
             room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))

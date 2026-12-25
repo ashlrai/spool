@@ -233,6 +233,7 @@ fn accepted(
     state: &Path,
     opts: &Options,
     scope: &str,
+    token: &str,
     result: transport::Output,
 ) -> Option<Value> {
     if result.code == Some(2) {
@@ -350,7 +351,8 @@ fn accepted(
         }
         _ => false,
     };
-    valid.then(|| json!(receipt))
+    let receipt = json!(receipt);
+    (valid && !receipt.to_string().contains(token)).then_some(receipt)
 }
 
 fn invoke(
@@ -534,7 +536,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, out))
+        .and_then(|out| accepted(pool, &state, &opts, scope, &token, out))
         .unwrap_or_else(|| hold("unavailable"));
     // The ledger, not the adapter's output, proves a new delivery, even if the
     // adapter stops or reports unavailable after recording it.

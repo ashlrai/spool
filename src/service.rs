@@ -93,6 +93,10 @@ struct Order {
 
 /// The words for the parser.
 pub fn typed(command: &[String]) -> Vec<OsString> {
+    let command = match command.split_first() {
+        Some((first, rest)) if first == "spool" && !rest.is_empty() => rest,
+        _ => command,
+    };
     let words = command.iter().map(String::as_str);
     ["spool"].into_iter().chain(words).map(Into::into).collect()
 }
@@ -457,6 +461,9 @@ pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Resu
                 "temporary files do not last, so nothing is kept going for {}. Move its folder first",
                 pool.display()
             );
+            if command.len() > 1 && command[0] == "spool" {
+                command.remove(0);
+            }
             if allow_sleep {
                 command.insert(0, "--allow-sleep".into());
             }

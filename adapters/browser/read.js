@@ -81,7 +81,7 @@ function readDashboard(source, account, labels, offers) {
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
       const controls = nodes.filter(b => b.matches("button") && item[0].contains(b) &&
-        rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
+        !inside(b, blocked) && rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
         (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
       const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
         /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));
@@ -226,7 +226,7 @@ function readDashboard(source, account, labels, offers) {
     if (sections.length !== 1) return null;
     const section = sections[0];
     if (section.closest(unsafe + ',[aria-busy="true"]') ||
-        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"]')) return null;
+        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
     const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
     if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
         bars[0].getAttribute("aria-valuemin") !== "0" || bars[0].getAttribute("aria-valuemax") !== "100") return null;

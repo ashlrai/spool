@@ -793,6 +793,18 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["date_time"](value, havana)
 
+    def test_date_only_grants_reject_a_skipped_calendar_date(self):
+        apia = ZoneInfo("Pacific/Apia")
+        now = int(datetime.datetime(2011, 12, 1, tzinfo=apia).timestamp())
+        row = ["Nov 1, 2011", "Active", "$40 / $40", "Dec 30, 2011"]
+        with self.assertRaises(ValueError):
+            D["grants"]("openai", [row], apia, now, None)
+        row[3] = "Dec 31, 2011"
+        self.assertEqual(
+            D["grants"]("openai", [row], apia, now, None),
+            (10000, int(datetime.datetime(2011, 12, 31, tzinfo=apia).timestamp())),
+        )
+
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
         for expires in ("-", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
@@ -1353,6 +1365,22 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["normalize"]("grok", [["weekly", "bad% used", "soon"]], ZONE, NOW, ["weekly=plan"])
         self.assertEqual(meter_calls, [])
+
+    def test_discard_output_does_not_buffer_reader_noise(self):
+        buffers = []
+        real_string_io = io.StringIO
+
+        def counted_buffer(*args, **kwargs):
+            buffer = real_string_io(*args, **kwargs)
+            buffers.append(buffer)
+            return buffer
+
+        with mock.patch.object(D["io"], "StringIO", side_effect=counted_buffer):
+            with D["discard_output"]():
+                for _ in range(10):
+                    print("x" * 10000)
+                    print("y" * 10000, file=D["sys"].stderr)
+        self.assertEqual(buffers, [])
 
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}

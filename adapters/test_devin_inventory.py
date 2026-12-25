@@ -139,6 +139,10 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan: Pro\nLogged out",
             "Signed in\nPlan: Pro\nNot currently logged in",
             "Logged in\nPlan: Max\nAuthentication failed",
+            "Logged in\nPlan: Max\nNot\nsigned in",
+            "Logged in\nPlan: Max\nSigned in:\nno",
+            "Logged in\nPlan: Max\nSigned\nout",
+            "Logged in\nPlan: Max\nAuthentication\nfailed",
             "Logged in\nPlan: Team\nSigned out",
             "Status: Logged in\nPlan: Max\nUnauthenticated",
             "Message: Logged in\nPlan: Max",
@@ -1215,6 +1219,24 @@ class DevinCommandTests(unittest.TestCase):
             runpy.run_path(devin.__file__, run_name="__main__")
         self.assertEqual(stopped.exception.code, message)
         self.assertNotIn(PRIVATE, str(stopped.exception.code))
+
+    def test_missing_temporary_directory_is_reported_apart_from_other_failures(self):
+        message = (
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again"
+        )
+        with (
+            patch.object(
+                devin.tempfile,
+                "TemporaryDirectory",
+                side_effect=FileNotFoundError(PRIVATE),
+            ),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), message)
+        self.assertNotIn(PRIVATE, str(stopped.exception))
+        self.assertEqual(self.args, [])
 
     def test_missing_or_relative_home_is_reported_apart_from_other_failures(self):
         var = "USERPROFILE" if os.name == "nt" else "HOME"

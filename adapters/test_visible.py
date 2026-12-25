@@ -181,6 +181,7 @@ if (capture({}) !== read || capture({webkitTextFillColor:"red"}) !== read) proce
 if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
+if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 """
         self.node(harness, body)
 
@@ -1334,6 +1335,15 @@ class VisibleTests(unittest.TestCase):
                 "^The browser read failed\\. Open the usage dashboard in the front tab, "
                 "allow Automation and JavaScript from Apple Events, and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
+
+    def test_non_ascii_rows_within_the_utf16_limit_are_read(self):
+        rows = [["😀" * 138 + str(i), "Active", "$4 / $10", "Feb 1, 2031"]
+                for i in range(20)]
+        text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 8192)
+        self.assertGreater(len(text.encode()), 8192)
+        self.read.return_value = (text + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
 
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {

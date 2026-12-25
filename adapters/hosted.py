@@ -129,8 +129,10 @@ def codex_start(args, job):
             over, got = run.poll() is not None, False
             while True:
                 chunk = log.read(1 << 16)
-                if not chunk and not (over and pending):
-                    break
+                if not chunk:
+                    over = run.poll() is not None
+                    if not (over and pending):
+                        break
                 got = True
                 pending += chunk
                 lines = pending.splitlines(True)
@@ -146,9 +148,10 @@ def codex_start(args, job):
                     return started("codex", codex_note_thread(path, event))
                 if not chunk:
                     break
-                over = run.poll() is not None
                 if not over and time.monotonic() >= end:
-                    break
+                    over = run.poll() is not None
+                    if not over:
+                        break
             if over or time.monotonic() >= end:
                 break
             delay = 0.2 if got else delay

@@ -657,7 +657,7 @@ class Windows:
                 length.value = 1024
                 if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
                     folder, _, name = path.value.rpartition("\\")
-                    command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
+                    command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
                     if SERVER.match(command) \
                             and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
                             and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
