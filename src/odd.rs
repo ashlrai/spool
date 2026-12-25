@@ -161,9 +161,10 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     );
     let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
     let given = Arc::new(Mutex::new((0usize, 0usize)));
-    let (done, end) = mpsc::channel();
+    let (done, end) = mpsc::channel::<()>();
     let now = given.clone();
     let worker = std::thread::spawn(move || {
+        let _done = done;
         let mut known = HashMap::new();
         let mut give = |text: Vec<u8>| {
             let input = known.len() + 1;
@@ -173,7 +174,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             })
         };
         if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
-            return done.send(None);
+            return None;
         }
         let mut odd = Odd::new(5);
         let took = std::iter::repeat_with(|| give(odd.text(&valid)))
@@ -181,34 +182,27 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             .take(MANY)
             .filter(|&took| took)
             .count();
-        done.send(Some(took))
+        Some(took)
     });
     let last = || {
         let (input, bytes) = *given.lock().unwrap();
         format!("input {input} ({bytes} bytes)")
     };
-    let took = match end.recv_timeout(PATIENCE) {
-        Ok(Some(took)) => {
-            let _ = worker.join();
-            took
-        }
-        Ok(None) => {
-            let _ = worker.join();
-            panic!(
-                "an example is no longer valid: {}; broaden the reader or correct the example",
-                last()
-            )
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let _ = worker.join();
-            panic!(
-                "the reader panicked before answering {}; fix the reader and run again",
-                last()
-            )
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+    if end.recv_timeout(PATIENCE) == Err(mpsc::RecvTimeoutError::Timeout) {
+        panic!(
             "no answer within {} seconds to {}; make the reader return for every input",
             PATIENCE.as_secs(),
+            last()
+        );
+    }
+    let took = match worker.join() {
+        Ok(Some(took)) => took,
+        Ok(None) => panic!(
+            "an example is no longer valid: {}; broaden the reader or correct the example",
+            last()
+        ),
+        Err(_) => panic!(
+            "the reader panicked before answering {}; fix the reader and run again",
             last()
         ),
     };
