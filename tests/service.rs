@@ -1722,6 +1722,33 @@ fn a_failed_command_of_another_pool_names_that_pool_in_its_hint() {
 }
 
 #[test]
+fn a_failed_command_quotes_its_pool_in_the_retry_hint() {
+    let place = Place::new();
+    let pool = "other ' $HOME.json";
+    fs::copy(place.at("pool.json"), place.at(pool)).unwrap();
+    let out = place.run(&[
+        "--pool", pool, "service", "start", "improve", "run", "missing.json",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let status = place.status();
+    for row in [&row, &status] {
+        let line = row["summary"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("To try now: "))
+            .unwrap();
+        let script = format!("spool() {{ printf '%s\\n' \"$@\"; }}; {line}");
+        let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert!(out.status.success());
+        let words = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(words.lines().nth(1), Some(pool));
+    }
+    place.end();
+}
+
+#[test]
 fn upkeep_and_kept_commands_cap_status_in_the_log_and_record() {
     let place = Place::new();
     place.start("queue work --live --for-seconds 1");

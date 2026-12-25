@@ -269,11 +269,20 @@ impl Kept {
         lines.push(self.command());
         if self.status(alive) == "failed" {
             let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-                Ok(rel) if rel == Path::new("pool.json") => String::new(),
-                Ok(rel) => format!("--pool {} ", rel.display()),
-                Err(_) if self.order.pool.as_os_str().is_empty() => String::new(),
-                Err(_) => format!("--pool {} ", self.order.pool.display()),
+                Ok(rel) if rel == Path::new("pool.json") => None,
+                Ok(rel) => Some(rel),
+                Err(_) if self.order.pool.as_os_str().is_empty() => None,
+                Err(_) => Some(self.order.pool.as_path()),
             };
+            let pool = pool.map_or_else(String::new, |path| {
+                let text = path.to_string_lossy();
+                let text = if text.chars().all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c)) {
+                    text.into_owned()
+                } else {
+                    format!("'{}'", text.replace('\'', "'\\''"))
+                };
+                format!("--pool {text} ")
+            });
             lines.push(format!(
                 "To try now: spool {pool}service start --name {name} {}",
                 with_time(&self.order.args, self.order.seconds).join(" ")
