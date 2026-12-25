@@ -200,6 +200,14 @@ impl Part {
         self.label(longest) + &state + &marks
     }
 
+    /// What the part itself says: its text when it is static, else its name.
+    fn spoken(&self) -> &str {
+        match self.value.as_deref().filter(|v| !v.is_empty()) {
+            Some(text) if self.role == "StaticText" => text,
+            _ => &self.name,
+        }
+    }
+
     /// The text inside, without what belongs to a control of its own.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
@@ -207,13 +215,9 @@ impl Part {
                 continue;
             }
             if kid.role == "StaticText" {
-                let text = kid
-                    .value
-                    .as_ref()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(&kid.name);
-                if !text.is_empty() && !to.contains(text) {
-                    to.push(text.clone());
+                let text = kid.spoken();
+                if !text.is_empty() && !to.iter().any(|t| t == text) {
+                    to.push(text.into());
                 }
             } else {
                 Self::texts(&kid.kids, to);
@@ -226,13 +230,11 @@ impl Part {
         if self.foreign {
             return None;
         }
-        let holds = self.role == "StaticText" || self.takes_text();
-        let own = self
-            .value
-            .as_deref()
-            .filter(|v| !v.is_empty())
-            .or((self.role == "StaticText").then_some(self.name.as_str()))
-            .filter(|v| holds && !v.is_empty());
+        let own = match self.role.as_str() {
+            "StaticText" => Some(self.spoken()).filter(|v| !v.is_empty()),
+            _ if self.takes_text() => self.value.as_deref().filter(|v| !v.is_empty()),
+            _ => None,
+        };
         own.or_else(|| self.kids.iter().find_map(Part::first))
     }
 
@@ -243,11 +245,7 @@ impl Part {
         if self.foreign || self.lists() || !buttons && self.role.ends_with("Button") {
             return;
         }
-        let text = self
-            .value
-            .as_deref()
-            .filter(|v| self.role == "StaticText" && !v.is_empty());
-        let text = text.unwrap_or(&self.name);
+        let text = self.spoken();
         if !text.is_empty() {
             to.push(text);
         }
