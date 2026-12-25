@@ -436,7 +436,7 @@ def scan(cli, binary, keys, deadline, path=None):
     found, fallback = {}, "failed"
     try:
         # Background services may start without HOME; use the account's own.
-        home = os.environ.get("HOME") or os.path.expanduser("~")
+        home = os.environ.get("HOME", os.path.expanduser("~"))
         if not home or not os.path.isabs(home):
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
