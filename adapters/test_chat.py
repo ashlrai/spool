@@ -236,6 +236,12 @@ class ChatTests(unittest.TestCase):
         # With no text, a phone's subject line is the message.
         self.assertEqual(box.parse(self.letter(box, body="", Subject="pause"))["text"], "pause")
 
+    def test_mail_with_an_impossible_date_is_ignored(self):
+        box = chat.Email(EMAIL)
+        raw = re.sub(rb"Date: [^\r\n]*", b"Date: Mon, 1 Jan 99999999999 00:00:00 +0000",
+                     self.letter(box))
+        self.assertIsNone(box.parse(raw))
+
     def test_a_mail_tag_cannot_change_the_search_command(self):
         for tag in ('injected" OR 1:', "injected\r\nNOOP", "injectedtag\\"):
             self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, tag=tag)))

@@ -644,7 +644,7 @@ class Email:
             # The provider writes the first one. Later ones came with the mail.
             verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
             automatic = str(m["Auto-Submitted"] or "no").lower() != "no" or m["X-Spool"]
-        except STRANGE + (LookupError,):
+        except STRANGE + (LookupError, OverflowError):
             return None
         if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
             return None
