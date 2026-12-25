@@ -371,8 +371,6 @@ class Slack:
             rows.extend(data["messages"])
             meta = data.get("response_metadata") or {}
             cursor = str(meta.get("next_cursor") or "") if data.get("has_more") is True else ""
-            if not cursor:
-                break
         start, found = self.after, []
         after = float(self.after)
         stamped = ((float(m["ts"]), m) for m in rows)
