@@ -871,3 +871,20 @@ test("a slow offer capture reply within the host bounds is accepted", async () =
   assert.equal(w.badges.at(-1), "ON");
   assert.match(w.titles.at(-1), /claude: accepted/);
 });
+
+test("an unopened browser tab is named and the next poll retries it", async () => {
+  const w = worker();
+  const create = w.chrome.tabs.create;
+  w.chrome.tabs.create = async () => { throw Error("private"); };
+  await w.click();
+  assert.deepEqual(w.opened, []);
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1),
+    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\./);
+  assert.doesNotMatch(w.titles.at(-1), /private/);
+  w.chrome.tabs.create = create;
+  await w.tick();
+  assert.deepEqual(w.sent[1].payload.rows, rows);
+  assert.match(w.titles.at(-1), /claude: accepted/);
+});

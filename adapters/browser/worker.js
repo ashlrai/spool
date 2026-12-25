@@ -101,7 +101,13 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   }
   if (generation !== ticket) return null;
-  const tab = await chrome.tabs.create({ url, active: false });
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url, active: false });
+  } catch {
+    lease.unopened = true;
+    return null;
+  }
   lease.id = tab.id;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
   owned.set(tab.id, state);
@@ -215,6 +221,7 @@ async function sample(profile, ticket) {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
+    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically.";
     if (!reading) return "dashboard unavailable. It retries automatically. If it continues, check the account text " +
       "and time zone in browser.json, and that the page is in English with US dollars.";
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
