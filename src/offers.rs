@@ -540,7 +540,7 @@ fn capture(input: impl Read) -> Result<Panel> {
         !bytes.trim_ascii().is_empty(),
         "browser reader closed without a reading; run it again"
     );
-    transport::object(&bytes).context("invalid offer reading")
+    transport::object(&bytes).context("invalid browser offer reading; run the browser reader again")
 }
 
 /// Whether anybody wants to know what Duet has left. Only this page says it.

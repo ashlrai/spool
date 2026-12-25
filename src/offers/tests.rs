@@ -470,7 +470,7 @@ fn a_reader_that_closes_early_is_not_called_malformed() {
     }
     assert_eq!(
         capture(&b"{\"version\":1,"[..]).unwrap_err().to_string(),
-        "invalid offer reading"
+        "invalid browser offer reading; run the browser reader again"
     );
 }
 
