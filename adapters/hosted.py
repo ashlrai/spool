@@ -87,7 +87,10 @@ def codex_events(lines, *kinds):
 def codex_start(args, job):
     """Codex stays connected until the session has answered. So it goes on by
     itself, and what it says is read from a file."""
-    path = codex_log(job)
+    try:
+        path = codex_log(job)
+    except ValueError:
+        raise Refused("The job identity is not a safe file name.") from None
     path.parent.mkdir(parents=True, exist_ok=True)
     argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
