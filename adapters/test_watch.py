@@ -1222,13 +1222,13 @@ class WatchTests(unittest.TestCase):
         real_fingerprint = watch.fingerprint
         swapped = False
 
-        def swap(path):
+        def swap(path, *args):
             nonlocal swapped
             if path == self.source and not swapped:
                 swapped = True
                 self.source.unlink()
                 os.link(secret, self.source)
-            return real_fingerprint(path)
+            return real_fingerprint(path, *args)
 
         with patch.object(watch, "fingerprint", swap):
             pins = watch.Pins()
@@ -1437,6 +1437,50 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(tells, 0)
         self.assertEqual(mark[2], 131072 * 3)
         self.assertEqual(len(digest), 32)
+
+    def test_mission_is_read_once_at_startup(self):
+        mission_size = len(self.mission.read_bytes())
+        mission = self.mission.resolve()
+        real_open = os.open
+        real_fdopen = os.fdopen
+        watched = set()
+        reads = []
+
+        def open_counting(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if Path(path) == mission:
+                watched.add(fd)
+            return fd
+
+        def fdopen_counting(fd, *args, **kwargs):
+            stream = real_fdopen(fd, *args, **kwargs)
+            if fd not in watched:
+                return stream
+
+            class CountingStream:
+                def __enter__(self):
+                    stream.__enter__()
+                    return self
+
+                def __exit__(self, *args):
+                    watched.discard(fd)
+                    return stream.__exit__(*args)
+
+                def read(self, size=-1):
+                    block = stream.read(size)
+                    reads.append(len(block))
+                    return block
+
+            return CountingStream()
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            io.StringIO()
+        ):
+            with patch.object(watch.os, "open", open_counting), patch.object(
+                watch.os, "fdopen", fdopen_counting
+            ):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(sum(reads), mission_size)
 
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"

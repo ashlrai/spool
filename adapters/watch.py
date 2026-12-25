@@ -111,7 +111,7 @@ def open_flags():
     )
 
 
-def fingerprint(path):
+def fingerprint(path, collect=None):
     digest = hashlib.sha256()
     before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
@@ -124,6 +124,8 @@ def fingerprint(path):
             total += len(block)
             require(total <= before[2])
             digest.update(block)
+            if collect is not None and len(collect) <= MAX:
+                collect.extend(block[: MAX + 1 - len(collect)])
     require(before == stamp(path))
     return before, digest.digest()
 
@@ -139,6 +141,7 @@ class Pins:
         # Missions often list the same sources. Share their fingerprints to read each edit once.
         self.cache = {}
         self.contained = {}
+        self.contents = {}
 
     def pin(self, path, kind="input"):
         if kind in ("spool", "pool"):
@@ -148,10 +151,13 @@ class Pins:
         target = locate(path, kind)
         if not target.is_file():
             raise Refused("missing", kind)
+        contents = bytearray() if kind == "mission" else None
         try:
-            self.files[path] = (target, *fingerprint(target), kind)
+            self.files[path] = (target, *fingerprint(target, contents), kind)
         except PermissionError:
             raise Refused("unreadable", kind) from None
+        if contents is not None:
+            self.contents[path] = bytes(contents)
         return target
 
     def check(self, keys=None, root_keys=None):
@@ -196,11 +202,11 @@ class Mission:
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
         fd = os.open(self.path, open_flags())
-        with os.fdopen(fd, "rb") as stream:
+        with os.fdopen(fd, "rb"):
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
-            raw = stream.read(MAX + 1)
         require(stamp(self.path) == before)
+        raw = pins.contents[path]
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)
@@ -405,6 +411,7 @@ def main():
     missions = [Mission(path, pins, seen) for path in app.mission]
     if len({m.path for m in missions}) != len(missions):
         cli.error("mission")
+    pins.contents.clear()
     while True:
         time.sleep(app.interval)
         pins.check()
