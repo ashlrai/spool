@@ -1037,3 +1037,34 @@ fn duplicate_claude_console_reports_the_duplicate_account() {
     );
     assert!(!root.join("kit").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn starter_check_does_not_follow_a_symlinked_slots_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let outside = root.join("outside.py");
+    fs::write(
+        &outside,
+        "def free_slots(total, busy):\n    return max(0, total - busy)\n",
+    )
+    .unwrap();
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    std::os::unix::fs::symlink(&outside, kit.join("slots.py")).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let status = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
