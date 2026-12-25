@@ -297,7 +297,8 @@ export async function collect(query, options, config) {
             event.subtype === "init" &&
             none(event.tools) &&
             none(event.mcp_servers) &&
-            (event.plugins ?? []).every(
+            Array.isArray(event.plugins) &&
+            event.plugins.every(
               (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
             ),
         );

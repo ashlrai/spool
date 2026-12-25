@@ -850,6 +850,10 @@ test("stop scanning supported commands as soon as usage is custom or shadowed", 
 
 test("reject mixed sessions, tools, credit fallback and any model execution", async () => {
   for (const edit of [
+    (e) => delete e[0].plugins,
+    (e) => {
+      e[0].plugins = null;
+    },
     (e) => e[0].tools.push("shell"),
     (e) => e[0].plugins.push({ name: "cc-plugin-other", source: "cc-plugin-other@builtin" }),
     (e) =>
