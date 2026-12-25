@@ -137,7 +137,8 @@ def run(exe, tool, args, folder, deadline):
     status_args = COMMANDS[tool][0]
     group = status_args[0]
     status = args == status_args
-    require(status or args in (("--version",), ("--help",), (group, "--help")))
+    allowed = (("--version",), ("--help",)) + (((group, "--help"),) if status_args[1:] else ())
+    require(status or args in allowed)
     until = min(deadline, time.monotonic() + (5 if status else 3))
     require(until > time.monotonic())
     env = environment(folder, status)

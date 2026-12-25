@@ -483,7 +483,8 @@ class Readiness(unittest.TestCase):
                     self.assertEqual(env["USER"], env["LOGNAME"])
         with patch.object(access.subprocess, "Popen") as start:
             for tool, args in (("codex", ("login",)), ("codex", ("auth", "login")), ("codex", ("status", "--token")),
-                               ("codex", ("exec",)), ("codex", ()), ("grok", ("login",)), ("grok", ("models", "status"))):
+                               ("codex", ("exec",)), ("codex", ()), ("grok", ("login",)),
+                               ("grok", ("models", "--help")), ("grok", ("models", "status"))):
                 with self.assertRaises(access.Unavailable):
                     access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
