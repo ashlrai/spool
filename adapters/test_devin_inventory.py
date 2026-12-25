@@ -94,6 +94,10 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertEqual(devin.parse_plan("Checking...\r✓ Logged in\nPlan: Max\n"), "max")
         self.assertEqual(devin.parse_plan("Status: ✓ Logged in\nPlan: Max\n"), "max")
         self.assertEqual(
+            devin.parse_plan("\x1b]8;;https://app.devin.ai\x9cLogged in\x1b]8;;\x9c\nPlan: Max\n"),
+            "max",
+        )
+        self.assertEqual(
             devin.parse_plan("\x1b]8;;https://app.devin.ai\x07Logged in\x1b]8;;\x07\nPlan: Max\n"),
             "max",
         )
