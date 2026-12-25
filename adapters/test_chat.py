@@ -1538,6 +1538,24 @@ class ChatTests(unittest.TestCase):
         ))
         self.assertLess(fed, len(raw) // 10)
 
+    def test_mail_leave_closes_the_socket_when_logout_fails(self):
+        class FakeIMAP:
+            closed = 0
+
+            def __init__(self, error):
+                self.error = error
+
+            def logout(self):
+                raise self.error
+
+            def shutdown(self):
+                self.closed += 1
+
+        for error in (chat.imaplib.IMAP4.abort("gone"), OSError("broken pipe")):
+            mail = FakeIMAP(error)
+            chat.Email.leave(mail)
+            self.assertEqual(mail.closed, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

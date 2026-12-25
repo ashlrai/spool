@@ -570,7 +570,12 @@ class Email:
         try:
             box.logout()
         except (imaplib.IMAP4.error, OSError):
-            pass
+            shutdown = getattr(box, "shutdown", None)
+            if shutdown is not None:
+                try:
+                    shutdown()
+                except (imaplib.IMAP4.error, OSError):
+                    pass
 
     def open(self):
         self.leave(self.inbox())
