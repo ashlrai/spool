@@ -675,6 +675,15 @@ class Import(unittest.TestCase):
         self.note.write_text("GitLab pipeline trigger tokens use the glptt- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_gitlab_ci_job_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Job uses glcbt-PRIVATE0abcdefghj0123", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("GitLab CI job tokens use the glcbt- prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_telegram_bot_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Bot 123456789:ABCDEFGHIJ0123456789abcdefghijABCDE", encoding="utf-8")

@@ -919,6 +919,32 @@ class Readiness(unittest.TestCase):
             text = access.run(self.root, "agy", ("--help",), self.root, time.monotonic()+2)[1]
         self.assertTrue(access.advertised(text, "agy", "login"))
 
+    def test_plain_probe_output_skips_ansi_regex_substitution(self):
+        substitutions = []
+        real = access.re.sub
+
+        def substitute(pattern, repl, string, count=0, flags=0):
+            substitutions.append(pattern)
+            return real(pattern, repl, string, count=count, flags=flags)
+
+        with patch.object(access.re, "sub", side_effect=substitute), \
+                patch.object(access.subprocess, "Popen",
+                             side_effect=lambda *a, **kw: Mock(returncode=0, wait=Mock(return_value=0),
+                                                               stdout=io.BytesIO(b"codex-cli 0.179.0\n"))):
+            for _ in range(12):
+                self.assertEqual(
+                    access.run(self.root, "codex", ("--version",), self.root, time.monotonic() + 2),
+                    (0, "codex-cli 0.179.0"),
+                )
+        self.assertEqual(len(substitutions), 0)
+        colored = Mock(returncode=0, stdout=io.BytesIO(b"\x1b[32mLogged in using ChatGPT\x1b[0m\n"))
+        colored.wait.return_value = 0
+        with patch.object(access.subprocess, "Popen", return_value=colored):
+            self.assertEqual(
+                access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic() + 2),
+                (0, "Logged in using ChatGPT"),
+            )
+
     def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
         class Closed(io.StringIO):
             def flush(self):
