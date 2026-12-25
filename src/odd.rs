@@ -63,6 +63,13 @@ impl Odd {
     /// to three changes, because that gets further into a reader.
     pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
+        self.fill(valid, &mut text);
+        text.shrink_to_fit();
+        text
+    }
+
+    fn fill<S: AsRef<[u8]>>(&mut self, valid: &[S], text: &mut Vec<u8>) {
+        text.clear();
         if valid.is_empty() || self.below(16) == 0 {
             for _ in 0..self.below(12) {
                 text.extend(self.pick(&PIECES).bytes());
@@ -72,11 +79,9 @@ impl Odd {
             text.extend_from_slice(self.pick(valid).as_ref());
             for _ in 0..=self.below(3) {
                 let other = self.pick(valid);
-                self.change(&mut text, other);
+                self.change(text, other);
             }
         }
-        text.shrink_to_fit();
-        text
     }
 
     fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
@@ -88,8 +93,17 @@ impl Odd {
             1 => text.truncate(at),
             2 => drop(text.drain(at..end)),
             3 => {
-                let part = text[at..end].repeat(1 + self.below(2) * self.below(200));
-                text.splice(at..at, part);
+                let count = 1 + self.below(2) * self.below(200);
+                let len = end - at;
+                if len > 0 {
+                    let add = len * count;
+                    let old_len = text.len();
+                    text.resize(old_len + add, 0);
+                    text.copy_within(at..old_len, at + add);
+                    for k in 0..count {
+                        text.copy_within(at + add..at + add + len, at + k * len);
+                    }
+                }
             }
             4 => drop(text.splice(at..at, self.pick(&PIECES).bytes())),
             5 => drop(text.splice(word, self.pick(&PIECES).bytes())),
@@ -191,7 +205,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let worker = std::thread::spawn(move || {
         let _done = done;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut known = HashMap::new();
+            let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
@@ -203,11 +217,15 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 None
             } else {
                 let mut odd = Odd::new(5);
-                let took = std::iter::repeat_with(|| give(&odd.text(&valid)))
-                    .flatten()
-                    .take(MANY)
-                    .filter(|&took| took)
-                    .count();
+                let mut text = Vec::new();
+                let took = std::iter::repeat_with(|| {
+                    odd.fill(&valid, &mut text);
+                    give(&text)
+                })
+                .flatten()
+                .take(MANY)
+                .filter(|&took| took)
+                .count();
                 Some(took)
             }
         }));
