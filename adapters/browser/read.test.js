@@ -289,6 +289,9 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     change(r);
     assert.equal(run("grok", [button(), r], options), null);
   }
+  for (const tag of ["form", "table"]) {
+    assert.equal(run("grok", [button(), element(tag, {}, [region()])], options), null);
+  }
 });
 
 test("reject missing, duplicate, obscured or malformed meters", () => {
