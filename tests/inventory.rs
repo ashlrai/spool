@@ -3552,7 +3552,11 @@ fn invalid_inventory_path_names_the_path_type_and_fix() {
         fs::remove_dir(&path).unwrap();
 
         let scan_lock = path.with_extension("scan.lock");
-        let lock_name = scan_lock.file_name().unwrap().to_string_lossy().into_owned();
+        let lock_name = scan_lock
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let _ = fs::remove_file(&scan_lock);
         std::os::unix::fs::symlink(p.root().join("outside.lock"), &scan_lock).unwrap();
         let report = p.ok(&refresh);
