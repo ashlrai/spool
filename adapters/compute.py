@@ -299,11 +299,21 @@ def running():
 
 
 def proc(name):
-    with (Path("/proc") / name).open("rb") as file:
-        data = file.read(1024 * 1024 + 1)
-    if len(data) > 1024 * 1024:
-        raise ValueError
-    return data.decode("ascii")
+    file = (Path("/proc") / name).open("rb")
+
+    def lines():
+        read = 0
+        with file:
+            while True:
+                line = file.readline(1024 * 1024 + 1 - read)
+                if not line:
+                    return
+                read += len(line)
+                if read > 1024 * 1024:
+                    raise ValueError
+                yield line.decode("ascii")
+
+    return lines()
 
 
 def linux_cpu(raw, selected=None):
@@ -352,7 +362,8 @@ def linux_memory(raw):
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
     levels = {}
-    for line in raw.splitlines():
+    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
+    for line in lines:
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
             percentage = float(parts[1][6:])
@@ -377,11 +388,11 @@ class Linux:
 
     def snapshot(self):
         cpu = optional(lambda: linux_cpu(proc("stat"), self.selected))
-        vmstat = optional(proc, "vmstat") or ""
-        return (cpu, *linux_counters(vmstat, ("pswpin", "pswpout"), [], self.page))
+        swap = optional(lambda: linux_counters(proc("vmstat"), ("pswpin", "pswpout"), [], self.page))
+        return (cpu, *(swap or [None, None]))
 
     def memory(self):
-        values = linux_memory(optional(proc, "meminfo") or "")
+        values = optional(lambda: linux_memory(proc("meminfo"))) or linux_memory("")
         signal = memory_signal(values["ram_total_bytes"], values["ram_available_bytes"])
         stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
         values["memory_pressure"] = strongest(signal, stalls or "unknown")
