@@ -19,8 +19,9 @@ ROUTINE = "trig_01Synthetic"
 KEY = "synthetic-key-0123"
 PULL = "https://github.com/ashlrai/spool/pull/55"
 # Whoever has another repository is told to leave it alone.
-TASK = ("This is about ashlrai/spool on GitHub. If that is not the repository you have, change nothing."
-        "\n\nRepair it.")
+TASK = ("This is about ashlrai/spool on GitHub. If that is not the repository you have, change nothing. "
+        "Do not wait for a person: if a choice is unclear, make the smallest safe choice and go on; "
+        "if no choice is safe, stop and say why.\n\nRepair it.")
 # Notes how it was called and does what the file `how` says.
 CODEX = """
 import json, os, sys, time
@@ -546,6 +547,13 @@ class ServiceTests(unittest.TestCase):
 
     DEVIN = ["devin", "--organization", "org-1", "--most-acus", "5"]
     PLACE = "api.devin.ai/v3/organizations/org-1/sessions"
+
+    def test_a_task_tells_the_worker_not_to_wait_for_a_person(self):
+        self.replies = [(200, dict(session_id="devin-1"))]
+        self.say(*self.DEVIN, "start")
+        prompt = self.asked[0][2]["prompt"]
+        self.assertIn("Do not wait for a person", prompt)
+        self.assertIn("if no choice is safe, stop and say why", prompt)
 
     def test_devin_gets_the_task_with_a_limit(self):
         self.replies = [(200, dict(session_id="devin-1", url="https://app.devin.ai/sessions/1", status="new"))]

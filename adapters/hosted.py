@@ -379,7 +379,8 @@ def answer(args):
                 )
             # A routine or an environment has a repository of its own, and that can be another one.
             job["task"] = (f"This is about {repository(job['remote'])} on GitHub. If that is not the repository "
-                           f"you have, change nothing.\n\n{job['task']}")
+                           f"you have, change nothing. Do not wait for a person: if a choice is unclear, make "
+                           f"the smallest safe choice and go on; if no choice is safe, stop and say why.\n\n{job['task']}")
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
