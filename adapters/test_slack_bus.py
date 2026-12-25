@@ -94,6 +94,25 @@ class SlackTests(unittest.TestCase):
                          [dict(ROUTE, external_id=answer, thread=parent, text="answer")])
 
 
+    def test_replies_without_the_thread_parent_never_enter_local_mail(self):
+        root, answer = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        calls = []
+
+        def call(action, msg, digest=None, data=None):
+            calls.append(action)
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        row = dict(ts=answer, thread_ts=root, text="answer")
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": [row]}):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(calls, ["thread"])
+
     def test_an_edited_parent_from_another_author_does_not_block_the_thread(self):
         parent, posted, answer = ("1700000000.00000" + n for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
@@ -857,7 +876,8 @@ class BridgeTests(unittest.TestCase):
         before = path.read_bytes()
         self.assertEqual(self.run_spool("bus status")["mailbox"]["remaining"], 1)
         root = self.sent["ts"]
-        page = [dict(ts=root[:-6] + str(100000+i), thread_ts=root, text=f"row-{i}") for i in (1, 2)]
+        page = [self.sent] + [dict(ts=root[:-6] + str(100000+i), thread_ts=root, text=f"row-{i}")
+                              for i in (1, 2)]
         with patch.object(bus, "connected", return_value=USER), \
                 patch.object(bus, "api", return_value={"messages": page}):
             with self.assertRaisesRegex(bus.Hold, "mailbox_full"):
@@ -884,7 +904,8 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(method, "conversations.replies")
             revision = self.run_spool("team status")["revision"]
             self.run_spool(f"team sharing local --revision {revision}")
-            return {"messages": [dict(ts=missing, thread_ts=root, text="PRIVATE_AFTER_REVOCATION")]}
+            return {"messages": [self.sent,
+                                 dict(ts=missing, thread_ts=root, text="PRIVATE_AFTER_REVOCATION")]}
 
         with patch.object(bus, "connected", return_value=USER), patch.object(bus, "api", side_effect=revoke):
             with self.assertRaisesRegex(bus.Hold, "local_hold"):

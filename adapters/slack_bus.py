@@ -391,7 +391,8 @@ def receive(local, token, msg, after=None, replay=False):
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
     rows = data.get("messages")
-    check(isinstance(rows, list) and len(rows) <= 16)
+    check(isinstance(rows, list) and 0 < len(rows) <= 16
+          and isinstance(rows[0], dict) and rows[0].get("ts") == thread)
     receipts = []
     senders = {}
     for index, row in enumerate(rows):
