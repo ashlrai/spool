@@ -323,9 +323,17 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
         assert!(!root.join(kit).exists());
     };
     check("kit", "trusted", "must be an absolute path");
-    check("kit", missing.to_str().unwrap(), "must be an existing directory");
+    check(
+        "kit",
+        missing.to_str().unwrap(),
+        "must be an existing directory",
+    );
     check("kit", root.to_str().unwrap(), "must be empty");
-    check("trusted/kit", empty.to_str().unwrap(), "cannot be inside --devin-workspace");
+    check(
+        "trusted/kit",
+        empty.to_str().unwrap(),
+        "cannot be inside --devin-workspace",
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
