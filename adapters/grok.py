@@ -288,7 +288,7 @@ def inventory(usage):
         entries = [
             entry
             for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-            if os.path.isabs(entry)
+            if os.path.isabs(entry) and os.path.normpath(entry) == entry
         ]
         name = "grok.exe" if WINDOWS else "grok"
         candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
