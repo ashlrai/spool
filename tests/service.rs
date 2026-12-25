@@ -949,6 +949,7 @@ fn a_quiet_round_is_not_read_again_and_again() {
     let finished = &place.events("finished")[0];
     let reads = finished["record_reads"].as_u64().unwrap();
     assert!(reads <= 5, "{finished}");
+    assert_eq!(finished["stop_checks"], json!(0));
     place.end();
 }
 

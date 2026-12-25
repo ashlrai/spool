@@ -791,15 +791,16 @@ impl Keeper<'_> {
         })?;
         self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
         let mut reads = 0;
+        let mut stop_checks = 0;
         loop {
-            reads += self.round()?;
+            reads += self.round(&mut stop_checks)?;
             {
                 // A `start` that comes now waits, and then begins anew.
                 let _hold = hold(state)?;
                 if load(state)?.wanted().next().is_none() {
                     let _ = fs::remove_file(state.join(RECORD));
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error, "record_reads":reads}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":reads, "stop_checks":stop_checks}));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
@@ -829,7 +830,7 @@ impl Keeper<'_> {
     }
 
     /// Starts all of them and comes back once all have ended.
-    fn round(&self) -> Result<u64> {
+    fn round(&self, stop_checks: &mut u64) -> Result<u64> {
         let began = Instant::now();
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
@@ -853,7 +854,12 @@ impl Keeper<'_> {
                 reads += 1;
                 marked = mark;
             }
-            let stops = queue.stop_generation()?;
+            let stops = if book.wanted().any(|(_, kept)| kept.order.stops.is_some()) {
+                *stop_checks += 1;
+                queue.stop_generation()?
+            } else {
+                0
+            };
             let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
             if book.wanted().any(|(_, kept)| kept.halted(stops))
                 || book.commands.iter().any(|(name, kept)| gone(name, kept))
