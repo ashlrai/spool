@@ -386,17 +386,13 @@ fn swift(args: &[&str]) -> Result<Vec<u8>> {
         cfg!(target_os = "macos"),
         "Use the browser reader on this platform"
     );
-    let read_only =
-        args == ["--reload"] || args == ["--open", "--reload"] || args == ["--behind", "--reload"];
     let dir = tempfile::tempdir()?;
     let args = [&["-"], args].concat();
     let result = transport::swift(&args, dir.path(), PANEL.as_bytes(), 35_000, 8192)?;
-    if !result.success && read_only {
-        anyhow::bail!("{}", claude_read_failure(result.code, result.signal));
-    }
     ensure!(
         result.success,
-        "Open the Claude Usage dialog in Chrome and check Accessibility access"
+        "{}",
+        claude_read_failure(result.code, result.signal)
     );
     Ok(result.stdout)
 }
