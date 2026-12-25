@@ -183,6 +183,15 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, this job waits. All others go on." },
+    Words { of: "question.mate", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "Spool sends it this in Messages.", ANSWERED),
+            YOURSELF,
+            way("text", "", "Spool sends it your words in Messages.", ANSWERED),
+        ],
+        best: "",
+        nothing: "If you do nothing, it waits. All others go on." },
     Words { of: "question.elsewhere", several: "",
         ask: "", why: "",
         answers: &[
