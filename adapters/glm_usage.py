@@ -293,7 +293,7 @@ def observe(argv):
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
                 "with each period and window once. Name windows with 1 to 96 letters, digits, "
-                "underscores or hyphens."
+                "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
 
