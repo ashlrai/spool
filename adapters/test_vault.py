@@ -92,6 +92,14 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if self.path == "/parts":
+            data = f"--b\r\nContent-Range: bytes 4-{len(SECRET) - 1}/{len(SECRET)}\r\n\r\n{SECRET[4:]}\r\n--b--\r\n".encode()
+            self.send_response(206)
+            self.send_header("Content-Type", "multipart/byteranges; boundary=b")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/short":
             self.send_response(200)
             self.send_header("Content-Length", "100")
@@ -520,6 +528,12 @@ class VaultTests(unittest.TestCase):
     def test_a_part_of_an_answer_that_could_hide_a_key_is_refused(self):
         reply = self.ask(f"/{self.host}/part", Authorization=TICKET)
         self.assertEqual((reply.status, b"part" in reply.read()), (502, True))
+
+    def test_a_multipart_206_answer_without_content_range_is_refused(self):
+        reply = self.ask(f"/{self.host}/parts", Authorization=TICKET)
+        body = reply.read()
+        self.assertEqual((reply.status, b"part" in body), (502, True))
+        self.assertNotIn(SECRET[4:].encode(), body)
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
