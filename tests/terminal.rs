@@ -830,7 +830,7 @@ fn runs_that_are_too_large_use_nothing_of_the_scan_limit() {
         }
     }
     // The newest four together are exactly as large as one scan may read.
-    for folder in runs {
+    for folder in &runs {
         for n in 0..4 {
             let big = folder.join(format!("big-{n}"));
             fs::create_dir_all(&big).unwrap();
@@ -842,6 +842,18 @@ fn runs_that_are_too_large_use_nothing_of_the_scan_limit() {
     assert_eq!(after["unreadable"], 4, "{after}");
     assert_eq!(after["truncated"], false, "{after}");
     assert_eq!(after["runs"], before["runs"]);
+    for folder in &runs {
+        for n in 4..500 {
+            let big = folder.join(format!("big-{n}"));
+            fs::create_dir_all(&big).unwrap();
+            let file = fs::File::create(big.join("record.json")).unwrap();
+            file.set_len(16 * 1024 * 1024).unwrap();
+        }
+    }
+    let crowded = activity();
+    assert_eq!(crowded["unreadable"], 500, "{crowded}");
+    assert_eq!(crowded["truncated"], false, "{crowded}");
+    assert_eq!(crowded["runs"], before["runs"]);
 }
 
 #[test]

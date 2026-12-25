@@ -354,18 +354,27 @@ pub(crate) fn scan_dirs<T: Send>(
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> (Vec<T>, usize, bool) {
     let found = record_paths(dirs, since, true);
-    let mut truncated = found.len() > most;
+    let mut truncated = false;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;
     let mut paths = Vec::new();
-    for (_, path, size) in found.into_iter().take(most) {
+    let mut counted = 0;
+    for (_, path, size) in found {
+        // Its size alone refuses it, so it costs no read and no limit.
+        let oversized = size > MAX_BODY;
+        if !oversized {
+            if counted == most {
+                truncated = true;
+                continue;
+            }
+            counted += 1;
+        }
         if size > left {
             truncated = true;
-            unreadable += usize::from(size > MAX_BODY);
+            unreadable += usize::from(oversized);
             continue;
         }
-        // Its size alone refuses it, so it costs no read and no limit.
-        if size > MAX_BODY {
+        if oversized {
             unreadable += 1;
             continue;
         }
