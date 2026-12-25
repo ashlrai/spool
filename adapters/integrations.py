@@ -470,7 +470,6 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                    found[keys[0]] = claude_plugins(raw)
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without
                     # --json from a broken one. Each start of the CLI is the slow step.
@@ -478,6 +477,7 @@ def scan(cli, binary, keys, deadline, path=None):
                     if not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text):
                         raise Unsupported()
                     raise
+                found[keys[0]] = claude_plugins(raw)
     except Unsupported:
         fallback = "unsupported"
     except Exception:

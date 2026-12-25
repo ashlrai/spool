@@ -656,6 +656,19 @@ class Integrations(unittest.TestCase):
             self.assertEqual(cli.call_count, starts)
             self.assertNotIn(PRIVATE, json.dumps(result))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_invalid_claude_plugin_json_does_not_recheck_help_options(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugin   Manage plugins\n"
+            self.assertEqual(command[1:], ["plugin", "list", "--json"])
+            return b"{}"
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertEqual(cli.call_count, 2)
+
     def test_refresh_without_home_uses_the_account_home(self):
         home = os.path.abspath(os.sep)
         with (
