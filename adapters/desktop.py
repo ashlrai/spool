@@ -188,7 +188,12 @@ def normalize(data, plan, now):
     require(
         isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
     )
-    require(type(data["version"]) is int and data["version"] == 1 and data["plan"] == plan)
+    require(type(data["version"]) is int and data["version"] == 1)
+    if data["plan"] != plan:
+        raise Failure(
+            f"No reading. The input plan does not match --plan {plan}. "
+            "Pass the matching --plan or send a balance for that plan."
+        )
     observed = data["observed_at"]
     require(type(observed) is int)
     included = data["included"]

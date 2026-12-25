@@ -777,6 +777,23 @@ class IncludedTests(unittest.TestCase):
         repeated = json.dumps(obj).replace('"version":', '"version":1,"version":', 1)
         self.read(repeated.encode(), "max", error=message)
 
+    def test_plan_mismatch_in_stdin_is_named(self):
+        for input_plan, cli_plan in (("pro", "max"), ("max", "pro")):
+            example = desktop.demo(input_plan)["input"]
+            included = {
+                period: dict(remaining_bps=6300, reset_at=NOW + 3600)
+                for period in desktop.PLANS[input_plan]
+            }
+            reading = dict(example, observed_at=NOW, included=included)
+            self.read(
+                reading,
+                cli_plan,
+                error=(
+                    f"No reading. The input plan does not match --plan {cli_plan}. "
+                    "Pass the matching --plan or send a balance for that plan."
+                ),
+            )
+
     def test_demo_reuses_normalized_example(self):
         calls = []
         real_normalize = desktop.normalize
