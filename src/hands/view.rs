@@ -736,14 +736,19 @@ impl View {
         };
         let found: Vec<_> = self.lines.iter().chain(&self.items).filter(means).collect();
         let usable: Vec<_> = found.iter().copied().filter(|l| l.part.usable()).collect();
-        let found = if usable.len() == 1 { usable } else { found };
+        let found = if !usable.is_empty() { usable } else { found };
         let line = match found[..] {
             [line] => line,
             [] => return Ok(None),
             _ => {
                 let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
+                let hint = if found[0].part.usable() {
+                    "Use a reference, such as these:"
+                } else {
+                    "None can be used right now:"
+                };
                 bail!(
-                    "{} fits {} controls. Use a reference, such as these:\n{}",
+                    "{} fits {} controls. {hint}\n{}",
                     name(),
                     found.len(),
                     list(&lines, "", "")

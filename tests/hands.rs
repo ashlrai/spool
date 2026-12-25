@@ -1274,6 +1274,53 @@ fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
 }
 
 #[test]
+fn ambiguous_targets_only_list_usable_controls_for_references() {
+    let button = |disabled: bool| view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        disabled,
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let view_of = |kids| {
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids,
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+
+    let mut kids: Vec<_> = (0..10).map(|_| button(true)).collect();
+    kids.extend([button(false), button(false)]);
+    let error = view_of(kids).target("Add").err().unwrap().to_string();
+    assert!(
+        error.contains("\"Add\" fits 2 controls. Use a reference, such as these:\n"),
+        "{error}"
+    );
+    assert!(!error.contains("disabled"), "{error}");
+    assert_eq!(error.matches("button \"Add\" @").count(), 2, "{error}");
+
+    let error = view_of(vec![button(true), button(true)])
+        .target("Add")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("\"Add\" fits 2 controls. None can be used right now:\n"),
+        "{error}"
+    );
+    assert!(!error.contains("Use a reference"), "{error}");
+}
+
+#[test]
 fn matching_stays_within_the_window_of_each_match() {
     let text = |value: &str| view::Part {
         role: "StaticText".into(),
