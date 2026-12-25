@@ -294,6 +294,12 @@ fn scan_with_hash(
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let hosts = opts.scope.select(pool)?;
     let pool_sha256 = hash(pool)?;
-    let machines = scan_with_hash(pool, state, &hosts, opts.refresh, Some(pool_sha256.as_str()));
+    let machines = scan_with_hash(
+        pool,
+        state,
+        &hosts,
+        opts.refresh,
+        Some(pool_sha256.as_str()),
+    );
     Ok(json!({"version":1,"pool_sha256":pool_sha256,"as_of":now(),"machines":machines}))
 }
