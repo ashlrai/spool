@@ -693,6 +693,9 @@ for value in ["0% used","29% used","100% used"] {
 }
 area.items.append(Node("AXGroup","",Array(repeating:unrelated,count:513)))
 precondition(result() == nil)
+precondition(grantField("1% used" as CFString,"AXValueDescription") == "1% used")
+precondition(grantField(NSNumber(value:1),"AXValueDescription") == nil)
+precondition(grantField(kCFBooleanTrue,"AXValueDescription") == nil)
 
 FileHandle.standardOutput.write(try panelData(captured))
 """
