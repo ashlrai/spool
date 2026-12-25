@@ -651,6 +651,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual([self.say(*self.DEVIN, "stop")["state"] for _ in range(2)], ["stopped", "by_hand"])
         self.assertEqual(self.asked[-1], ("DELETE", self.PLACE + "/devin-1?archive=true", None))
 
+    def test_grok_refuses_a_commit_that_is_not_a_hash(self):
+        self.replies = [(200, dict(agent=dict(id="bc-1")))]
+        self.job["commit"] = "refs/heads/evil"
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("commit", said["why"])
+        self.assertEqual(self.asked, [])
+
     def test_a_grok_session_opens_the_pull_request_and_begins_once(self):
         agent = "bc-00000000-0000-0000-0000-000000000001"
         made = (201, dict(agent=dict(id=agent, url="https://cursor.com/agents/" + agent)))
