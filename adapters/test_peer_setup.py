@@ -665,6 +665,20 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_unremovable_stage_file_does_not_fail_a_completed_upgrade(self):
+        self.prior()
+        original = os.unlink
+
+        def denied(path, *, dir_fd=None):
+            if path.startswith(".worker-stage-"):
+                raise PermissionError(path)
+            original(path, dir_fd=dir_fd)
+
+        with patch.object(os, "unlink", denied):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_already_removed_stage_file_does_not_fail_cleanup(self):
         self.prior()
         original = os.unlink

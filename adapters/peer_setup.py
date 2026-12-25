@@ -160,7 +160,7 @@ def publish(folder, name, payload, previous, guard):
         if item and stamp(item) == cleanup:
             try:
                 os.unlink(stage, dir_fd=folder)
-            except FileNotFoundError:
+            except OSError:
                 pass
 
 
