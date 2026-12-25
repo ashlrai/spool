@@ -114,9 +114,11 @@ def fingerprint(path):
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+        total = 0
         for block in iter(lambda: stream.read(131072), b""):
+            total += len(block)
+            require(total <= before[2])
             digest.update(block)
-            require(stream.tell() <= before[2])
     require(before == stamp(path))
     return before, digest.digest()
 

@@ -1006,6 +1006,38 @@ class WatchTests(unittest.TestCase):
         with patch.object(watch, "os", fake_os):
             self.assertEqual(watch.open_flags(), 0x8000)
 
+    def test_fingerprint_counts_bytes_without_seeking(self):
+        self.source.write_bytes(b"a" * (131072 * 3))
+        real_fdopen = os.fdopen
+        tells = 0
+
+        class CountingStream:
+            def __init__(self, stream):
+                self._stream = stream
+
+            def __enter__(self):
+                self._stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._stream.__exit__(*args)
+
+            def read(self, size=-1):
+                return self._stream.read(size)
+
+            def tell(self):
+                nonlocal tells
+                tells += 1
+                return self._stream.tell()
+
+        with patch.object(
+            watch.os, "fdopen", lambda fd, mode: CountingStream(real_fdopen(fd, mode))
+        ):
+            mark, digest = watch.fingerprint(self.source)
+        self.assertEqual(tells, 0)
+        self.assertEqual(mark[2], 131072 * 3)
+        self.assertEqual(len(digest), 32)
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())
