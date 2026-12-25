@@ -1264,6 +1264,11 @@ class PublishTests(unittest.TestCase):
         self.assertLess(consumed * 10, len(history))
         self.assertEqual(publish.entry_for(path, "v0.1.49"), f"Entry 49 {'x' * 90}.")
 
+    def test_a_docs_title_stops_at_a_unicode_line_separator(self):
+        path = self.root / "page.md"
+        path.write_text("# Page\u2028Following text\n", encoding="utf-8")
+        self.assertEqual(publish.heading(path), "Page")
+
     def test_an_empty_docs_file_does_not_stop_the_release_notes(self):
         root = self.root / "empty-doc"
         (root / "docs").mkdir(parents=True)
