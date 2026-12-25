@@ -657,6 +657,7 @@ def publish(given, every=0, at_once=False):
     # Main moved on while the packages were built.
     newest_main()
     published = drafted(tag)
+    require(published, f"GitHub does not list {tag} after publication. Run this again.")
     website(published)
     formula(published)
 
