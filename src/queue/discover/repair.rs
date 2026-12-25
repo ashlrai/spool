@@ -135,14 +135,7 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            let path = checked_file(
-                &root,
-                state,
-                pool_file,
-                name,
-                "repair file",
-                "repair files",
-            )?;
+            let path = checked_file(&root, state, pool_file, name, "repair file", "repair files")?;
             let rel = path
                 .strip_prefix(&root)
                 .ok()
