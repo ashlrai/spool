@@ -234,7 +234,8 @@ function readDashboard(source, account, labels, offers) {
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
     const tables = [...document.querySelectorAll("table")].filter(table => {
-      if (!rendered(table) || table.tHead?.rows.length !== 1) return false;
+      if (!rendered(table) || table.parentElement?.closest(unsafe) ||
+          table.tHead?.rows.length !== 1) return false;
       const cells = [...table.tHead.rows[0].cells];
       return cells.length === headers.length && cells.every((cell, i) =>
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
