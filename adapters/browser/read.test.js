@@ -650,3 +650,32 @@ test("Claude usage stops at containers shared with a deeper meter card", () => {
   ]);
   assert.deepEqual(run("claude", [dialog]), [week]);
 });
+
+test("Claude usage checks only capped meters when verifying card wrappers", () => {
+  const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, ...extra]);
+  let checks = 0;
+  for (const card of p.children.slice(1)) {
+    const orig = card.contains;
+    card.contains = function (node) {
+      checks++;
+      return orig.call(this, node);
+    };
+  }
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(checks, 0);
+
+  const deepBar = element("div", { role: "meter", "aria-valuetext": daily[1] });
+  let deep = element("div", {}, [deepBar], [daily[0], daily[2]].join("\n"));
+  for (let i = 0; i < 6; i++) deep = element("div", {}, [deep]);
+  deep.parentElement = p;
+  p.children.push(deep);
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(checks, extra.length + 1);
+
+  const nested = element("div", { role: "meter", "aria-valuetext": daily[1] }, [
+    element("div", { role: "meter", "aria-valuetext": week[1] }),
+  ], [week[0], week[2]].join("\n"));
+  const dialog = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), nested]);
+  assert.equal(run("claude", [dialog]), null);
+});

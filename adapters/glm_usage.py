@@ -317,15 +317,19 @@ def observe(argv):
         try:
             if sys.stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
-            elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
-                problem = "Standard input is a saved file, not a fresh quota response."
             else:
-                try:
-                    raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
-                except FutureTimeout:
-                    # An idle pipe must not hold the one-shot process open, as with --fetch.
-                    raw = b""
-                problem = None if raw else "No quota response arrived on stdin."
+                mode = os.fstat(sys.stdin.fileno()).st_mode
+                if stat.S_ISREG(mode):
+                    problem = "Standard input is a saved file, not a fresh quota response."
+                elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
+                    raise ValueError()
+                else:
+                    try:
+                        raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                    except FutureTimeout:
+                        # An idle pipe must not hold the one-shot process open, as with --fetch.
+                        raw = b""
+                    problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:

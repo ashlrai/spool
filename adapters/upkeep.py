@@ -1574,9 +1574,19 @@ def apply(install, target):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
+        if message.startswith("argument --tool: invalid choice:"):
+            problem = "The --tool value is not one of the supported tool names."
+        elif message.startswith("argument --claude-channel: invalid choice:"):
+            problem = "The --claude-channel value is neither latest nor stable."
+        elif message.startswith("unrecognized arguments:"):
+            problem = "An option or positional value is not part of this command."
+        elif message.startswith("argument --"):
+            problem = "An option is missing its value or has an unexpected value."
+        else:
+            problem = "The command line is incomplete or inconsistent."
         self.exit(
             2,
-            "Nothing was updated. Invalid upkeep request. "
+            f"Nothing was updated. {problem} "
             "Run with --help for valid options and tool names.\n",
         )
 

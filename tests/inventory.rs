@@ -95,6 +95,7 @@ mod spec {
     pub struct Pool {
         pub groups: Map<Group>,
         pub resources: Map<Resource>,
+        pub checks: Vec<String>,
     }
 
     pub struct Group {
@@ -127,9 +128,17 @@ mod spec {
 
     pub static HASH_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+    pub fn digest(_: &[u8]) -> String {
+        String::new()
+    }
+
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
         HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(String::new())
+    }
+
+    pub fn read<T: serde::de::DeserializeOwned>(_: &std::path::Path) -> anyhow::Result<T> {
+        anyhow::bail!("offline")
     }
 
     pub fn unique_map<'de, D, T>(data: D) -> Result<Map<T>, D::Error>
@@ -219,6 +228,49 @@ mod fleet {
         hosts.iter().map(|h| (h.clone(), read(h))).collect()
     }
 }
+
+#[allow(dead_code)]
+mod transport {
+    use anyhow::Result;
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+    use std::path::Path;
+
+    pub const PYTHON: &str = "python3";
+
+    pub struct Output {
+        pub success: bool,
+        pub stdout: Vec<u8>,
+    }
+
+    pub fn with_runtime_bytes(body: &[u8]) -> Vec<u8> {
+        body.to_vec()
+    }
+
+    pub fn invoke(
+        argv: &[String],
+        _: &Path,
+        stdin: &[u8],
+        _: u64,
+        _: usize,
+        _: &[String],
+    ) -> Result<Output> {
+        Ok(Output {
+            success: true,
+            stdout: json!({"argv": argv, "stdin": String::from_utf8_lossy(stdin)})
+                .to_string()
+                .into_bytes(),
+        })
+    }
+
+    pub fn object<T: DeserializeOwned>(stdout: &[u8]) -> Result<T> {
+        Ok(serde_json::from_slice(stdout)?)
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../src/fleet.rs"]
+mod fleet_transport;
 
 fn private(path: &Path, mode: u32) {
     #[cfg(unix)]
@@ -2772,4 +2824,31 @@ fn first_machine_sample_never_trusts_reported_model_server_idle_time() {
     let peer = &report["machines"][PEER];
     assert_eq!(peer["idle_models"], json!([]));
     assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+}
+
+#[test]
+fn local_delivery_with_files_stops_reading_the_script_before_the_payload() {
+    let pool = spec::Pool::default();
+    let body = b"print(1)\n";
+    let files = b"payload";
+    let args = vec!["--flag".to_owned()];
+
+    let plain: Value = fleet_transport::deliver(&pool, "local", body, &[], &args, 1_000).unwrap();
+    assert_eq!(plain["argv"], json!(["python3", "-I", "-S", "-", "--flag"]));
+    assert_eq!(plain["stdin"], "print(1)\n");
+
+    let with_files: Value =
+        fleet_transport::deliver(&pool, "local", body, files, &args, 1_000).unwrap();
+    assert_eq!(
+        with_files["argv"],
+        json!([
+            "python3",
+            "-I",
+            "-S",
+            "-c",
+            format!("import sys;exec(sys.stdin.buffer.read({}))", body.len()),
+            "--flag"
+        ])
+    );
+    assert_eq!(with_files["stdin"], "print(1)\npayload");
 }

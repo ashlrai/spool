@@ -153,7 +153,7 @@ def label(text, limit=80):
     text = " ".join(str(text).split())
     if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
         return None
-    if any(ord(c) < 32 for c in text):
+    if not text.isprintable():
         return None
     return text
 

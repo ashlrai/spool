@@ -124,7 +124,16 @@ pub fn deliver<T: DeserializeOwned>(
     );
     let body = crate::transport::with_runtime_bytes(body);
     let (argv, env) = if host == LOCAL {
-        let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into(), "-".into()];
+        let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into()];
+        if files.is_empty() {
+            cmd.push("-".into());
+        } else {
+            cmd.push("-c".into());
+            cmd.push(format!(
+                "import sys;exec(sys.stdin.buffer.read({}))",
+                body.len()
+            ));
+        }
         cmd.extend_from_slice(args);
         (
             cmd,

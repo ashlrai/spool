@@ -582,6 +582,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_devnull_opened_as_stdout_is_not_closed_again(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=1), patch.object(os, "dup2"), \
+                patch.object(os, "close") as close:
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+        close.assert_not_called()
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):

@@ -306,7 +306,8 @@ def inventory(usage):
                     info["usage"] = "unsupported"
                     return info
             homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
-            home = next((path for path in homes if path and os.path.isabs(path)), None)
+            absolute = (path for path in homes if path and os.path.isabs(path))
+            home = next(filter(os.path.isdir, absolute), None)
             if not home:
                 info["usage"] = "missing_home"
                 return info

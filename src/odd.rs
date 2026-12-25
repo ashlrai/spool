@@ -200,16 +200,16 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let copied: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
-    drop(valid);
-    let valid = copied;
+    let valid: Vec<Vec<u8>> = valid
+        .into_iter()
+        .map(|text| text.as_ref().to_vec())
+        .collect();
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
-    let (done, end) = mpsc::channel::<()>();
+    let (done, end) = mpsc::channel();
     let now = given.clone();
     let stopped = stop.clone();
-    let worker = std::thread::spawn(move || {
-        let _done = done;
+    std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
@@ -223,28 +223,26 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 .iter()
                 .all(|text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
             {
-                None
-            } else {
-                let mut odd = Odd::new(5);
-                let mut text = Vec::new();
-                let took = std::iter::from_fn(|| {
-                    if stopped.load(Ordering::Acquire) {
-                        return None;
-                    }
-                    odd.fill(&valid, &mut text);
-                    Some(give(&text))
+                return None;
+            }
+            let mut odd = Odd::new(5);
+            let mut text = Vec::new();
+            Some(
+                std::iter::from_fn(|| {
+                    (!stopped.load(Ordering::Acquire)).then(|| {
+                        odd.fill(&valid, &mut text);
+                        give(&text)
+                    })
                 })
                 .flatten()
                 .take(MANY)
                 .filter(|&took| took)
-                .count();
-                Some(took)
-            }
+                .count(),
+            )
         }));
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
-        drop(_done);
-        result
+        let _ = done.send(result.ok());
     });
     let last = || {
         let (input, bytes, _) = *given.lock().unwrap();
@@ -252,38 +250,39 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     };
     let mut progress = (0, 0, false);
     let mut idle = Instant::now();
-    let a_moment = Duration::from_millis(10);
-    while let Err(mpsc::RecvTimeoutError::Timeout) = end.recv_timeout(a_moment) {
-        let now = *given.lock().unwrap();
-        if now != progress {
-            progress = now;
-            idle = Instant::now();
-        } else if idle.elapsed() >= patience {
-            stop.store(true, Ordering::Release);
-            if now.2 {
-                panic!(
-                    "reader did not finish cleaning up within {} seconds after {}; make reader cleanup return",
-                    patience.as_secs(),
-                    last()
-                );
-            }
-            panic!(
-                "no answer within {} seconds to {}; make the reader return for every input",
-                patience.as_secs(),
+    let took = loop {
+        match end.recv_timeout(Duration::from_millis(10)) {
+            Ok(Some(Some(took))) => break took,
+            Ok(Some(None)) => panic!(
+                "an example is no longer valid: {}; broaden the reader or correct the example",
                 last()
-            );
+            ),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = *given.lock().unwrap();
+                if now != progress {
+                    progress = now;
+                    idle = Instant::now();
+                } else if idle.elapsed() >= patience {
+                    stop.store(true, Ordering::Release);
+                    if now.2 {
+                        panic!(
+                            "reader did not finish cleaning up within {} seconds after {}; make reader cleanup return",
+                            patience.as_secs(),
+                            last()
+                        );
+                    }
+                    panic!(
+                        "no answer within {} seconds to {}; make the reader return for every input",
+                        patience.as_secs(),
+                        last()
+                    );
+                }
+            }
+            Ok(None) | Err(_) => panic!(
+                "the reader panicked before answering {}; fix the reader and run again",
+                last()
+            ),
         }
-    }
-    let took = match worker.join() {
-        Ok(Ok(Some(took))) => took,
-        Ok(Ok(None)) => panic!(
-            "an example is no longer valid: {}; broaden the reader or correct the example",
-            last()
-        ),
-        Ok(Err(_)) | Err(_) => panic!(
-            "the reader panicked before answering {}; fix the reader and run again",
-            last()
-        ),
     };
     // What is always turned away at the door tests only the door.
     assert!(

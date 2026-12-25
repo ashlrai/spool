@@ -148,7 +148,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       }
       if (ticket !== generation || !await current(state) || ticket !== generation) return null;
       if (!state.loaded || state.url !== page) continue;
-      if (!result) return null;
+      if (!result) continue;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
           (documentId && entry.documentId !== documentId)) {

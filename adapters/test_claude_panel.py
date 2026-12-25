@@ -951,6 +951,12 @@ reads = [:]
 precondition((try? View())?.rows == [week])
 precondition(childReads[foreignFrame] == nil)
 precondition(reads[foreignDialog] == nil && childReads[foreignDialog] == nil)
+fields[foreignFrame]!["AXURL"] = URL(string:"https://claude.ai/new")!
+reads = [:]
+childReads = [:]
+precondition((try? View())?.rows == [week])
+precondition(childReads[foreignFrame] == nil)
+precondition(reads[foreignDialog] == nil && childReads[foreignDialog] == nil)
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])

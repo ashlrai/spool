@@ -506,12 +506,9 @@ class Email:
         self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
         raw = setup.get("cursor")
         if raw:
-            text = str(raw)
-            if ":" in text:
-                validity, uid = text.split(":", 1)
-                self.validity, self.after = int(validity), int(uid)
-            else:
-                self.after = int(text)
+            first, sep, uid = str(raw).partition(":")
+            self.validity = int(first) if sep else None
+            self.after = int(uid if sep else first)
         self.subjects = {}
 
     def inbox(self):
@@ -570,9 +567,7 @@ class Email:
                     chat=self.me)
 
     def position(self):
-        if self.validity is None:
-            return str(self.after)
-        return f"{self.validity}:{self.after}"
+        return str(self.after) if self.validity is None else f"{self.validity}:{self.after}"
 
     @staticmethod
     def generation(box, name):
@@ -581,8 +576,7 @@ class Email:
             if item is None:
                 continue
             try:
-                token = item.split()[0] if isinstance(item, (bytes, str)) else item
-                return int(token)
+                return int(item.split()[0] if isinstance(item, (bytes, str)) else item)
             except (IndexError, TypeError, ValueError):
                 continue
         raise Trouble("offline")

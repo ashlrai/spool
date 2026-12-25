@@ -82,7 +82,11 @@ def date_time(value, zone):
         )
     )
     local = datetime.strptime(clock, "%b %d, %Y, %I:%M %p")
-    require(shown in zone_names(local, zone))
+    if shown not in zone_names(local, zone):
+        key = getattr(zone, "key", str(zone))
+        raise TimeZoneMismatch(
+            f"displayed time zone {shown!r} does not match --timezone {key!r}"
+        )
     return timestamp(local, zone)
 
 
@@ -201,6 +205,10 @@ class CaptureFailed(ValueError):
 
 class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
+
+
+class TimeZoneMismatch(ValueError):
+    """A displayed time zone suffix does not match the chosen IANA zone."""
 
 
 class ResetDue(ValueError):
@@ -493,6 +501,11 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page was read, but the completed observation "
             "could not be written to standard output."
+        )
+    except TimeZoneMismatch as error:
+        sys.exit(
+            f"No observation. The page was read, but {error}. "
+            "Correct --timezone to match the page, then run again."
         )
     except Exception:
         sys.exit(

@@ -282,6 +282,17 @@ impl Options {
             }
             pins.insert(file);
         }
+        for arg in &self.verify[1..] {
+            let Ok(path) = root.join(arg.as_str()).canonicalize() else {
+                continue;
+            };
+            let worker = files.iter().any(|p| same_file(&root.join(p), &path));
+            let pinned = pins.iter().any(|p| same_file(p, &path));
+            ensure!(
+                worker || pinned || !path.is_file(),
+                "verifier argument {arg:?} is an unpinned file; list it with --pin or use a worker file"
+            );
+        }
         Ok(Mission {
             version: 1,
             family: self.family,

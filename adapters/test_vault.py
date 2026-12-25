@@ -207,6 +207,22 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(scan.call_count, 1)
         self.assertEqual(out[0][1], " ".join(key["secret"] for key in keys))
 
+    def test_all_headers_are_searched_for_stand_ins_in_one_pass(self):
+        keys = [
+            {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+             "hosts": [self.host], "mark": str(self.mark)}
+        ]
+        scan = MagicMock(wraps=vault.tickets((TICKET,)))
+        pair = base64.b64encode(f"git:{TICKET}".encode()).decode()
+        headers = [(f"X-Key-{i}", TICKET) for i in range(9)]
+        headers.append(("Authorization", f"Basic {pair}"))
+        with patch.object(vault, "tickets", return_value=scan):
+            out, pairs = vault.unlock(keys, self.host, headers)
+        self.assertEqual(scan.call_count, 1)
+        secret = base64.b64encode(f"git:{SECRET}".encode()).decode()
+        self.assertEqual([value for _, value in out], [SECRET] * 9 + [f"Basic {secret}"])
+        self.assertEqual([pair["secret"] for pair in pairs], [secret])
+
     def test_the_stand_in_search_is_made_once_for_the_keys(self):
         keys = self.door.RequestHandlerClass.keys
         scan = MagicMock(wraps=vault.tickets)

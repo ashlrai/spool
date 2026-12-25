@@ -1128,6 +1128,28 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2)[0]["event"], "refused")
         self.assertFalse(self.calls.exists())
 
+    def test_nul_in_mission_paths_is_invalid(self):
+        spec = json.loads(self.mission.read_text())
+        for patch_spec in (
+            dict(root="bad\x00"),
+            dict(files=["a\x00b"]),
+            dict(verify_files=["guard\x00.py"]),
+        ):
+            with self.subTest(patch_spec=patch_spec):
+                self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_invalid_mission_file_path_is_named(self):
         spec = json.loads(self.mission.read_text())
         for name in (

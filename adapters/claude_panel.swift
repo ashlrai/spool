@@ -98,7 +98,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         let r = role(n)
         let kind = r == "AXGroup" ? subrole(n) : r
         let frame = r == "AXWebArea"
-        if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"].contains(kind) || (frame && !permitted(n)) {
+        if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"].contains(kind) || (frame && !UsageSite.claude.urls.contains(address(n) ?? "")) {
             continue
         }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)

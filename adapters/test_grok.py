@@ -598,6 +598,22 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory", "--usage"])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
 
+    def test_usage_probe_rejects_a_home_that_is_not_a_directory(self):
+        file_home = self.root / "file-home"
+        file_home.write_text("")
+        os.environ["HOME"] = str(file_home)
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "missing_home"))
+        run.assert_called_once()
+
     def test_usage_probe_reports_a_missing_home(self):
         os.environ.pop("HOME")
         if grok.WINDOWS:

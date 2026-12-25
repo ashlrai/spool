@@ -45,7 +45,8 @@ class PacketTests(unittest.TestCase):
                     bus.packet(self.args, "preview")
 
     def test_invisible_formatting_is_rejected_before_the_shortcut(self):
-        for text in ["approve\u200b now", "approve\u202e now", "approve\U000e0020 now"]:
+        for text in ["approve\u200b now", "approve\u202e now", "approve\U000e0020 now",
+                     "approve\u2028 now", "approve\u2029 now"]:
             data = json.dumps(dict(self.row, text=text)).encode()
             output = SimpleNamespace(returncode=0, stdout=data)
             with patch.object(bus.subprocess, "run", return_value=output):
