@@ -333,6 +333,44 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(loads.call_count, 1)
 
+    def test_codex_start_stops_reading_a_busy_log_at_its_deadline(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        now, real = [0.0], Path.open
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write((b"x\n" * (1 << 15)) * 2)
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    if data:
+                        now[0] += 0.5
+                    return data
+
+                file.read = counted
+            return file
+
+        def wait(_):
+            now[0] += 0.5
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(Path, "open", opened), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]), \
+                self.assertRaises(TimeoutError):
+            hosted.codex_start(args, self.job)
+
     def test_codex_start_reads_the_log_after_the_final_wait(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)

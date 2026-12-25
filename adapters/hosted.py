@@ -122,6 +122,9 @@ def codex_start(args, job):
                     return started("codex", event["thread_id"])
                 if not chunk:
                     break
+                over = run.poll() is not None
+                if not over and time.monotonic() >= end:
+                    break
             if over or time.monotonic() >= end:
                 break
             time.sleep(min(0.2, max(0, end - time.monotonic())))
