@@ -444,6 +444,11 @@ print(commands[tuple(sys.argv[2:])])
         split.feed(b"n\n")
         self.assertTrue(split.done())
 
+    def test_embedded_plan_at_the_chunk_tail_is_not_a_word(self):
+        scan = grok.UsageScan()
+        scan.feed(b"  usage    " + b"x" * 64 + b"plan ")
+        self.assertFalse(scan.end())
+
     def test_help_fast_path_resets_at_newline_without_extra_token_scan(self):
         scan = grok.UsageScan()
         with patch("grok.TOKEN_START", wraps=grok.TOKEN_START) as start:

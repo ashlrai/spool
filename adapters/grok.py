@@ -107,8 +107,12 @@ class UsageScan:
                     while True:
                         match = PLAN_WORD(chunk, at, limit)
                         if match is None:
-                            self.plan = 0
-                            pos = newline if newline >= 0 else limit - 5
+                            if newline >= 0:
+                                self.plan = 0
+                                pos = newline
+                            else:
+                                pos = limit - 5
+                                self.plan = 0 if TOKEN_END(chunk, pos - 1, pos) is not None else 6
                             break
                         if match.start() != 0 or self.plan == 0:
                             if match.end() < len(chunk):
