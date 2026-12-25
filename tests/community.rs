@@ -1626,3 +1626,30 @@ fn paused_account_replay_stages_the_pause_once_and_binary_searches_restarts() {
         "restart search should not linearly scan every timestamp"
     );
 }
+
+#[test]
+fn paused_account_after_side_stages_b_until_it_pauses() {
+    let source = include_str!("../src/community/cases.rs");
+    let starts = source
+        .split_once("fn starts([a, b, c, s]: Numbers)")
+        .expect("starts should replay both sides in one call")
+        .1
+        .split_once("\n/// Who gets the next job")
+        .unwrap()
+        .0;
+    let after = starts
+        .split_once("if changed == 1 {")
+        .expect("after side branch missing from starts")
+        .1
+        .split_once("ledger.pause_group(")
+        .unwrap()
+        .0;
+    assert!(
+        after.contains("while let Some(next) = accepts(pool, &ledger, \"b\","),
+        "{after}"
+    );
+    assert!(
+        !after.contains("accepts(pool, &ledger, \"b\", stop).is_none()"),
+        "{after}"
+    );
+}
