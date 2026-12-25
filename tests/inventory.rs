@@ -31,7 +31,17 @@ const DISABLED: &str = "disabled.invalid";
 #[path = "../src/integrations.rs"]
 mod catalog;
 
-use catalog as integrations;
+mod integrations {
+    use crate::{catalog, spec::Resource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static ADAPTER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn adapter<'a>(resource: &'a Resource, billing: &'a str) -> (&'a str, Option<&'a str>) {
+        ADAPTER_CALLS.fetch_add(1, Ordering::SeqCst);
+        catalog::adapter(resource, billing)
+    }
+}
 
 // The sign-in report, with the same stand-ins.
 #[allow(dead_code)]
@@ -134,11 +144,15 @@ mod fleet {
     use anyhow::{Result, bail};
     use std::{
         path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     pub const LOCAL: &str = "local";
     pub static READS: AtomicUsize = AtomicUsize::new(0);
+    pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
     pub struct Scope {}
@@ -786,6 +800,8 @@ fn a_failed_connector_scan_says_how_to_recover() {
 
 #[test]
 fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
     let hosts = ["local", PEER].map(String::from);
     let pool = spec::Pool::default();
     let reads = |refresh: bool| {
@@ -806,6 +822,50 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     }
     let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count, 2);
+}
+
+#[test]
+fn sign_in_scan_classifies_each_selected_worker_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pool = spec::Pool::default();
+    pool.groups.insert(
+        "plan".into(),
+        spec::Group {
+            billing: "subscription".into(),
+            windows: vec![],
+        },
+    );
+    let worker = |host: Option<&str>, disabled: bool| spec::Resource {
+        group: "plan".into(),
+        host: host.map(str::to_owned),
+        command: vec!["python3".into(), "worker.py".into(), "devin".into()],
+        target: None,
+        disabled,
+        probe: false,
+        capabilities: vec![],
+        windows: vec![],
+    };
+    pool.resources.insert("a".into(), worker(None, false));
+    pool.resources.insert("b".into(), worker(Some(PEER), false));
+    pool.resources
+        .insert("c".into(), worker(Some("peer2.invalid"), false));
+    pool.resources
+        .insert("other".into(), worker(Some("elsewhere.invalid"), false));
+    pool.resources.insert("off".into(), worker(None, true));
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    integrations::ADAPTER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(
+        integrations::ADAPTER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert_eq!(view["local"]["providers"]["devin"]["workers"], json!(["a"]));
+    assert_eq!(view["local"]["providers"]["claude"]["workers"], json!([]));
+    assert_eq!(view[PEER]["providers"]["devin"]["workers"], json!(["b"]));
+    assert_eq!(
+        view["peer2.invalid"]["providers"]["devin"]["workers"],
+        json!(["c"])
+    );
 }
 
 fn connector_labels() -> Vec<&'static str> {

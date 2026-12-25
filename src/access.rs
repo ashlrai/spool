@@ -10,7 +10,12 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::UNIX_EPOCH,
+};
 
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
@@ -143,6 +148,22 @@ pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
 }
 
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
+    let wanted: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
+    let mut by_host: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
+    for (worker, w) in &pool.resources {
+        let host = w.host.as_deref().unwrap_or(LOCAL);
+        if w.disabled || w.target.is_some() || !wanted.contains(host) {
+            continue;
+        }
+        if let ("cli", Some(id)) = integrations::adapter(w, &pool.groups[&w.group].billing) {
+            by_host
+                .entry(host)
+                .or_default()
+                .entry(id)
+                .or_default()
+                .push(worker.as_str());
+        }
+    }
     fleet::parallel(hosts, |host| {
         let cached = || Access::cached(state, pool, host);
         let (view, cache_error, reason) = if refresh {
@@ -210,19 +231,12 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     && at.saturating_sub(row.observed_at) < FRESH_FOR
             );
         }
+        let by_provider = by_host.get(host);
         for (id, program) in agents::programs() {
-            let workers: Vec<_> = pool
-                .resources
-                .iter()
-                .filter_map(|(worker, w)| {
-                    let provider = integrations::adapter(w, &pool.groups[&w.group].billing);
-                    (!w.disabled
-                        && w.target.is_none()
-                        && w.host.as_deref().unwrap_or(LOCAL) == host
-                        && provider == ("cli", Some(id)))
-                        .then_some(worker)
-                })
-                .collect();
+            let workers = by_provider
+                .and_then(|providers| providers.get(id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let mut info = view
                 .as_ref()
                 .and_then(|v| v.providers.get(program))
