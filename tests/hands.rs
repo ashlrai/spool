@@ -872,9 +872,7 @@ fn an_interrupted_write_never_becomes_an_action_that_happened() {
 fn a_run_name_cannot_send_the_record_outside_the_runs_folder() {
     let project = Project::new();
     for run in ["..", "../shared", "../../escape"] {
-        let see = [
-            "hands", "--worker", "maker", "--run", run, "see", "Mail",
-        ];
+        let see = ["hands", "--worker", "maker", "--run", run, "see", "Mail"];
         let (code, _, why) = project.spool(&see);
         assert_eq!(code, 2, "{run}: {why}");
         assert!(
