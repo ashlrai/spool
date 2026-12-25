@@ -774,8 +774,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 && !(prev.duet && tracks_duet(pool) && p.duet_valid(at))
             {
                 let prev = prev.clone();
-                let (observed, current) =
-                    decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
+                let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
                 if !observed.duet
                     && observed == prev
                     && (!tracks_duet(pool)
