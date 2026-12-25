@@ -296,7 +296,7 @@ def setup(worker_sha256, expected, payload_hex):
             unchanged(saved is None or saved[1] == previous[1])
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
         def prune():
-            with os.scandir(folder) as entries:
+            with suppress(OSError), os.scandir(folder) as entries:
                 for entry in entries:
                     name = entry.name
                     stale_stage = name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
