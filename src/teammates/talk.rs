@@ -19,6 +19,7 @@ const KEPT: usize = 400;
 const HOUR: u64 = 3600;
 /// How long nothing happens before Spool asks, asks once more, and gives up.
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
+const NO_MAC: &str = "Only a Mac can write in Messages.";
 
 /// What a line does with the issue it is about.
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -223,7 +224,7 @@ fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
     let out = match transport::run(command, script.as_bytes(), 60_000, 4096) {
         Err(error) => match error.root_cause().downcast_ref::<io::Error>() {
             Some(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Err("Only a Mac can write in Messages.".into()));
+                return Ok(Err(NO_MAC.into()));
             }
             _ => return Err(error),
         },
@@ -321,10 +322,110 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
         let seen = seen.filter(|seen| seen.failed.is_none());
         if let (Some(work), Some(seen)) = (of.work(), seen) {
             // It stands in the talk, and one of them keeps nobody else waiting.
-            let _ = supply(pool, state, &mut all, name, of, work, seen);
+            if !rests(all.get(name)) {
+                let _ = supply(pool, state, &mut all, name, of, work, seen);
+            }
         }
     }
     Ok(())
+}
+
+/// Whatever kept a line from going out is hardly over after five minutes.
+fn rests(lines: Option<&Vec<Line>>) -> bool {
+    let last = lines.and_then(|lines| lines.last());
+    last.is_some_and(|l| l.sent == Some(false) && now() < l.at + HOUR)
+}
+
+/// What stopped the talk with one of them, so that only a person can let it go on.
+pub(crate) struct Stop {
+    pub name: String,
+    pub issue: Option<u64>,
+    pub at: u64,
+    /// Why Messages took nothing. Without this it gave no answer and lost its issue.
+    pub why: Option<String>,
+}
+
+pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
+    if pool.teammates.values().all(|of| of.messages.is_none()) {
+        return vec![];
+    }
+    let mut all = talks(state).unwrap_or_default();
+    let stop = |(name, of): (&String, &Teammate)| {
+        let last = all.get_mut(name)?.pop()?;
+        // Another computer can do nothing about Messages on a Mac.
+        let refused = last.sent == Some(false) && last.why.as_deref() != Some(NO_MAC);
+        let silent = last.step == Step::Back && of.work().is_some();
+        (of.messages.is_some() && (refused || silent)).then(|| Stop {
+            name: name.clone(),
+            issue: last.issue,
+            at: last.at,
+            why: last.why.filter(|_| refused),
+        })
+    };
+    pool.teammates.iter().filter_map(stop).collect()
+}
+
+/// A person took away what stopped the talk with these. What did not go out goes out now,
+/// and one without a sign gets work again.
+pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
+    let stops = stops(pool, state);
+    for name in names {
+        ensure!(
+            pool.teammates.contains_key(name),
+            "the pool has no teammate {name}"
+        );
+        ensure!(
+            stops.iter().any(|stop| stop.name == *name),
+            "nothing stopped the talk with {name}"
+        );
+    }
+    super::look(pool, state)?;
+    let seen: Map<Seen> = read(&super::path(state))?;
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let mut sent = vec![];
+    for name in names {
+        let of = &pool.teammates[name];
+        let lines = all.get_mut(name).context("talk")?;
+        let count = lines.len();
+        let last = lines.last().context("line")?;
+        let refused = last.sent == Some(false);
+        if last.step == Step::Back {
+            lines.push(Line {
+                by: "you".into(),
+                issue: None,
+                project: None,
+                ..Line::new("It gets work again.".into(), "", 0, Step::Done)
+            });
+            save(&state.join("talks.json"), &all)?;
+        }
+        match (of.work(), &of.messages) {
+            (Some(work), _) => {
+                let seen = seen.get(name).context("teammate")?;
+                if let Some(why) = &seen.failed {
+                    bail!("{why}");
+                }
+                supply(pool, state, &mut all, name, of, work, seen)?;
+            }
+            (None, Some(to)) if refused => {
+                let line = all.get_mut(name).and_then(Vec::pop).context("line")?;
+                let line = Line {
+                    at: now(),
+                    sent: None,
+                    why: None,
+                    ..line
+                };
+                post(state, &mut all, name, to, line)?;
+            }
+            _ => {}
+        }
+        let last = all[name].last();
+        let new = refused || all[name].len() > count;
+        if last.is_some_and(|l| new && l.by == "spool" && l.sent == Some(true)) {
+            sent.push(name);
+        }
+    }
+    Ok(json!({"resumed":names,"sent":sent}))
 }
 
 fn supply(
@@ -339,10 +440,6 @@ fn supply(
     let at = now();
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     let last = lines.last();
-    // Whatever kept it from going out is hardly over after five minutes.
-    if last.is_some_and(|l| l.sent == Some(false) && at < l.at + HOUR) {
-        return Ok(());
-    }
     let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
     let own = has(lines);
     let ready = ready(state, project, label)?;

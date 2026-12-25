@@ -292,6 +292,17 @@ fn linked(thing: &Value, word: &str) -> Vec<String> {
     links.map(|l| l[1].as_str().unwrap().to_owned()).collect()
 }
 
+/// The commands in the table below this title of the page.
+fn documented(title: &str) -> Vec<Vec<&'static str>> {
+    let page = include_str!("../docs/map.md").split_once(title).unwrap().1;
+    let part = page.split("\n## ").next().unwrap();
+    let command = |line: &'static str| {
+        let (_, words) = line.split_once("`spool map ")?;
+        Some(words.split_once('`')?.0.split_whitespace().collect())
+    };
+    part.lines().filter_map(command).collect()
+}
+
 fn changed(f: &Factory) {
     let at = now();
     let a = "improve-main-usage-1";
@@ -350,24 +361,8 @@ fn the_change_and_decision_questions_have_recorded_answers() {
         rows.map(|r| r.to_string()).join("\n") + "\nnot a receipt\n",
     )
     .unwrap();
-    let examples = include_str!("../docs/map.md")
-        .split("## Ask about changes and decisions")
-        .nth(1)
-        .unwrap()
-        .split("## The words")
-        .next()
-        .unwrap();
-    let commands = examples.lines().filter_map(|line| {
-        let (_, words) = line.split_once("`spool map ")?;
-        Some(
-            words
-                .split_once('`')?
-                .0
-                .split_whitespace()
-                .collect::<Vec<_>>(),
-        )
-    });
-    let got: Vec<_> = commands.map(|cmd| f.map(&cmd)).collect();
+    let commands = documented("## Ask about changes and decisions");
+    let got: Vec<_> = commands.iter().map(|cmd| f.map(cmd)).collect();
     let expected = [
         vec!["change:improve-main-usage-1"],
         vec!["change:improve-main-usage-1"],
@@ -731,4 +726,106 @@ fn a_secret_in_any_field_of_any_record_never_reaches_a_model() {
     assert!(leaks.is_empty(), "{}", leaks.join("\n"));
     assert!(tried > 40, "only {tried} fields still had an answer");
     println!("{tried} fields");
+}
+
+#[test]
+fn the_questions_about_work_and_accounts_have_an_answer() {
+    let f = Factory::new().worked();
+    // It waits for an agent that is off.
+    f.ask(&["pool", "--off", "good"]);
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let commands = documented("## Ask who works and what is left");
+    let got: Vec<_> = commands.iter().map(|cmd| f.map(cmd)).collect();
+    let expected = [
+        vec!["job:lost"],
+        vec!["job:waits"],
+        vec!["account:plan"],
+        vec!["computer:local"],
+        vec!["limit:plan-own"],
+        vec![],
+        vec![],
+    ];
+    assert_eq!(got.len(), expected.len());
+    for (answer, want) in got.iter().zip(expected) {
+        assert_eq!(ids(answer), want, "{answer}");
+    }
+    let first = |n: usize| &got[n]["things"][0];
+    let failed = "Its change did not pass the check, after 1 attempt.";
+    assert_eq!(first(0)["cause"], failed);
+    assert_eq!(first(1)["state"], "blocked", "{}", first(1));
+    assert!(first(1)["reason"].is_string(), "{}", first(1));
+    assert_eq!(linked(first(2), "pays for"), ["agent:good"]);
+    assert!(first(4)["percent_left"].is_number());
+}
+
+#[test]
+fn what_the_log_forgot_and_what_others_merged_is_in_the_history() {
+    let f = Factory::new();
+    changed(&f);
+    let tree = f.root().join(".spool/improve/main/tree");
+    fs::create_dir_all(&tree).unwrap();
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=Op", "-c", "user.email=op@localhost"]);
+        git.args(["-c", "commit.gpgsign=false"]).current_dir(&tree);
+        let out = git.args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "spool/improve"]);
+    let commit = |said: &str| {
+        git(&["commit", "-q", "--allow-empty", "-m", said]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let old = commit(
+        "Read a file once\n\nIt was read twice.\n\nReviewed by poor: It is good: really.\n\n\
+         Spool-Job: improve-main-docs-0\nWritten-By: good\n",
+    );
+    commit(&format!(
+        "Read it to the end\n\nSpool-Job: improve-main-docs-9\nWritten-By: poor\nRepairs: {old}\n"
+    ));
+    commit("Merge pull request #12 from someone/fix\n\nPRIVATE title\n");
+    commit("Merge pull request #13 from acme/spool/improve\n\nWhat the loop did\n");
+    // It has the form of one of the loop's, but is none.
+    commit("Fix it\n\nSpool-Job: PRIVATE\n");
+    commit("Say it better\n\nSpool-Job: improve-other-docs-3\n");
+    // The log knows more of this one.
+    commit("Another title\n\nSpool-Job: improve-main-usage-1\nWritten-By: far\n");
+
+    let landed = f.map(&["changes", "--state", "landed", "--since", "1h"]);
+    let mut found = ids(&landed);
+    found.sort_unstable();
+    let want = [
+        "change:improve-main-docs-0",
+        "change:improve-main-docs-9",
+        "change:improve-main-tests-5",
+        "change:pull-12",
+        "change:undo-main-usage-6",
+    ];
+    assert_eq!(found, want, "{landed}");
+    assert!(landed.get("back_to").is_none(), "that is all there is");
+    let docs = &f.map(&["change:improve-main-docs-0"])["things"][0];
+    assert_eq!(docs["area"], "docs");
+    assert_eq!(docs["commit"], json!(old));
+    assert_eq!(docs["why"], "It is good: really.");
+    assert_eq!(docs["outcome"], "repaired");
+    assert_eq!(linked(docs, "written by"), ["agent:good"]);
+    assert_eq!(linked(docs, "judged by"), ["agent:poor"]);
+    assert_eq!(linked(docs, "repaired by"), ["change:improve-main-docs-9"]);
+    assert_eq!(f.map(&[&old])["things"][0], *docs);
+    let pull = &f.map(&["change:pull-12"])["things"][0];
+    assert_eq!(
+        (&pull["pull"], &pull["title"]),
+        (&json!(12), &json!("PRIVATE title"))
+    );
+    let logged = &f.map(&["changes", "--by", "account:plan"]);
+    assert!(
+        ids(logged).contains(&"change:improve-main-usage-1"),
+        "{logged}"
+    );
+    // What never landed is in no history, and no title leaves this computer.
+    let told = f.told(&["changes", "change:pull-12", "changes --state refused"]);
+    assert!(!told.to_string().contains(SECRET), "{told}");
+    let refused = &told["answers"][2]["things"];
+    assert_eq!(refused[0]["id"], "change:improve-main-tests-4");
 }

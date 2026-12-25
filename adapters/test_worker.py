@@ -397,7 +397,7 @@ else:
                 self.assertEqual((self.home / "turns").read_text().count("\0"), turns)
 
     def test_a_second_message_to_devin_gets_only_the_time_that_is_left(self):
-        args, seen = SimpleNamespace(timeout=100, reading=worker.Reading()), []
+        args, seen = SimpleNamespace(timeout=100, devin_included=False, reading=worker.Reading()), []
 
         def run_cli(args, argv, prompt, cwd, env, tmp, errors):
             seen.append(args.timeout)

@@ -81,6 +81,23 @@ This does the same once, without a queue. **It can send a message to each agent 
 spool teammates --go-on
 ```
 
+## When it needs you
+
+Three things only you can do. Each stands in [the inbox](inbox.md) with one button, and
+goes from there by itself once it is over:
+
+| What happened | What you do |
+| --- | --- |
+| macOS did not let Spool write in Messages, or Messages did not take it | Allow it where the entry says, then **Send it now** |
+| It gave no answer to two questions and lost its issue | See what is wrong in its app or chat, then **Give it work again** |
+| It wrote "Waiting for" on GitHub | **Answer it on GitHub**. Spool cannot see your answer before the agent goes on, so **I answered it** takes the entry away |
+
+The first two buttons do this. **It can send one message to each agent that you name:**
+
+```sh
+spool teammates --resume dot
+```
+
 ## What each one needs
 
 | Agent | What it needs once | A change of it that is part of Spool |

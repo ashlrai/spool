@@ -1624,6 +1624,9 @@ def devin_answer(args, argv, path, cwd, env, tmp):
         ).stdout
         (session,) = (row["id"] for row in decode(rows) if str(row["title"]).startswith(name))
         path.write_text("You ended your turn without an answer. Write it now, exactly in the form asked for above.")
+        if args.devin_included:
+            # The first turn can take many minutes, and what it costs can change meanwhile.
+            devin_options(args, env)
         args.timeout -= time.monotonic() - started
         said = turn("--resume", session)
     require(said, "the agent gave no answer")
