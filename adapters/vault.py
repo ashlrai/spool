@@ -194,7 +194,7 @@ def unlock(keys, host, headers):
         out.append((name, value))
     if not used:
         raise Refused(401, "send the stand-in from the environment where the key belongs")
-    for key in used:
+    for key in {k["mark"]: k for k in used}.values():
         try:
             Path(key["mark"]).touch()
         except OSError:

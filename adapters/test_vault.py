@@ -178,6 +178,13 @@ class VaultTests(unittest.TestCase):
         self.folder.cleanup()
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
+    def test_a_key_used_twice_in_one_request_is_noted_once(self):
+        with patch.object(vault.Path, "touch", autospec=True) as touch:
+            reply = self.ask(Authorization=TICKET, x_api_key=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(touch.call_count, 1)
+
     def test_an_answer_that_quotes_a_key_in_another_way_is_clean_too(self):
         # Some services store the keys of others and show them.
         reply = self.ask(method="POST", body="other-secret", Authorization=TICKET)
