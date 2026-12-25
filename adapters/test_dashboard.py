@@ -1488,3 +1488,8 @@ class Dashboard(unittest.TestCase):
         for label in ("Resets at \uff19:08 AM", "Resets Tuesday 12:\uff100 PM"):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 D["next_reset"](label, ZONE, NOW)
+
+    def test_claude_duplicate_mapped_meter_is_reported_before_later_rows(self):
+        row = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        with self.assertRaises(D["DuplicateMeter"]):
+            D["normalize"]("claude", [row, row, None], ZONE, NOW, ["This week=main"])

@@ -385,18 +385,15 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         for row in rows:
             label = meter_row(row)[0]
             if label in mapped:
-                if source == "grok" and label in by_label:
+                if label in by_label:
                     raise DuplicateMeter(label)
-                by_label[label] = None if label in by_label else row
+                by_label[label] = row
     for key, dest in mapped.items():
         evidence = None
         if source in ("claude", "grok"):
             if key not in by_label:
                 raise MeterMissing(key)
-            row = by_label[key]
-            if row is None:
-                raise DuplicateMeter(key)
-            _, value, reset = row
+            _, value, reset = by_label[key]
             if source == "claude":
                 bps = meter_bps(value)
                 end = resets.get(reset)
