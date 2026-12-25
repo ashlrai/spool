@@ -436,11 +436,13 @@ impl Hands {
         let lower = asked.to_lowercase();
         let at = names.iter().position(|n| n.to_lowercase() == lower);
         let at = at.with_context(|| {
-            format!(
-                "{} is not one of your apps: {}",
-                quote(asked, 80),
-                names.join(", ")
-            )
+            // Only a client of the tools has a request, and the apps tool.
+            let known = if self.request.is_empty() || serve::fits(&names) {
+                format!(": {}", names.join(", "))
+            } else {
+                ". The apps tool names them.".into()
+            };
+            format!("{} is not one of your apps{known}", quote(asked, 80))
         })?;
         let (listed, name) = (Path::new(&apps[at]), names[at].to_owned());
         let built = !apps[at].starts_with('/');

@@ -640,6 +640,45 @@ fn long_app_lists_are_named_on_demand_not_repeated_in_every_schema() {
 }
 
 #[test]
+fn a_mistyped_app_does_not_repeat_a_long_list() {
+    let project = Project::new();
+    let apps: Vec<_> = (0..32)
+        .map(|i| format!("build/{i:02}-{}.app", "x".repeat(900)))
+        .collect();
+    let pool = project.path().join("pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["apps"] = json!(apps);
+    fs::write(&pool, edited.to_string()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let see = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"see","arguments":{"app":"Mail"}}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{see}").unwrap();
+    // Closing the input would end the call, so read its answer first.
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut said = String::new();
+    output.read_line(&mut said).unwrap();
+    drop(input);
+    assert!(server.wait().unwrap().success());
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let why = said["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(why.len() < 100, "{} bytes", why.len());
+    assert_eq!(
+        why,
+        "\"Mail\" is not one of your apps. The apps tool names them."
+    );
+}
+
+#[test]
 fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
