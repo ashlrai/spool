@@ -681,6 +681,13 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(save, ok=False)["reason"], "changed_since_preview_review_again")
         self.assertFalse(self.output.exists())
 
+    def test_write_without_expect_reason_says_to_preview_without_out(self):
+        save = self.args("markdown", self.note, "--lines", "2-2", "--out", str(self.output))
+        with self.assertRaisesRegex(converter.Refused, "^review_required_preview_without_out$"):
+            self.convert(*save)
+        self.assertEqual(self.run_adapter(save, ok=False)["reason"], "review_required_preview_without_out")
+        self.assertFalse(self.output.exists())
+
     def test_rejects_nonregular_sources_and_unknown_or_ambiguous_sections(self):
         self.note.write_text("# Repeated\nfirst\n# Repeated\nsecond")
         for flags in (["--heading", "Repeated"], ["--heading", "Missing"], ["--lines", "4-1"],

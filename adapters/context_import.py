@@ -433,7 +433,7 @@ def convert(args):
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
         safe_text(args.author)
     if args.out is not None:
-        require(args.expect is not None, "review_required")
+        require(args.expect is not None, "review_required_preview_without_out")
         check_output(Path(args.out))
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
