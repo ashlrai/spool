@@ -381,32 +381,26 @@ class Models:
                 with contextlib.suppress(sqlite3.Error):
                     with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
                         last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
-        texts, prefixes, order = [], {}, len(self.found)
+        prefixes = {}
         for place, (other, row) in enumerate(self.found.items()):
-            text = str(other)
-            texts.append(text)
-            prefixes.setdefault(text + os.sep, []).append((place, row))
-        keys = sorted(texts)
+            prefixes.setdefault(str(other) + os.sep, (place, row))
+        keys = sorted(prefixes)
         for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
-                hits = {}
-                for end, char in enumerate(path):
-                    if char == os.sep:
-                        hits.update(prefixes.get(path[:end + 1], ()))
-                rows = [hits[place] for place in sorted(hits)]
-                if rows:  # A link to what another keeps.
-                    rows[0]["ids"].append(("oMLX", name))
+                hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
+                           if char == os.sep and path[:end + 1] in prefixes), default=None)
+                row = hit[1] if hit else None
+                if row:  # A link to what another keeps.
+                    row["ids"].append(("oMLX", name))
                 elif os.path.isdir(path):
                     at = bisect.bisect_left(keys, path)
                     if at == len(keys) or not keys[at].startswith(path):
-                        rows = [self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")]
-                        if self.found.get(path[:-1]) is rows[0]:
-                            text = path[:-1]
-                            bisect.insort(keys, text)
-                            prefixes.setdefault(text + os.sep, []).append((order, rows[0]))
-                            order += 1
-                for row in rows[:1]:
+                        row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
+                        if self.found.get(path[:-1]) is row:
+                            bisect.insort(keys, path)
+                            prefixes.setdefault(path, (len(self.found), row))
+                if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name, 0)) or None
         kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
