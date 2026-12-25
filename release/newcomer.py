@@ -90,8 +90,7 @@ ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n
 
 # What is needed of what this workflow wrote, and how many comments an issue has.
 AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
-            '{number, body: (.body // ""), comments} | '
-            'if .comments == null then del(.comments) else . end')
+            '{number, body: (.body // ""), comments}')
 
 
 def start(*argv, **options):
