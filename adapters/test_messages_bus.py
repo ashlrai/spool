@@ -853,6 +853,22 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(stdout.closed)
             self.assertTrue(stderr.closed)
 
+    def test_closed_block_buffered_error_pipe_is_closed_before_exit(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        output_read, output_write = os.pipe()
+        error_read, error_write = os.pipe()
+        os.close(output_read)
+        os.close(error_read)
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with os.fdopen(output_write, "w") as stdout, \
+                os.fdopen(error_write, "w") as stderr, \
+                redirect_stdout(stdout), redirect_stderr(stderr), \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+            self.assertTrue(stderr.closed)
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]

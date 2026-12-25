@@ -227,7 +227,7 @@ def main(argv=None):
             pass
         try:
             print("Output closed before the result was written (state: %s). Check the local receipt."
-                  % result["state"], file=sys.stderr)
+                  % result["state"], file=sys.stderr, flush=True)
         except OSError:
             try:
                 sys.stderr.close()
