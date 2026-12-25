@@ -292,8 +292,11 @@ def thread(row):
 
 def received(folder):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
+    root = Path(folder).resolve()
     for path in Path(folder).rglob("*.json"):
         try:
+            if not path.resolve().is_relative_to(root):
+                raise ValueError("outside results folder")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("system"), str)

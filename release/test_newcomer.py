@@ -183,6 +183,33 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(issue["body"].count("### "), 1)
             self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_a_result_symlink_pointing_outside_the_folder_is_not_read(self):
+        calls, log = [], io.StringIO()
+
+        def github(route, *options, **more):
+            if "input" in more:
+                calls.append((route, json.loads(more["input"])))
+            return ""
+
+        with tempfile.TemporaryDirectory() as room, tempfile.TemporaryDirectory() as other, \
+                patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                contextlib.redirect_stdout(log):
+            outside = Path(other) / "result.json"
+            outside.write_text(json.dumps({"system": FEDORA, "failed": {}}), encoding="utf-8")
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                if row["system"] == FEDORA:
+                    (folder / "result.json").symlink_to(outside)
+                else:
+                    (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+            ((route, issue),) = calls
+            self.assertEqual(route, "issues")
+            self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+            self.assertEqual(issue["body"].count("### "), 1)
+            self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
     def test_a_malformed_result_file_does_not_silence_the_report(self):
         for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]}),
                     json.dumps({"system": FEDORA, "failed": {"invented": "log"}}),
