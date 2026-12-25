@@ -477,16 +477,15 @@ class Storage:
                     row.active = row.active or key(s) in busy
                     if moved and (row.active or since is not None and row.used > since):
                         return
+                    size = s.st_size if WINDOWS else s.st_blocks * 512
                     if s.st_nlink > 1 and not folder:
-                        size = s.st_size if WINDOWS else s.st_blocks * 512
                         shared = once.setdefault(key(s), [0, s.st_nlink, size])
                         shared[0] += 1
-                        if shared[0] > 1:
-                            continue
-                    row.bytes += s.st_size if WINDOWS else s.st_blocks * 512
+                        continue
+                    row.bytes += size
         for count, copies, size in once.values():
-            if count < copies:
-                row.bytes -= size
+            if count >= copies:
+                row.bytes += size
         if not stat.S_ISDIR(top.st_mode) and top.st_nlink > 1:
             row.bytes = 0
 
