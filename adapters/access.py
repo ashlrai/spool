@@ -363,13 +363,17 @@ def inspect(tool, deadline):
     group = args[0]
     with tempfile.TemporaryDirectory() as temporary:
         # Each command gets its own folder, so no probe sees another's files.
-        identity = exe.stat()
+        def identity():
+            st = exe.stat()
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+        before = identity()
 
         def command(*args):
-            require(os.path.samestat(identity, exe.stat()))
+            require(identity() == before)
             folder = Path(tempfile.mkdtemp(dir=temporary)).resolve()
             code, text = run(exe, tool, args, folder, deadline)
-            require(os.path.samestat(identity, exe.stat()))
+            require(identity() == before)
             # Installed by its long name, it also calls itself that.
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
 

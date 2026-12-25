@@ -185,6 +185,23 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.inspect("codex", 100)
 
+    def test_inspect_rejects_an_executable_modified_in_place_during_a_probe(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"],
+                      "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status",
+                      "Logged in using ChatGPT"])
+
+        def fake(exe, tool, args, folder, deadline):
+            text = next(steps)
+            if args == ("login", "status"):
+                exe.write_text("modified")
+            return 0, text
+
+        with patch.object(access, "run", side_effect=fake):
+            with self.assertRaises(access.Unavailable):
+                access.inspect("codex", 100)
+
     def test_probe_checks_both_help_levels_before_the_only_permitted_status_command(self):
         for tool, last in STATUS.items():
             group, exe = last[0], self.stub(tool)
