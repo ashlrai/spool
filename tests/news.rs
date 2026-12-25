@@ -1107,7 +1107,10 @@ fn a_reader_with_too_little_input_is_told_what_to_choose() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("too little text"), "{err}");
-    assert!(err.contains("at least 12,000 bytes of input context"), "{err}");
+    assert!(
+        err.contains("at least 12,000 bytes of input context"),
+        "{err}"
+    );
 }
 
 #[cfg(unix)]
