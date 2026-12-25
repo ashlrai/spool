@@ -162,7 +162,7 @@ def works():
     name = os.fsencode(f"{FOLDER}/{WORKER}")
     try:
         if sys.platform != "linux":
-            return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
+            return name in subprocess.run(["/bin/ps", "-axww", "-o", "args="], stdin=subprocess.DEVNULL,
                                           capture_output=True, env={}, timeout=20, check=True).stdout
         # A small Linux has no ps.
         for number in filter(str.isdecimal, os.listdir("/proc")):

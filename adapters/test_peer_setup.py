@@ -733,6 +733,18 @@ class PeerSetupTests(unittest.TestCase):
             self.assertFalse(self.works())
         self.assertEqual(run.call_args.kwargs["env"], {})
 
+    def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
+        line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
+
+        def run(command, **kwargs):
+            wide = "ww" in "".join(command[1:4])
+            shown = line if wide else line[:80] + b"\n"
+            return subprocess.CompletedProcess(command, 0, shown)
+
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", side_effect=run):
+            self.assertTrue(self.works())
+
     def test_pruning_many_stale_files_does_not_stat_each_one(self):
         self.prior()
         stale = set()
