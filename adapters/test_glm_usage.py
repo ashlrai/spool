@@ -752,6 +752,12 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, expected={"5h": short, "weekly": week})
         self.assertEqual(make_encoder.call_count, 0)
 
+    def test_main_reuses_json_encoder_on_error_replies(self):
+        with patch.object(glm_usage.json, "dumps", wraps=glm_usage.json.dumps) as dump:
+            for _ in range(10):
+                self.invoke(b"{", reason="not valid JSON")
+        self.assertEqual(dump.call_count, 0)
+
     def test_map_rejects_window_name_starting_with_hyphen(self):
         for target in ("-", "-short", "--fetch"):
             with self.subTest(target=target):
