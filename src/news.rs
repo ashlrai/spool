@@ -295,7 +295,12 @@ struct Row {
 impl News {
     fn load(state: &Path) -> Result<Self> {
         match fs::read(state.join("news.json")) {
-            Ok(raw) => transport::object(&raw).context("invalid changelog record"),
+            Ok(raw) => {
+                let news: Self =
+                    transport::object(&raw).context("invalid changelog record")?;
+                ensure!(news.version == 1, "unsupported changelog record version");
+                Ok(news)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
                 version: 1,
                 ..Default::default()

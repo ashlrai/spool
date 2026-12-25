@@ -1494,6 +1494,27 @@ fn an_edit_to_an_entry_from_before_the_last_check_is_not_new() {
 }
 
 #[test]
+fn a_newer_changelog_record_is_neither_read_nor_overwritten() {
+    let f = Factory::new();
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let path = f.root().join(".spool/news.json");
+    let record = json!({"version":2,"checked_at":0,"sources":{},"entries":{},
+        "findings":[{"id":"f","source":"ollama","title":"v1","at":null,"url":"",
+        "kind":"fix","summary":"A fix.","advice":"Use it.","spool":false,
+        "by":"solo","found_at":0}]})
+    .to_string();
+    fs::write(&path, &record).unwrap();
+    let out = f.run(&["news", "dismiss", "f"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("unsupported changelog record version"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), record);
+}
+
+#[test]
 fn an_unknown_finding_is_named_before_the_first_check() {
     let improve = [
         "news",
