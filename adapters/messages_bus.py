@@ -128,7 +128,11 @@ def bridge(args):
     try:
         claimed = packet(args, "claim", reviewed)
     except (Exception, KeyboardInterrupt):
-        return 2, {"state": "claim_uncertain", "check_local_receipt": True}
+        return 2, {"state": "claim_uncertain", "check_local_receipt": True,
+                   "next": ("The engine did not return the reviewed claim packet, so nothing was "
+                            "sent but the claim may have been written. Check the local receipt "
+                            "before retrying; if no claim was written, submit again, otherwise "
+                            "do not retry the same message.")}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     try:
