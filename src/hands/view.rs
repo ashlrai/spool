@@ -173,13 +173,22 @@ impl Part {
 
     /// What it is and what it is called.
     pub fn label(&self, longest: usize) -> String {
+        let mut checked = HashMap::new();
+        self.label_with(longest, &mut checked)
+    }
+
+    fn label_with(&self, longest: usize, checked: &mut HashMap<char, bool>) -> String {
         match self.name.as_str() {
             "" => self.word(),
-            name => format!("{} {}", self.word(), quote(name, longest)),
+            name => format!(
+                "{} {}",
+                self.word(),
+                quote_with(name, longest, |c| cached(checked, c))
+            ),
         }
     }
 
-    fn describe(&self, longest: usize) -> String {
+    fn describe(&self, longest: usize, checked: &mut HashMap<char, bool>) -> String {
         let value = self.value.as_deref().unwrap_or_default();
         let state = match (self.role.as_str(), value) {
             ("CheckBox" | "RadioButton" | "DisclosureTriangle", "0") => " off".into(),
@@ -189,7 +198,7 @@ impl Part {
             ("StaticText" | "Heading", _) => String::new(),
             _ if self.secret() || value == self.name && !self.takes_text() => String::new(),
             (_, "") if !self.takes_text() => String::new(),
-            _ => format!(" = {}", quote(value, longest)),
+            _ => format!(" = {}", quote_with(value, longest, |c| cached(checked, c))),
         };
         let marks = [
             (self.selected, " selected"),
@@ -197,7 +206,7 @@ impl Part {
             (self.disabled, " disabled"),
         ];
         let marks: String = marks.iter().filter(|m| m.0).map(|m| m.1).collect();
-        self.label(longest) + &state + &marks
+        self.label_with(longest, checked) + &state + &marks
     }
 
     /// What the part itself says: its text when it is static, else its name.
@@ -331,21 +340,18 @@ fn entry(kids: &[Part], at: usize) -> String {
     reference(&format!("{first:?}{words}"))
 }
 
-/// On one line and in quotes, so that text on screen can never pass for
-/// another line of an answer. Two characters break a line without being a line
-/// break for a program.
-pub fn quote(text: &str, longest: usize) -> String {
+fn cached(checked: &mut HashMap<char, bool>, c: char) -> bool {
+    *checked
+        .entry(c)
+        .or_insert_with(|| visible(c.encode_utf8(&mut [0; 4])))
+}
+
+fn quote_with(text: &str, longest: usize, mut check: impl FnMut(char) -> bool) -> String {
     let plain = |c: &char| c.is_ascii() && !c.is_ascii_control();
-    let mut checked = HashMap::new();
     let shown: Vec<char> = text
         .replace(['\u{2028}', '\u{2029}'], "\n")
         .chars()
-        .filter(|c| {
-            plain(c)
-                || *checked
-                    .entry(*c)
-                    .or_insert_with(|| visible(c.encode_utf8(&mut [0; 4])))
-        })
+        .filter(|c| plain(c) || check(*c))
         .collect();
     let end = shown.len().min(longest);
     let quoted = json!(shown[..end].iter().collect::<String>()).to_string();
@@ -353,6 +359,14 @@ pub fn quote(text: &str, longest: usize) -> String {
         0 => quoted,
         rest => format!("{quoted} and {rest} more characters"),
     }
+}
+
+/// On one line and in quotes, so that text on screen can never pass for
+/// another line of an answer. Two characters break a line without being a line
+/// break for a program.
+pub fn quote(text: &str, longest: usize) -> String {
+    let mut checked = HashMap::new();
+    quote_with(text, longest, |c| cached(&mut checked, c))
 }
 
 /// A short name for one place in a window. It follows from what is there, so
@@ -413,6 +427,7 @@ pub struct View {
     pub quit: bool,
     cut: bool,
     longest: usize,
+    checked: HashMap<char, bool>,
 }
 
 impl View {
@@ -436,6 +451,7 @@ impl View {
             quit: look.quit,
             cut: look.cut,
             longest,
+            checked: HashMap::new(),
         };
         for mut window in look.windows {
             window.lend_menu(None);
@@ -448,10 +464,20 @@ impl View {
         view
     }
 
-    fn line(&self, depth: usize, place: String, part: Part) -> Line {
+    fn quote(&self, text: &str, longest: usize, extra: &mut HashMap<char, bool>) -> String {
+        quote_with(text, longest, |c| {
+            self.checked
+                .get(&c)
+                .copied()
+                .unwrap_or_else(|| cached(extra, c))
+        })
+    }
+
+    fn line(&mut self, depth: usize, place: String, part: Part) -> Line {
+        let text = part.describe(self.longest, &mut self.checked);
         Line {
             depth,
-            text: format!("{:1$}{2}", "", depth * 2, part.describe(self.longest)),
+            text: format!("{:1$}{2}", "", depth * 2, text),
             place,
             reference: String::new(),
             part,
@@ -655,18 +681,21 @@ impl View {
     /// are. Beside means in the same small part of the window, or close by.
     pub fn matching(&self, text: &str) -> Vec<&str> {
         let text = text.to_lowercase();
+        let mut extra = HashMap::new();
         // A line escapes quotes and cuts long text, so what it shows counts in full.
-        let has = |l: &Line| {
+        let mut has = |l: &Line| {
             let fits = |t: &str| t.to_lowercase().contains(&text);
             fits(&l.text)
                 || fits(&l.part.name)
-                || l.part
-                    .value
-                    .as_deref()
-                    .is_some_and(|v| fits(v) && l.text.contains(&quote(v, self.longest)))
+                || l.part.value.as_deref().is_some_and(|v| {
+                    fits(v) && l.text.contains(&self.quote(v, self.longest, &mut extra))
+                })
         };
         let mut keep = vec![false; self.lines.len()];
-        for (i, line) in self.lines.iter().enumerate().filter(|(_, l)| has(l)) {
+        for (i, line) in self.lines.iter().enumerate() {
+            if !has(line) {
+                continue;
+            }
             let inside = self.lines[i + 1..]
                 .iter()
                 .take_while(|l| l.depth > line.depth);
@@ -701,15 +730,23 @@ impl View {
             return "The app has quit.\n".into();
         }
         let lines = find.map_or_else(|| self.texts(), |text| self.matching(text));
+        let mut extra = HashMap::new();
         let mut text = match (lines.is_empty(), find) {
-            (true, Some(find)) => format!("Nothing here contains {}.\n", quote(find, 80)),
+            (true, Some(find)) => format!(
+                "Nothing here contains {}.\n",
+                self.quote(find, 80, &mut extra)
+            ),
             (true, None) => "No window to read. The app may still be starting, or its window is \
                              on another desktop.\n"
                 .into(),
             _ => list(&lines, "", " Use find to see them."),
         };
         if find.is_none() && !self.titles.is_empty() {
-            let titles: Vec<_> = self.titles.iter().map(|t| quote(t, 80)).collect();
+            let titles: Vec<_> = self
+                .titles
+                .iter()
+                .map(|t| self.quote(t, 80, &mut extra))
+                .collect();
             text += &format!("menus: {}\n", titles.join(", "));
         }
         if self.cut {
@@ -723,7 +760,7 @@ impl View {
         if target.is_empty() {
             return Ok(None);
         }
-        let name = || quote(target, 80);
+        let name = || self.quote(target, 80, &mut HashMap::new());
         let last = format!(" > {target}");
         let means = |l: &&Line| match target.starts_with('@') {
             true => l.reference == target,

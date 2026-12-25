@@ -1297,6 +1297,40 @@ fn repeated_unicode_letters_are_checked_once_when_text_is_quoted() {
 }
 
 #[test]
+fn unicode_letters_are_checked_once_across_a_view() {
+    let field = |i: usize| view::Part {
+        role: "TextArea".into(),
+        name: format!("Café {i}"),
+        value: Some(format!("{} end {i}", "é".repeat(250))),
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Café".into(),
+        kids: (0..25).map(field).collect(),
+        ..Default::default()
+    };
+    let menus = (0..10)
+        .map(|i| view::Part {
+            role: "MenuBarItem".into(),
+            name: format!("Café {i}"),
+            ..Default::default()
+        })
+        .collect();
+    let look = view::Look {
+        windows: vec![window],
+        menus,
+        ..Default::default()
+    };
+    team::proposal::CHECKS.with(|n| n.set(0));
+    let view = view::View::new(look, 200);
+    let shown = view.show(None);
+    assert!(shown.contains("menus: \"Café 0\""), "{shown}");
+    assert!(!view.matching("end 24").is_empty());
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 1);
+}
+
+#[test]
 fn menu_titles_are_quoted_only_when_shown() {
     let menu = view::Part {
         role: "MenuBarItem".into(),
