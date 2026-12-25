@@ -752,6 +752,16 @@ fn a_mistyped_app_does_not_repeat_a_long_list() {
         why,
         "\"Mail\" is not one of your apps. The apps tool names them."
     );
+
+    let see = ["hands", "--worker", "maker", "see", "Mail"];
+    let (code, answer, why) = project.spool(&see);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.len() < 100, "{} bytes", why.len());
+    assert!(!why.contains(&"x".repeat(900)), "{why}");
+    assert_eq!(
+        why,
+        "\"Mail\" is not one of your apps. Run spool hands status to see them.\n"
+    );
 }
 
 #[test]

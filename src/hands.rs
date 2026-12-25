@@ -440,8 +440,10 @@ impl Hands {
         let at = names.iter().position(|n| n.to_lowercase() == lower);
         let at = at.with_context(|| {
             // Only a client of the tools has a request, and the apps tool.
-            let known = if self.request.is_empty() || serve::fits(&names) {
+            let known = if serve::fits(&names) {
                 format!(": {}", names.join(", "))
+            } else if self.request.is_empty() {
+                ". Run spool hands status to see them.".into()
             } else {
                 ". The apps tool names them.".into()
             };
