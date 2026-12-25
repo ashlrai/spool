@@ -206,6 +206,25 @@ class Integrations(unittest.TestCase):
                 ):
                     self.assertEqual(scan.python_sdks(), scan.sdks(()))
 
+    def test_unreadable_python_site_directories_are_failed_not_empty(self):
+        real_scandir = os.scandir
+        with tempfile.TemporaryDirectory() as temp:
+
+            def refuse_site_entries(path):
+                if os.fspath(path) == temp:
+                    raise PermissionError(PRIVATE)
+                return real_scandir(path)
+
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.scandir", side_effect=refuse_site_entries),
+            ):
+                result = scan.inventory(False)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+        self.assertEqual(result["sources"]["python_sdks"], scan.source("failed"))
+
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
