@@ -1861,3 +1861,91 @@ fn a_quoted_alias_may_contain_a_colon() {
     let fixed: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(fixed["text"], "ask Ashlr.AI");
 }
+
+#[test]
+fn a_lock_symlink_or_fifo_does_not_mark_a_run_alive_or_hang_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = json!([
+        {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+    ]);
+    let target = dir.path().join("elsewhere.lock");
+    let held = fs::File::create(&target).unwrap();
+    held.lock().unwrap();
+    for folder in runs {
+        for (id, kind) in [("q-link", "link"), ("q-fifo", "fifo")] {
+            let run_dir = folder.join(id);
+            fs::create_dir_all(&run_dir).unwrap();
+            let record = json!({
+                "id":id,"input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+                "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+            });
+            fs::write(run_dir.join("record.json"), record.to_string()).unwrap();
+            let lock = run_dir.join("lock");
+            if kind == "link" {
+                std::os::unix::fs::symlink(&target, &lock).unwrap();
+            } else {
+                assert!(
+                    Command::new("mkfifo")
+                        .arg(&lock)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+        }
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["--pool", "demo/pool.json", "activity", "--all"])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..150 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if child.try_wait().unwrap().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("spool activity waited on a lock fifo");
+    }
+    let done = child.wait_with_output().unwrap();
+    let shown = String::from_utf8([done.stdout, done.stderr].concat()).unwrap();
+    assert_eq!(done.status.code(), Some(0), "{shown}");
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    let rows = report["runs"].as_array().unwrap();
+    for id in ["q-link", "q-fifo"] {
+        let row = rows
+            .iter()
+            .find(|row| row["run"] == id)
+            .unwrap_or_else(|| panic!("{report}"));
+        assert_eq!(row["status"], "interrupted", "{row}");
+        assert_eq!(row["calls"][0]["outcome"], "lost", "{row}");
+    }
+    drop(held);
+}
