@@ -452,6 +452,13 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
+    def test_a_tagged_draft_on_an_older_commit_is_published_without_a_build_record(self):
+        tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
+        self.rows, self.tags = [self.draft(tag)], {tag: OLD}
+        self.run_all()
+        self.assertEqual(self.out, [tag, after])
+        self.assertEqual(self.tags[tag], OLD)
+
     def test_a_stop_before_the_commit_puts_every_version_back(self):
         original = {name: (self.root / name).read_bytes() for name in (*publish.VERSIONED, publish.CHANGELOG)}
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}

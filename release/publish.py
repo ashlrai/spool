@@ -520,11 +520,12 @@ def publish(given, every=0, at_once=False):
             begun = newest_build(tag, target, legacy=bool(at))
     ready = release and release["draft"] and (at or begun and begun["conclusion"] == "success")
     active = begun and begun["status"] != "completed"
-    older = (ready or active) and begun and begun["head_sha"] != head
+    pinned = (begun and begun["head_sha"]) or at
+    older = (ready or active) and pinned and pinned != head
     if older and active and every:
         return say(f"{tag} is being built. What came since waits for the next one.")
     if older:
-        head = begun["head_sha"]
+        head = pinned
     elif (release and not (ready or active)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
