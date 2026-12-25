@@ -77,11 +77,12 @@ class UsageScan:
     WORD = b"usage"
 
     def __init__(self):
-        self.state = 0
-        self.at = 0
-        self.plan = 0
-        self.gap = False
+        self.reset()
         self.found = False
+
+    def reset(self):
+        self.state = self.at = self.plan = 0
+        self.gap = False
 
     def feed(self, chunk):
         if self.found:
@@ -99,10 +100,7 @@ class UsageScan:
                 if self.plan == 4:
                     self.found = True
                     return
-                self.state = 0
-                self.at = 0
-                self.plan = 0
-                self.gap = False
+                self.reset()
                 continue
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5
