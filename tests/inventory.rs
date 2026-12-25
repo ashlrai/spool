@@ -2852,3 +2852,32 @@ fn local_delivery_with_files_stops_reading_the_script_before_the_payload() {
     );
     assert_eq!(with_files["stdin"], "print(1)\npayload");
 }
+
+#[test]
+fn compute_rejects_impossible_model_server_idle_times() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for idle_since in [0, p.now + 1] {
+        let mut row = sample(p.now);
+        row["model_servers"] = json!([{
+            "name": "Ollama",
+            "memory_bytes": 4_u64 << 30,
+            "cpu_ms": 100,
+            "idle_since": idle_since
+        }]);
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 100,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["idle_models"].as_array().unwrap().len(), 1);
+}
