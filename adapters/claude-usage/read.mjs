@@ -334,6 +334,12 @@ export async function collect(query, options, config) {
       const models = names && (await Promise.race([names, undefined]));
       return models ? { ...sample, models: { claude: models } } : sample;
     }
+    if (!answered) {
+      throw late(
+        "Claude Code closed the connection before it answered /usage. Run spool usage --refresh " +
+          "again in a few minutes. Until then the last reading counts while it is fresh.",
+      );
+    }
     throw new Error("Missing result");
   };
   try {
