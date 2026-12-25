@@ -190,7 +190,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let now = given.clone();
     let worker = std::thread::spawn(move || {
         let _done = done;
-        let result = {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut known = HashMap::new();
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
@@ -210,7 +210,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     .count();
                 Some(took)
             }
-        };
+        }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
         drop(_done);
         result
@@ -240,12 +240,12 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         }
     }
     let took = match worker.join() {
-        Ok(Some(took)) => took,
-        Ok(None) => panic!(
+        Ok(Ok(Some(took))) => took,
+        Ok(Ok(None)) => panic!(
             "an example is no longer valid: {}; broaden the reader or correct the example",
             last()
         ),
-        Err(_) => panic!(
+        Ok(Err(_)) | Err(_) => panic!(
             "the reader panicked before answering {}; fix the reader and run again",
             last()
         ),
