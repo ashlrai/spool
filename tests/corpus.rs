@@ -213,6 +213,31 @@ fn reader_finishes_cleaning_up_before_each_returns() {
 }
 
 #[test]
+fn cleanup_panic_after_the_last_answer_does_not_lose_the_count() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Guard(Arc<AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            panic!("cleanup broke");
+        }
+    }
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Guard(dropped.clone());
+    odd::each(vec!["[1]".to_string()], move |_| {
+        let _ = &guard;
+        true
+    });
+    assert!(
+        dropped.load(Ordering::Acquire),
+        "reader cleanup did not run"
+    );
+}
+
+#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;

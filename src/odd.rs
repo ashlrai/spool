@@ -173,24 +173,30 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let now = given.clone();
     let worker = std::thread::spawn(move || {
         let _done = done;
-        let mut known = HashMap::new();
-        let mut give = |text: Vec<u8>| {
-            let input = known.len() + 1;
-            unseen(&mut known, text, |text| {
-                *now.lock().unwrap() = (input, text.len());
-                read(text)
-            })
+        let result = {
+            let mut known = HashMap::new();
+            let mut give = |text: Vec<u8>| {
+                let input = known.len() + 1;
+                unseen(&mut known, text, |text| {
+                    *now.lock().unwrap() = (input, text.len());
+                    read(text)
+                })
+            };
+            if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
+                None
+            } else {
+                let mut odd = Odd::new(5);
+                let took = std::iter::repeat_with(|| give(odd.text(&valid)))
+                    .flatten()
+                    .take(MANY)
+                    .filter(|&took| took)
+                    .count();
+                Some(took)
+            }
         };
-        if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
-            return None;
-        }
-        let mut odd = Odd::new(5);
-        let took = std::iter::repeat_with(|| give(odd.text(&valid)))
-            .flatten()
-            .take(MANY)
-            .filter(|&took| took)
-            .count();
-        Some(took)
+        drop(_done);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+        result
     });
     let last = || {
         let (input, bytes) = *given.lock().unwrap();
