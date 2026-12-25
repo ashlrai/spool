@@ -867,13 +867,13 @@ class Import(unittest.TestCase):
                     self.convert(*save)
                 self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
 
-    def test_expect_without_output_reports_output_path(self):
+    def test_expect_without_output_reason_says_to_add_out(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
         missing_out = [*args, "--expect", key]
-        with self.assertRaisesRegex(converter.Refused, "^output_path$"):
+        with self.assertRaisesRegex(converter.Refused, "^expect_requires_out$"):
             self.convert(*missing_out)
-        self.assertEqual(self.run_adapter(missing_out, ok=False)["reason"], "output_path")
+        self.assertEqual(self.run_adapter(missing_out, ok=False)["reason"], "expect_requires_out")
 
     def test_missing_or_file_source_path_reports_source_path(self):
         for path in (self.root / "missing.md", self.note / "missing.md"):
