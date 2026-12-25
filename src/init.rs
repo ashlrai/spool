@@ -104,11 +104,10 @@ const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + bu
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"import os
 import stat
-from pathlib import Path
 
 expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
-path = Path("slots.py")
-if path.is_symlink():
+path = "slots.py"
+if os.path.islink(path):
     raise SystemExit(1)
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:

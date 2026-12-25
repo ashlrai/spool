@@ -1177,3 +1177,42 @@ fn opus_and_fable_without_track_also_name_all_in() {
         assert!(!root.join("kit").exists());
     }
 }
+
+#[test]
+fn starter_check_skips_pathlib_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let check = *verify.last().unwrap();
+    let probe = concat!(
+        "import io, os, stat, sys\n",
+        "with open(sys.argv[1], 'rb') as f:\n",
+        "    code = f.read()\n",
+        "before = set(sys.modules)\n",
+        "status = None\n",
+        "try:\n",
+        "    exec(compile(code, sys.argv[1], 'exec'), {'__name__': '__main__'})
+",
+        "except SystemExit as e:\n",
+        "    status = e.code\n",
+        "extra = sorted(set(sys.modules) - before)\n",
+        "print(status, len(extra), *extra)\n",
+    );
+    let out = Command::new(verify[0])
+        .args(["-I", "-S", "-c", probe, check])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.trim(), "1 0", "loaded extra modules: {stdout}");
+}
