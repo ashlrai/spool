@@ -1266,6 +1266,33 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(mission.previous)
         self.assertNotIn(self.source, pins.cache)
 
+    def test_source_dir_symlink_race_during_sampling_is_rejected(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        target = pkg / "a b"
+        target.write_text("ok")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        real_fingerprint = watch.fingerprint
+        swapped = False
+
+        def swap(path, *args):
+            nonlocal swapped
+            if path == target and not swapped:
+                swapped = True
+                pkg.rename(self.root / "moved")
+                pkg.symlink_to(outside)
+            return real_fingerprint(path, *args)
+
+        with patch.object(watch, "fingerprint", swap):
+            pins = watch.Pins()
+            mission = watch.Mission(self.mission, pins, {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(target, pins.cache)
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
