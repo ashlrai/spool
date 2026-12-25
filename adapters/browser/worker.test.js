@@ -460,7 +460,8 @@ test("no tab opens if storage cannot record a poll in progress", async () => {
   assert.deepEqual(w.opened, []);
   assert.deepEqual(w.sent, []);
   assert.equal(w.badges.at(-1), "!");
-  assert.match(w.titles.at(-1), /local storage unavailable/);
+  assert.match(w.titles.at(-1),
+    /claude: browser storage unavailable\. It retries automatically\. If it continues, restart Chrome\./);
 });
 
 test("a click that storage cannot save is shown and the next click works", async () => {

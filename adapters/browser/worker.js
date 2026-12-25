@@ -250,7 +250,8 @@ async function poll(ticket) {
     }
     if (enabled !== true || ticket !== generation) return;
     const results = await Promise.all(SPOOL.profiles.map(profile =>
-      sample(profile, ticket).catch(() => "local storage unavailable")));
+      sample(profile, ticket).catch(() =>
+      "browser storage unavailable. It retries automatically. If it continues, restart Chrome.")));
     if (ticket === generation) await display(true, results);
   } finally {
     if (polling === ticket) polling = null;
