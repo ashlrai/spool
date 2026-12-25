@@ -20,7 +20,9 @@ pub(super) fn project(
     // the first window change and reading validity all matter for this view.
     let balances = ledger.balances(pool, at);
     let horizon = |writer: &str| -> Result<Option<u64>> {
-        Ok(ledger.usage.windows(pool, writer)?
+        Ok(ledger
+            .usage
+            .windows(pool, writer)?
             .into_iter()
             .filter_map(|key| balances[key]["valid_until"].as_u64())
             .chain(ledger.usage.priority(pool, writer, at))

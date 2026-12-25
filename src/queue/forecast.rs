@@ -172,7 +172,10 @@ pub(crate) fn forecast(
         let input = &e.identity.input_sha256;
         let family_match = families.get(input.as_str()).copied();
         if family_match == Some(false)
-            || group.inputs.get(input).is_some_and(|timed| *timed || e.status != Status::Verified)
+            || group
+                .inputs
+                .get(input)
+                .is_some_and(|timed| *timed || e.status != Status::Verified)
         {
             continue;
         }
