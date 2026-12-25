@@ -22,7 +22,7 @@ function inspect(state, tab) {
   if (owned.get(state.id) !== state) return false;
   const redirects = ["https://claude.ai/new", "https://claude.ai/new#settings/usage"];
   const redirected = redirects.includes(tab.pendingUrl) ? tab.pendingUrl : tab.url;
-  const allowRedirect = state.source === "claude" && !state.sampled && redirects.includes(redirected) &&
+  const allowRedirect = state.source === "claude" && redirects.includes(redirected) &&
     (state.url === pages.claude || (state.url === redirects[0] && redirected === redirects[1]));
   const matches = url => url === state.url || (allowRedirect && url === redirected);
   const blank = !state.committed && (!tab.url || tab.url === "about:blank") && matches(tab.pendingUrl);
@@ -107,7 +107,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   owned.set(tab.id, state);
   try {
     if (!inspect(state, tab)) return null;
-    let previous, documentId, waits = 0;
+    let previous, documentId, documentPage, waits = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
@@ -119,6 +119,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if ((attempt || state.loaded) && !await current(state)) return null;
       if (ticket !== generation || Date.now() >= deadline) return null;
       if (!state.loaded) continue;
+      if (documentId && state.url !== documentPage) {
+        previous = undefined;
+        documentId = undefined;
+      }
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
       // A busy computer can need seconds for a look. Date it from before, so
@@ -161,8 +165,8 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
           Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
           ![offer.weekly_reset, offer.boost_until, offer.claim_by].every(v =>
             typeof v === "string" && v.length <= 256))) return null;
-      state.sampled = true;
       documentId = entry.documentId;
+      documentPage = page;
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {

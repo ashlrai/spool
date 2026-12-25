@@ -628,9 +628,9 @@ test("allowed Claude redirects during executeScript wait for the new page instea
     },
   });
   await afterSample.click();
-  assert.equal(afterSample.sent[0].payload.rows, null);
-  assert.deepEqual(afterSample.closed, []);
-  assert.equal(afterSample.session["paused.claude"], true);
+  assert.deepEqual(afterSample.sent[0].payload.rows, rows);
+  assert.deepEqual(afterSample.closed, [1]);
+  assert.equal(afterSample.reads.length, 4);
 });
 
 test("loaded tab waits wake on stop or tab loss and stay within the capture deadline", async () => {
@@ -740,6 +740,29 @@ test("in-flight page reads wake on stop, tab loss, or allowed redirect", async (
   assert.deepEqual(redirected.sent[0].payload.rows, rows);
   assert.deepEqual(redirected.closed, [1]);
   assert.equal(redirected.reads.length, 3);
+
+  const sampled = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 2) return;
+      wait(100).then(() => {
+        tab.status = "loading";
+        tab.pendingUrl = redirect;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      });
+      wait(200).then(() => {
+        tab.url = redirect;
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await sampled.click();
+  assert.deepEqual(sampled.sent[0].payload.rows, rows);
+  assert.deepEqual(sampled.closed, [1]);
+  assert.deepEqual(sampled.reads.map(({ target }) => target.frameIds ? "frame" : "document"),
+    ["frame", "document", "frame", "document"]);
 
   const steady = worker({
     read: ({ tab, chrome, wait, n }) => {
