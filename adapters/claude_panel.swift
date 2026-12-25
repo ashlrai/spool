@@ -939,6 +939,9 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     try check(weekly[1].hasSuffix("% used"))
     guard let percent=Double(weekly[1].dropLast(6)) else {throw PanelError.unavailable}
     try check(percent.isFinite && percent>=0 && percent<=100 && abs(percent*100-Double(10000-remaining))<0.001)
+    knownRoles.removeAll()
+    knownSubroles.removeAll()
+    knownParents.removeAll()
     let dialogs=try descendants(view.area,findDialogs:true)
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
@@ -946,6 +949,9 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     for _ in 0..<20 {
         Thread.sleep(forTimeInterval:0.2)
         try check(permitted(view.area))
+        knownRoles.removeAll()
+        knownSubroles.removeAll()
+        knownParents.removeAll()
         let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
         let modal = try only(next)
