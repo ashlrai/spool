@@ -1197,6 +1197,28 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.once(code=1)[0]["event"], "unstable")
         self.assertFalse(self.calls.exists())
 
+    def test_source_hardlink_race_during_sampling_is_rejected(self):
+        git = self.root / ".git"
+        git.mkdir()
+        secret = git / "config"
+        secret.write_text("PRIVATE")
+        real_fingerprint = watch.fingerprint
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.unlink()
+                os.link(secret, self.source)
+            return real_fingerprint(path)
+
+        with patch.object(watch, "fingerprint", swap):
+            pins = watch.Pins()
+            mission = watch.Mission(self.mission, pins, {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(self.source, pins.cache)
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
