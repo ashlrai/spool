@@ -286,9 +286,7 @@ impl Options {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;
             };
-            let worker = files
-                .iter()
-                .any(|p| same_file(&root.join(p), &path));
+            let worker = files.iter().any(|p| same_file(&root.join(p), &path));
             let pinned = pins.iter().any(|p| same_file(p, &path));
             ensure!(
                 worker || pinned || !path.is_file(),
