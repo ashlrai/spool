@@ -221,6 +221,20 @@ def token(name):
 _TRUST = None
 
 
+def api_error(raw):
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = raw.decode("utf-8", "replace")
+    if isinstance(body, dict):
+        error = body.get("error")
+        text = error.get("message") if isinstance(error, dict) else error
+        text = text if isinstance(text, str) else body.get("message") or body.get("detail")
+        body = text if isinstance(text, str) else raw.decode("utf-8", "replace") if body else ""
+    text = body if isinstance(body, str) else ""
+    return " ".join("".join(ch for ch in text if ch.isprintable()).split()).rstrip(".")[:200]
+
+
 def api(host, name, method, path, body=None, headers=None):
     """One request to a maker's own service. No redirect is followed."""
     global _TRUST
@@ -244,8 +258,10 @@ def api(host, name, method, path, body=None, headers=None):
         line.close()
     # 409 says that it knows this job, so a session may work on it.
     if 400 <= reply.status < 500 and reply.status != 409:
-        raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
-                      "plan has left.")
+        said = api_error(raw)
+        detail = f" It said: {said}." if said else ""
+        raise Refused(f"{host} refused with status {reply.status}.{detail} Check {name}, the settings there and what "
+                      "the plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
     return json.loads(raw.strip() or b"{}")

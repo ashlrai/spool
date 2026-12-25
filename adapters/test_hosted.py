@@ -858,6 +858,19 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.say(*self.DEVIN, "look")["state"], "working")
         self.assertEqual(build.call_count, 1)
 
+    def test_a_refused_api_start_says_what_the_service_said(self):
+        for body, expected in [
+            (dict(error=dict(message="Unknown model.")), "It said: Unknown model."),
+            (dict(detail="Organization not found"), "It said: Organization not found."),
+            (b"\x1b[2KRate limit exceeded\n", "Rate limit exceeded"),
+        ]:
+            with self.subTest(body):
+                self.replies = [(400, body)]
+                said = self.say("grok", "start")
+                self.assertEqual(said["state"], "refused")
+                self.assertTrue(said["why"].isprintable())
+                self.assertIn(expected, said["why"])
+
 
 if __name__ == "__main__":
     unittest.main()
