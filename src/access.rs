@@ -92,8 +92,11 @@ impl Snapshot for Access {
 // marker still counts when clearing it was interrupted.
 fn refresh_host(pool: &Pool, path: &Path, host: &str) -> Result<(Access, Option<String>)> {
     fleet::ensure_dir(path)?;
-    let _scan = lock(&path.with_extension("scan.lock"))?;
+    let scan_lock = path.with_extension("scan.lock");
+    fleet::check_file(&scan_lock)?;
+    let _scan = lock(&scan_lock)?;
     let failed = path.with_extension("failed");
+    fleet::check_file(&failed)?;
     // An unreadable report must not look newer than this scan.
     let previous = match Access::open(path) {
         Ok(Some(row)) => row.observed_at,

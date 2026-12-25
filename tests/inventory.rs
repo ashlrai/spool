@@ -195,6 +195,10 @@ mod fleet {
         Ok(())
     }
 
+    pub fn check_file(_: &Path) -> Result<()> {
+        Ok(())
+    }
+
     pub trait Snapshot: Sized {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
@@ -3149,4 +3153,82 @@ fn machine_refresh_never_writes_to_a_symlinked_history_or_routing_cache() {
             .is_symlink()
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_refresh_never_writes_or_locks_a_symlinked_cache_file() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    write(&target, "keep");
+    let path = p.cache("access", PEER);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    p.stub("ssh", &sign_ins(p.now));
+    let refresh = ["access", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    let error = peer["cache_error"].as_str().unwrap();
+    assert!(error.contains("invalid inventory file"), "{error}");
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    fs::remove_file(&path).unwrap();
+
+    let lock_target = p.root().join("outside.lock");
+    let lock = path.with_extension("lock");
+    let _ = fs::remove_file(&lock);
+    std::os::unix::fs::symlink(&lock_target, &lock).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert!(
+        peer["cache_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory file")
+    );
+    assert!(!lock_target.exists());
+    fs::remove_file(&lock).unwrap();
+
+    let scan_lock = path.with_extension("scan.lock");
+    let _ = fs::remove_file(&scan_lock);
+    std::os::unix::fs::symlink(&lock_target, &scan_lock).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory file")
+    );
+    assert!(!lock_target.exists());
+    fs::remove_file(&scan_lock).unwrap();
+
+    let failed = path.with_extension("failed");
+    let _ = fs::remove_file(&failed);
+    std::os::unix::fs::symlink(&target, &failed).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory file")
+    );
+    assert!(
+        fs::symlink_metadata(&failed)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
 }
