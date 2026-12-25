@@ -94,6 +94,7 @@ impl Part {
             && (self.selectable
                 || self.takes_text()
                 || self.takes_number()
+                || self.can("ShowMenu")
                 || PRESS.iter().any(|a| self.can(a)))
     }
 

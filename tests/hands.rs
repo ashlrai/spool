@@ -1733,6 +1733,32 @@ fn static_text_with_an_empty_value_falls_back_to_its_name() {
 }
 
 #[test]
+fn a_text_with_only_a_context_menu_can_be_used() {
+    let text = view::Part {
+        at: 4,
+        role: "StaticText".into(),
+        value: Some("Item".into()),
+        does: vec!["ShowMenu".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![text],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let shown = view.show(None);
+    assert!(shown.contains("text \"Item\" @"), "{shown}");
+    let line = view.target("Item").unwrap().expect("context menu text");
+    assert_eq!(line.part.menu, Some(4));
+}
+
+#[test]
 fn a_password_field_does_not_lend_its_context_menu_to_a_row() {
     let password = view::Part {
         at: 4,
