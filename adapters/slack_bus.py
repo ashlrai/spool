@@ -65,12 +65,15 @@ def service_time(header):
 
 
 _CONNECTION = None
+_CONTEXT = None
 
 
 def _connection():
-    global _CONNECTION
+    global _CONNECTION, _CONTEXT
     if _CONNECTION is None:
-        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+        if _CONTEXT is None:
+            _CONTEXT = trust()
+        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_CONTEXT)
     return _CONNECTION
 
 
