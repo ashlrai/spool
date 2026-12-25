@@ -631,6 +631,9 @@ fn reserve(
 }
 
 fn prune(dir: &Path, at: u64) {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -640,7 +643,12 @@ fn prune(dir: &Path, at: u64) {
             .to_str()
             .and_then(|name| name.strip_prefix("claude-week-"))
             .and_then(|rest| rest.strip_suffix(".json"))
-            .and_then(|digits| digits.parse::<u64>().ok())
+            .and_then(|digits| {
+                digits
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|end| end.to_string() == digits)
+            })
         else {
             continue;
         };

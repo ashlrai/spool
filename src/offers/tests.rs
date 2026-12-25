@@ -1570,3 +1570,29 @@ fn free_weekly_reset_requires_a_claude_week_collector() {
     assert!(!dir.path().join("offers.lock").exists());
     assert!(!by_itself(dir.path()));
 }
+
+#[test]
+fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let expired = d.path().join("claude-week-100.json");
+    let plus = d.path().join("claude-week-+100.json");
+    let padded = d.path().join("claude-week-00100.json");
+    for path in [&expired, &plus, &padded] {
+        fs::write(path, "{}").unwrap();
+    }
+    prune(d.path(), 100_000);
+    assert!(!expired.exists());
+    assert!(plus.exists());
+    assert!(padded.exists());
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("claude-week-100.json");
+        fs::write(&victim, "{}").unwrap();
+        let link = d.path().join("offers-link");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        prune(&link, 100_000);
+        assert!(victim.exists());
+    }
+}
