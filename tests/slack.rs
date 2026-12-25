@@ -169,10 +169,7 @@ fn an_invalid_preview_digest_explains_where_to_find_it() {
 fn an_invalid_slack_sender_explains_where_to_find_it() {
     let f = Fixture::setup();
     let output = f
-        .slack(&format!(
-            "post --sender C0000000000 --expect {}",
-            f.digest
-        ))
+        .slack(&format!("post --sender C0000000000 --expect {}", f.digest))
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
