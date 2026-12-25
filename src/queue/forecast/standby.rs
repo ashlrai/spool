@@ -85,8 +85,16 @@ pub(super) fn project(
             "shares":shares, "reasons":reasons, "recheck_by":end,
         }));
     }
-    Ok(json!({
+    let uncovered = eligible_groups.is_empty();
+    let mut projection = json!({
         "writer":original,"group":account,"reviews":primary.readers.len(),"first_units":first_units,
         "budget":budget,"eligible_groups":eligible_groups,"alternatives":alternatives,"recheck_by":recheck,
-    }))
+    });
+    if uncovered {
+        let next = format!(
+            "No independent group can take over if {original} is lost. Inspect the reasons in alternatives, change the pool or mission, and run spool plan again."
+        );
+        projection["next"] = json!(next);
+    }
+    Ok(projection)
 }

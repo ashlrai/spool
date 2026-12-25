@@ -719,6 +719,19 @@ fn forecast_explains_unreadable_queue_entries() {
 }
 
 #[test]
+fn forecast_explains_when_no_standby_group_can_take_over() {
+    let mut f = Fleet::new();
+    f.pool["resources"]["b"]["group"] = json!("a");
+    f.add("one", &[]);
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    let handoff = &plan["forecast"]["handoff"];
+    assert_eq!(handoff["eligible_groups"], json!([]));
+    let next = handoff["next"].as_str().unwrap();
+    assert!(next.contains("No independent group"), "{next}");
+    assert!(next.contains("spool plan"), "{next}");
+}
+
+#[test]
 fn a_peer_with_a_pricier_alias_and_a_spent_route_still_covers_a_deadline() {
     let mut f = wave();
     f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
