@@ -166,6 +166,27 @@ fn an_invalid_preview_digest_explains_where_to_find_it() {
 }
 
 #[test]
+fn an_invalid_slack_sender_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!(
+            "post --sender C0000000000 --expect {}",
+            f.digest
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("copy sender from the connected receipt"),
+        "{error}"
+    );
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
     let f = Fixture::setup();
     for action in [
