@@ -539,6 +539,7 @@ class StorageTests(unittest.TestCase):
     def test_leftovers_refuses_the_root_folder(self):
         told = storage.Storage(60)
         root = os.path.splitdrive(told.home)[0] + os.sep
+        told.home = "C:/home" if root.upper().startswith("D:") else "D:/home"
         with patch.object(storage, "WINDOWS", True), \
                 patch.object(storage.os.path, "realpath", return_value=root), \
                 patch.object(storage.os, "scandir", side_effect=AssertionError("must not scan root")):
