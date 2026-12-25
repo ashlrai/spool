@@ -1094,6 +1094,8 @@ precondition(parentReads.values.reduce(0,+) == 0)
 // Never enumerate chats, forms, input fields or nested web areas on Claude.
 let chat = node("AXStaticText",["AXValue":"Secret chat"])
 let chatList = node("AXList",[:],[chat])
+let looseChat = node("AXStaticText",["AXValue":"Loose secret chat"])
+let looseChatList = node("AXList",[:],[looseChat])
 let chatNav = node("AXGroup",["AXSubrole":"AXLandmarkNavigation"],[chatList])
 let draft = node("AXTextArea",["AXValue":"Secret draft"])
 let fakeDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Usage"])])
@@ -1106,17 +1108,17 @@ let dialogField = node("AXTextField",["AXValue":"Secret",kAXElementBusyAttribute
 let dialogArea = node("AXTextArea",["AXValue":"Secret",kAXElementBusyAttribute:true])
 let iframe = node("AXWebArea",["AXURL":URL(string:"https://example.com")!,kAXElementBusyAttribute:true],[
     node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Usage"])])])
-let chatPage = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!],[chatNav,composer])
+let chatPage = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!],[chatNav,composer,looseChatList])
 extraPages = [chatPage]
 reads = [:]
 childReads = [:]
 valueReads = [:]
 precondition(rows([week],[dialogForm,dialogNav,dialogField,dialogArea,iframe]) == [week])
 precondition((try? View())?.rows == [week])
-for skipped in [chatNav,composer,dialogForm,dialogNav,dialogField,dialogArea,iframe] {
+for skipped in [chatNav,composer,dialogForm,dialogNav,dialogField,dialogArea,iframe,looseChatList] {
     precondition(childReads[skipped] == nil)
 }
-for untouched in [chatList,chat,draft,fakeDialog,formMeter,navItem] {
+for untouched in [chatList,chat,looseChat,draft,fakeDialog,formMeter,navItem] {
     precondition(reads[untouched] == nil && childReads[untouched] == nil && valueReads[untouched] == nil)
 }
 precondition(valueReads[dialogField] == nil && valueReads[dialogArea] == nil)
