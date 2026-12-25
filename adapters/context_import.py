@@ -91,10 +91,14 @@ def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     size = 0
+    categories = {}
     for c in text:
-        require(c in "\t\n\r" or " " <= c <= "~"
-                or unicodedata.category(c) not in ("Cc", "Cf", "Cs"),
-                "control_characters")
+        if c not in "\t\n\r" and not " " <= c <= "~":
+            category = categories.get(c)
+            if category is None:
+                category = unicodedata.category(c)
+                categories[c] = category
+            require(category not in ("Cc", "Cf", "Cs"), "control_characters")
         size += (1 if ord(c) < 128 else 2 if ord(c) < 2048
                  else 3 if ord(c) < 65536 else 4)
     require(text.strip(), "select_nonempty_note")
