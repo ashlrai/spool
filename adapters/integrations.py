@@ -206,15 +206,18 @@ def mcp(row):
     )
 
 
+def plugin(name, row):
+    key = label(name)
+    if key is None:
+        return item(None)
+    require(type(row.get("enabled")) is bool)
+    return item(key, enabled=row["enabled"])
+
+
 def claude_plugins(raw):
     def project(row):
         require(isinstance(row["id"], str))
-        name, _, _market = row["id"].partition("@")
-        key = label(name)
-        if key is None:
-            return item(None)
-        require(type(row.get("enabled")) is bool)
-        return item(key, enabled=row["enabled"])
+        return plugin(row["id"].partition("@")[0], row)
 
     return collect(decode(raw), project)
 
@@ -229,13 +232,8 @@ def codex_plugins(result):
         require(len(rows) <= MAX_ROWS)
 
     def project(row):
-        require(row["installed"] is True)
-        require(isinstance(row["name"], str))
-        key = label(row["name"])
-        if key is None:
-            return item(None)
-        require(type(row.get("enabled")) is bool)
-        return item(key, enabled=row["enabled"])
+        require(row["installed"] is True and isinstance(row["name"], str))
+        return plugin(row["name"], row)
 
     return collect(rows, project)
 
