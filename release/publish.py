@@ -128,7 +128,7 @@ def wait(what, look, minutes):
             require(row["conclusion"] == "success", f"{what} ended with {row['conclusion']}: {row['html_url']}")
             return row
         time.sleep(20)
-    raise ReleaseError(f"{what} took more than {minutes} minutes.")
+    raise ReleaseError(f"{what} took more than {minutes} minutes. Run this again to carry on.")
 
 
 def newest_build(tag, sha=None, legacy=False):
