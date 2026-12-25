@@ -648,6 +648,13 @@ class Email:
         try:
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
+            # The provider writes the first one. Later ones came with the mail.
+            verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
+            automatic = any(
+                str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
+            ) or bool(m.get_all("X-Spool"))
+            if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
+                return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
             if part is not None:
@@ -656,14 +663,7 @@ class Email:
                 part = m.get_body(("html",))
                 text = html_text(part.get_content()) if part is not None else ""
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
-            # The provider writes the first one. Later ones came with the mail.
-            verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
-            automatic = any(
-                str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
-            ) or bool(m.get_all("X-Spool"))
         except STRANGE + (LookupError, OverflowError):
-            return None
-        if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
             return None
         if key:
             self.subjects[key] = subject
