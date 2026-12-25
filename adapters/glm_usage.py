@@ -169,6 +169,7 @@ DECODER = json.JSONDecoder(
     parse_float=Real,
     parse_constant=constant,
 )
+ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
 def limits(raw):
@@ -344,7 +345,7 @@ def observe(argv):
 
 def main(argv):
     try:
-        print(json.dumps(observe(argv), separators=(",", ":")))
+        print(ENCODER.encode(observe(argv)))
         return 0
     except QuotaError as error:
         reason = str(error)

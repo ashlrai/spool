@@ -690,6 +690,17 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, expected={"short": short, "week": week})
         self.assertEqual(scan.call_count, 0)
 
+    def test_main_reuses_json_encoder_across_calls(self):
+        data = envelope(SHORT, WEEK)
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        with patch.object(
+            glm_usage.json, "JSONEncoder", wraps=glm_usage.json.JSONEncoder
+        ) as make_encoder:
+            for _ in range(10):
+                self.invoke(data, expected={"5h": short, "weekly": week})
+        self.assertEqual(make_encoder.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
