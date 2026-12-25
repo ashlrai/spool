@@ -166,10 +166,9 @@ def report(rows, now, plan=None):
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
         windows[key] = {"remaining_bps": (100_000_000 - used) // 10_000, "reset_hint": hint}
-    if plan is None:
-        require(any(windows.keys() == known.keys() for known in PLANS.values()))
-    elif windows.keys() != PLANS[plan].keys():
+    if plan is not None and windows.keys() != PLANS[plan].keys():
         raise PlanMismatch()
+    require("weekly" in windows)
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
