@@ -201,10 +201,12 @@ def hold(path, base=None):
     """Take a lock that nobody has. An error when somebody does."""
     if base is not None and path.startswith(base + os.sep):
         folder = os.path.dirname(path)
-        while folder != base:
+        while True:
             info = os.lstat(folder)
             if not stat.S_ISDIR(info.st_mode) or not ours(info):
                 raise OSError(path)
+            if folder == base:
+                break
             folder = os.path.dirname(folder)
     handle = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     try:
