@@ -290,8 +290,8 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
-                if len(markers) == 1 and not markers[0].is_symlink():
-                    return Install(tool, current, "homebrew-cask", path, prefix, markers[0].name)
+                require(len(markers) == 1 and not markers[0].is_symlink(), "manager_version_mismatch")
+                return Install(tool, current, "homebrew-cask", path, prefix, markers[0].name)
     return Install(tool, current, "app", path)
 
 
