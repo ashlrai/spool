@@ -106,7 +106,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (hit !== el) continue;
         let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
-        if (!name && prior && (prior.el === el || prior.el.parentElement === el.parentElement) &&
+        if (!name && prior &&
             r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&

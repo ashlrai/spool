@@ -678,6 +678,37 @@ if (capture(["Promotional credits", 0, 0], ["$5", 50, 0]) !== read) process.exit
 """
         self.node(harness, body)
 
+    def test_nested_amount_on_the_same_line_is_paired_with_its_label(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const container = {parentElement:root, closest:()=>null};
+    const nested = {parentElement:container, closest:()=>null};
+    const box = (left, right) => ({left, top:0, right, bottom:16, width:right - left, height:16});
+    const nodes = [
+        {data:"Promotional credits", length:19, rects:[box(0, 50)], parentElement:container},
+        {data:"$5", length:2, rects:[box(55, 90)], parentElement:nested},
+    ];
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:(x,y)=>{
+            const hit = nodes.find(n => x >= n.rects[0].left && x < n.rects[0].right &&
+                y >= n.rects[0].top && y < n.rects[0].bottom);
+            return hit ? hit.parentElement : root;
+        }};
+    const result = BODY;
+    return result;
+}
+if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
+"""
+        self.node(harness, body)
+
     def test_incomplete_or_paginated_focused_grant_tables_are_not_evidence(self):
         # Run just the fixed local table projection against synthetic rows.
         # No AppleScript, browser, extension, live page or network access.
