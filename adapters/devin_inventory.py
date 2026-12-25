@@ -65,6 +65,8 @@ def parse_plan(text):
         "",
         text,
     )
+    if not all(char.isprintable() or char in "\t\r\n" for char in plain):
+        return "unknown"
     lines = re.split(r"\r\n?|\n", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
@@ -96,9 +98,9 @@ def parse_plan(text):
     if plan is None or not positive:
         return "unknown"
     if re.search(
-        r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
-        r"(?:signed|logged) in[ \t]*:[ \t]*(?:no|false)|"
-        r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",
+        r"\b(?:not[ \t]+(?:currently[ \t]+)?(?:authenticated|(?:signed|logged)[ \t]+in)|unauthenticated|"
+        r"(?:signed|logged)[ \t]+in[ \t]*:[ \t]*(?:no|false)|"
+        r"(?:signed|logged)[ \t]+out|(?:authentication|login)[ \t]+failed|expired)\b",
         plain,
         re.I,
     ):
