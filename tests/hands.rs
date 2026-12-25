@@ -979,6 +979,32 @@ fn an_unusable_copy_folder_names_the_option_and_the_fix() {
 }
 
 #[test]
+fn a_file_passed_to_in_is_refused_as_an_unusable_copy_folder() {
+    let project = Project::new();
+    for command in [
+        &[
+            "hands",
+            "--worker",
+            "maker",
+            "--in",
+            "pool.json",
+            "open",
+            "Demo",
+        ][..],
+        &["hands", "--worker", "maker", "--in", "pool.json", "serve"][..],
+    ] {
+        let (code, answer, why) = project.spool(command);
+        assert_eq!((code, answer.as_str()), (2, ""), "{command:?}: {why}");
+        assert_eq!(
+            why,
+            "--in pool.json cannot be used. Pass an existing folder where the agent builds its apps.\n",
+            "{command:?}"
+        );
+    }
+    assert!(!project.path().join(".spool/hands.jsonl").exists());
+}
+
+#[test]
 fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
     let project = Project::new();
     let (code, _, why) = project.spool(&["hands", "--worker", "maker", "check-path", "Demo"]);
