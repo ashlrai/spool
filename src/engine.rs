@@ -514,7 +514,10 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
     if lines.next()? != "Nobody can take this job now." {
         return None;
     }
-    let line = lines.next()?.strip_prefix(INPUT_NOTE)?.strip_suffix(INPUT_SPLIT)?;
+    let line = lines
+        .next()?
+        .strip_prefix(INPUT_NOTE)?
+        .strip_suffix(INPUT_SPLIT)?;
     let mut parts: Vec<(&str, usize, usize)> = Vec::new();
     for part in line.split("; ") {
         let (role, rest) = part.split_once(" minimum request ")?;

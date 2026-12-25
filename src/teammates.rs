@@ -6,7 +6,10 @@ pub(crate) use talk::{claims, stops};
 
 use crate::{
     agents,
-    queue::improve::{Hub, line},
+    queue::{
+        improve::{Hub, line},
+        notes,
+    },
     show,
     spec::{Map, Pool, identifier, read},
     store::{now, save, saved},
@@ -375,6 +378,40 @@ fn path(state: &Path) -> PathBuf {
     state.join("teammates.json")
 }
 
+/// One that waits for an answer, and gets it from Spool.
+pub(crate) struct Asking {
+    pub name: String,
+    pub title: String,
+    pub at: u64,
+    pub text: String,
+    pub url: Option<String>,
+}
+
+/// Who waits for an answer now, of those that Spool keeps supplied. Nobody else gets a
+/// message by itself.
+pub(crate) fn asking(pool: &Pool, state: &Path) -> Vec<Asking> {
+    if pool.teammates.values().all(|of| of.work().is_none()) {
+        return vec![];
+    }
+    let all: Map<Seen> = read(&path(state)).unwrap_or_default();
+    let waits = |(name, seen): (String, Seen)| {
+        let of = pool.teammates.get(&name)?;
+        let own = of.work().is_some() && of.leaves() == seen.of.leaves();
+        if !own || seen.state(now()) != "waits" {
+            return None;
+        }
+        let sign = seen.last?;
+        Some(Asking {
+            title: of.title(&name),
+            name,
+            at: sign.at,
+            text: sign.asks?,
+            url: sign.url,
+        })
+    };
+    all.into_iter().filter_map(waits).collect()
+}
+
 /// Look for what each of them did, and keep it.
 pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     if pool.teammates.is_empty() {
@@ -491,6 +528,13 @@ pub struct Options {
     /// out now, and one that gave no answer gets work again.
     #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
     resume: Vec<String>,
+    /// Write to this one yourself, in Messages. Read {"text":"…"} from stdin and send it
+    /// once, as it is.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["hand", "talk", "refresh", "go_on", "resume"])]
+    write: Option<String>,
+    /// These are Spool's own words.
+    #[arg(long, requires = "write", hide = true)]
+    answer: bool,
 }
 pub use talk::text;
 
@@ -501,6 +545,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     }
     if let Some(name) = &options.talk {
         return talk::said(pool, state, name);
+    }
+    if let Some(name) = &options.write {
+        ensure!(
+            std::env::var_os(crate::inbox::WORKER).is_none(),
+            "an agent cannot write for a person"
+        );
+        let by = if options.answer { "spool" } else { "you" };
+        return talk::write(pool, state, name, notes::stdin()?, by);
     }
     if !options.resume.is_empty() {
         return talk::resume(pool, state, &options.resume);
