@@ -385,6 +385,8 @@ class Slack:
             rows.extend(data["messages"])
             meta = data.get("response_metadata") or {}
             cursor = str(meta.get("next_cursor") or "") if data.get("has_more") is True else ""
+            if data.get("has_more") is True and (not cursor or cursor in seen):
+                raise Trouble("offline")
         start, found = self.after, []
         after = float(self.after)
         stamped = ((float(m["ts"]), m) for m in rows)
@@ -568,7 +570,12 @@ class Email:
         try:
             box.logout()
         except (imaplib.IMAP4.error, OSError):
-            pass
+            shutdown = getattr(box, "shutdown", None)
+            if shutdown is not None:
+                try:
+                    shutdown()
+                except (imaplib.IMAP4.error, OSError):
+                    pass
 
     def open(self):
         self.leave(self.inbox())

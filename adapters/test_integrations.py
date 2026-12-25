@@ -198,7 +198,11 @@ class Integrations(unittest.TestCase):
             (outside / "openai-1.2.3.dist-info").mkdir(parents=True)
             linked = root / "site-packages"
             linked.symlink_to(outside, target_is_directory=True)
-            for candidate in (str(linked), str(linked) + os.sep):
+            for candidate in (
+                str(linked),
+                str(linked) + os.sep,
+                os.path.join(str(linked), "."),
+            ):
                 with (
                     patch("integrations.sysconfig.get_path", return_value=candidate),
                     patch("integrations.site.getusersitepackages", return_value=candidate),
@@ -224,6 +228,16 @@ class Integrations(unittest.TestCase):
                 result = scan.inventory(False)
         self.assertNotIn(PRIVATE, json.dumps(result))
         self.assertEqual(result["sources"]["python_sdks"], scan.source("failed"))
+
+    def test_python_sdks_with_no_global_site_locations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "openai-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=None),
+                patch("integrations.site.getsitepackages", return_value=None),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
 
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1291,6 +1305,23 @@ class Integrations(unittest.TestCase):
                     result = scan.inventory(False)
                 self.assertEqual(result["sources"]["node_sdks"], scan.source("failed"))
                 self.assertNotIn(PRIVATE, json.dumps(result))
+
+    def test_node_sdks_check_shared_scope_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            scope = root / "lib" / "node_modules" / "@openai"
+            for name in ("agents", "codex-sdk"):
+                package = scope / name
+                package.mkdir(parents=True)
+                (package / "package.json").write_text(PRIVATE)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.real_directory", wraps=scan.real_directory) as check,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(["openai-agents", "codex"]))
+            self.assertEqual(sum(call.args[0] == scope for call in check.call_args_list), 1)
 
     def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
         with tempfile.TemporaryDirectory() as temp:

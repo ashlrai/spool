@@ -262,6 +262,18 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
+    def test_bubblewrap_target_is_resolved_once_for_many_folders(self):
+        folders = {f"/writable/{number}": number for number in range(100)}
+        realpath = os.path.realpath
+        with patch.dict(os.environ, PATH="/tools"), patch("os.path.realpath", wraps=realpath) as resolve, \
+                patch("shutil.which", return_value="/tools/bwrap"), patch("os.set_inheritable"), \
+                patch("fence.aside") as aside:
+            fence.on_linux(folders, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual(sum(call.args == ("/tools/bwrap",) for call in resolve.call_args_list), 1)
+
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
             room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))
@@ -679,6 +691,13 @@ class CommandTests(unittest.TestCase):
             for chunk in chunks:
                 self.assertIs(call.read(), chunk)
         self.assertEqual(copied[0], 0)
+
+    def test_stopping_a_call_twice_kills_it_only_once(self):
+        call = Mock(pid=20, ends=1)
+        with patch("os.kill") as kill:
+            fence.Call.stop(call)
+            fence.Call.stop(call)
+        kill.assert_called_once_with(20, signal.SIGKILL)
 
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
         call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])

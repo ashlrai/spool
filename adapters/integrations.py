@@ -277,10 +277,12 @@ def python_sdks():
         sysconfig.get_path("purelib"),
         sysconfig.get_path("platlib"),
         site.getusersitepackages(),
-        *site.getsitepackages(),
+        *(site.getsitepackages() or ()), 
     ):
         if root and os.path.isabs(root):
             stripped = root.rstrip(seps)
+            while os.path.basename(stripped) == ".":
+                stripped = os.path.dirname(stripped)
             roots.add(stripped if os.path.isabs(stripped) else root)
 
     def scan(root):
@@ -341,12 +343,19 @@ def node_sdks(path=None):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
+    scopes = {}
+
+    def scope_directory(path):
+        if path not in scopes:
+            scopes[path] = real_directory(path)
+        return scopes[path]
+
     return sdks(
         label
         for directory in dirs
         if real_directory(directory.parent) and real_directory(directory)
         for package, label in NODE.items()
-        if ("/" not in package or real_directory((directory / package).parent))
+        if ("/" not in package or scope_directory((directory / package).parent))
         and real_directory(directory / package)
         and real_file(directory / package / "package.json")
     )

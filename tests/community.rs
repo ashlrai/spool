@@ -1721,6 +1721,20 @@ fn hourly_mix_reports_missing_b_calls_separately_from_busy_b() {
 }
 
 #[test]
+fn offering_skips_solved_checks_after_an_open_size() {
+    let source = include_str!("../src/community/cases.rs");
+    let offered = source
+        .split_once("pub(super) fn offered(")
+        .unwrap()
+        .1
+        .split_once("\n#[derive(Serialize, Deserialize, Debug, Eq, PartialEq)]")
+        .unwrap()
+        .0;
+    assert_eq!(offered.matches("solved(c)").count(), 1);
+    assert!(offered.contains("if all {\n                all = solved(c);"));
+}
+
+#[test]
 fn default_list_builds_compact_rows_without_full_summaries() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

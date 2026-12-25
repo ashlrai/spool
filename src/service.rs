@@ -268,15 +268,34 @@ impl Kept {
         }
         lines.push(self.command());
         if self.status(alive) == "failed" {
-            let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-                Ok(rel) if rel == Path::new("pool.json") => String::new(),
-                Ok(rel) => format!("--pool {} ", rel.display()),
-                Err(_) if self.order.pool.as_os_str().is_empty() => String::new(),
-                Err(_) => format!("--pool {} ", self.order.pool.display()),
+            let quote = |text: &str| {
+                if !text.is_empty()
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
+                {
+                    text.to_owned()
+                } else {
+                    format!("'{}'", text.replace('\'', "'\\''"))
+                }
             };
+            let pool = match self.order.pool.strip_prefix(&self.order.folder) {
+                Ok(rel) if rel == Path::new("pool.json") => None,
+                Ok(rel) => Some(rel),
+                Err(_) if self.order.pool.as_os_str().is_empty() => None,
+                Err(_) => Some(self.order.pool.as_path()),
+            };
+            let pool = pool.map_or_else(String::new, |path| {
+                format!("--pool {} ", quote(&path.to_string_lossy()))
+            });
+            let args: Vec<_> = with_time(&self.order.args, self.order.seconds)
+                .iter()
+                .map(|arg| quote(arg))
+                .collect();
             lines.push(format!(
-                "To try now: spool {pool}service start --name {name} {}",
-                with_time(&self.order.args, self.order.seconds).join(" ")
+                "To try now: spool {pool}service start --name {} {}",
+                quote(name),
+                args.join(" ")
             ));
         }
         if let Some(error) = self.failure() {

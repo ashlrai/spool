@@ -3647,3 +3647,77 @@ fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
     }
     assert_eq!(rewrites, 0);
 }
+
+#[test]
+fn invalid_machine_history_path_errors_omit_parent_directories() {
+    let p = Pool::new();
+    let home = p.root().file_name().unwrap().to_str().unwrap();
+    let path = p.cache("compute", "local");
+    let name = format!("compute-{}.json", p.revision);
+    fs::create_dir_all(&path).unwrap();
+    let out = p.command(&["compute"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "invalid machine history: {name} is a directory, expected a regular file; remove or replace it"
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(home), "{stderr}");
+    #[cfg(unix)]
+    {
+        p.stub("ssh", &sample(p.now));
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let error = report["history_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid machine history: {name} is a directory, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        assert!(!error.contains(home), "{error}");
+    }
+    let dir = p.state().join("inventory");
+    fs::remove_dir_all(&dir).unwrap();
+    write(&dir, "not a directory");
+    let out = p.command(&["compute"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "invalid machine history: inventory is a regular file, expected a directory; remove or replace it"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(home), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_reads_legacy_full_sample_entries() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let legacy = sample(p.now);
+    let history = json!({"machines": {(PEER): {"trend": [legacy.clone()], "scan_failed": false}}});
+    write(&path, history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let before = json!({"machines": {(PEER): legacy}}).to_string();
+    write(&routing, &before);
+    p.stub("ssh", &legacy);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(fs::read_to_string(&routing).unwrap(), before);
+    let mut updated = sample(p.now);
+    updated["cpu_busy_bps"] = json!(9500);
+    p.stub("ssh", &updated);
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 9500);
+    assert!(cached["machines"][PEER].get("platform").is_none());
+}

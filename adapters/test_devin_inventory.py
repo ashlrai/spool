@@ -524,6 +524,21 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
         self.assertEqual(calls, 0)
 
+    def test_newest_skips_unrelated_models_in_plain_dict_reports(self):
+        models = [model(f"glm-{i}") for i in range(100)] + [model(HIGH)]
+        report = json.loads(json.dumps(devin.project(payload(family("mixed", *models)), "max")))
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+        self.assertEqual(calls, 1)
+
     def test_newest_falls_back_to_families_for_plain_dict_reports(self):
         models = [model(f"swe-{i}-high") for i in range(1, 101)]
         report = json.loads(json.dumps(devin.project(payload(family("swe", *models)), "max")))
@@ -1230,6 +1245,24 @@ class DevinCommandTests(unittest.TestCase):
                 devin.tempfile,
                 "TemporaryDirectory",
                 side_effect=FileNotFoundError(PRIVATE),
+            ),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(str(stopped.exception), message)
+        self.assertNotIn(PRIVATE, str(stopped.exception))
+        self.assertEqual(self.args, [])
+
+    def test_uncreatable_temporary_file_is_reported_apart_from_other_failures(self):
+        message = (
+            "Could not create temporary storage for Devin output; "
+            "check the temporary directory and free disk space and try again"
+        )
+        with (
+            patch.object(
+                devin.tempfile,
+                "TemporaryFile",
+                side_effect=OSError(PRIVATE),
             ),
             self.assertRaises(devin.FailedCommand) as stopped,
         ):

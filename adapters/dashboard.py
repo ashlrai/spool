@@ -74,7 +74,7 @@ def zone_names(local, zone):
 def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
-    parts = re.fullmatch(r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4})", value)
+    parts = re.fullmatch(r"([A-Z][a-z]{2}) ([0-9]{1,2}), ([0-9]{4})", value)
     if parts:
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
         month, day, year = parts.groups()
@@ -84,7 +84,7 @@ def date_time(value, zone):
         return epoch
     clock, shown = value.rsplit(" ", 1)
     parts = re.fullmatch(
-        r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4}), (\d{1,2}):(\d{2}) ([AP]M)",
+        r"([A-Z][a-z]{2}) ([0-9]{1,2}), ([0-9]{4}), ([0-9]{1,2}):([0-9]{2}) ([AP]M)",
         clock,
     )
     require(parts)
@@ -101,7 +101,7 @@ def date_time(value, zone):
     if shown not in zone_names(local, zone) and shown not in zone_names(local.replace(fold=1), zone):
         require(
             re.fullmatch(
-                r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-]\d{1,2}(?::\d{2})?)",
+                r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-][0-9]{1,2}(?::[0-9]{2})?)",
                 shown,
             )
         )
@@ -114,7 +114,7 @@ def date_time(value, zone):
 
 def next_reset(line, zone, now, *, today=None):
     match = re.fullmatch(
-        r"Resets (?:(?:at)|([A-Za-z]{3,9})) (\d{1,2}:\d\d [AP]M)", line
+        r"Resets (?:(?:at)|([A-Za-z]{3,9})) ([0-9]{1,2}:[0-9]{2} [AP]M)", line
     )
     require(match)
     day, label = match.groups()

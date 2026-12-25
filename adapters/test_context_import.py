@@ -569,6 +569,30 @@ class Import(unittest.TestCase):
                 self.convert(*self.args("markdown", self.note))
         self.assertEqual(counted.matches, 2)
 
+    def test_high_entropy_scan_stops_at_the_first_match(self):
+        matches = 0
+        real_findall = converter.re.findall
+        real_finditer = converter.re.finditer
+
+        def counted_findall(pattern, text, *args, **kwargs):
+            nonlocal matches
+            found = real_findall(pattern, text, *args, **kwargs)
+            matches += len(found)
+            return found
+
+        def counted_finditer(pattern, text, *args, **kwargs):
+            nonlocal matches
+            for match in real_finditer(pattern, text, *args, **kwargs):
+                matches += 1
+                yield match
+
+        self.note.write_text("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8\n" * 20, encoding="utf-8")
+        with mock.patch.object(converter.re, "findall", side_effect=counted_findall), \
+                mock.patch.object(converter.re, "finditer", side_effect=counted_finditer):
+            with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*self.args("markdown", self.note))
+        self.assertEqual(matches, 1)
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
@@ -607,6 +631,9 @@ class Import(unittest.TestCase):
             self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
         self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
+    def test_invalid_arguments_say_to_check_help(self):
+        self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",

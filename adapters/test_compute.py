@@ -412,6 +412,22 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(mac.identity(), {"model": None, "processor": None})
         self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
 
+    def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
+        calls = []
+
+        def sysctl(name):
+            calls.append(name)
+            return {"machdep.cpu.brand_string": "Apple M5 Max", "hw.model": "Mac16,5"}.get(name)
+
+        profile = "Hardware:\n\n    Model Name: MacBook Pro\n    Chip: Apple M5 Max\n"
+        said = m.mac_identity(sysctl, profile)
+        self.assertEqual(said, {"model": "MacBook Pro, M5 Max", "processor": "M5 Max"})
+        self.assertEqual(calls, [])
+
+        fallback = m.mac_identity(sysctl, "")
+        self.assertEqual(fallback, {"model": "Mac16,5, M5 Max", "processor": "M5 Max"})
+        self.assertEqual(calls, ["machdep.cpu.brand_string", "hw.model"])
+
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)
@@ -1201,11 +1217,13 @@ class ComputeTests(unittest.TestCase):
                 os.chdir(previous)
 
     def test_unavailable_host_returns_a_fixed_error_with_no_diagnostics(self):
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with patch.object(m, "collect", side_effect=OSError("private machine path")), \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(m.main(), 1)
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertEqual(err.getvalue(), "Compute sampling failed. "
+                                         "Check that system counters are readable and try again.\n")
 
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
@@ -1264,7 +1282,8 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
             self.assertEqual(err.getvalue(), f"Compute sampling does not support the {platform} system. "
-                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n")
+                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n"
+                                             "Compute sampling failed. Check that system counters are readable and try again.\n")
 
     def test_unknown_arguments_are_rejected_with_a_next_step(self):
         out, err = io.StringIO(), io.StringIO()
@@ -1274,7 +1293,8 @@ class ComputeTests(unittest.TestCase):
         collect.assert_not_called()
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
         self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
-                                         "Run it with no arguments, or with --disk-only for only disk data.\n")
+                                         "Run it with no arguments, or with --disk-only for only disk data.\n"
+                                         "Compute sampling failed. Check that system counters are readable and try again.\n")
 
     def test_missing_cpu_or_memory_totals_explain_what_failed_on_stderr(self):
         for threads, total, expected in (
@@ -1441,6 +1461,11 @@ class ComputeTests(unittest.TestCase):
             said = host.identity()
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
+
+    def test_label_drops_multiline_hardware_values(self):
+        self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
+        self.assertIsNone(m.label("MacBook Pro\nsecret-value"))
+        self.assertIsNone(m.mac_identity(profile="Model Name: MacBook Pro\nChip: Apple M5\n")["processor"] if False else m.label("Apple M5\rsecret-value"))
 
     def test_label_drops_non_printable_control_and_bidi_characters(self):
         self.assertEqual(m.label("MacBook Pro"), "MacBook Pro")

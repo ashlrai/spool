@@ -1473,3 +1473,18 @@ class Dashboard(unittest.TestCase):
             self.assertIn(f"more than one meter labeled {label!r} is visible", raised.exception.code)
             self.assertIn("unique LABEL in --map", raised.exception.code)
             self.assertNotIn("Check the focused page", raised.exception.code)
+
+    def test_dates_and_resets_reject_non_ascii_digits(self):
+        for value in (
+            "Feb \uff14, 2030",
+            "Feb 4, 2030, \uff12:23 PM EST",
+            "Feb 4, 2030, 2:\uff123 PM EST",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                D["date_time"](value, ZONE)
+        with self.assertRaises(ValueError) as raised:
+            D["date_time"]("Jan 5, 2030, 2:23 PM GMT+\uff15", ZONE)
+        self.assertNotIsInstance(raised.exception, D["TimeZoneMismatch"])
+        for label in ("Resets at \uff19:08 AM", "Resets Tuesday 12:\uff100 PM"):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                D["next_reset"](label, ZONE, NOW)

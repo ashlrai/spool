@@ -204,6 +204,7 @@ precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--re
 precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
 precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
+precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
 precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
@@ -823,6 +824,12 @@ func capture(_ name: String = label) -> [[String]]? {
     try? grantRows(area,site:site,account:name,field:{ $0.field($1) },list:{ $0.nodes($1) }).rows
 }
 let expected = [first,prior]
+var headerReads = 0
+let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ node, key in
+    if node === headers.items[0] && key == "AXChildren" { headerReads += 1 }
+    return node.nodes(key)
+})
+precondition(counted.rows == expected && headerReads == 1)
 precondition(capture() == expected && capture("Other") == nil)
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })

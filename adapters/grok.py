@@ -288,7 +288,7 @@ def inventory(usage):
         entries = [
             entry
             for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-            if os.path.isabs(entry)
+            if os.path.isabs(entry) and os.path.normpath(entry) == entry
         ]
         name = "grok.exe" if WINDOWS else "grok"
         candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
@@ -354,13 +354,10 @@ def inventory(usage):
                 info["usage"] = "timeout"
             else:
                 return unavailable("timeout")
-        if str(exc) == "invalid_response" and info["cli"] == "ok":
+        if str(exc) == "oversized" and info["cli"] != "ok":
+            return unavailable("unsupported")
+        if str(exc) in ("invalid_response", "oversized") and info["cli"] == "ok":
             info["usage"] = "invalid_response"
-        if str(exc) == "oversized":
-            if info["cli"] == "ok":
-                info["usage"] = "invalid_response"
-            else:
-                return unavailable("unsupported")
     except Exception:
         pass
     return info

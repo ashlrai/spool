@@ -121,7 +121,8 @@ def safe_text(text):
     require(not SENSITIVE.search(normalized), "sensitive_content")
     speakers = SPEAKER.finditer(normalized)
     require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
-    for value in re.findall(r"[A-Za-z0-9+/_=-]{36,}", normalized):
+    for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
+        value = match[0]
         require(not (any(c.isdigit() for c in value) and len(set(value)) >= 16), "sensitive_content")
 
 
@@ -464,7 +465,7 @@ def convert(args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, _):
-        raise Refused("arguments")
+        raise Refused("arguments_check_help")
 
 
 def parse(argv):
