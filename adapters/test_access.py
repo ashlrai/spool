@@ -256,6 +256,13 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_grok_status_accepts_crlf_line_endings(self):
+        for text, expected in [
+            ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),
+            ("You are not authenticated.\r\n\r\nDefault model: PRIVATE\r\n", OUT),
+        ]:
+            self.assertEqual(access.classify("grok", 0, text), expected)
+
     def test_devin_status_does_not_hide_extra_server_errors(self):
         text = ("Logged in (via Devin).\n"
                 "  Failed to fetch from server: Connection failed due to timeout")
