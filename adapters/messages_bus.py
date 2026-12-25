@@ -43,8 +43,7 @@ def unique(items):
     return obj
 
 
-def run(cmd, env=None, timeout=10, **opts):
-    env = {"PATH": "/usr/bin:/bin"} if env is None else env
+def run(cmd, env={"PATH": "/usr/bin:/bin"}, timeout=10, **opts):
     return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env=env, timeout=timeout, **opts)
 
 
@@ -105,7 +104,7 @@ def bridge(args):
         try:
             info = os.lstat(path)
             valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
-                     and (stat.S_IMODE(info.st_mode) & stat.S_IWOTH) == 0)
+                     and not info.st_mode & stat.S_IWOTH)
         except OSError:
             valid = False
         check(valid, "invalid_paths")
