@@ -818,6 +818,13 @@ class PeerSetupTests(unittest.TestCase):
         for path in keep:
             self.assertEqual(path.read_bytes(), b"keep")
 
+    def test_a_missing_rename_operation_is_a_value_error(self):
+        import ctypes
+        with patch.dict(peer.RENAME, clear=True), \
+                patch.object(ctypes, "CDLL", return_value=object()), \
+                self.assertRaises(ValueError):
+            peer.move(None, "stage", "worker.py", False)
+
     def test_repeated_upgrades_load_libc_once(self):
         import ctypes
         self.prior()

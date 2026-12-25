@@ -95,7 +95,8 @@ def move(folder, source, target, exchange):
         libc = c.CDLL(None, use_errno=True)
         require(sys.platform in ("darwin", "linux"))
         name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
-        rename = getattr(libc, name)
+        rename = getattr(libc, name, None)
+        require(rename is not None)
         rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
         entry = RENAME[sys.platform] = (libc, rename, create)
     _, rename, create = entry
