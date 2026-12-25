@@ -292,6 +292,7 @@ impl Task {
             mission: &mission,
             files,
             verifier,
+            plans: Default::default(),
         };
         // Reconstruct the disposition from durable evidence even after a
         // verifier/transport error. Never turn a lost receipt into a retry.
@@ -624,6 +625,7 @@ fn prepare(
             mission: &task.mission,
             files: std::mem::take(&mut task.files),
             verifier: std::mem::take(&mut task.verifier),
+            plans: Default::default(),
         };
         let mut choose =
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);

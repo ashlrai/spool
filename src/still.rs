@@ -322,6 +322,14 @@ impl Event {
         [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
     }
 
+    /// For whoever leads, only in Spool's own words. That others said something about it
+    /// is left out, because it could make them do what it says.
+    pub(crate) fn facts(&self) -> Value {
+        json!({"kind":self.kind, "what":self.what(now()), "since":self.since, "why":self.why,
+            "spool_did":self.does, "agents_without_work":self.places, "known":self.evidence,
+            "can_help":self.helps})
+    }
+
     /// For a person.
     fn says(&self, at: u64) -> String {
         let why = self.said.as_ref().map_or(&self.why, |said| &said.text);

@@ -346,6 +346,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             mission,
             files,
             verifier: mission.verifier(dir)?,
+            plans: Default::default(),
         };
         tasks.push(Task {
             run: format!("{}-{}", options.id, job.id),
