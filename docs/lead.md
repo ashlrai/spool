@@ -86,6 +86,11 @@ looked up.
 It can do that when each worker you named has room for it (`context_bytes`). The 32 KB of a
 new factory hold two or three rounds. One without that room answers from what it is told.
 
+If you have an agent of Devin, the leader can also ask
+[DeepWiki](integrations.md#ask-deepwiki-about-a-public-project) how a public project on
+GitHub works. It asks at most two questions, and none once it has read
+[what others wrote](#it-acts).
+
 ## It acts
 
 Say what you want, and it happens: *stop giving Antigravity work*, *put that job back*,
@@ -98,6 +103,9 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 | `off`, `on` | Give an agent no new jobs, or give it some again |
 | `retry` | Put a held job back in line, or a cancelled one that had not begun |
 | `cancel` | Cancel a job. One that has begun waits for your word |
+| `first`, `not_first` | Put a job that waits before all others, or back where it was |
+| `again` | Start a shift or a loop [that ended without being told to](queue.md#keep-it-running) |
+| `loop_pause`, `loop_continue` | Let the [improvement loop](improve.md) begin nothing new, or go on |
 | `note` | Send a text to a job, which all its later calls get |
 | `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
 | `refresh` | Read all limits and check all agents again |

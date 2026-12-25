@@ -421,7 +421,12 @@ impl Queue<'_> {
             || admission.is_some()
             || current.units != new.units
         {
-            self.save_receipt(&current, new)?;
+            // Somebody can put it first at any moment, also after this round began.
+            let new = Entry {
+                first: current.first,
+                ..new.clone()
+            };
+            self.save_receipt(&current, &new)?;
         }
         Ok(true)
     }
@@ -608,8 +613,7 @@ fn prepare(
         }
         let (at, family) = (now(), &task.mission.family);
         let open = pick::open(pool, ledger, at);
-        // A judge has a priority, as has what a person puts first.
-        let ordinary = e.priority == 0 && e.units == 0 && e.identity.revises.is_none();
+        let ordinary = e.ordinary() && e.units == 0 && e.identity.revises.is_none();
         let history = &cache.history;
         let picked = history.picked(pool, &open, ledger, family, (at, ordinary));
         let tried;
@@ -659,9 +663,9 @@ fn prepare(
         choice.unproven = opts.learn && known(&picked).is_none_or(|costs| costs.unproven());
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
-        let open = if e.priority == 0 { &open[..] } else { &[] };
+        let open = if e.ordinary() { &open[..] } else { &[] };
         // What the improvement loop writes can wait for a slower agent as well.
-        let unhurried = e.priority == 0 && family.split('-').next() == Some("improve");
+        let unhurried = e.ordinary() && family.split('-').next() == Some("improve");
         let mut waits = None;
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
@@ -1732,8 +1736,7 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
-                        // A judge has a priority, as has what a person puts first.
-                        ledger.leaves_last = e.priority == 0
+                        ledger.leaves_last = e.ordinary()
                             && e.units == 0
                             && e.binding.is_none()
                             && e.identity.revises.is_none();
