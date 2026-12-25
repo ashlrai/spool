@@ -31,7 +31,7 @@ if (root / "barrier").exists():
         if time.monotonic() >= deadline:
             sys.exit(3)
         time.sleep(0.01)
-if req["goal"] == "independent" and (root / "hold").exists():
+if req["goal"] in ("independent", "lost") and (root / "hold").exists():
     (root / "holding").touch()
     deadline = time.monotonic() + 6
     while (root / "hold").exists():
@@ -500,6 +500,64 @@ fn reading_received_during_another_job_is_rechecked_before_it_expires() {
     assert_eq!(
         batch.calls(),
         "alias reader\na writer\nb writer\ncredit writer\n"
+    );
+}
+
+#[test]
+fn resumed_reading_received_during_a_sibling_is_rechecked_before_it_expires() {
+    let mut batch = Batch::handoff(&["pause", "lost", "recovery"]);
+    batch.jobs.pop();
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["other"]["limit"] = json!(3);
+    fs::write(path, pool.to_string()).unwrap();
+    let lost = batch.root().join("queue/lost/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&lost).unwrap()).unwrap();
+    m["allow_resources"] = json!(["b"]);
+    fs::write(lost, m.to_string()).unwrap();
+
+    let first = batch.run(&["--all-in", "--jobs", "1"], 1);
+    assert_eq!(first["jobs"][0]["status"], "paused");
+    assert_eq!(first["jobs"][1]["status"], "held");
+    // Poll once so the next resume relies on rechecking after the sibling
+    // rather than an immediate collector refresh.
+    batch.run(&["--all-in", "--resume"], 1);
+
+    fs::write(batch.root().join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+
+    let hold = batch.root().join("hold");
+    fs::write(&hold, "").unwrap();
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| batch.run(&["--all-in", "--resume", "--wait-seconds", "8"], 0));
+        let start = Instant::now();
+        while !batch.root().join("holding").exists() {
+            assert!(start.elapsed() < Duration::from_secs(6));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Fresh for five seconds, already available by the first idle wave.
+        batch.observe("dashboard", now() + 3600);
+        fs::remove_file(&hold).unwrap();
+        let done = running.join().unwrap();
+        assert_eq!(done["status"], "verified");
+        assert_eq!(done["units"], 5);
+    });
+    assert_eq!(
+        batch.calls(),
+        "alias reader\na writer\nb writer\nb writer\nb writer\ncredit writer\n"
     );
 }
 

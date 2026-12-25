@@ -488,9 +488,12 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             attempted_at = now();
         }
         for i in std::mem::take(&mut resuming) {
+            let had_paused = !paused.is_empty();
             results[i] = tasks[i].execute(None, &manifest)?;
             if results[i]["status"] == "paused" {
                 paused.insert(i);
+            } else if had_paused {
+                siblings_finished = true;
             }
         }
         if !options.plan {
@@ -598,6 +601,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             save(&refresh_path, &(at, &pool_sha256))?;
             refreshed = Some(at);
             resuming = std::mem::take(&mut paused);
+            siblings_finished = false;
             continue;
         }
         if chosen.is_empty() {
