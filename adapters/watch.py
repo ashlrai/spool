@@ -405,7 +405,7 @@ def main():
                     mission=index,
                     code=code,
                     reason=failure_reason(code),
-                    action="watch retries on the next tick",
+                    action="run watch again" if app.once else "watch retries on the next tick",
                 )
             mission.last_error = (name, code)
             failure = failure or code

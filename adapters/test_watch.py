@@ -684,6 +684,21 @@ class WatchTests(unittest.TestCase):
         )
         self.assertEqual(second["event"], "queued")
 
+    def test_once_failure_does_not_promise_automatic_retry(self):
+        self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
+        (failure,) = self.once(code=17)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="add_failed",
+                mission=1,
+                code=17,
+                reason="spool_exit",
+                action="run watch again",
+            ),
+        )
+
     def test_process_limit_is_retried_without_ex_tempfail(self):
         real = subprocess.run
         real_os = watch.os
