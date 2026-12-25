@@ -12,7 +12,7 @@ import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
 import { PhoneAccess } from './Phone'
 import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
@@ -168,9 +168,9 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   return <Modal app={app} own title={jobTitle(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
-        {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
-          j.writer&&<WorkerLabel id={j.writer}/>}
+        <JobWorkers job={j}/>{j.status==='running'&&!j.away&&j.calling&&<span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span>}
         {j.units>0&&<span>{count(j.units,'unit')}</span>}{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
+      <JobModels job={j}/>
       <div className="segmented">
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
         {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
@@ -228,7 +228,8 @@ function SessionSheet({app,job:j,issue}:{app:App;job:Job;issue:Issue}){
   const knownTime=Number.isSafeInteger(at)&&at>0&&at<=app.now
   return <Modal app={app} own title={jobTitle(j.id)}>
     <div className="body">
-      <div className="jobMeta"><span>Recorded status</span><Status state={j.status}/><WorkerLabel id={j.writer}/></div>
+      <div className="jobMeta"><span>Recorded status</span><Status state={j.status}/><JobWorkers job={j}/></div>
+      <JobModels job={j}/>
       <Detail label={c?'Request recorded':'Ledger time'}>{knownTime?<span title={absolute(at)}>{elapsed(at,app.now)}</span>:'Not recorded'}</Detail>
       <Detail label="Last recorded status">{issue.status}</Detail>
       <p className="hint">Current provider activity is not confirmed by this receipt. A job can stay recorded here whether or not its cloud session is still running.</p>

@@ -88,8 +88,10 @@ export type Job = {
   until?:number|null
   /** Somebody cancelled it while its agent worked. */
   cancels?:boolean
+  /** Model named by this job's writer, not the worker's current configuration. */
+  uses?:Omit<Uses,'from'>|null
   // Agents on a call this moment. Only a live consumer reports it.
-  calling?:{workers:string[];role:string;step:number;at:number}
+  calling?:{workers:string[];role:string;step:number;at:number;uses?:Record<string,Omit<Uses,'from'>>}
   /** Only what a session does on its maker's computers has this, and then few of the fields above. */
   away?:Issue
 }
