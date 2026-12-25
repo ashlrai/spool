@@ -589,7 +589,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         };
         if let Some(before) = before
             && chosen.len() < usize::from(options.jobs)
-            && (!pending.is_empty() || !handoffs.is_empty())
+            && (!pending.is_empty() || handoffs.iter().any(|&a| !fits(pool, &before, a, at)))
         {
             projection = before;
             crate::meter::refresh(pool, state)?;
@@ -600,13 +600,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             continue;
         }
         if chosen.is_empty() {
-            // Waiting cannot help when no remaining or paused job has a granted
-            // action or resource within its mission's allowed resources.
-            if waiting.is_zero() || (pending.is_empty() && handoffs.is_empty()) {
-                break;
-            }
-            let snapshot = summary(&batch, options, &mut results, &manifest.binding);
-            save_report(&dir.join("report.json"), &snapshot)?;
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
@@ -617,7 +610,17 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             });
             // A sibling may also have released a slot before this snapshot.
             // Recheck once, then wait for a capacity transition.
-            let interval = if just_reset || (siblings_finished && !paused.is_empty()) {
+            let retry_now = just_reset || (siblings_finished && !paused.is_empty());
+            let blocked =
+                !pending.is_empty() || handoffs.iter().any(|&a| !fits(pool, &projection, a, at));
+            // Waiting cannot help when no remaining or paused job has a blocked
+            // granted action or resource within its mission's allowed resources.
+            if waiting.is_zero() || (!retry_now && !blocked) {
+                break;
+            }
+            let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+            save_report(&dir.join("report.json"), &snapshot)?;
+            let interval = if retry_now {
                 Duration::ZERO
             } else if let Some(last) = refreshed {
                 Duration::from_secs(

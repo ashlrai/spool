@@ -1021,6 +1021,34 @@ fn paused_job_without_a_grant_never_polls_or_waits() {
 }
 
 #[test]
+fn paused_job_with_an_unblocked_reader_and_ungranted_writer_never_polls_or_waits() {
+    let batch = Batch::with_passive_window(&[("pause", "team")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["shared"]["billing"] = json!("subscription");
+    pool["groups"]["shared"]["spare"] = Value::Null;
+    pool["groups"]["other"]["limit"] = json!(2);
+    pool["actions"]["team"]["readers"] = json!(["b"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let mission = batch.root().join("queue/pause/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    m["budget"] = json!(3);
+    fs::write(mission, m.to_string()).unwrap();
+    let first = batch.run(&["--allow", "subscription"], 1);
+    assert_eq!(first["status"], "paused");
+    let polls = batch.root().join("polls");
+    let start = Instant::now();
+    let result = batch.run(&["--resume", "--refresh", "--wait-seconds", "20"], 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "waited for a grant that cannot arrive"
+    );
+    assert_eq!(result["status"], "paused");
+    assert!(!polls.exists());
+    assert_eq!(batch.calls(), "b reader\na writer\n");
+}
+
+#[test]
 fn resources_outside_a_mission_never_cause_polls_or_waits() {
     let batch = Batch::with_passive_window(&[("limited", "")]);
     let path = batch.root().join("queue/limited/m.json");
