@@ -808,6 +808,7 @@ def main(argv=()):
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
         status = 0
     except Exception:
+        print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)

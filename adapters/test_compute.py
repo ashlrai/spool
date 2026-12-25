@@ -1217,11 +1217,13 @@ class ComputeTests(unittest.TestCase):
                 os.chdir(previous)
 
     def test_unavailable_host_returns_a_fixed_error_with_no_diagnostics(self):
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with patch.object(m, "collect", side_effect=OSError("private machine path")), \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(m.main(), 1)
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertEqual(err.getvalue(), "Compute sampling failed. "
+                                         "Check that system counters are readable and try again.\n")
 
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
@@ -1280,7 +1282,8 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
             self.assertEqual(err.getvalue(), f"Compute sampling does not support the {platform} system. "
-                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n")
+                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n"
+                                             "Compute sampling failed. Check that system counters are readable and try again.\n")
 
     def test_unknown_arguments_are_rejected_with_a_next_step(self):
         out, err = io.StringIO(), io.StringIO()
@@ -1290,7 +1293,8 @@ class ComputeTests(unittest.TestCase):
         collect.assert_not_called()
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
         self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
-                                         "Run it with no arguments, or with --disk-only for only disk data.\n")
+                                         "Run it with no arguments, or with --disk-only for only disk data.\n"
+                                         "Compute sampling failed. Check that system counters are readable and try again.\n")
 
     def test_missing_cpu_or_memory_totals_explain_what_failed_on_stderr(self):
         for threads, total, expected in (
