@@ -318,7 +318,7 @@ impl Challenge {
             }
         };
         format!(
-            "Writers A and B cost a and b units per whole call (each 1 to 8). A can spend up to c \
+            "Writers A and B cost a and b units per whole call (each 1..8). A can spend up to c \
              units (a to 32). Both draw from the same balance s (c < s <= 64 and s >= b). {rule}"
         )
     }

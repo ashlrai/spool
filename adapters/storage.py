@@ -518,7 +518,7 @@ class Storage:
             for build in folders(group.path):
                 if ASIDE.fullmatch(build.name):
                     yield Row("checks", build.path, dead=True)
-                elif build.name.isdigit():
+                elif re.fullmatch("[0-9]+", build.name):
                     # Several were in use at once. The first is enough again.
                     dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
                     yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)

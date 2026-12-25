@@ -211,22 +211,12 @@ fn delivered(pool: &Pool, state: &Path, scope: &str, id: &str) -> bool {
     })
 }
 
-fn unresolved_attempt(pool: &Pool, state: &Path, id: &str) -> bool {
-    load(pool, state).ok().flatten().is_some_and(|t| {
-        t.bus
-            .deliveries
-            .get(id)
-            .is_some_and(|record| record.delivered.is_none())
-    })
-}
-
 // Never pass through interpreter output, service errors or local message text.
 fn accepted(
     pool: &Pool,
     state: &Path,
     opts: &Options,
     scope: &str,
-    scan_from: &Value,
     result: transport::Output,
 ) -> Option<Value> {
     if result.code == Some(2) {
@@ -323,17 +313,10 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
-            let start = order(scan_from.as_str());
             let committed = delivered(pool, state, scope, &opts.id)
                 && delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
-                    let current = order(t["after"].as_str());
-                    let ordered = if *matched == 0 {
-                        start <= next
-                    } else {
-                        next > start
-                    };
-                    (*replay || (ordered && current >= next))
-                        && (*replay || next.is_some() || t["after"].is_null())
+                    (*replay || order(t["after"].as_str()) >= next)
+                        && (next.is_some() || t["after"].is_null())
                 });
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
@@ -400,16 +383,17 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
     );
-    if valid_paths && unclaimed_only {
-        match delivery::preview(pool, &state, opts.id.clone()) {
-            Ok(preview) => {
-                if let Action::Post(ref review) = opts.action
-                    && preview["expect"] != review.expect
-                {
-                    return Ok(hold("preview_changed"));
-                }
-            }
-            Err(_) => return Ok(hold("local_hold")),
+    if token.is_none() && valid_paths && unclaimed_only {
+        if load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
+        }) {
+            return Ok(hold("local_hold"));
+        }
+        if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
+            && let Action::Post(ref review) = opts.action
+            && preview["expect"] != review.expect
+        {
+            return Ok(hold("preview_changed"));
         }
     }
     if token.is_none()
@@ -438,44 +422,37 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     if token.is_none()
         && valid_paths
-        && matches!(opts.action, Action::Reconcile { .. })
-        && !unresolved_attempt(pool, &state, &opts.id)
+        && matches!(
+            opts.action,
+            Action::Reconcile { .. } | Action::Check { pending: true, .. }
+        )
+        && delivered(pool, &state, scope, &opts.id)
     {
         return Ok(hold("local_hold"));
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Check { pending: true, .. })
-        && !unresolved_attempt(pool, &state, &opts.id)
-    {
-        return Ok(hold("local_hold"));
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Check { pending: true, .. })
-        && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
-        && pending["sender_sha256"].as_str().is_none()
-    {
-        return Ok(hold("sender_unbound"));
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Replies { .. })
-        && !delivered(pool, &state, scope, &opts.id)
-    {
-        return Ok(hold("local_hold"));
-    }
-    if !valid_paths {
-        return Ok(hold("invalid_paths"));
     }
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));
     };
+    if !valid_paths {
+        return Ok(hold("invalid_paths"));
+    }
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
     // from the same ledger.
-    let held = if let Action::Reconcile {
+    let held = if unclaimed_only {
+        match delivery::preview(pool, &state, opts.id.clone()) {
+            Ok(preview) => {
+                if let Action::Post(ref review) = opts.action {
+                    if preview["expect"] != review.expect {
+                        return Ok(hold("preview_changed"));
+                    }
+                }
+                false
+            }
+            Err(_) => true,
+        }
+    } else if let Action::Reconcile {
         review, timestamp, ..
     } = &opts.action
     {
@@ -495,7 +472,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
                 return Ok(hold("invalid_receipt"));
             }
         }
-        !unresolved_attempt(pool, &state, &opts.id)
+        load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.bus
+                .deliveries
+                .get(opts.id.as_str())
+                .is_none_or(|record| record.delivered.is_some())
+        })
     } else if matches!(opts.action, Action::Check { pending: true, .. }) {
         match delivery::pending(pool, &state, &opts.id) {
             Ok(pending) => {
@@ -520,15 +502,8 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let _lease = crate::upkeep::using_tools(&state)?;
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
-    let scan_from = if matches!(opts.action, Action::Replies { .. }) {
-        delivery::thread(pool, &state, &opts.id)
-            .map(|thread| thread["after"].clone())
-            .unwrap_or(Value::Null)
-    } else {
-        Value::Null
-    };
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, &scan_from, out))
+        .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable"));
     // The ledger, not the adapter's output, proves a new delivery, even if the
     // adapter stops or reports unavailable after recording it.

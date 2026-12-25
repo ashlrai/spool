@@ -361,11 +361,10 @@ def reconcile(local, token, msg, digest, stamp, sender):
     return local.call("deliver", msg, digest, proof(packet, rows[0]))
 
 
-def stamp(value, *, checked=False):
+def stamp(value):
     # These are opaque Slack IDs with exact microseconds. Floats can collapse
     # two distinct reply boundaries, especially for longer timestamps.
-    if not checked:
-        check(isinstance(value, str) and re.fullmatch(STAMP, value))
+    check(isinstance(value, str) and re.fullmatch(STAMP, value))
     seconds, micros = value.split(".")
     return int(seconds), int(micros)
 
@@ -382,14 +381,13 @@ def receive(local, token, msg, after=None, replay=False):
     if not replay:
         after = packet["after"]
     boundary = stamp(root)
+    check(stamp(thread) <= boundary)
     args = {"ts": thread, "channel": packet["target"], "limit": 15}
     if thread != root:
-        check(stamp(thread) <= boundary)
         args.update(oldest=root, inclusive="false")
     if after is not None:
-        cursor = stamp(after)
-        check(cursor > boundary)
-        boundary = cursor
+        check(stamp(after) > boundary)
+        boundary = stamp(after)
         args.update(oldest=after, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
@@ -406,7 +404,7 @@ def receive(local, token, msg, after=None, replay=False):
                   and row.get("thread_ts") in (None, thread))
             continue
         item = proof(packet, row, True, senders)
-        current = stamp(item["external_id"], checked=True)
+        current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current
         receipts.append(item)

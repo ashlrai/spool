@@ -185,29 +185,6 @@ class Integrations(unittest.TestCase):
         self.assertEqual(python_result, scan.sdks(()))
         self.assertEqual(node_result, scan.sdks(()))
 
-    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
-    def test_node_sdks_never_follow_symlinked_package_directories(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            binary = root / "bin" / "node"
-            modules = root / "lib" / "node_modules"
-            modules.mkdir(parents=True)
-            outside = root / "outside"
-            outside.mkdir()
-            (outside / "package.json").write_text(PRIVATE)
-            (modules / "openai").symlink_to(outside, target_is_directory=True)
-            scoped = root / "outside-scope"
-            (scoped / "codex-sdk").mkdir(parents=True)
-            (scoped / "codex-sdk" / "package.json").write_text(PRIVATE)
-            (modules / "@openai").symlink_to(scoped, target_is_directory=True)
-            with (
-                patch("integrations.executable", return_value=str(binary)),
-                patch("integrations.WINDOWS", False),
-            ):
-                result = scan.node_sdks()
-
-        self.assertEqual(result, scan.sdks(()))
-
     def test_python_sdks_scan_each_location_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

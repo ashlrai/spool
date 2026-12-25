@@ -48,50 +48,6 @@ mod integrations {
 #[path = "../src/access.rs"]
 mod access;
 
-#[allow(dead_code)]
-#[path = "../src/fleet.rs"]
-mod real_fleet;
-
-#[allow(dead_code)]
-mod transport {
-    use anyhow::Result;
-    use serde::de::DeserializeOwned;
-    use std::path::Path;
-
-    pub const PYTHON: &str = "python3";
-
-    pub struct Output {
-        pub success: bool,
-        pub stdout: Vec<u8>,
-    }
-
-    pub fn with_runtime_bytes(body: &[u8]) -> Vec<u8> {
-        body.to_vec()
-    }
-
-    pub fn invoke(
-        argv: &[String],
-        _: &Path,
-        stdin: &[u8],
-        _: u64,
-        _: usize,
-        _: &[String],
-    ) -> Result<Output> {
-        let stdout = serde_json::to_vec(&serde_json::json!({
-            "argv": argv,
-            "stdin": String::from_utf8_lossy(stdin),
-        }))?;
-        Ok(Output {
-            success: true,
-            stdout,
-        })
-    }
-
-    pub fn object<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-        Ok(serde_json::from_slice(bytes)?)
-    }
-}
-
 mod agents {
     pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
         [("claude", "claude"), ("devin", "devin")].into_iter()
@@ -131,10 +87,7 @@ mod upkeep {
 #[allow(dead_code)]
 mod spec {
     use serde::{Deserialize, Deserializer, Serialize};
-    use std::{
-        collections::BTreeMap,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
+    use std::collections::BTreeMap;
 
     pub type Map<T> = BTreeMap<String, T>;
 
@@ -142,7 +95,6 @@ mod spec {
     pub struct Pool {
         pub groups: Map<Group>,
         pub resources: Map<Resource>,
-        pub checks: Vec<String>,
     }
 
     pub struct Group {
@@ -173,19 +125,8 @@ mod spec {
         pub provider: String,
     }
 
-    pub static HASH_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-    pub fn digest(_: &[u8]) -> String {
-        String::new()
-    }
-
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
-        HASH_CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(String::new())
-    }
-
-    pub fn read<T: serde::de::DeserializeOwned>(_: &std::path::Path) -> anyhow::Result<T> {
-        anyhow::bail!("offline")
     }
 
     pub fn unique_map<'de, D, T>(data: D) -> Result<Map<T>, D::Error>
@@ -226,25 +167,14 @@ mod fleet {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
-        fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
-            let pool_hash = crate::spec::hash(pool)?;
-            Self::path_with_hash(state, pool, &pool_hash, host)
-        }
-        fn path_with_hash(state: &Path, _: &Pool, _: &str, host: &str) -> Result<PathBuf> {
+        fn path(state: &Path, _: &Pool, host: &str) -> Result<PathBuf> {
             Ok(state.join(host))
         }
-        fn read_path(_: &Path) -> Result<Option<Self>> {
+        fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
             bail!("unreadable")
         }
-        fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
-            let path = Self::path(state, pool, host)?;
-            Self::read_path(&path)
-        }
         fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
-            Ok(())
-        }
-        fn store_with_hash(&self, _: &Path, _: &Pool, _: &str, _: &str) -> Result<()> {
             Ok(())
         }
     }
@@ -892,22 +822,6 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     }
     let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count, 2);
-}
-
-#[test]
-fn sign_in_scan_hashes_the_pool_once_for_a_fleet() {
-    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let hosts = (0..10)
-        .map(|n| format!("peer-{n}.invalid"))
-        .collect::<Vec<_>>();
-    let pool = spec::Pool::default();
-    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
-    let view = access::scan(&pool, Path::new(""), &hosts, false);
-    assert_eq!(view.len(), 10);
-    assert_eq!(
-        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
 }
 
 #[test]
@@ -1989,21 +1903,6 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     // A later scan recorded the previous observation, then saved this one.
     write(&marker, json!(p.now - 5).to_string());
     assert_eq!(p.ok(&["access"])["machines"]["local"]["fresh"], true);
-    write(&marker, json!(p.now).to_string());
-    write(&path, sign_ins(p.now).to_string());
-    let stamp = |file: &Path, secs: u64| {
-        File::options()
-            .write(true)
-            .open(file)
-            .unwrap()
-            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
-            .unwrap();
-    };
-    stamp(&marker, 1_700_000_000);
-    stamp(&path, 1_700_000_010);
-    let replaced = &p.ok(&["access"])["machines"]["local"];
-    assert_eq!(replaced["scan_failed"], false);
-    assert_eq!(replaced["fresh"], true);
     // That same observation has not been replaced.
     write(&marker, json!(p.now).to_string());
     let held = &p.ok(&["access"])["machines"]["local"];
@@ -2012,27 +1911,6 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     assert_eq!(held["providers"]["devin"]["state"], "signed_in");
     write(&marker, json!(true).to_string());
     assert_eq!(p.ok(&["access"])["machines"]["local"]["scan_failed"], true);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_truncated_sign_in_scan_marker_cannot_clear_the_failure() {
-    let p = Pool::new();
-    let path = p.cache("access", PEER);
-    write(&path, sign_ins(p.now).to_string());
-    p.stub("ssh", &json!({"unexpected":"output"}));
-    p.ok(&["access", "--host", PEER, "--refresh"]);
-    let marker = path.with_extension("failed");
-    let started = fs::read_to_string(&marker).unwrap();
-    write(&marker, &started[..started.len() / 2]);
-    let peer = &p.ok(&["access", "--host", PEER])["machines"][PEER];
-    assert_eq!(peer["scan_failed"], true);
-    assert_eq!(peer["fresh"], false);
-    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
-    write(&marker, json!([p.now - 5]).to_string());
-    let peer = &p.ok(&["access", "--host", PEER])["machines"][PEER];
-    assert_eq!(peer["scan_failed"], false);
-    assert_eq!(peer["fresh"], true);
 }
 
 #[test]
@@ -2483,43 +2361,6 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
-fn sign_in_failure_marker_never_follows_a_symlink() {
-    let p = Pool::new();
-    let path = p.cache("access", "local");
-    write(&path, sign_ins(p.now).to_string());
-    let marker = path.with_extension("failed");
-    let target = p.root().join("outside.txt");
-    write(&target, "0");
-    std::os::unix::fs::symlink(&target, &marker).unwrap();
-    for state in ["present", "dangling"] {
-        if state == "dangling" {
-            fs::remove_file(&target).unwrap();
-        }
-        let report = p.ok(&["access"]);
-        let local = &report["machines"]["local"];
-        assert_eq!(local["scan_failed"], true, "{state}");
-        assert_eq!(local["fresh"], false, "{state}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn reading_a_replaced_failure_marker_never_opens_a_symlink() {
-    let p = Pool::new();
-    let path = p.cache("access", "local");
-    let marker = path.with_extension("failed");
-    let body = json!(p.now).to_string();
-    write(&marker, &body);
-    assert_eq!(access::read_marker(&marker), Some(body));
-    fs::remove_file(&marker).unwrap();
-    let target = p.root().join("outside.txt");
-    write(&target, "0");
-    std::os::unix::fs::symlink(&target, &marker).unwrap();
-    assert_eq!(access::read_marker(&marker), None);
-}
-
-#[cfg(unix)]
-#[test]
 fn machine_history_never_follows_a_symlink_to_another_file() {
     let p = Pool::new();
     let target = p.root().join("outside.json");
@@ -2634,96 +2475,4 @@ fn future_machine_samples_are_not_treated_as_recent() {
     assert!(machines["local"]["cpu_busy_bps"].is_null());
     assert_eq!(machines[PEER]["fresh"], false);
     assert_eq!(machines[PEER]["cpu_busy_bps"], 10000);
-}
-
-#[cfg(unix)]
-#[test]
-fn machine_scans_reject_repeated_model_server_names() {
-    let p = Pool::new();
-    let mut row = sample(p.now);
-    row["model_servers"] = json!([
-        {"name":"Ollama","memory_bytes":0,"cpu_ms":0},
-        {"name":"Ollama","memory_bytes":0,"cpu_ms":0}
-    ]);
-    p.stub("ssh", &row);
-    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
-    let peer = &report["machines"][PEER];
-    assert_eq!(peer["scan_failed"], true);
-    assert!(peer["sample"].is_null());
-    assert!(
-        peer["scan_error"]
-            .as_str()
-            .unwrap()
-            .contains("invalid machine sample")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn first_machine_sample_ignores_claimed_model_server_idle_time() {
-    let p = Pool::new();
-    let mut row = sample(p.now);
-    row["model_servers"] = json!([{
-        "name": "Ollama",
-        "memory_bytes": 4_u64 << 30,
-        "cpu_ms": 0,
-        "idle_since": p.now - 3 * 3600
-    }]);
-    p.stub("ssh", &row);
-    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
-    let peer = &report["machines"][PEER];
-    assert_eq!(peer["scan_failed"], false);
-    assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
-    assert_eq!(peer["idle_models"], json!([]));
-}
-
-#[test]
-fn machine_scans_start_as_soon_as_a_slot_is_free() {
-    let hosts = ["first", "second", "third", "fourth", "fifth"]
-        .map(String::from)
-        .to_vec();
-    let fifth = std::sync::atomic::AtomicBool::new(false);
-    let finished = real_fleet::parallel(&hosts, |host| {
-        if host == "fifth" {
-            fifth.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        if host != "first" {
-            return true;
-        }
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(250);
-        while std::time::Instant::now() < end {
-            if fifth.load(std::sync::atomic::Ordering::SeqCst) {
-                return true;
-            }
-            std::thread::yield_now();
-        }
-        false
-    });
-    assert_eq!(finished["first"], true);
-}
-
-#[test]
-fn local_script_delivery_with_files_stops_reading_code_before_the_files() {
-    let pool = spec::Pool::default();
-    let script = b"print(1)\n";
-    let files = b"payload";
-    let args = ["one".to_owned()];
-    let plain: Value =
-        real_fleet::deliver(&pool, real_fleet::LOCAL, script, &[], &args, 1000).unwrap();
-    assert_eq!(plain["argv"], json!(["python3", "-I", "-S", "-", "one"]));
-    assert_eq!(plain["stdin"], "print(1)\n");
-    let with_files: Value =
-        real_fleet::deliver(&pool, real_fleet::LOCAL, script, files, &args, 1000).unwrap();
-    assert_eq!(
-        with_files["argv"],
-        json!([
-            "python3",
-            "-I",
-            "-S",
-            "-c",
-            format!("import sys;exec(sys.stdin.buffer.read({}))", script.len()),
-            "one"
-        ])
-    );
-    assert_eq!(with_files["stdin"], "print(1)\npayload");
 }

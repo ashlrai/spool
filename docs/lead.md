@@ -128,6 +128,14 @@ you decide.
 `.spool/leader/decisions.jsonl` keeps each step: who wanted it, when, why, what it should
 bring and how it went. The leader can act when it can [look things up](#it-looks-things-up).
 
+**It learns from them.** An answer that comes an hour later or more also gets up to eight
+steps whose result nobody told yet, with what the map says now about what they touched. It
+says whether that is what it expected, and one sentence on what came of it. That needs no call
+of its own. The last eight that went otherwise, or that you took back, stand in its later
+answers for four weeks. A lesson from an answer that read what others wrote says only that it
+went otherwise, without their words. `spool map decisions` lists all steps, with `as_expected`
+where that is known.
+
 ## See it work
 
 You see who answers, since when, what it does right now and what it thinks, and then the

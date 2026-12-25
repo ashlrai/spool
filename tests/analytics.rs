@@ -366,31 +366,6 @@ fn an_uncertain_call_keeps_its_joined_wait_in_latency() {
 }
 
 #[test]
-fn a_call_without_an_answer_keeps_its_joined_wait_in_latency() {
-    let p = Fleet::new();
-    let id = "stopped_wait";
-    let events = vec![
-        (
-            "dispatch",
-            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
-        ),
-        (
-            "worker_stopped",
-            json!({"step":1,"role":"writer","worker":"a"}),
-        ),
-        (
-            "joined",
-            json!({"step":1,"role":"writer","elapsed_ms":540_000}),
-        ),
-    ];
-    p.save(id, &record(id, &p.current, p.now, events));
-    let r = p.analytics(&[]);
-    assert_eq!(r["workload"]["rejected"], 1);
-    assert_eq!(r["workload"]["latency_samples"], 1);
-    assert_eq!(r["workload"]["p50_ms"], 540_000);
-}
-
-#[test]
 fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));

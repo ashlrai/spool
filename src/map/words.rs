@@ -95,6 +95,16 @@ pub const KINDS: &[Kind] = &[
             ("text", For::Person, "What the leader wrote."),
             ("why", For::Person, "Why the leader proposed it."),
             ("expect", For::Person, "What the leader expected."),
+            (
+                "as_expected",
+                For::Model,
+                "Whether that is what came of it.",
+            ),
+            (
+                "came",
+                For::Person,
+                "What came of it, as the leader saw it later.",
+            ),
             ("failed", For::Person, "What went wrong carrying it out."),
         ],
     },

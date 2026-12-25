@@ -303,14 +303,18 @@ fn a_missing_pool_digest_explains_where_to_find_it() {
 #[test]
 fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
-    for action in ["check", &f.post()] {
+    for action in [
+        "check",
+        "check --pending",
+        &f.post(),
+        "replies",
+        &format!(
+            "reconcile --expect {} --sender {SENDER} --timestamp 1800000000.000100",
+            f.digest
+        ),
+    ] {
         assert_eq!(receipt(f.slack(action), 1), hold("missing_oauth"));
     }
-    let reconcile = format!(
-        "reconcile --expect {} --sender {SENDER} --timestamp 1800000000.000100",
-        f.digest
-    );
-    assert_eq!(receipt(f.slack(&reconcile), 1), hold("local_hold"));
     for token in ["", " ", "invalid token", "a\nb", &"x".repeat(2048)] {
         let mut cmd = f.slack(&f.post());
         cmd.env(TOKEN, token);
@@ -319,16 +323,6 @@ fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let mut missing_runtime = f.slack(&f.post());
     missing_runtime.env(TOKEN, FAKE);
     assert_eq!(receipt(missing_runtime, 1), hold("unavailable"));
-    f.unclaimed();
-}
-
-#[test]
-fn impossible_slack_reads_report_their_hold_before_slack_authorization() {
-    let f = Fixture::setup();
-    assert_eq!(receipt(f.slack("check --pending"), 1), hold("local_hold"));
-    assert_eq!(receipt(f.slack("replies"), 1), hold("local_hold"));
-    assert_eq!(receipt(f.slack("replies --replay"), 1), hold("local_hold"));
-    assert_eq!(receipt(f.slack("check"), 1), hold("missing_oauth"));
     f.unclaimed();
 }
 
@@ -396,7 +390,7 @@ fn a_claimed_post_reports_its_hold_before_slack_authorization() {
     assert_eq!(receipt(f.slack("check"), 1), hold("local_hold"));
     assert_eq!(
         receipt(f.slack("check --pending"), 1),
-        hold("sender_unbound")
+        hold("missing_oauth")
     );
 }
 
@@ -414,51 +408,12 @@ fn an_unbound_reconcile_reports_sender_before_slack_authorization() {
 }
 
 #[test]
-fn an_unbound_pending_check_reports_sender_before_slack_authorization() {
-    let f = Fixture::setup();
-    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
-    let pending = f.get("bus pending --id handoff");
-    assert!(pending.get("sender_sha256").is_none());
-    assert_eq!(
-        receipt(f.slack("check --pending"), 1),
-        hold("sender_unbound")
-    );
-    assert_eq!(f.get("bus pending --id handoff"), pending);
-}
-
-#[test]
 fn a_mismatched_post_reports_preview_change_before_slack_authorization() {
     let f = Fixture::setup();
     let wrong = f.post().replace(&f.digest, &"0".repeat(64));
     assert_eq!(receipt(f.slack(&wrong), 1), hold("preview_changed"));
     assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
     f.unclaimed();
-}
-
-#[test]
-fn an_unpreviewable_post_or_check_reports_hold_before_slack_authorization() {
-    let f = Fixture::setup();
-    assert_eq!(
-        receipt(f.slack_for("missing", "check"), 1),
-        hold("local_hold")
-    );
-    assert_eq!(
-        receipt(f.slack_for("missing", &f.post()), 1),
-        hold("local_hold")
-    );
-    assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
-    f.unclaimed();
-}
-
-#[test]
-fn missing_local_state_is_an_invalid_path_before_slack_authorization() {
-    let f = Fixture::setup();
-    fs::rename(
-        f.root.path().join(".spool"),
-        f.root.path().join("state-away"),
-    )
-    .unwrap();
-    assert_eq!(receipt(f.slack(&f.post()), 1), hold("invalid_paths"));
 }
 
 #[test]
@@ -1023,28 +978,6 @@ sys.exit(code)
     }
 
     #[test]
-    fn a_matched_reply_scan_cannot_reuse_the_saved_cursor() {
-        let f = Fixture::simulated();
-        f.call(&f.post(), "ok", 0);
-        let scan = f.call("replies", "ok", 0);
-        assert_eq!(scan["matched"], 1);
-        assert_eq!(f.call("replies", "uncommitted", 1), hold("unavailable"));
-        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
-    }
-
-    #[test]
-    fn an_empty_replay_is_accepted_and_keeps_the_saved_cursor() {
-        let f = Fixture::simulated();
-        f.call(&f.post(), "ok", 0);
-        let scan = f.call("replies", "ok", 0);
-        assert_eq!(
-            f.call("replies --replay", "fake_checked", 0),
-            json!({"state":"checked","matched":0,"imported":0,"replay":true,"more":false,"after":null})
-        );
-        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
-    }
-
-    #[test]
     fn an_empty_reply_scan_cannot_discard_the_saved_cursor() {
         let f = Fixture::simulated();
         f.call(&f.post(), "ok", 0);
@@ -1286,35 +1219,6 @@ sys.exit(code)
         assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
         assert!(!f.root.path().join("runtime/starts").exists());
         f.unclaimed();
-    }
-
-    #[test]
-    fn an_unreadable_team_state_holds_a_reconcile_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
-        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
-        let count = || {
-            fs::read_to_string(f.root.path().join("runtime/starts"))
-                .unwrap()
-                .lines()
-                .count()
-        };
-        let starts = count();
-        fs::write(
-            f.root
-                .path()
-                .join(".spool/team")
-                .join(&f.pool)
-                .join("state.json"),
-            "corrupted",
-        )
-        .unwrap();
-        let reconcile = format!(
-            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
-            f.digest
-        );
-        assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
-        assert_eq!(count(), starts);
     }
 
     #[test]

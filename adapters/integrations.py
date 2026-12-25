@@ -311,11 +311,6 @@ def node_sdks(path=None):
         if os.path.isdir(directory)
         for package, label in NODE.items()
         if real_file(directory / package / "package.json")
-        and all(
-            real_directory(directory.joinpath(*parts[: i + 1]))
-            for parts in [package.split("/")]
-            for i in range(len(parts))
-        )
     )
 
 

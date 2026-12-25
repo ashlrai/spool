@@ -7,10 +7,12 @@ use crate::{
     health, inbox, integrations,
     queue::Queue,
     rehearsal,
+    report::countdown,
+    show,
     spec::{Map, Pool},
     storage::trial,
     store::{Ledger, change, lock_file, now},
-    topology,
+    topology, trace,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -555,9 +557,126 @@ pub(crate) fn follow(pool: &Pool, permissions: &Permissions, state: &Path) -> Se
     stop
 }
 
+/// Who is signed in where, for a person. A tool that is not there and that nobody needs
+/// is only counted.
+pub(crate) fn text(out: &Value) -> String {
+    let mut text = String::new();
+    let mut steps = vec![];
+    for (host, row) in out["machines"].as_object().into_iter().flatten() {
+        let here = host == LOCAL;
+        let place = if here { "This computer" } else { host };
+        let to = match here {
+            true => String::new(),
+            false => format!(" --host {host}"),
+        };
+        let seen = row["observed_at"].as_u64();
+        let ago = out["as_of"].as_u64().zip(seen);
+        let ago = ago.map(|(at, seen)| match at.saturating_sub(seen) {
+            0..5 => ", just now".into(),
+            age => format!(", {} ago", countdown(age)),
+        });
+        text += &format!("{place}{}\n", ago.unwrap_or_default());
+        if let Some(why) = row["scan_error"].as_str().or(row["cache_error"].as_str()) {
+            text += &format!("  {why}\n");
+        }
+        if seen.is_none() {
+            if row["scan_error"].is_null() {
+                text += &format!("  Nobody asked yet. spool access --refresh{to} does.\n");
+            }
+            text.push('\n');
+            continue;
+        }
+        let (mut rows, mut absent) = (vec![], 0);
+        for (id, tool) in row["providers"].as_object().into_iter().flatten() {
+            let workers = tool["workers"].as_array().into_iter().flatten();
+            let workers: Vec<_> = workers.filter_map(Value::as_str).collect();
+            let state = match (tool["state"].as_str(), tool["evidence"].as_str()) {
+                (Some("signed_in"), _) => "signed in",
+                (Some("signed_out"), _) => "signed out",
+                (Some("missing"), _) => "not installed",
+                (_, Some("unsupported")) => "does not say",
+                _ => "gave no answer",
+            };
+            if state == "not installed" && workers.is_empty() {
+                absent += 1;
+                continue;
+            }
+            if state == "signed out" && !workers.is_empty() {
+                steps.push(format!("spool access --sign-in {id}{to}"));
+            }
+            let ends = tool["ends_at"].as_u64().zip(out["as_of"].as_u64());
+            let ends =
+                ends.map(|(end, at)| format!(", at least {}", countdown(end.saturating_sub(at))));
+            let used = match workers.is_empty() {
+                true => String::new(),
+                false => format!("for {}", workers.join(", ")),
+            };
+            let state = format!("{state}{}", ends.unwrap_or_default());
+            let name = topology::title(id).to_owned();
+            rows.push((workers.is_empty(), name, state, used));
+        }
+        rows.sort();
+        let wide = |of: fn(&(bool, String, String, String)) -> &String| {
+            rows.iter()
+                .map(|row| show::seen(of(row)))
+                .max()
+                .unwrap_or(0)
+        };
+        let (name, state) = (wide(|row| &row.1), wide(|row| &row.2));
+        for (_, tool, says, used) in &rows {
+            let line = format!("  {tool:name$}  {says:state$}  {used}");
+            text += &format!("{}\n", line.trim_end());
+        }
+        text += &match (rows.len(), absent) {
+            (_, 0) => String::new(),
+            (0, n) => format!("  None of the {n} tools that Spool knows is installed.\n"),
+            (_, n) => format!("  {} not installed.\n", trace::many(n, "other tool")),
+        };
+        text.push('\n');
+    }
+    if !steps.is_empty() {
+        text += &format!("Sign in with\n  {}\n", steps.join("\n  "));
+    }
+    text.trim_end().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_reads_who_is_signed_in_and_no_list_of_what_is_missing() {
+        let tool = |state: &str, evidence: &str, workers: &[&str]| json!({"state":state,"evidence":evidence,"workers":workers});
+        let providers = json!({
+            "claude":tool("signed_in", "status", &["opus", "sonnet"]),
+            "codex":tool("signed_out", "status", &["codex"]),
+            "grok":tool("missing", "missing", &["grok"]),
+            "devin":tool("missing", "missing", &[]), "pi":tool("missing", "missing", &[]),
+            "gemini":tool("signed_out", "status", &[]),
+        });
+        let said = text(&json!({"as_of":1000,"machines":{
+            "local":{"observed_at":940,"providers":providers},
+            "mini":{"providers":{},"scan_error":"sign-in scan failed: no answer"},
+            "nas":{"observed_at":999,"providers":{}},
+            "studio":{"providers":providers.clone()},
+        }}));
+        for line in [
+            "This computer, 1m 0s ago",
+            "nas, just now",
+            "  Claude Code  signed in      for opus, sonnet",
+            "  2 other tools not installed.",
+            "mini",
+            "  sign-in scan failed: no answer",
+            "  Nobody asked yet. spool access --refresh --host studio does.",
+            "  spool access --sign-in codex",
+        ] {
+            assert!(said.lines().any(|l| l == line), "{line:?} in\n{said}");
+        }
+        assert!(!said.contains("Devin"), "{said}");
+        // What nobody needs is no reason to sign in.
+        assert!(!said.contains("--sign-in gemini"), "{said}");
+        assert_eq!(said.matches("--sign-in").count(), 1);
+    }
 
     #[test]
     fn a_page_and_a_code_are_found_however_a_tool_words_that() {

@@ -13,18 +13,12 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::UNIX_EPOCH,
 };
 
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
-#[cfg(target_os = "linux")]
-const NO_FOLLOW: i32 = 0x20000;
-#[cfg(target_os = "macos")]
-const NO_FOLLOW: i32 = 0x100;
-#[cfg(target_os = "windows")]
-const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -92,53 +86,27 @@ impl Snapshot for Access {
     }
 }
 
-fn report_path(pool: &Pool, state: &Path, host: &str, pool_hash: Option<&str>) -> Result<PathBuf> {
-    match pool_hash {
-        Some(pool_hash) => Access::path_with_hash(state, pool, pool_hash, host),
-        None => Access::path(state, pool, host),
-    }
-}
-
-fn cached_report(
-    pool: &Pool,
-    state: &Path,
-    host: &str,
-    pool_hash: Option<&str>,
-) -> Result<Option<Access>> {
-    let path = report_path(pool, state, host, pool_hash)?;
-    Access::read_path(&path)
-}
-
 // Record the last report's observation time before the scan. Failure leaves
 // that marker behind, so the same report cannot become fresh again. An
 // unreadable report records the top of the range. A file written after that
 // marker still counts when clearing it was interrupted.
-fn refresh_host(
-    pool: &Pool,
-    state: &Path,
-    host: &str,
-    pool_hash: Option<&str>,
-) -> Result<(Access, Option<String>)> {
-    let path = report_path(pool, state, host, pool_hash)?;
+fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option<String>)> {
+    let path = Access::path(state, pool, host)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
     let failed = path.with_extension("failed");
     // An unreadable report must not look newer than this scan.
-    let previous = match Access::read_path(&path) {
+    let previous = match Access::cached(state, pool, host) {
         Ok(Some(row)) => row.observed_at,
         Ok(None) => 0,
         Err(_) => u64::MAX,
     };
-    save(&failed, &[previous])?;
+    save(&failed, &previous)?;
     let programs: Vec<_> = agents::programs()
         .map(|(_, name)| name.to_owned())
         .collect();
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
-    let stored = match pool_hash {
-        Some(pool_hash) => row.store_with_hash(state, pool, pool_hash, host),
-        None => row.store(state, pool, host),
-    };
-    let cache_error = match stored {
+    let cache_error = match row.store(state, pool, host) {
         Ok(()) => None,
         Err(error) => {
             row.validate()?;
@@ -156,7 +124,8 @@ fn refresh_host(
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
         ensure!(
-            Access::read_path(&path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
+            Access::cached(state, pool, host)?
+                .is_some_and(|stored| stored.observed_at == row.observed_at),
             "sign-in check superseded"
         );
         fs::remove_file(failed)?;
@@ -170,42 +139,8 @@ pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Opti
     said.providers.get(tool)?.ends_at
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn no_follow(options: &mut fs::OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.custom_flags(NO_FOLLOW);
-}
-
-#[cfg(target_os = "windows")]
-fn no_follow(options: &mut fs::OpenOptions) {
-    use std::os::windows::fs::OpenOptionsExt;
-    options.custom_flags(OPEN_REPARSE_POINT);
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) fn read_marker(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    no_follow(&mut options);
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.file_type().is_file() || meta.len() > 64 {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(65).read_to_string(&mut text).ok()?;
-    (text.len() <= 64).then_some(text)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub(crate) fn read_marker(_: &Path) -> Option<String> {
-    None
-}
-
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    meta.file_type().is_file().then_some(meta)?.modified().ok()
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
 /// When Spool last asked the tools of a computer, even if it got no answer.
@@ -232,15 +167,10 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                 .push(worker.as_str());
         }
     }
-    let pool_hash = if hosts.is_empty() {
-        None
-    } else {
-        hash(pool).ok()
-    };
     fleet::parallel(hosts, |host| {
-        let cached = || cached_report(pool, state, host, pool_hash.as_deref());
+        let cached = || Access::cached(state, pool, host);
         let (view, cache_error, reason) = if refresh {
-            match refresh_host(pool, state, host, pool_hash.as_deref()) {
+            match refresh_host(pool, state, host) {
                 Ok((row, cache_error)) => (Some(row), cache_error, None),
                 Err(error) => {
                     let reason = format!("sign-in scan failed: {error}");
@@ -250,41 +180,25 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         } else {
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
-            report_path(pool, state, host, pool_hash.as_deref())
+            Access::path(state, pool, host)
                 .and_then(|path| {
                     let failed = path.with_extension("failed");
-                    let meta = match fs::symlink_metadata(&failed) {
-                        Ok(meta) => meta,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            return Ok((Access::read_path(&path)?, true));
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
+                    if !failed.try_exists()? {
+                        return Ok((cached()?, true));
+                    }
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
-                    let started = meta
-                        .file_type()
-                        .is_file()
-                        .then(|| read_marker(&failed))
-                        .flatten()
-                        .and_then(|text| {
-                            let text = text.trim();
-                            serde_json::from_str::<[u64; 1]>(text)
-                                .map(|started| started[0])
-                                .or_else(|_| serde_json::from_str::<u64>(text))
-                                .ok()
-                        });
-                    let row = Access::read_path(&path)?;
-                    let replaced = modified(&path)
-                        .zip(modified(&failed))
-                        .is_some_and(|(a, b)| a > b);
+                    let started = fs::read_to_string(&failed)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
+                    let row = cached()?;
                     let finished = match (&row, started) {
-                        (Some(saved), Some(prior)) if prior < u64::MAX => {
-                            saved.observed_at > prior || replaced
-                        }
+                        (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
                         // The unreadable sentinel is above every observation time. The replacement
                         // is the cache file written after that marker.
-                        (Some(_), Some(_)) => replaced,
+                        (Some(_), Some(_)) => modified(&path)
+                            .zip(modified(&failed))
+                            .is_some_and(|(a, b)| a > b),
                         _ => false,
                     };
                     Ok((row, finished))

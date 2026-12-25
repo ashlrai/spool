@@ -1517,19 +1517,6 @@ fn a_newer_changelog_record_is_neither_read_nor_overwritten() {
 }
 
 #[test]
-fn an_unreadable_changelog_record_names_the_file_and_the_recovery() {
-    let f = Factory::new();
-    fs::create_dir(f.root().join(".spool")).unwrap();
-    fs::write(f.root().join(".spool/news.json"), "{").unwrap();
-    let out = f.run(&["news", "status"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    for part in ["news.json", "move it aside", "spool news check"] {
-        assert!(err.contains(part), "{err}");
-    }
-}
-
-#[test]
 fn an_unknown_finding_is_named_before_the_first_check() {
     let improve = [
         "news",

@@ -12,8 +12,8 @@ use clap::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    io::{ErrorKind, IsTerminal, stdout},
-    path::{Path, PathBuf},
+    io::{IsTerminal, stdout},
+    path::PathBuf,
 };
 
 type Page = (&'static str, &'static str);
@@ -730,32 +730,21 @@ impl Versions {
         Ok(home()?.join("version.json"))
     }
 
-    /// Whether the folder and file are plain, missing, or cannot be trusted.
-    fn plain(file: &Path) -> Option<bool> {
-        match file.parent()?.symlink_metadata() {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => return Some(false),
-            _ => return None,
-        }
-        match file.symlink_metadata() {
-            Ok(meta) if meta.file_type().is_file() => Some(true),
-            Err(err) if err.kind() == ErrorKind::NotFound => Some(false),
-            _ => None,
-        }
-    }
-
     /// What the file says, and its path if it is there but cannot be read. Then
     /// nobody knows which version worked here before, and `spool changelog` says so.
     fn load() -> (Self, Option<PathBuf>) {
         let file = Self::file().ok();
-        let plain = file.as_deref().and_then(Self::plain);
+        let meta = file.as_ref().and_then(|file| file.symlink_metadata().ok());
+        let link = meta
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink());
         let said = file
             .as_ref()
-            .filter(|_| plain == Some(true))
+            .filter(|_| !link)
             .and_then(|file| read::<Self>(file).ok());
-        // No file is a first start. One that cannot be checked or read
+        // No file is a first start. One that is there and cannot be read
         // lost the version that worked here.
-        let unreadable = file.filter(|_| plain != Some(false) && said.is_none());
+        let unreadable = file.filter(|_| meta.is_some() && (link || said.is_none()));
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);
@@ -775,12 +764,8 @@ impl Versions {
 /// never fails with it.
 pub(crate) fn seen() {
     if let Ok(file) = Versions::file() {
-        let update = match Versions::plain(&file) {
-            Some(true) => read::<Versions>(&file).map_or(true, |last| last.now != VERSION),
-            Some(false) => true,
-            None => false,
-        };
-        if update {
+        let link = file.is_symlink();
+        if !link && read::<Versions>(&file).map_or(true, |last| last.now != VERSION) {
             let _ = save(&file, &Versions::load().0);
         }
     }

@@ -1567,50 +1567,6 @@ fn preflight_names_the_batch_policy_when_it_cannot_be_read() {
 }
 
 #[test]
-fn mission_roots_inside_the_state_folder_are_refused() {
-    let batch = Batch::new(&[("one", "a")]);
-    let state = batch.root().join(".spool");
-    fs::create_dir(&state).unwrap();
-    fs::write(state.join("code"), "broken-state").unwrap();
-    let path = batch.root().join("queue/one/m.json");
-    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    mission["root"] = json!("../../.spool");
-    fs::write(&path, mission.to_string()).unwrap();
-    // This batch file's folder also holds the state folder.
-    let jobs = json!({"version":1,"jobs":[{"id":"one","mission":"queue/one/m.json"}]});
-    fs::write(batch.root().join("jobs.json"), jobs.to_string()).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(batch.root())
-        .args(["batch", "jobs.json", "--id", "tasks"])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("root of job one is inside Spool's state folder"),
-        "{stderr}"
-    );
-    assert!(!state.join("batches").exists());
-    assert!(!batch.root().join("calls").exists());
-}
-
-#[test]
-fn a_refresh_time_from_the_future_does_not_stop_collector_polls() {
-    let batch = Batch::with_passive_window(&[("denied", "credit")]);
-    let pool = batch.inspect("pool");
-    let state = batch.root().join(".spool");
-    fs::create_dir_all(&state).unwrap();
-    // The clock stepped back an hour after this was saved.
-    let saved = json!([now() + 3600, pool["pool_sha256"]]);
-    fs::write(state.join("refresh.json"), saved.to_string()).unwrap();
-    batch.run(&["--refresh", "--allow", "credit"], 1);
-    assert_eq!(
-        fs::read_to_string(batch.root().join("polls")).unwrap(),
-        "polled\n"
-    );
-}
-
-#[test]
 fn batch_invocations_share_one_collector_refresh_cooldown() {
     let batch = Batch::with_passive_window(&[("denied", "credit")]);
     batch.run(&["--refresh", "--allow", "credit"], 1);

@@ -186,13 +186,6 @@ impl Sample {
                 .model_servers
                 .iter()
                 .all(|s| s.name.len() <= 64 && plain_label(Some(s.name.as_str())))
-            && self
-                .model_servers
-                .iter()
-                .map(|server| server.name.as_str())
-                .collect::<BTreeSet<_>>()
-                .len()
-                == self.model_servers.len()
             && plain_label(self.model.as_deref())
             && plain_label(self.processor.as_deref())
     }
@@ -288,10 +281,6 @@ impl Machine {
             }
             if seconds == 0 {
                 self.trend.pop();
-            }
-        } else {
-            for server in &mut sample.model_servers {
-                server.idle_since = None;
             }
         }
         self.trend.push(sample);

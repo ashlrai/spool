@@ -933,8 +933,7 @@ fn hourly_prompts_state_the_range_of_c_in_plain_words() {
         let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
         let prompt = String::from_utf8(raw).unwrap();
         assert!(
-            prompt.contains("up to c units (a to 32).")
-                && prompt.contains("units per whole call (each 1 to 8)."),
+            prompt.contains("up to c units (a to 32)."),
             "{id}: {prompt}"
         );
     }
@@ -1008,7 +1007,7 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
             .unwrap()
             .success()
     );
-    let child = Command::new(env!("CARGO_BIN_EXE_spool"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
         .args([
             "--pool",

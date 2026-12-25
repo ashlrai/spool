@@ -73,33 +73,16 @@ pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
 }
 
 pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<T> {
-    thread::scope(|s| {
-        let f = &f;
-        let (send, receive) = std::sync::mpsc::channel();
-        let mut output = Map::new();
-        let mut next = 0;
-        let mut active = 0;
-        while next < hosts.len() || active > 0 {
-            while next < hosts.len() && active < 4 {
-                let id = &hosts[next];
-                let tell = send.clone();
-                s.spawn(move || {
-                    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(id)));
-                    let _ = tell.send((id.clone(), value));
-                });
-                next += 1;
-                active += 1;
+    let mut output = Map::new();
+    for batch in hosts.chunks(4) {
+        thread::scope(|s| {
+            let handles: Vec<_> = batch.iter().map(|id| (id, s.spawn(|| f(id)))).collect();
+            for (id, h) in handles {
+                output.insert(id.clone(), h.join().expect("machine task"));
             }
-            let (id, value) = receive.recv().expect("machine task");
-            active -= 1;
-            let value = match value {
-                Ok(value) => value,
-                Err(error) => std::panic::resume_unwind(error),
-            };
-            output.insert(id, value);
-        }
-        output
-    })
+        })
+    }
+    output
 }
 
 // The embedded script is stdin, not a command-line argument (including on
@@ -133,16 +116,7 @@ pub fn deliver<T: DeserializeOwned>(
     );
     let body = crate::transport::with_runtime_bytes(body);
     let (argv, env) = if host == LOCAL {
-        let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into()];
-        if files.is_empty() {
-            cmd.push("-".into());
-        } else {
-            cmd.push("-c".into());
-            cmd.push(format!(
-                "import sys;exec(sys.stdin.buffer.read({}))",
-                body.len()
-            ));
-        }
+        let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into(), "-".into()];
         cmd.extend_from_slice(args);
         (
             cmd,
@@ -214,19 +188,19 @@ pub trait Snapshot: Serialize + DeserializeOwned {
     fn observed_at(&self) -> u64;
     fn validate(&self) -> Result<()>;
     fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
-        let pool_hash = hash(pool)?;
-        Self::path_with_hash(state, pool, &pool_hash, host)
-    }
-    fn path_with_hash(state: &Path, pool: &Pool, pool_hash: &str, host: &str) -> Result<PathBuf> {
         allowed(pool, host)?;
-        Ok(state.join("inventory").join(format!(
-            "{}-{}-{}.json",
-            Self::NAME,
-            pool_hash,
-            digest(host.as_bytes())
-        )))
+        Ok(Self::place(state, &hash(pool)?, host))
     }
-    fn read_path(path: &Path) -> Result<Option<Self>> {
+    /// The same for a computer of this pool, whose hash takes a while with many agents.
+    fn place(state: &Path, pool_sha256: &str, host: &str) -> PathBuf {
+        let host = digest(host.as_bytes());
+        let name = format!("{}-{pool_sha256}-{host}.json", Self::NAME);
+        state.join("inventory").join(name)
+    }
+    fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+        Self::open(&Self::path(state, pool, host)?)
+    }
+    fn open(path: &Path) -> Result<Option<Self>> {
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -238,30 +212,16 @@ pub trait Snapshot: Serialize + DeserializeOwned {
         row.validate()?;
         Ok(Some(row))
     }
-    fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
-        let path = Self::path(state, pool, host)?;
-        Self::read_path(&path)
-    }
     fn store(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
-        let pool_hash = hash(pool)?;
-        self.store_with_hash(state, pool, &pool_hash, host)
-    }
-    fn store_with_hash(
-        &self,
-        state: &Path,
-        pool: &Pool,
-        pool_hash: &str,
-        host: &str,
-    ) -> Result<()> {
         self.validate()?;
         ensure!(
             now().abs_diff(self.observed_at()) <= 300,
             "machine clock mismatch"
         );
-        let path = Self::path_with_hash(state, pool, pool_hash, host)?;
+        let path = Self::path(state, pool, host)?;
         fs::create_dir_all(path.parent().unwrap())?;
         let _lock = lock(&path.with_extension("lock"))?;
-        if let Ok(Some(prev)) = Self::read_path(&path)
+        if let Ok(Some(prev)) = Self::cached(state, pool, host)
             && prev.observed_at() > self.observed_at()
             && prev.observed_at().saturating_sub(now()) <= 300
         {

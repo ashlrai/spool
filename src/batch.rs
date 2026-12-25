@@ -348,7 +348,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         );
         let mission: Mission =
             read(&real).with_context(|| format!("cannot read the mission of job {}", job.id))?;
-        let dir = real.parent().context("invalid mission path")?.to_path_buf();
+        let dir = real.parent().context("invalid mission path")?;
         let root = dir
             .join(&mission.root)
             .canonicalize()
@@ -358,18 +358,13 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "root of job {} is outside the batch file's folder",
             job.id
         );
-        // The state folder holds the ledger and every other run's files.
-        ensure!(
-            !state.canonicalize().is_ok_and(|s| root.starts_with(s)),
-            "root of job {} is inside Spool's state folder",
-            job.id
-        );
-        mission.check_public(&dir)?;
-        missions.push((mission, dir));
+        mission.check_public(dir)?;
+        missions.push((mission, real));
     }
     let mut tasks = vec![];
     let mut bytes = 0;
-    for (job, (mission, dir)) in batch.jobs.iter().zip(&missions) {
+    for (job, (mission, path)) in batch.jobs.iter().zip(&missions) {
+        let dir = path.parent().context("invalid mission path")?;
         let files = mission
             .snapshot(dir)
             .with_context(|| format!("cannot read the mission files of job {}", job.id))?;
@@ -476,7 +471,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let refresh_path = state.join("refresh.json");
     let mut refreshed = read::<(u64, String)>(&refresh_path)
         .ok()
-        .and_then(|(at, digest)| (digest == pool_sha256 && at <= now()).then_some(at));
+        .and_then(|(at, digest)| (digest == pool_sha256).then_some(at));
     let mut projection = initial;
     let preview_time = now();
     let mut wave = 0;
