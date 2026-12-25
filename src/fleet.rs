@@ -120,20 +120,12 @@ pub fn deliver<T: DeserializeOwned>(
         cmd.extend_from_slice(args);
         (
             cmd,
-            vec![
-                "HOME".into(),
-                "USERPROFILE".into(),
-                "XDG_CACHE_HOME".into(),
+            Vec::from([
+                "HOME", "USERPROFILE", "XDG_CACHE_HOME",
                 // Where somebody keeps local models, for storage.py.
-                "OLLAMA_MODELS".into(),
-                "HF_HOME".into(),
-                "HF_HUB_CACHE".into(),
-                "LOCALAPPDATA".into(),
-                "APPDATA".into(),
-                "TEMP".into(),
-                "TMP".into(),
-                "DISABLE_UPDATES".into(),
-            ],
+                "OLLAMA_MODELS", "HF_HOME", "HF_HUB_CACHE",
+                "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "DISABLE_UPDATES",
+            ].map(String::from)),
         )
     } else {
         // Python reads a script from its input to the end. With files behind the
