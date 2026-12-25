@@ -309,7 +309,7 @@ def grok_look(args, job):
     if not isinstance(status, str):
         raise ValueError("odd status")
     works = status in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
-    if not works and status != "FINISHED":
+    if not works and status not in ("FINISHED", "FAILED"):
         raise ValueError("odd status")
     git = now.get("git")
     return dict(state="working" if works else "ended",
