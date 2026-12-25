@@ -46,6 +46,8 @@ struct Ticket {
 }
 
 mod sys {
+    #[cfg(target_os = "macos")]
+    use std::{ffi::c_void, os::fd::IntoRawFd, ptr::addr_of, slice};
     use std::{
         ffi::{CString, OsStr, OsString, c_char, c_int, c_uint},
         fs::File,
@@ -63,6 +65,8 @@ mod sys {
     type Mode = u32;
 
     #[cfg(target_os = "macos")]
+    const O_NONBLOCK: c_int = 0x0004;
+    #[cfg(target_os = "macos")]
     const O_CREAT: c_int = 0x0200;
     #[cfg(target_os = "macos")]
     const O_EXCL: c_int = 0x0800;
@@ -78,9 +82,9 @@ mod sys {
     const AT_REMOVEDIR: c_int = 0x0080;
     #[cfg(target_os = "macos")]
     const ELOOP: i32 = 62;
-    #[cfg(target_os = "macos")]
-    const F_GETPATH: c_int = 50;
 
+    #[cfg(target_os = "linux")]
+    const O_NONBLOCK: c_int = 0x0800;
     #[cfg(target_os = "linux")]
     const O_CREAT: c_int = 0x0040;
     #[cfg(target_os = "linux")]
@@ -110,6 +114,19 @@ mod sys {
 
     const O_RDONLY: c_int = 0;
     const O_WRONLY: c_int = 1;
+    const ENXIO: i32 = 6;
+
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct Dirent {
+        d_ino: u64,
+        d_seekoff: u64,
+        d_reclen: u16,
+        d_namlen: u16,
+        d_type: u8,
+        d_name: [u8; 1024],
+    }
 
     unsafe extern "C" {
         fn openat(dirfd: c_int, path: *const c_char, oflag: c_int, ...) -> c_int;
@@ -121,8 +138,16 @@ mod sys {
             newdirfd: c_int,
             newpath: *const c_char,
         ) -> c_int;
-        #[cfg(target_os = "macos")]
-        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    }
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        #[cfg_attr(target_arch = "x86_64", link_name = "fdopendir$INODE64")]
+        fn fdopendir(fd: c_int) -> *mut c_void;
+        #[cfg_attr(target_arch = "x86_64", link_name = "readdir$INODE64")]
+        fn readdir(dirp: *mut c_void) -> *const Dirent;
+        fn closedir(dirp: *mut c_void) -> c_int;
+        fn __error() -> *mut c_int;
     }
 
     fn cstr(s: &OsStr) -> io::Result<CString> {
@@ -138,9 +163,15 @@ mod sys {
         is_loop(e) || e.kind() == io::ErrorKind::NotADirectory
     }
 
+    pub(super) fn is_non_regular(e: &io::Error) -> bool {
+        e.raw_os_error() == Some(ENXIO)
+            || e.kind() == io::ErrorKind::IsADirectory
+            || e.kind() == io::ErrorKind::InvalidInput
+    }
+
     pub(super) fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
         let c = cstr(path.as_os_str())?;
-        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
         let fd = unsafe { openat(AT_FDCWD, c.as_ptr(), flags) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -150,7 +181,7 @@ mod sys {
 
     pub(super) fn open_dir_in(dir: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
         let c = cstr(name)?;
-        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
         let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -160,7 +191,7 @@ mod sys {
 
     pub(super) fn open_file_in(dir: &OwnedFd, name: &OsStr) -> io::Result<File> {
         let c = cstr(name)?;
-        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
+        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
         let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -180,12 +211,18 @@ mod sys {
 
     pub(super) fn touch_in(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
         let c = cstr(name)?;
-        let flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+        let flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
         let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags, 0o644 as c_uint) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        let file = unsafe { File::from_raw_fd(fd) };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid plan registration",
+            ));
+        }
         Ok(())
     }
 
@@ -217,15 +254,40 @@ mod sys {
 
     #[cfg(target_os = "macos")]
     pub(super) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
-        let mut buf = [0u8; 4096];
-        if unsafe { fcntl(dir.as_raw_fd(), F_GETPATH, buf.as_mut_ptr()) } < 0 {
-            return Err(io::Error::last_os_error());
+        let fd = open_dir_in(dir, OsStr::new("."))?;
+        let raw = fd.into_raw_fd();
+        let dirp = unsafe { fdopendir(raw) };
+        if dirp.is_null() {
+            let err = io::Error::last_os_error();
+            drop(unsafe { OwnedFd::from_raw_fd(raw) });
+            return Err(err);
         }
-        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        let path = OsStr::from_bytes(&buf[..len]);
+        struct Dir(*mut c_void);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                unsafe {
+                    closedir(self.0);
+                }
+            }
+        }
+        let guard = Dir(dirp);
         let mut names = Vec::new();
-        for item in std::fs::read_dir(path)? {
-            names.push(item?.file_name());
+        loop {
+            unsafe { *__error() = 0 };
+            let entry = unsafe { readdir(guard.0) };
+            if entry.is_null() {
+                let err = unsafe { *__error() };
+                if err != 0 {
+                    return Err(io::Error::from_raw_os_error(err));
+                }
+                break;
+            }
+            let namlen = unsafe { (*entry).d_namlen as usize };
+            let ptr = unsafe { addr_of!((*entry).d_name).cast::<u8>() };
+            let bytes = unsafe { slice::from_raw_parts(ptr, namlen.min(1024)) };
+            if bytes != b"." && bytes != b".." {
+                names.push(OsStr::from_bytes(bytes).to_os_string());
+            }
         }
         Ok(names)
     }
@@ -483,7 +545,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     };
     match sys::touch_in(&open, OsStr::new(id)) {
         Ok(()) => {}
-        Err(e) if sys::is_loop(&e) || e.kind() == std::io::ErrorKind::IsADirectory => {
+        Err(e) if sys::is_loop(&e) || sys::is_non_regular(&e) => {
             ensure!(false, "plan registration changed");
         }
         Err(e) => return Err(e.into()),

@@ -1187,3 +1187,79 @@ fn a_failed_check_takes_the_stopped_plan_off_the_open_index() {
     assert_eq!(d.run(&["work"])["finished"], 0);
     assert_eq!(d.calls(), 1);
 }
+
+#[test]
+fn fifo_registration_or_open_marker_does_not_block_cancel_register_or_work() {
+    let mkfifo = |path: &Path| {
+        assert!(
+            Command::new("python3")
+                .args(["-I", "-S", "-c", "import os, sys; os.mkfifo(sys.argv[1])"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let run_bounded = |d: &Shift, args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() >= Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("command blocked on FIFO: {args:?}");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        child.wait_with_output().unwrap()
+    };
+
+    let d = Shift::blocked();
+    let ticket = d.root().join(".spool/queue/registered/fix.json");
+    fs::remove_file(&ticket).unwrap();
+    mkfifo(&ticket);
+    let out = run_bounded(&d, &["cancel-plan", "fix"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["status"], "invalid");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    assert!(!d.root().join(".spool/queue/registered/open-v2/fix").exists());
+
+    let d = Shift::blocked();
+    let ticket = d.root().join(".spool/queue/registered/fix.json");
+    fs::remove_file(&ticket).unwrap();
+    mkfifo(&ticket);
+    let out = run_bounded(
+        &d,
+        &["advance", "fix/plan.json", "--id", "fix", "--enqueue"],
+    );
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("invalid plan registration"), "{stderr}");
+    let out = run_bounded(&d, &["work"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled": 1}));
+    assert!(!d.root().join(".spool/queue/registered/open-v2/fix").exists());
+
+    let d = Shift::new(&["fix"]);
+    let open = d.root().join(".spool/queue/registered/open-v2");
+    fs::create_dir_all(&open).unwrap();
+    mkfifo(&open.join("fix"));
+    let out = run_bounded(
+        &d,
+        &["advance", "fix/plan.json", "--id", "fix", "--enqueue"],
+    );
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("plan registration changed"), "{stderr}");
+    assert!(!d.root().join(".spool/queue/registered/fix.json").exists());
+}
