@@ -92,6 +92,10 @@ def included(plan, uid, tier):
     return plan in INCLUDED_PLANS and tier == "free" and bool(SWE.fullmatch(uid))
 
 
+class Projection(dict):
+    pass
+
+
 def project(raw, plan):
     def field(obj, key, kind):
         value = obj.get(key) if isinstance(obj, dict) else None
@@ -101,6 +105,7 @@ def project(raw, plan):
     families = field(json.loads(raw, object_pairs_hook=unique), "families", list)
     require(0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
+    free = {}
     for f in families:
         name, models = field(f, "slug", str), field(f, "variants", list)
         require(len(models) <= 8192 and name not in seen)
@@ -117,13 +122,19 @@ def project(raw, plan):
                     cost = item.get("cost_tier")
                     price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
                     tiers.setdefault(price, []).append(uid)
+                    if price == "free":
+                        free[uid] = name
                     continue
             require(hidden < 8192)
             hidden += 1
         if tiers:
             rows.append({"id": name, "tiers": tiers})
     require(rows)
-    return dict(version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden)
+    report = Projection(
+        version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden
+    )
+    report._free = free
+    return report
 
 
 def preview_uid(uid):
@@ -143,15 +154,22 @@ def eligible(report, uid, preview):
             return False
     elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
         return False
-    matches = [
-        (family["id"], tier)
-        for family in report["families"]
-        for tier, names in family["tiers"].items()
-        if uid in names
-    ]
-    if len(matches) != 1 or matches[0][1] != "free":
-        return False
-    return preview is None or not re.match(r"swe(?:$|[._-])", matches[0][0])
+    free = getattr(report, "_free", None)
+    if free is not None:
+        family = free.get(uid)
+        if family is None:
+            return False
+    else:
+        matches = [
+            (family["id"], tier)
+            for family in report["families"]
+            for tier, names in family["tiers"].items()
+            if uid in names
+        ]
+        if len(matches) != 1 or matches[0][1] != "free":
+            return False
+        family = matches[0][0]
+    return preview is None or not re.match(r"swe(?:$|[._-])", family)
 
 
 def inventory(included_only=False):

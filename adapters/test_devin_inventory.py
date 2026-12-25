@@ -389,7 +389,24 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertFalse(devin.eligible(report, "glm-latest", "glm-latest"))
         self.assertEqual(report["families"].scans, 0)
         self.assertTrue(devin.eligible(report, "swe-1-high", None))
-        self.assertEqual(report["families"].scans, 1)
+        self.assertEqual(report["families"].scans, 0)
+
+    def test_eligible_reads_one_index_entry_instead_of_scanning_the_catalog(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.reads = 0
+
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+        others = [family(f"f{i}", model(f"v{i}")) for i in range(99)]
+        report = devin.project(payload(family("swe", model(HIGH)), *others), "max")
+        report["families"] = CountingList(report["families"])
+        self.assertTrue(devin.eligible(report, HIGH, None))
+        self.assertEqual(report["families"].reads, 0)
 
     def test_permit_skips_inventory_for_ineligible_model_or_preview(self):
         with patch("devin_inventory.inventory") as load:
