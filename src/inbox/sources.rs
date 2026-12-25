@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     access, contribute::receive, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
-    rehearsal, report::countdown, service, show::usd, sign_ins, store::Ledger, team, topology,
-    trace::long, upkeep,
+    rehearsal, report::countdown, service, show::usd, sign_ins, store::Ledger, team, teammates,
+    topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -51,6 +51,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::endings,
         See::agents,
         See::team,
+        See::mates,
         See::deliveries,
         See::strangers,
         See::software,
@@ -1146,6 +1147,85 @@ impl<'a> See<'a> {
 
     /// Changes from outside that no program and no agent may decide about. Whoever lets one
     /// land does that on GitHub, where the change itself is in front of them.
+    /// What only a person can do for an agent with a computer of its own.
+    fn mates(&self) -> Vec<Entry> {
+        let of = &self.data["teammates"];
+        let title = |name: &str| self.pool.teammates[name].title(name);
+        let resume = |label: &str, names: &[&str]| {
+            Answer::new(
+                "resume",
+                label,
+                &[&["teammates", "--resume"], names].concat(),
+            )
+        };
+        let (refused, silent): (Vec<_>, Vec<_>) = teammates::stops(self.pool, self.state)
+            .into_iter()
+            .partition(|stop| stop.why.is_some());
+        let mut out = vec![];
+        // It is one Messages, whoever it is for.
+        if let Some(why) = refused.first().and_then(|stop| stop.why.as_deref()) {
+            let names: Vec<_> = refused.iter().map(|stop| &*stop.name).collect();
+            let titles: Vec<_> = names.iter().map(|name| title(name)).collect();
+            let send = resume("Send it now", &names).here();
+            out.push(Entry {
+                case: "mate.refused",
+                since: refused.iter().map(|stop| stop.at).min(),
+                answers: vec![send.slow("Sending…", "It went out in Messages.")],
+                ..Entry::new(
+                    "mate",
+                    "messages",
+                    format!("Let Spool write to {} in Messages.", titles.join(" and ")),
+                    why,
+                )
+            });
+        }
+        for stop in silent {
+            // It is there again.
+            if of[&stop.name]["seen_at"].as_u64() > Some(stop.at) {
+                continue;
+            }
+            let who = title(&stop.name);
+            let issue = stop.issue.map_or(String::new(), |n| format!(" #{n}"));
+            let done = format!("{who} gets work again.");
+            let answer = resume("Give it work again", &[&stop.name]);
+            out.push(Entry {
+                case: "mate.silent",
+                since: Some(stop.at),
+                answers: vec![answer.slow("Looking for its next issue…", done)],
+                ..Entry::new(
+                    "mate",
+                    &format!("{}-{}", stop.name, stop.at),
+                    format!("See what is wrong with {who}."),
+                    format!(
+                        "It gave no answer about issue{issue}, so others may take that now. Open its \
+                         app or chat and see whether it still works."
+                    ),
+                )
+            });
+        }
+        for (name, row) in of.as_object().into_iter().flatten() {
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"));
+            let (Some(url), "waits", Some(at)) = (url, said(row, "state"), row["seen_at"].as_u64())
+            else {
+                continue;
+            };
+            let open = Answer::open("Answer it on GitHub", url, &["teammates"]);
+            out.push(Entry {
+                case: "mate.asks",
+                since: Some(at),
+                from: Some(title(name)),
+                answers: vec![open, Answer::go("I answered it")],
+                ..Entry::new(
+                    "mate",
+                    &format!("{name}-{at}"),
+                    format!("Answer {}.", title(name)),
+                    said(row, "asks"),
+                )
+            });
+        }
+        out
+    }
+
     fn strangers(&self) -> Vec<Entry> {
         let asks = receive::asking(self.state);
         let entry = |row: &Value| {

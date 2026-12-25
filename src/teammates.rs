@@ -2,7 +2,7 @@
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 mod talk;
-pub(crate) use talk::claims;
+pub(crate) use talk::{claims, stops};
 
 use crate::{
     agents,
@@ -139,6 +139,13 @@ impl Teammate {
             self.work.as_deref()?,
             self.messages.as_deref()?,
         ))
+    }
+
+    /// What people call it.
+    pub(crate) fn title(&self, name: &str) -> String {
+        let known = || agents::get(&self.kind).map(|known| known.name.clone());
+        let own = self.name.clone().or_else(known);
+        own.unwrap_or_else(|| name.into())
     }
 
     fn branches<'a>(&'a self, name: &'a String) -> &'a [String] {
@@ -453,6 +460,10 @@ pub struct Options {
     /// Read all that was said with this one.
     #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
     talk: Option<String>,
+    /// Go on with these after you took away what stopped it. What Messages refused goes
+    /// out now, and one that gave no answer gets work again.
+    #[arg(long, value_name = "NAME", num_args = 1.., conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
+    resume: Vec<String>,
 }
 pub use talk::text;
 
@@ -463,6 +474,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     }
     if let Some(name) = &options.talk {
         return talk::said(pool, state, name);
+    }
+    if !options.resume.is_empty() {
+        return talk::resume(pool, state, &options.resume);
     }
     if options.refresh || options.go_on {
         look(pool, state)?;
