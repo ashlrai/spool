@@ -315,8 +315,9 @@ fn accepted(
             let next = order(after.as_str());
             let committed = delivered(pool, state, scope, &opts.id)
                 && delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
-                    (*replay || order(t["after"].as_str()) >= next)
-                        && (next.is_some() || t["after"].is_null())
+                    *replay
+                        || (order(t["after"].as_str()) >= next
+                            && (next.is_some() || t["after"].is_null()))
                 });
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false

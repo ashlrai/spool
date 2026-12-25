@@ -1007,6 +1007,18 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_empty_reply_replay_preserves_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(
+            f.call("replies --replay", "fake_checked", 0),
+            json!({"state":"checked","matched":0,"imported":0,"replay":true,"more":false,"after":null})
+        );
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
     fn a_claimed_message_is_held_without_starting_the_adapter_again() {
         for (mode, code) in [("ok", 0), ("lost", 1)] {
             let f = Fixture::simulated();
