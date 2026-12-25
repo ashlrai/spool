@@ -1092,3 +1092,27 @@ class Dashboard(unittest.TestCase):
             for fd, copy in saved.items():
                 os.dup2(copy, fd)
                 os.close(copy)
+
+    def test_discard_output_preserves_open_and_closed_standard_descriptors(self):
+        saved = {fd: os.dup(fd) for fd in (1, 2)}
+        try:
+            for open_fd, closed_fd in ((1, 2), (2, 1)):
+                with self.subTest(open_fd=open_fd, closed_fd=closed_fd), \
+                        tempfile.TemporaryFile() as target:
+                    os.dup2(target.fileno(), open_fd)
+                    os.close(closed_fd)
+                    with D["discard_output"]():
+                        os.write(open_fd, b"noise")
+                        try:
+                            os.write(closed_fd, b"leak")
+                        except OSError:
+                            pass
+                    with self.assertRaises(OSError):
+                        os.fstat(closed_fd)
+                    os.write(open_fd, b"ok")
+                    target.seek(0)
+                    self.assertEqual(target.read(), b"ok")
+        finally:
+            for fd, copy in saved.items():
+                os.dup2(copy, fd)
+                os.close(copy)
