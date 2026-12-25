@@ -2409,6 +2409,27 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
+fn sign_in_failure_marker_never_follows_a_symlink() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    write(&path, sign_ins(p.now).to_string());
+    let marker = path.with_extension("failed");
+    let target = p.root().join("outside.txt");
+    write(&target, "0");
+    std::os::unix::fs::symlink(&target, &marker).unwrap();
+    for state in ["present", "dangling"] {
+        if state == "dangling" {
+            fs::remove_file(&target).unwrap();
+        }
+        let report = p.ok(&["access"]);
+        let local = &report["machines"]["local"];
+        assert_eq!(local["scan_failed"], true, "{state}");
+        assert_eq!(local["fresh"], false, "{state}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn machine_history_never_follows_a_symlink_to_another_file() {
     let p = Pool::new();
     let target = p.root().join("outside.json");

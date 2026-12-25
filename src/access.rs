@@ -165,7 +165,8 @@ pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Opti
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
-    fs::metadata(path).and_then(|meta| meta.modified()).ok()
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.file_type().is_file().then_some(meta)?.modified().ok()
 }
 
 /// When Spool last asked the tools of a computer, even if it got no answer.
@@ -213,13 +214,18 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
             report_path(pool, state, host, pool_hash.as_deref())
                 .and_then(|path| {
                     let failed = path.with_extension("failed");
-                    if !failed.try_exists()? {
-                        return Ok((Access::read_path(&path)?, true));
-                    }
+                    let meta = match fs::symlink_metadata(&failed) {
+                        Ok(meta) => meta,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return Ok((Access::read_path(&path)?, true));
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
-                    let started = fs::read_to_string(&failed)
-                        .ok()
+                    let started = (meta.file_type().is_file() && meta.len() <= 64)
+                        .then(|| fs::read_to_string(&failed).ok())
+                        .flatten()
                         .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
                     let row = Access::read_path(&path)?;
                     let replaced = modified(&path)
