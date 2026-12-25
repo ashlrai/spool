@@ -422,6 +422,11 @@ let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
 precondition(result() == expected && result("Other") == nil)
+let precomposed = "Caf\u{E9} Plan"
+let decomposed = "Cafe\u{301} Plan"
+button.fields["AXTitle"] = decomposed
+precondition(result(precomposed) == nil && result(decomposed) == expected)
+button.fields["AXTitle"] = label
 do {
     _ = try grokRows(area,account:"Other",field:{ $0.field($1) },descend:{ $0.items })
     preconditionFailure("Expected account mismatch")
