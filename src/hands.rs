@@ -134,23 +134,20 @@ enum Command {
     /// Give one agent the same verbs as tools, over MCP stdio.
     Serve,
     /// Stop the hands of every agent on one computer.
-    Stop {
-        /// Stop Hands on one enabled SSH peer instead of this computer.
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long, hide = true, conflicts_with = "host")]
-        computer_only: bool,
-    },
+    Stop(Scope),
     /// Let agents use their hands again.
     Resume,
     /// Show what macOS allows and which apps each worker may use.
-    Status {
-        /// Ask one enabled SSH peer instead of this computer.
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long, hide = true, conflicts_with = "host")]
-        computer_only: bool,
-    },
+    Status(Scope),
+}
+
+#[derive(Args)]
+struct Scope {
+    /// Act on one enabled SSH peer instead of this computer.
+    #[arg(long)]
+    host: Option<String>,
+    #[arg(long, hide = true, conflicts_with = "host")]
+    computer_only: bool,
 }
 
 // One definition for the command line, the tools an agent sees and what they
@@ -1046,17 +1043,15 @@ fn readiness(shared: &Path) -> Result<Readiness> {
 }
 
 impl Options {
+    fn scope(&self) -> Option<&Scope> {
+        match &self.command {
+            Command::Stop(scope) | Command::Status(scope) => Some(scope),
+            _ => None,
+        }
+    }
+
     pub fn computer_only(&self) -> Result<bool> {
-        let only = matches!(
-            self.command,
-            Command::Status {
-                computer_only: true,
-                ..
-            } | Command::Stop {
-                computer_only: true,
-                ..
-            }
-        );
+        let only = self.scope().is_some_and(|s| s.computer_only);
         if only {
             self.computer_scope("--computer-only")?;
         }
@@ -1077,7 +1072,7 @@ impl Options {
 
     pub fn run_computer(&self) -> Result<Value> {
         let shared = home()?;
-        if matches!(self.command, Command::Stop { .. }) {
+        if matches!(self.command, Command::Stop(_)) {
             stop_on(&shared)?;
             Ok(json!(StopReceipt {
                 version: 1,
@@ -1182,23 +1177,16 @@ fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
 }
 
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
-    if let Command::Stop {
-        host: Some(host), ..
-    }
-    | Command::Status {
-        host: Some(host), ..
-    } = &options.command
-    {
+    if let Some(host) = options.scope().and_then(|s| s.host.as_deref()) {
         options.computer_scope("--host")?;
         if host != fleet::LOCAL {
             return match &options.command {
-                Command::Stop { .. } => peer_stop(pool, host),
+                Command::Stop(_) => peer_stop(pool, host),
                 _ => peer_status(pool, host),
             };
         }
     }
     let shared = options.shared.clone().map_or_else(home, Ok)?;
-    let stop = shared.join(STOP);
     match (&options.command, &options.through) {
         (Command::Do(verb), through) => {
             let (text, picture) = match through {
@@ -1209,7 +1197,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             if let Some(file) = picture {
                 println!("{}", file.display());
             }
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         (Command::Serve, through) => {
             let hands = Hands::new(&options, pool, state)?;
@@ -1217,31 +1205,32 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
                 Some(folder) => folder::serve(hands, folder)?,
                 None => serve::serve(hands)?,
             }
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
         (Command::CheckPath { app, names }, None) => {
-            return Hands::new(&options, pool, state)?.check_path(app, names);
+            Hands::new(&options, pool, state)?.check_path(app, names)
         }
-        (Command::Stop { .. }, None) => {
+        (Command::Stop(_), None) => {
             stop_on(&shared)?;
-            return Ok(json!(readiness(&shared)?));
+            Ok(json!(readiness(&shared)?))
         }
         (Command::Resume, None) => {
             if stopped(&shared)? {
-                fs::remove_file(&stop)?;
+                fs::remove_file(shared.join(STOP))?;
             }
-            return Ok(json!(readiness(&shared)?));
+            Ok(json!(readiness(&shared)?))
         }
-        (Command::Status { .. }, None) => (),
-    }
-    let mut workers = json!({});
-    for (id, r) in read::<Pool>(pool)?.resources {
-        if !r.apps.is_empty() {
-            workers[id] = json!(r.apps);
+        (Command::Status(_), None) => {
+            let mut workers = json!({});
+            for (id, r) in read::<Pool>(pool)?.resources {
+                if !r.apps.is_empty() {
+                    workers[id] = json!(r.apps);
+                }
+            }
+            let mut report = json!(readiness(&shared)?);
+            report["workers"] = workers;
+            Ok(report)
         }
     }
-    let mut report = json!(readiness(&shared)?);
-    report["workers"] = workers;
-    Ok(report)
 }
