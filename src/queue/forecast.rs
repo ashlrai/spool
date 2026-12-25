@@ -60,6 +60,16 @@ fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
             return false;
         }
     }
+    let Ok(meta) = std::fs::symlink_metadata(&current) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+        return false;
+    }
     true
 }
 
