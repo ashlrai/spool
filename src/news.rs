@@ -806,6 +806,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         mission: &mission,
         files,
         verifier: Map::new(),
+        plans: Default::default(),
     };
     if permissions.all_in && !pool.collectors.is_empty() {
         let keys = by.iter().collect();

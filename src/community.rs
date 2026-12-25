@@ -540,6 +540,7 @@ fn demo(selected: Option<String>) -> Result<Packet> {
         },
         files: task.mission.snapshot(&root)?,
         verifier: task.mission.verifier(&root)?,
+        plans: Default::default(),
     };
     let choice = engine.choose(None, None, false)?;
     let record = engine.execute("demo", Some(choice))?;

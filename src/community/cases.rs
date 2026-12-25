@@ -671,6 +671,7 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         mission: &mission,
         files: Map::new(),
         verifier: Map::new(),
+        plans: Default::default(),
     };
     let minutes = |m: u64| m * 60_000;
     let tries = [

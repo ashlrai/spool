@@ -1153,6 +1153,7 @@ mod tests {
             mission: &fixtures()?.1,
             files: Map::from([("code".into(), "x".into())]),
             verifier: Map::new(),
+            plans: Default::default(),
         })
     }
 
@@ -1622,6 +1623,7 @@ mod tests {
             mission: &mission,
             files: Map::from([("code".into(), "PRIVATE_ONE".into())]),
             verifier: Map::new(),
+            plans: Default::default(),
         };
         let choice = engine.choose(None, None, false)?;
         let rec = engine.execute_bound("proof", Some(choice), Some(&digest(b"queue")))?;

@@ -171,6 +171,7 @@ impl Review {
             mission,
             files: self.source.clone(),
             verifier: self.verifier.clone(),
+            plans: Default::default(),
         };
         let result = engine.assess_while(files, &|| {
             self.recheck()?;

@@ -146,6 +146,10 @@ fn project(
         terminal(&r) && s.pool_sha256.is_some() && !has_proof(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
+    if s.spoke && !matches!(state, "verified" | "running") {
+        // Nobody asked, so nobody misses it.
+        return Ok(None);
+    }
     let (writer, handoffs) = r.route();
     let last = r.events.last().context("missing leader event")?;
     let at = last["at"].as_u64().context("missing leader time")?;
@@ -177,7 +181,8 @@ fn project(
     let files = s.files()?;
     // The verifier includes this executable's path. A different installation
     // may read a turn without being able to continue its exact mission.
-    let resume = if matches!(state, "paused" | "interrupted" | "held")
+    let resume = if !s.spoke
+        && matches!(state, "paused" | "interrupted" | "held")
         && s.grants.is_empty()
         && !id.starts_with('-')
         && r.input_sha256 == hash(&(&s.mission()?, &files, &Map::<String>::new()))?
@@ -192,8 +197,11 @@ fn project(
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
         "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"looked":value["looked"],"why":value["why"],"handoffs":handoffs,"action":value["action"],"resume":resume});
     s.add_focus_metadata(&mut row);
+    if s.spoke {
+        row["spoke"] = json!(true);
+    }
     if include_text {
-        row["message"] = json!(s.request.message);
+        row["message"] = json!(if s.spoke { "" } else { &s.request.message });
         row["answer"] = value["answer"].clone();
     }
     if s.quotes(&r) {
