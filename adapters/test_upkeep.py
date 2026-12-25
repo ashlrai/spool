@@ -531,6 +531,14 @@ class UpkeepTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 self.assertEqual(u.macos_key(str(variant)), u.macos_key(str(install)))
 
+    @unittest.skipIf(os.name == "nt", "POSIX path spellings")
+    def test_path_key_can_use_macos_spelling_on_linux(self):
+        install = self.bin / "cl\u00e9"
+        for variant in (self.bin / "CL\u00c9", self.bin / "cle\u0301"):
+            with self.subTest(variant=variant):
+                self.assertEqual(u.path_key(str(variant), "macos"), u.path_key(str(install), "macos"))
+                self.assertNotEqual(u.path_key(str(variant), "linux"), u.path_key(str(install), "linux"))
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"
