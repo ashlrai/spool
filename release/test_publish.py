@@ -342,6 +342,19 @@ class PublishTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
         self.assertEqual(self.changelog(f"v{self.now}"), said)
 
+    def test_a_hash_in_another_list_does_not_hide_a_worker(self):
+        (self.root / publish.SENT["PREVIOUS"]).write_text("worker", encoding="utf-8")
+        (self.root / publish.SENT["PREVIOUS_FENCES"]).write_text("fence", encoding="utf-8")
+        worker = hashlib.sha256(b"worker").hexdigest()
+        fence = hashlib.sha256(b"fence").hexdigest()
+        (self.root / publish.WORKERS).write_text(
+            'const PREVIOUS: &[&str] = &[\n];\n'
+            'const PREVIOUS_FENCES: &[&str] = &[\n'
+            f'    "{fence}", // v0.0.1\n'
+            f'    "{worker}", // v0.0.1\n];\n', encoding="utf-8")
+        with patch.object(publish, "ROOT", self.root):
+            self.assertEqual(publish.unlisted(), {"PREVIOUS": worker})
+
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         done = self.run_all()
