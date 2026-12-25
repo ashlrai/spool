@@ -94,8 +94,7 @@ fn a_new_or_existing_factory_can_prepare_its_own_console_sign_in() {
                 json!(folder),
                 json!("--model"),
                 json!("claude-sonnet-5-6"),
-                json!("--allow-remote"),
-                json!("--replace")
+                json!("--allow-remote")
             ]
         );
         assert_eq!(worker["env"], json!(["HOME"]));

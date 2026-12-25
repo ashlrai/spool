@@ -318,18 +318,17 @@ pub fn table(report: &Value) -> String {
         let Some(name) = a["name"].as_str() else {
             continue;
         };
-        if a["cost"]["jobs"].is_u64() {
-            if let Some(says) = a["cost"]["says"].as_str() {
-                known.push((name, says));
-            }
+        if a["cost"]["jobs"].is_u64()
+            && let Some(says) = a["cost"]["says"].as_str()
+        {
+            known.push((name, says));
         }
         // An account that nobody connected gives nothing in any case.
         if a["workers"].as_array().is_none_or(|w| !w.is_empty())
             && a["may_use"]["how"].as_str().is_some_and(|how| how != "all")
+            && let Some(says) = a["may_use"]["says"].as_str()
         {
-            if let Some(says) = a["may_use"]["says"].as_str() {
-                chosen.push((name, says));
-            }
+            chosen.push((name, says));
         }
     }
     let width = known

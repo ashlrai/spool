@@ -30,6 +30,14 @@ def labels():
     }
 
 
+def current():
+    """The same with dates that are still ahead, for a program that asks the clock."""
+    now = datetime.datetime.now(ZoneInfo("America/New_York"))
+    soon, later = (now + datetime.timedelta(days=days) for days in (2, 9))
+    ends = f"{soon:%b} {soon.day}, 2:59 AM {soon.tzname()}"
+    return dict(labels(), weekly_reset=ends, claim_by=ends, boost_until=f"{later:%b} {later.day}, 4 PM PT")
+
+
 class OfferReaderTests(unittest.TestCase):
     def test_actual_label_format_year_boundary_and_independent_duet_meters(self):
         data = D["parse"](labels(), START)
@@ -344,7 +352,7 @@ class OfferReaderTests(unittest.TestCase):
         os.close(read_fd)
         try:
             bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
-                                 input=json.dumps(labels()).encode(), stdout=write_fd,
+                                 input=json.dumps(current()).encode(), stdout=write_fd,
                                  stderr=subprocess.PIPE, timeout=10)
         finally:
             os.close(write_fd)
@@ -356,7 +364,7 @@ class OfferReaderTests(unittest.TestCase):
         output = os.open(os.devnull, os.O_RDONLY)
         try:
             bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
-                                 input=json.dumps(labels()).encode(), stdout=output,
+                                 input=json.dumps(current()).encode(), stdout=output,
                                  stderr=subprocess.PIPE, timeout=10)
         finally:
             os.close(output)

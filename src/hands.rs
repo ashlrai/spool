@@ -127,8 +127,9 @@ enum Command {
     /// Check saved control names in a running app without using them.
     CheckPath {
         app: String,
-        /// Exact control names in the saved path, not references.
-        #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
+        /// Exact control names in the saved path, not references. Write `--` before
+        /// the app if a name starts with a dash.
+        #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
     },
     /// Give one agent the same verbs as tools, over MCP stdio.

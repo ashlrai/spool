@@ -17,6 +17,7 @@ import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 import http.client
 import json
 import os
@@ -43,7 +44,8 @@ NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
-_TLS_CONTEXT = None
+# Every fetch of this process shares one context.
+trust = lru_cache(maxsize=None)(trust)
 
 
 class QuotaError(ValueError):
@@ -90,7 +92,6 @@ def refuse(status):
 
 
 def fetch(connections=None):
-    global _TLS_CONTEXT
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
@@ -98,9 +99,7 @@ def fetch(connections=None):
         )
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
-    if _TLS_CONTEXT is None:
-        _TLS_CONTEXT = trust()
-    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=_TLS_CONTEXT)
+    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     if connections is not None:
         connections.append(connection)
     try:
@@ -192,12 +191,12 @@ def limits(raw):
 
 
 def reset_time(milliseconds, now, period):
-    # nextResetTime is optional. Compare the exact instant with this plan
-    # window, and round reset_at up so it is never before the reset.
+    # nextResetTime is optional. Expire at the start of the reported
+    # second and reject timestamps outside this plan window.
     if type(milliseconds) is int:
-        instant = Fraction(milliseconds, 1000)
-        if now < instant <= now + DURATIONS[period]:
-            return (milliseconds + 999) // 1000
+        seconds = milliseconds // 1000
+        if now < seconds <= now + DURATIONS[period]:
+            return seconds
     return None
 
 
@@ -207,10 +206,8 @@ def summary_state(row, used, reset, now, period):
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reset_missing"
-    if type(milliseconds) is int:
-        instant = Fraction(milliseconds, 1000)
-        if now - DURATIONS[period] <= instant <= now:
-            return "reset_elapsed"
+    if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
+        return "reset_elapsed"
     return "reset_invalid"
 
 
@@ -331,9 +328,8 @@ def observe(argv):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
-    moment = time.time()
-    now = int(moment)
-    windows = readings(limits(raw), moment, summary=args.summary)
+    now = int(time.time())
+    windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.

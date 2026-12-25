@@ -69,6 +69,28 @@ test('what is typed right after a shortcut goes where it leads',async({page,nati
   await leads('l','Message the leader')
 })
 
+test('system dictation guidance leaves inserted text in the draft until a deliberate send',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  await native.load(page)
+  const message=box(page),send=panel(page).getByRole('button',{name:'Send message'})
+  await expect(message).toHaveAccessibleDescription('Use your keyboard’s dictation, then review and send.')
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message).toBeFocused()
+  // Synthetic text insertion only; no microphone or speech recognition is used.
+  const text='Review the build. 変更を確認。\nKeep the existing checks.'
+  await page.keyboard.insertText(text)
+  await expect(message).toHaveValue(text)
+  await message.dispatchEvent('keydown',{key:'Enter',bubbles:true,isComposing:true})
+  await expect(message).toHaveValue(text)
+  await expect(panel(page).locator('.question')).toHaveCount(0)
+  await send.click()
+  await answered(page,1)
+  await expect(panel(page).locator('.question')).toHaveText(text)
+  await expect(message).toHaveValue('')
+  await expect(message).toBeEditable()
+})
+
 test('a message goes to the model, the effort and the speed that a person chose',async({page,native})=>{
   withModels(native.root)
   await native.trust(true)

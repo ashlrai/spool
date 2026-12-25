@@ -1509,10 +1509,15 @@ fn brief(report: &mut Value, omitted: usize) {
         );
         // What it waits for, in one line. A reason says more than who got it.
         if !finished(job)
-            && job["reason"].is_null()
             && let Some(why) = job["why"].as_str()
         {
-            row["why"] = json!(improve::line(why, show::CELL - 1));
+            if job["reason"].is_null() {
+                row["why"] = json!(improve::line(why, show::CELL - 1));
+            } else if job["reason"] == "no_eligible_route"
+                && let Some(size) = crate::engine::compact_input_size(why)
+            {
+                row["why"] = json!(size);
+            }
         }
         *job = row;
     }
@@ -1856,6 +1861,22 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::latest;
+
+    #[test]
+    fn compact_status_keeps_reason_and_only_safe_input_size_detail() {
+        let note = "Input too large on every considered route: writer minimum request 201 bytes, largest rejected limit 200 bytes. Split into smaller jobs with the same checks.";
+        let mut report = serde_json::json!({"jobs":[
+            {"id":"oversized","status":"blocked","reason":"no_eligible_route",
+             "why":format!("Nobody can take this job now.\n{note}\n  private-worker")},
+            {"id":"other","status":"blocked","reason":"no_eligible_route",
+             "why":"Nobody can take this job now.\n  private-worker: quota exhausted"}
+        ]});
+        super::brief(&mut report, 0);
+        assert_eq!(report["jobs"][0]["reason"], "no_eligible_route");
+        assert_eq!(report["jobs"][0]["why"], note);
+        assert!(report["jobs"][1]["why"].is_null());
+        assert!(!report.to_string().contains("private-worker"));
+    }
 
     #[test]
     fn a_report_lists_the_latest_of_what_ended_and_counts_the_rest() {

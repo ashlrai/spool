@@ -394,66 +394,6 @@ fn a_reader_that_hangs_cleaning_up_after_a_panic_times_out() {
 }
 
 #[test]
-fn a_cleanup_hang_is_named_as_cleanup_not_a_missing_answer() {
-    use std::{
-        sync::{
-            Arc, Condvar, Mutex,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        },
-        time::Duration,
-    };
-    struct Guard {
-        cleaning: Arc<AtomicBool>,
-        gate: Arc<(Mutex<bool>, Condvar)>,
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.cleaning.store(true, Ordering::Release);
-            let (lock, wake) = &*self.gate;
-            let mut open = lock.lock().unwrap();
-            while !*open {
-                open = wake.wait(open).unwrap();
-            }
-        }
-    }
-    let cleaning = Arc::new(AtomicBool::new(false));
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let guard = Guard {
-        cleaning: cleaning.clone(),
-        gate: gate.clone(),
-    };
-    let check = move || {
-        odd::each_within(
-            vec!["[1]".to_string()],
-            move |_| {
-                let _ = &guard;
-                true
-            },
-            Duration::from_millis(500),
-        );
-    };
-    let (done, end) = mpsc::channel();
-    std::thread::spawn(move || {
-        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
-            .err()
-            .and_then(|panic| panic.downcast_ref::<String>().cloned());
-        let _ = done.send(error);
-    });
-    let finished = end.recv_timeout(Duration::from_secs(5));
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
-    let error = finished
-        .ok()
-        .flatten()
-        .expect("cleanup hang did not time out");
-    assert!(error.contains("cleaning up"), "{error}");
-    assert!(!error.contains("no answer"), "{error}");
-    assert!(error.contains("make its cleanup return"), "{error}");
-    assert!(cleaning.load(Ordering::Acquire));
-}
-
-#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;
@@ -526,37 +466,27 @@ fn odd_text_is_hashed_once_when_first_seen() {
     use std::{
         collections::HashMap,
         hash::{Hash, Hasher},
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+        sync::atomic::{AtomicUsize, Ordering},
     };
-    struct Counted {
-        byte: u8,
-        hashes: Arc<AtomicUsize>,
-    }
+    static HASHES: AtomicUsize = AtomicUsize::new(0);
+    struct Counted(u8);
     impl Hash for Counted {
         fn hash<H: Hasher>(&self, state: &mut H) {
-            self.hashes.fetch_add(1, Ordering::Relaxed);
-            self.byte.hash(state);
+            HASHES.fetch_add(1, Ordering::Relaxed);
+            self.0.hash(state);
         }
     }
     impl PartialEq for Counted {
         fn eq(&self, other: &Self) -> bool {
-            self.byte == other.byte
+            self.0 == other.0
         }
     }
     impl Eq for Counted {}
-    let hashes = Arc::new(AtomicUsize::new(0));
-    let key = |byte| Counted {
-        byte,
-        hashes: hashes.clone(),
-    };
     let mut known = HashMap::new();
-    assert_eq!(odd::unseen(&mut known, key(1), |_| true), Some(true));
-    assert_eq!(hashes.load(Ordering::Relaxed), 1);
-    assert_eq!(odd::unseen(&mut known, key(1), |_| true), None);
-    assert_eq!(hashes.load(Ordering::Relaxed), 2);
+    assert_eq!(odd::unseen(&mut known, Counted(1), |_| true), Some(true));
+    assert_eq!(HASHES.load(Ordering::Relaxed), 1);
+    assert_eq!(odd::unseen(&mut known, Counted(1), |_| true), None);
+    assert_eq!(HASHES.load(Ordering::Relaxed), 2);
 }
 
 #[test]

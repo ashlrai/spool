@@ -89,7 +89,8 @@ spool hands --worker maker --in . check-path Shop Name Size Add
 
 This reads the app once and reports the number of names it could check. A name
 must identify one usable control; if it does not, Spool reports its step
-number without returning window text. This does not open the app, send input,
+number without returning window text. Write `--` before the app if a name starts
+with a dash, as in `check-path -- Shop "-5 %"`. This does not open the app, send input,
 or check controls that appear only after an action. It does not replay the path.
 
 ## Watch it and stop it

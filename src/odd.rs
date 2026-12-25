@@ -199,7 +199,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let copied: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
     drop(valid);
     let valid = copied;
-    let given = Arc::new(Mutex::new((0usize, 0usize, false)));
+    let given = Arc::new(Mutex::new((0usize, 0usize)));
     let (done, end) = mpsc::channel::<()>();
     let now = given.clone();
     let worker = std::thread::spawn(move || {
@@ -209,7 +209,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
-                    *now.lock().unwrap() = (input, text.len(), false);
+                    *now.lock().unwrap() = (input, text.len());
                     read(text)
                 })
             };
@@ -229,40 +229,28 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 Some(took)
             }
         }));
-        now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
         drop(_done);
         result
     });
     let last = || {
-        let (input, bytes, _) = *given.lock().unwrap();
+        let (input, bytes) = *given.lock().unwrap();
         format!("input {input} ({bytes} bytes)")
     };
-    let mut progress = (0, 0, false);
+    let mut progress = (0, 0);
     let mut idle = Instant::now();
-    loop {
-        match end.recv_timeout(Duration::from_millis(10)) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let now = *given.lock().unwrap();
-                if now != progress {
-                    progress = now;
-                    idle = Instant::now();
-                } else if idle.elapsed() >= patience {
-                    if now.2 {
-                        panic!(
-                            "reader did not finish cleaning up within {} seconds after {}; make its cleanup return",
-                            patience.as_secs(),
-                            last()
-                        );
-                    }
-                    panic!(
-                        "no answer within {} seconds to {}; make the reader return for every input",
-                        patience.as_secs(),
-                        last()
-                    );
-                }
-            }
-            _ => break,
+    let a_moment = Duration::from_millis(10);
+    while let Err(mpsc::RecvTimeoutError::Timeout) = end.recv_timeout(a_moment) {
+        let now = *given.lock().unwrap();
+        if now != progress {
+            progress = now;
+            idle = Instant::now();
+        } else if idle.elapsed() >= patience {
+            panic!(
+                "no answer within {} seconds to {}; make the reader return for every input",
+                patience.as_secs(),
+                last()
+            );
         }
     }
     let took = match worker.join() {
