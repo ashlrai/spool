@@ -649,6 +649,10 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     let mut saved = None;
     if options.refresh || options.capture {
         ensure!(account(pool), "Track the Claude weekly subscription first");
+        ensure!(
+            !options.redeem_free || meter::collected_by(pool, "claude", WEEK),
+            "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
+        );
         let redeem = cfg!(target_os = "macos")
             && options.refresh
             && options.redeem_free
