@@ -1144,6 +1144,44 @@ class StorageTests(unittest.TestCase):
         list(storage.Storage(60).caches(models))
         self.assertLessEqual(models.found.reads, 12)
 
+    def test_a_cache_scan_does_not_compare_every_cache_against_every_other(self):
+        for n in range(12):
+            self.target(f"{n}/target")
+        calls = 0
+
+        class Counting(str):
+            def startswith(self, *args):
+                nonlocal calls
+                calls += 1
+                return super().startswith(*args)
+
+        class Entry:
+            def __init__(self, item):
+                self._item = item
+                self.name = item.name
+                self.path = Counting(item.path)
+
+            def is_dir(self, *args, **more):
+                return self._item.is_dir(*args, **more)
+
+            def stat(self, *args, **more):
+                return self._item.stat(*args, **more)
+
+        scandir = os.scandir
+
+        def counting(path):
+            def entries():
+                with scandir(path) as items:
+                    for item in items:
+                        yield Entry(item)
+            return contextlib.closing(entries())
+
+        models = storage.argparse.Namespace(found={})
+        with self.later(24), patch.object(storage.os, "scandir", counting):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual(len(rows), 12)
+        self.assertLessEqual(calls, 12)
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")

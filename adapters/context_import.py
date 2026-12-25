@@ -167,10 +167,10 @@ def archive_entries(stream):
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
     width = min(size, 65535 + 22)
-    stream.seek(size - width)
+    base = size - width
+    stream.seek(base)
     tail = stream.read(width)
     start, span = 0, size
-    located = False
     end = len(tail)
     while end:
         pos = tail.rfind(b"PK\x05\x06", 0, end)
@@ -180,17 +180,13 @@ def archive_entries(stream):
             directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
             offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
             comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
-            if (pos + 22 + comment == len(tail)
-                    and offset + directory == size - width + pos):
+            if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+                if offset >= base:
+                    require(tail.count(b"PK\x01\x02", offset - base, pos) <= 4096, "archive_size")
+                    return
                 start, span = offset, directory
-                located = True
                 break
         end = pos
-    base = size - width
-    if located and start >= base:
-        seen = tail.count(b"PK\x01\x02", start - base, pos)
-        require(seen <= 4096, "archive_size")
-        return
     seen, carry = 0, b""
     stream.seek(start)
     while span:

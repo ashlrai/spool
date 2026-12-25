@@ -412,7 +412,8 @@ fn log(state: &Path, mut row: Value) {
     let Ok(mut file) = options.open(&path) else {
         return;
     };
-    if file.metadata().is_ok_and(|file| file.len() > LOG_BYTES) {
+    let len = file.metadata().map_or(0, |file| file.len());
+    if len > LOG_BYTES {
         let mut text = vec![];
         if file
             .seek(SeekFrom::Start(0))
@@ -433,7 +434,14 @@ fn log(state: &Path, mut row: Value) {
             }
         }
     }
-    let _ = writeln!(file, "{row}");
+    let mut last = [0];
+    let end = len > 0
+        && file
+            .seek(SeekFrom::End(-1))
+            .and_then(|_| file.read_exact(&mut last))
+            .is_ok();
+    let prefix = if end && last[0] != b'\n' { "\n" } else { "" };
+    let _ = writeln!(file, "{prefix}{row}");
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {

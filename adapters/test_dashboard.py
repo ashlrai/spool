@@ -1265,3 +1265,26 @@ class Dashboard(unittest.TestCase):
             for fd, copy in saved.items():
                 os.dup2(copy, fd)
                 os.close(copy)
+
+    def test_command_names_a_missing_anthropic_grant(self):
+        argv = [
+            "dashboard.py", "anthropic", "--browser", "safari",
+            "--account", "Example", "--grant", "Promo",
+            "--timezone", "America/New_York", "--map", "credit=promo",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for row in (
+            ["Elsewhere", "$40 of $100", "API", "Jan 5, 2030", "Dec 1, 2029"],
+            ["Promo", "$40 of $100", "Batch API", "Jan 5, 2030", "Dec 1, 2029"],
+        ):
+            visible = {"capture_dashboard": lambda *args, row=row: [row]}
+            with self.subTest(row=row), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn("no API grant named 'Promo' is visible", raised.exception.code)
+            self.assertIn("correct --grant", raised.exception.code)
+            self.assertNotIn("Check the focused page", raised.exception.code)

@@ -1607,6 +1607,35 @@ print(json.dumps(%r))
             usage.agy_models("agy", ".", {})
         self.assertEqual(events, ["cancel", "join", "stop"])
 
+    def test_read_codex_stops_at_rows_that_cannot_fit_the_wire(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+            }
+            for i in range(10000)
+        ]
+        checked = 0
+        pattern = usage._MODEL
+
+        class Models:
+            def fullmatch(self, value):
+                nonlocal checked
+                checked += 1
+                return pattern.fullmatch(value)
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage, "_MODEL", Models()):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(models, {})
+        self.assertLessEqual(checked, 800)
+
     def test_read_codex_rejects_a_model_named_default(self):
         valid = {
             "model": "gpt-6.3-astra",

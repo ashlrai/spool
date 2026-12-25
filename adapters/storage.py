@@ -621,7 +621,12 @@ class Storage:
                         if ours(info) and info.st_dev == disk and os.path.normcase(item.path) not in model_paths:
                             stack.append(item.path)
         for path, row in found.items():
-            row.within = any(path.startswith(other + os.sep) for other in found)
+            above = os.path.dirname(path)
+            while above != os.path.dirname(above):
+                if above in found:
+                    row.within = True
+                    break
+                above = os.path.dirname(above)
         return found.values()
 
     def leftovers(self):
