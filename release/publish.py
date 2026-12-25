@@ -351,7 +351,7 @@ def merged(since):
         own += [change(row[0], row[3], row[4], 120) for row in inside if row[2] == "Spool"]
         if others and sha in told:
             # Its commits are the way there. Its own words say what came of it.
-            others = [(sha, "", "", told[sha]["title"], told[sha]["body"])]
+            others = [(sha, "", "", told[sha]["title"], told[sha]["body"] or "")]
         sent += [change(row[0], row[3], row[4], 1500) for row in others]
     return sent, own
 

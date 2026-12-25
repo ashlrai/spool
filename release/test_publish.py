@@ -1113,6 +1113,24 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([change["title"] for change in sent], ["Change"])
         self.assertEqual(own, [])
 
+    def test_a_pull_request_without_a_body_is_used_for_release_notes(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Change")
+        sha = git(repo, "rev-parse", "HEAD").strip()
+        pulls = [dict(mergeCommit=dict(oid=sha), title="Change", body=None, isCrossRepository=False)]
+
+        def run(*argv, **_):
+            return json.dumps(pulls) if argv[0] == "gh" else git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [dict(commit=sha[:8], title="Change", text="")])
+        self.assertEqual(own, [])
+
     def test_release_notes_read_only_the_pull_requests_since_the_last_release(self):
         repo, read = self.root / "repo", []
         repo.mkdir()
