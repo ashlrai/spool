@@ -260,7 +260,7 @@ mod local {
 
     enum DraftRead {
         Missing,
-        Ready(Pool, Vec<u8>),
+        Ready(Box<Pool>, Vec<u8>),
         InvalidPool,
     }
 
@@ -319,7 +319,7 @@ mod local {
         {
             return Err(refused());
         }
-        Ok(DraftRead::Ready(pool, raw))
+        Ok(DraftRead::Ready(Box::new(pool), raw))
     }
 
     pub(super) fn check(path: &Path) -> Value {
