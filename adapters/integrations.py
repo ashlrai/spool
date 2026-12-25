@@ -264,6 +264,7 @@ def python_sdks():
         sysconfig.get_path("purelib"),
         sysconfig.get_path("platlib"),
         site.getusersitepackages(),
+        *site.getsitepackages(),
     }
     return sdks(
         PYTHON[name]
