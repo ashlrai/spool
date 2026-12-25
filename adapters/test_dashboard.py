@@ -580,6 +580,25 @@ class Dashboard(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         D["date_time"](label + other, ZoneInfo(name))
 
+    def test_command_says_when_the_displayed_time_zone_does_not_match(self):
+        row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM GMT"]
+        argv = [
+            "dashboard.py", "openai", "--browser", "safari", "--account", "Example",
+            "--timezone", "America/New_York", "--map", "credit=grant",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: [row]}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("displayed time zone 'GMT'", raised.exception.code)
+        self.assertIn("--timezone 'America/New_York'", raised.exception.code)
+        self.assertIn("Correct --timezone", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_clock_and_currency_ambiguity_fail_closed(self):
         for value in [
             "Mar 10, 2030, 2:35 AM EST",
