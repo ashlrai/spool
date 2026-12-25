@@ -193,6 +193,13 @@ class ChatTests(unittest.TestCase):
         _, on = through((429, {}, {"Retry-After": "7"}))
         with on:
             self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 7)
+        stamp = format_datetime(datetime.fromtimestamp(1700000007, timezone.utc), usegmt=True)
+        _, on = through((429, {}, {"Retry-After": stamp}))
+        with on, patch.object(chat.time, "time", return_value=1700000000):
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 7)
+        _, on = through((429, {}, {"Retry-After": "soon"}))
+        with on:
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)
         # A redirect is an answer, not a place to send the token.
         wire, on = through((302, {}, {"Location": "https://evil.example"}))
         with on:

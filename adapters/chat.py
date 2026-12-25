@@ -115,7 +115,11 @@ def call(host, method, path, headers, body=None, timeout=20):
         try:
             wait = min(300, max(1, float(retry or 30)))
         except ValueError:
-            wait = 30
+            try:
+                when = parsedate_to_datetime(str(retry)).timestamp() - time.time()
+                wait = min(300, max(1, when))
+            except (TypeError, ValueError, OverflowError, OSError):
+                wait = 30
         raise Trouble("slow_down", wait)
     if status >= 500 or len(raw) > LIMIT:
         raise Trouble("offline")
