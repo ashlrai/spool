@@ -168,7 +168,7 @@ class DevinCatalogTests(unittest.TestCase):
 
         with patch.object(devin.re, "match", side_effect=match):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
-        self.assertEqual(calls, len(lines))
+        self.assertEqual(calls, 2)
 
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
