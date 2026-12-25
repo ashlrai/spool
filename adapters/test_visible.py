@@ -333,6 +333,37 @@ if (hits !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_unpaired_labels_are_not_hit_tested(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let hits = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Reset group " + i, top = i * 4;
+        nodes.push({data, length:data.length, parentElement:root,
+            rects:[{left:0, top, right:90, bottom:top + 4, width:90, height:4}]});
+    }
+    for (const [data, top] of [["Promotional credits", 80], ["$5", 84]])
+        nodes.push({data, length:data.length, parentElement:root,
+            rects:[{left:0, top, right:90, bottom:top + 4, width:90, height:4}]});
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:()=>{ hits++; return root; }};
+    const result = BODY;
+    return {hits, result};
+}
+const {hits, result} = capture();
+if (result !== '[[\"Promotional credits\",\"$5\"]]') process.exit(1);
+if (hits !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_irrelevant_text_is_not_measured(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
@@ -488,7 +519,11 @@ function capture(middle) {
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
-        elementFromPoint:()=>current.covered ? root : current.parentElement};
+        elementFromPoint:(x,y)=>{
+            const hit = nodes.find(n => n.rects[0] && x >= n.rects[0].left && x < n.rects[0].right &&
+                y >= n.rects[0].top && y < n.rects[0].bottom);
+            return hit && !hit.covered ? hit.parentElement : root;
+        }};
     const result = BODY;
     return result;
 }
@@ -516,7 +551,11 @@ function capture(...items) {
     const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
         createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
         createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
-        elementFromPoint:()=>current.parentElement};
+        elementFromPoint:(x,y)=>{
+            const hit = nodes.find(n => x >= n.rects[0].left && x < n.rects[0].right &&
+                y >= n.rects[0].top && y < n.rects[0].bottom);
+            return hit ? hit.parentElement : root;
+        }};
     const result = BODY;
     return result;
 }

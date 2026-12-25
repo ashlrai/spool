@@ -97,18 +97,20 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
         if (hidden(el) || blank.get(el)) continue;
-        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
-        if (hit !== el) continue;
         if (!match) {
             previous = {text:line.replace(/:$/, ''), el:el, rect:r};
             continue;
         }
+        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+        if (hit !== el) continue;
         let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && prior && (prior.el === el || prior.el.parentElement === el.parentElement) &&
             r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
-             (r.left < prior.rect.right && r.right > prior.rect.left))) name = prior.text;
+             (r.left < prior.rect.right && r.right > prior.rect.left)) &&
+            document.elementFromPoint(prior.rect.left + prior.rect.width/2,
+                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
         if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
