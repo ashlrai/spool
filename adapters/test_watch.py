@@ -938,6 +938,34 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
+    def test_idle_ticks_do_not_recheck_spool_executable(self):
+        real_os = watch.os
+        accesses = 0
+
+        class CountingAccess:
+            def __getattr__(self, name):
+                return getattr(real_os, name)
+
+            def access(self, path, mode, *args, **kwargs):
+                nonlocal accesses
+                accesses += 1
+                return real_os.access(path, mode, *args, **kwargs)
+
+        ticks = iter(range(1, 102))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch, "os", CountingAccess()
+            ):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(accesses, 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_touched_pin_is_not_statted_twice_before_rehashing(self):
         ticks = iter(range(1, 11))
 
