@@ -326,6 +326,27 @@ class DevinCatalogTests(unittest.TestCase):
                         devin.permit(uid)
                 self.assertEqual(load.call_count, 3)
 
+    def test_permit_skips_alias_resolution_for_exact_and_preview_models(self):
+        uid = "glm-5.3"
+        report = devin.project(
+            payload(family("swe", model(HIGH)), family("glm", model(uid))), "max"
+        )
+        calls = 0
+        real = devin.SWE_FAMILY
+
+        def fullmatch(name):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(name)
+
+        with (
+            patch("devin_inventory.inventory", return_value=(report, True)),
+            patch.object(devin, "SWE_FAMILY", SimpleNamespace(fullmatch=fullmatch)),
+        ):
+            self.assertEqual(devin.permit(HIGH), (HIGH, True))
+            self.assertEqual(devin.permit(uid, preview=uid), (uid, True))
+        self.assertEqual(calls, 0)
+
     def test_a_name_without_a_version_is_the_newest_free_model(self):
         free = [*map(model, ("swe-2-high", HIGH, "swe-10-high", "swe-3", "swe-2-flash-high"))]
         paid = model("swe-11-high", "Low cost"), model("swe-12-priority-high")
