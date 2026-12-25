@@ -526,6 +526,19 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    def test_a_case_only_path_listing_difference_reaches_the_file_check(self):
+        program = "codex.exe" if access.WINDOWS else "codex"
+        (self.root / ("Codex.exe" if access.WINDOWS else "Codex")).touch()
+        entries = access.path_listings()
+        patches = (patch.object(access.PATH_LISTINGS, "current", entries, create=True),
+                   patch.object(os.path, "normcase", lambda name: name),
+                   patch.object(os.path, "isfile", return_value=True),
+                   patch.object(os, "access", return_value=True))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.assertEqual(access.executable("codex"), self.root / program)
+
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)

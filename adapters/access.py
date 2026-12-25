@@ -61,7 +61,7 @@ def path_listings():
         with lock:
             if parent not in cache:
                 try:
-                    cache[parent] = {os.path.normcase(entry) for entry in os.listdir(parent)}
+                    cache[parent] = {entry.casefold() for entry in os.listdir(parent)}
                 except OSError:
                     cache[parent] = None
             return cache[parent]
@@ -77,7 +77,7 @@ def executable(name):
         program = name + (".exe" if WINDOWS else "")
         candidate = parent / program
         listed = entries(parent) if entries else None
-        present = listed is None or os.path.normcase(program) in listed
+        present = listed is None or program.casefold() in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
         if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
