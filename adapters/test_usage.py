@@ -1337,6 +1337,24 @@ assert sys.stdin.read() == ""
             usage.agy_models("agy", ".", {})
         self.assertEqual(events, ["cancel", "join", "stop"])
 
+    def test_read_codex_rejects_a_model_named_default(self):
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        rows = [valid, dict(valid, model="default", isDefault=False)]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(models, {})
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(
