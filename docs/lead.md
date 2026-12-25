@@ -220,6 +220,10 @@ person the question and tells the job that the answer no longer holds.
 
 An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen.
 
+A [persistent agent](persistent-agents.md#when-it-asks-something) that Spool keeps supplied is
+heard too. Its question has a turn of its own without anything of your jobs, and after three
+tries that bring no answer it comes to you.
+
 ## When the loop fails for one reason
 
 A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
