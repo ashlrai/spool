@@ -151,9 +151,9 @@ def source(state):
 
 
 def merge(known, record):
-    key = record["id"]
-    if not key:
+    if not record or not record["id"]:
         return 1
+    key = record["id"]
     if key not in known:
         known[key] = record
     else:
@@ -183,11 +183,11 @@ def app(row):
     require(isinstance(row["id"], str))
     key, name = label(row["id"]), label(row.get("runtimeName"))
     if key is None and name is None:
-        return item(None)
+        return None
     require(type(row["enabled"]) is bool and type(row["callable"]) is bool)
     require(row["enabled"] or not row["callable"])
     if name and key and key != name:
-        return item(None)
+        return None
     return item(key or name, enabled=row["enabled"], callable=row["callable"])
 
 
@@ -195,7 +195,7 @@ def mcp(row):
     require(isinstance(row, dict) and isinstance(row["name"], str))
     key = label(row["name"])
     if key is None:
-        return item(None)
+        return None
     require(row.get("toolsError") is not None or isinstance(row.get("tools"), dict))
     state = row.get("runtimeStatus")
     # OAuth or bearer-token presence alone does not attest to a valid login.
@@ -215,7 +215,7 @@ def mcp(row):
 def plugin(name, row):
     key = label(name)
     if key is None:
-        return item(None)
+        return None
     require(type(row.get("enabled")) is bool)
     return item(key, enabled=row["enabled"])
 
