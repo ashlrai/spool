@@ -847,6 +847,14 @@ class CommandTests(unittest.TestCase):
         opened.assert_called_once_with(7)
         waiting.assert_called_once_with([pidfd], [], [])
 
+    def test_waiting_for_the_last_process_ignores_broken_status_json(self):
+        for broken in b"{\n", b"[]\n":
+            status, ours = os.pipe()
+            os.write(ours, broken)
+            with self.subTest(broken), patch.object(Path, "read_text") as read_text:
+                fence.wait_for_the_rest(status, ours)
+            read_text.assert_not_called()
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
