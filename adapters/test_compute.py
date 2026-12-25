@@ -632,6 +632,17 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
 
+    def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
+        visited = []
+
+        def lines():
+            for line in ["cpu 1 2 3 4\n"] + ["cpu0 1 0 0 1\n"] * 100:
+                visited.append(line)
+                yield line
+
+        self.assertIsNone(m.linux_cpu(lines(), set()))
+        self.assertEqual(visited, [])
+
     def test_linux_cpu_stops_scanning_stat_after_the_aggregate_counters(self):
         visited = []
 
