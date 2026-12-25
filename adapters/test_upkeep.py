@@ -1189,6 +1189,36 @@ class UpkeepTests(unittest.TestCase):
                     with self.assertRaises(u.Refusal):
                         u.prepare(install, "3000.17.27", self.root)
 
+    def test_npm_plan_resolves_each_changed_package_path_once(self):
+        root = self.root / "lib/node_modules/@openai/codex"
+        (root / "node_modules").mkdir(parents=True)
+        changes = []
+        for index in range(30):
+            path = root / "node_modules" / f"package-{index}"
+            old = {"name": f"package-{index}", "path": str(path), "version": "1.0.0"}
+            changes.append({"from": old, "to": dict(old, version="1.0.1")})
+        old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}
+        changes.append({"from": old, "to": dict(old, version="0.179.0")})
+        plan = {
+            "changed": len(changes),
+            "change": changes,
+            "added": 0,
+            "add": [],
+            "removed": 0,
+            "remove": [],
+        }
+        calls = []
+        resolve = Path.resolve
+
+        def counted(path, *args, **kwargs):
+            if path.is_relative_to(root):
+                calls.append(path)
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", counted):
+            u.validate_npm_plan(plan, root, old["name"], old["version"], "0.179.0")
+        self.assertEqual(len(calls), len(changes))
+
     def test_npm_json_plan_rejects_removals_of_siblings_and_missing_detail(self):
         root = self.root / "lib/node_modules/@openai/codex"
         old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}

@@ -1396,3 +1396,35 @@ class Dashboard(unittest.TestCase):
             self.assertIn("no API grant named 'Promo' is visible", raised.exception.code)
             self.assertIn("correct --grant", raised.exception.code)
             self.assertNotIn("Check the focused page", raised.exception.code)
+
+    def test_command_names_a_duplicate_mapped_meter(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for source, row, mapping, label in (
+            (
+                "claude",
+                ["This week", "0% used", "Resets Thursday 6:00 PM"],
+                "This week=main",
+                "This week",
+            ),
+            (
+                "grok",
+                ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"],
+                "weekly=plan",
+                "weekly",
+            ),
+        ):
+            argv = [
+                "dashboard.py", source, "--browser", "safari",
+                "--timezone", "America/New_York", "--map", mapping,
+            ]
+            visible = {"capture_dashboard": lambda *args, row=row: [row, row]}
+            with self.subTest(source=source), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(f"more than one meter labeled {label!r} is visible", raised.exception.code)
+            self.assertIn("unique LABEL in --map", raised.exception.code)
+            self.assertNotIn("Check the focused page", raised.exception.code)

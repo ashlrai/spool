@@ -1474,6 +1474,23 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(box.after, 4)
         self.assertEqual(box.misses, {5: 1})
 
+    def test_rejected_mail_does_not_parse_its_html_body(self):
+        box = chat.Email(EMAIL)
+        with patch.object(chat, "html_text", wraps=chat.html_text) as parsed:
+            for changes in (dict(From="Other <other@example.com>"),
+                            dict(To="me@gmail.com"),
+                            dict(Authentication_Results="mx.google.com; dmarc=fail"),
+                            dict(Auto_Submitted="auto-replied"),
+                            dict(X_Spool="1")):
+                m = EmailMessage()
+                rows = {"From": "Me <me@gmail.com>", "To": box.tagged, "Subject": "Spool",
+                        "Date": format_datetime(datetime.now(timezone.utc)), "Message-ID": "<a1@mail>"}
+                for key, value in {**rows, **{k.replace("_", "-"): v for k, v in changes.items()}}.items():
+                    m[key] = value
+                m.set_content("<p>status</p>", subtype="html")
+                self.assertIsNone(box.parse(bytes(m)), changes)
+        self.assertEqual(parsed.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

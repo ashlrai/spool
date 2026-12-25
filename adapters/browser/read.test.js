@@ -159,6 +159,13 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
   }
 });
 
+test("reject grant tables nested in unsafe containers", () => {
+  for (const tag of ["form", "table"]) {
+    assert.equal(run("openai", [button(), element(tag, {}, [table()])]), null);
+  }
+  assert.deepEqual(run("openai", [button(), table()]), [credit]);
+});
+
 test("the style of a grant table is read once however many rows it has", () => {
   const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
   const t = table(rows, true);

@@ -58,6 +58,7 @@ def packet(args, action, reviewed=None):
         completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         raise Hold("engine_unavailable") from None
+    check(completed.returncode >= 0, "engine_unavailable")
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:
@@ -107,9 +108,10 @@ def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
+        check(path.is_absolute(), "invalid_paths")
         try:
             info = os.lstat(path)
-            valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
+            valid = (stat.S_ISREG(info.st_mode)
                      and info.st_uid in (0, os.geteuid())
                      and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         except (OSError, ValueError):

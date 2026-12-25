@@ -748,6 +748,26 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         pop.assert_not_called()
 
+    def test_finished_calls_are_compacted_from_deadlines_while_another_runs(self):
+        now = time.monotonic()
+        first = Mock(request=0, ends=now + 100, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        short = [
+            Mock(request=number, ends=now + 200, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+            for number in range(1, 101)
+        ]
+        last = Mock(request=101, ends=now + 300, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        running = [first, *short, last]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(102)
+        )
+        ready = [([0], [], []), (short, [], []), ([first], [], []), ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), patch("fence.heapq.heappop", wraps=fence.heapq.heappop) as pop, \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(pop.call_count, 1)
+
     def test_waiting_for_the_last_process_reads_no_proc_file_with_a_pidfd(self):
         status, ours = os.pipe()
         os.write(ours, b'{"child-pid": 7}\n')

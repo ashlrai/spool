@@ -90,7 +90,12 @@ impl Snapshot for Access {
 // that marker behind, so the same report cannot become fresh again. An
 // unreadable report records the top of the range. A file written after that
 // marker still counts when clearing it was interrupted.
-fn refresh_host(pool: &Pool, path: &Path, host: &str) -> Result<(Access, Option<String>)> {
+fn refresh_host(
+    pool: &Pool,
+    path: &Path,
+    host: &str,
+    saved: &mut Option<Option<Access>>,
+) -> Result<(Access, Option<String>)> {
     fleet::ensure_dir(path)?;
     let scan_lock = path.with_extension("scan.lock");
     fleet::check_file(&scan_lock)?;
@@ -99,9 +104,23 @@ fn refresh_host(pool: &Pool, path: &Path, host: &str) -> Result<(Access, Option<
     fleet::check_file(&failed)?;
     // An unreadable or far-future report must not look newer than this scan.
     let previous = match Access::open(path) {
-        Ok(Some(row)) if row.observed_at.saturating_sub(now()) <= 300 => row.observed_at,
-        Ok(Some(_)) | Err(_) => u64::MAX,
-        Ok(None) => 0,
+        Ok(Some(row)) => {
+            let observed = if row.observed_at.saturating_sub(now()) <= 300 {
+                row.observed_at
+            } else {
+                u64::MAX
+            };
+            *saved = Some(Some(row));
+            observed
+        }
+        Ok(None) => {
+            *saved = Some(None);
+            0
+        }
+        Err(_) => {
+            *saved = Some(None);
+            u64::MAX
+        }
     };
     save(&failed, &previous)?;
     let programs: Vec<_> = agents::programs()
@@ -122,10 +141,13 @@ fn refresh_host(pool: &Pool, path: &Path, host: &str) -> Result<(Access, Option<
     if cache_error.is_none() {
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
-        ensure!(
-            Access::open(path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
-            "sign-in check superseded"
-        );
+        *saved = Some(None);
+        let stored = Access::open(path)?;
+        let current = stored
+            .as_ref()
+            .is_some_and(|s| s.observed_at == row.observed_at);
+        *saved = Some(stored);
+        ensure!(current, "sign-in check superseded");
         fs::remove_file(failed)?;
     }
     Ok((row, cache_error))
@@ -208,13 +230,19 @@ fn scan_with_hash(
         let (view, cache_error, reason) = if refresh {
             let mut saved = None;
             let result = path.and_then(|path| {
-                refresh_host(pool, &path, host).inspect_err(|_| {
-                    saved = Access::open(&path).ok().flatten();
-                })
+                let res = refresh_host(pool, &path, host, &mut saved);
+                if res.is_err() && saved.is_none() {
+                    saved = Some(Access::open(&path).ok().flatten());
+                }
+                res
             });
             match result {
                 Ok((row, cache_error)) => (Some(row), cache_error, None),
-                Err(error) => (saved, None, Some(format!("sign-in scan failed: {error}"))),
+                Err(error) => (
+                    saved.flatten(),
+                    None,
+                    Some(format!("sign-in scan failed: {error}")),
+                ),
             }
         } else {
             let mut dir_error = None;

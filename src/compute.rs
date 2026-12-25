@@ -350,8 +350,24 @@ impl Machine {
 fn owned(path: &Path, dir: bool, label: &str) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            ensure!(if dir { meta.is_dir() } else { meta.is_file() }, "{label}");
-            Ok(Some(meta))
+            let ok = if dir { meta.is_dir() } else { meta.is_file() };
+            if ok {
+                return Ok(Some(meta));
+            }
+            let kind = if meta.file_type().is_symlink() {
+                "a symlink"
+            } else if meta.is_dir() {
+                "a directory"
+            } else if meta.is_file() {
+                "a regular file"
+            } else {
+                "not a regular file or directory"
+            };
+            let want = if dir { "a directory" } else { "a regular file" };
+            Err(anyhow!(
+                "{label}: {} is {kind}, expected {want}; remove or replace it",
+                path.display()
+            ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),

@@ -287,6 +287,26 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(runner.call_count, 1)
                     self.assertIn("preview", runner.call_args[0][0])
 
+    def test_signal_killed_engine_is_held_as_engine_unavailable(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            prefix = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                      "--id", "task", "--target", "instinct"]
+            killed = SimpleNamespace(returncode=-9, stdout=b"PRIVATE")
+            for action in [["preview"], ["submit", "--expect", "b" * 64, "--confirm", "instinct"]]:
+                stdout = io.StringIO()
+                with patch.object(bus, "available", return_value=True), \
+                        patch.object(bus.subprocess, "run", return_value=killed) as runner, \
+                        redirect_stdout(stdout):
+                    self.assertEqual(bus.main(prefix + action), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["state"], "held")
+                self.assertEqual(result["reason"], "engine_unavailable")
+                self.assertNotIn("PRIVATE", stdout.getvalue())
+                self.assertEqual(runner.call_count, 1)
+                self.assertIn("preview", runner.call_args[0][0])
+
     def test_engine_never_runs_in_the_callers_directory(self):
         output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
         for action, reviewed in [("preview", None), ("claim", self.row)]:
@@ -642,6 +662,18 @@ class PacketTests(unittest.TestCase):
                     patch.object(bus, "packet", return_value=self.row):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
             self.assertEqual(stated.call_count + listed.call_count, 2)
+
+    def test_relative_paths_are_rejected_without_lstat(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            for spool, pool, expected_calls in [(Path("spool"), engine, 0),
+                                                (engine, Path("pool.json"), 1)]:
+                self.args.__dict__.update(action="preview", spool=spool, pool=pool)
+                with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                        bus.bridge(self.args)
+                self.assertEqual(listed.call_count, expected_calls)
 
     def test_foreign_owned_trusted_files_are_held_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:

@@ -594,6 +594,21 @@ class StorageTests(unittest.TestCase):
         report = self.sweep("--free", "all")
         self.assertEqual(report["refused"], {".": "is not an absolute path, list its full path instead"})
 
+    def test_a_cache_root_that_cannot_be_read_is_reported(self):
+        scandir = os.scandir
+
+        def denied(path):
+            if path == str(self.work):
+                raise PermissionError(13, "Permission denied")
+            return scandir(path)
+
+        with patch.object(storage.os, "scandir", denied):
+            report = self.sweep()
+        self.assertFalse(report["complete"])
+        self.assertEqual(list(report["refused"]), [str(self.work)])
+        self.assertIn("cannot be read (Permission denied)", report["refused"][str(self.work)])
+        self.assertIn("check that this cache folder is yours and can be read", report["refused"][str(self.work)])
+
     def test_a_cache_root_named_home_says_to_list_a_smaller_folder(self):
         self.given["CACHES"] = ["~"]
         report = self.sweep("--free", "all")

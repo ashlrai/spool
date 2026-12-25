@@ -111,10 +111,10 @@ impl Panel {
             // A near natural reset takes precedence if there is time to
             // use a fresh week before this offer will lapse.
             let imminent = end.saturating_sub(at) <= FINAL_WINDOW;
-            end > at + 25
+            end > at.saturating_add(25)
                 && self.remaining_bps < 10000
                 && (self.remaining_bps == 0 || imminent)
-                && (self.reset_at > at + 300 || self.reset_at >= end)
+                && (self.reset_at > at.saturating_add(300) || self.reset_at >= end)
         })
     }
 }
@@ -248,8 +248,10 @@ impl Evidence {
                 let live = end > at.saturating_add(25)
                     && (self.reset_at > at.saturating_add(300) || self.reset_at >= end);
                 match self.ready_since {
-                    Some(t) if live && self.observed_at >= t + 30 => "ready",
-                    Some(_) if live => "confirming",
+                    Some(t) if live && self.observed_at.checked_sub(t).is_some_and(|n| n >= 30) => {
+                        "ready"
+                    }
+                    Some(t) if live && t <= self.observed_at => "confirming",
                     _ => "available",
                 }
             }
@@ -397,6 +399,7 @@ fn decide(
                         && e.remaining_bps == p.remaining_bps
                 })
                 .and_then(|e| e.ready_since)
+                .filter(|&t| t <= p.observed_at)
                 .unwrap_or(p.observed_at),
             )
         } else {

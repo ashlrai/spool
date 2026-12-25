@@ -38,14 +38,12 @@ function readDashboard(source, account, labels, offers) {
       }
       visible.set(node, ok);
     }
-    if (!ok) {
-      outcomes.set(el, false);
-      return false;
+    if (ok) {
+      const r = el.getBoundingClientRect();
+      ok = r.width > 0 && r.height > 0;
     }
-    const r = el.getBoundingClientRect();
-    const result = r.width > 0 && r.height > 0;
-    outcomes.set(el, result);
-    return result;
+    outcomes.set(el, ok);
+    return ok;
   }
 
   // Check the displayed grammar here. The native normalizer owns calendar,
@@ -234,7 +232,8 @@ function readDashboard(source, account, labels, offers) {
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
     const tables = [...document.querySelectorAll("table")].filter(table => {
-      if (!rendered(table) || table.tHead?.rows.length !== 1) return false;
+      if (!rendered(table) || table.parentElement?.closest(unsafe) ||
+          table.tHead?.rows.length !== 1) return false;
       const cells = [...table.tHead.rows[0].cells];
       return cells.length === headers.length && cells.every((cell, i) =>
         rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&

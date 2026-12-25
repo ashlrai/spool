@@ -356,6 +356,9 @@ def serve(folders, room):
         while True:
             if not calls:
                 deadlines.clear()
+            elif len(deadlines) > 2 * len(calls):
+                deadlines[:] = [item for item in deadlines if item[2]() in calls]
+                heapq.heapify(deadlines)
             now = time.monotonic() if deadlines else None  # Only a call that waits on time needs the clock.
             while deadlines:
                 ends, _, reference = deadlines[0]

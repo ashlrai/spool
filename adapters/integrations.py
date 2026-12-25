@@ -230,12 +230,18 @@ def claude_plugins(raw):
 
 def codex_plugins(result):
     require(result.get("marketplaceLoadErrors") in (None, []))
-    require(isinstance(result["marketplaces"], list) and len(result["marketplaces"]) <= MAX_ROWS)
-    rows = []
-    for market in result["marketplaces"]:
+    markets = result["marketplaces"]
+    require(isinstance(markets, list) and len(markets) <= MAX_ROWS)
+    total = 0
+    for market in markets:
         plugins = market["plugins"]
-        require(isinstance(plugins, list) and len(rows) + len(plugins) <= MAX_ROWS)
-        rows.extend(plugins)
+        require(isinstance(plugins, list))
+        total += len(plugins)
+        require(total <= MAX_ROWS)
+    if len(markets) == 1:
+        rows = markets[0]["plugins"]
+    else:
+        rows = [row for market in markets for row in market["plugins"]]
 
     def project(row):
         require(row["installed"] is True and isinstance(row["name"], str))
@@ -307,10 +313,8 @@ def python_sdks():
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(p for p in entries if os.path.isabs(p))
-    return filtered or os.pathsep.join(
-        p for p in os.defpath.split(os.pathsep) if os.path.isabs(p)
-    )
+    filtered = os.pathsep.join(filter(os.path.isabs, entries))
+    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
