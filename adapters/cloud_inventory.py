@@ -36,11 +36,14 @@ IDENTITIES = {
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
+def local_path(path):
+    return path.is_absolute() and not str(path).startswith(("\\\\", "//"))
+
+
 # Exclude relative, empty and double-slash entries even on Windows, where
 # which() can otherwise resolve a file from the current checkout before PATH.
 SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
-               if p.is_absolute() and not str(p).startswith(("\\\\", "//"))
-               and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+               if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
 @lru_cache(maxsize=1)
@@ -106,7 +109,7 @@ def computer_use():
         roots = [Path("/Applications")]
         try:
             home = Path.home()
-            if home.is_absolute() and not str(home).startswith(("\\\\", "//")):
+            if local_path(home):
                 roots.append(home / "Applications")
         except RuntimeError:
             pass
@@ -118,8 +121,7 @@ def computer_use():
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
-        local_ok = local.is_absolute() and not str(local).startswith(("\\\\", "//"))
-        chatgpt = executable("ChatGPT") is not None or (local_ok and any(
+        chatgpt = executable("ChatGPT") is not None or (local_path(local) and any(
             present(local / name) for name in
             ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
@@ -264,14 +266,6 @@ def active_count(body):
     return len(rows)
 
 
-def usable_profile(path, network):
-    try:
-        return (path.is_absolute() and not network
-                and stat.S_ISDIR(path.lstat().st_mode))
-    except OSError:
-        return False
-
-
 def empty(state):
     return {"state": state, "cli_version": None, "local": False, "cloud": False,
             "evidence": [], "active_local": None}
@@ -326,8 +320,7 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = Path.home() / ".claude"
-                network = str(profile).startswith(("\\\\", "//"))
-                if usable_profile(profile, network):
+                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
