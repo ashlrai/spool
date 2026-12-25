@@ -725,6 +725,50 @@ if (checks !== 4) process.exit(2);
 """
         self.node(harness, visible._METERS)
 
+    def test_nested_dialog_meters_skip_visibility_checks(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const all = e => [e, ...e.kids.flatMap(all)];
+    const node = (text, ...kids) => {
+        const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+            closest(s) {
+                if (s.includes("busy")) return null;
+                for (let e = self; e; e = e.parentElement) if (e.dialog) return e;
+                return null;
+            },
+            querySelector:() => null,
+            get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+        for (const kid of kids) kid.parentElement = self;
+        return self;
+    };
+    const makeDialog = (headings, ...kids) => {
+        const d = node("", ...headings, ...kids);
+        d.dialog = true;
+        const meters = d.querySelectorAll;
+        d.querySelectorAll = s => s.startsWith("h1") ? headings : meters();
+        return d;
+    };
+    const visible = () => { checks++; return true; };
+    const clean = s => s.trim(), text = e => e.text, rows = [];
+    const nestedMeters = [];
+    for (let i = 0; i < 20; i++)
+        nestedMeters.push(Object.assign(node(""), {meter:true, getAttribute:() => "10% used"}));
+    const nested = makeDialog([node("Details")], ...nestedMeters);
+    const meter = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+    const card = node("", node("This week"), meter, node("Resets Monday 3:30 PM"));
+    const outer = makeDialog([node("Usage")], card, nested);
+    const document = {querySelectorAll:() => [outer, nested]};
+    BODY
+    return {checks, count:rows.length};
+}
+const {checks, count} = project();
+if (count !== 1) process.exit(1);
+// 1 matching heading, 1 matching dialog, 1 meter, and 1 card only.
+if (checks !== 4) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_claude_usage_is_read_at_each_of_its_addresses(self):
         harness = r"""
 const ObjC = {import() {}, unwrap:x => x};

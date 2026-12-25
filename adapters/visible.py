@@ -205,7 +205,7 @@ _METERS = r"""
     const dialog = dialogs[0];
     if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
-        if (!visible(meter) || meter.closest('[role="dialog"]') !== dialog) continue;
+        if (meter.closest('[role="dialog"]') !== dialog || !visible(meter)) continue;
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
