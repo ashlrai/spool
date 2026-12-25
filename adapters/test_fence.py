@@ -86,6 +86,18 @@ class CommandTests(unittest.TestCase):
         finally:
             signal.signal(signal.SIGCHLD, was)
 
+    def test_entering_the_fence_can_wait_for_the_children_it_starts(self):
+        was = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        pipe = signal.getsignal(signal.SIGPIPE)
+        try:
+            with patch("sys.platform", "linux"), patch("fence.on_linux", return_value=["/usr/bin/bwrap"]), \
+                    patch("os.execv"):
+                fence.enter({}, ["true"], False)
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+        finally:
+            signal.signal(signal.SIGCHLD, was)
+            signal.signal(signal.SIGPIPE, pipe)
+
     def test_a_missing_folder_is_named_in_the_error(self):
         with tempfile.TemporaryDirectory() as place:
             missing = os.path.join(place, "nowhere")
