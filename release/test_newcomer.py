@@ -452,6 +452,20 @@ class IssueTests(unittest.TestCase):
                     self.assertIn(str(bad), message)
                     self.assertIn("not a directory", message)
 
+    def test_report_explains_when_github_cannot_be_reached(self):
+        errors = (
+            FileNotFoundError(2, "No such file or directory", "gh"),
+            newcomer.subprocess.TimeoutExpired(["gh"], 60),
+            newcomer.subprocess.CalledProcessError(1, ["gh"]),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    patch.object(newcomer, "github", side_effect=error):
+                message = newcomer.main(["report", room])
+                self.assertIn("Cannot reach GitHub:", message)
+                self.assertIn(str(error), message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
