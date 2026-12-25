@@ -895,6 +895,35 @@ class UpkeepTests(unittest.TestCase):
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
 
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_restart_leaves_a_bundle_with_unreadable_version_closed(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        install = u.mac_app("grok-bot")
+        opened = []
+
+        def command(argv, cwd, **rest):
+            name = Path(argv[0]).name
+            if name == "ps":
+                return b""
+            if name == "osascript":
+                (bot / "Contents/Info.plist").write_bytes(b"<plist")
+                return b"10"
+            if name == "open":
+                opened.append(name)
+                return b""
+            if name == "codesign":
+                return b""
+            raise AssertionError(argv)
+
+        with (
+            patch.object(u, "command", side_effect=command),
+            patch.object(u, "alive", return_value=False),
+            patch.object(u, "PATIENCE", 0),
+        ):
+            result = u.restart(install, "1.15.0", False)
+        self.assertEqual((result["state"], result["detail"]), ("failed", "invalid_metadata"))
+        self.assertEqual(opened, [])
+
     def test_restart_script_names_the_way_to_retry(self):
         self.assertIn("if (Number(all.count) === 0) return 'open_app_before_retry'", u.QUIT)
         self.assertIn(
