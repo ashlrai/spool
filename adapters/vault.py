@@ -400,6 +400,8 @@ class Door(BaseHTTPRequestHandler):
             except (ConnectionError, ssl.SSLEOFError):
                 if not reused:
                     raise
+                if self.command not in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE"):
+                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 upstream.close()
                 upstream = connect(host)
                 send_head(upstream)
