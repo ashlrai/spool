@@ -888,6 +888,22 @@ fn a_refusal_on_the_command_line_is_plain_text() {
 }
 
 #[test]
+fn an_unusable_copy_folder_names_the_option_and_the_fix() {
+    let project = Project::new();
+    let open = [
+        "hands", "--worker", "maker", "--in", "missing", "open", "Demo",
+    ];
+    let (code, answer, why) = project.spool(&open);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(
+        why.starts_with(
+            "--in missing cannot be used. Pass an existing folder where the agent builds its apps."
+        ),
+        "{why}"
+    );
+}
+
+#[test]
 fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
     let project = Project::new();
     let (code, _, why) = project.spool(&["hands", "--worker", "maker", "check-path", "Demo"]);

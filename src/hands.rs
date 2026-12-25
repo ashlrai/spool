@@ -394,7 +394,15 @@ impl Hands {
             copy: options
                 .copy
                 .as_ref()
-                .map(|c| c.canonicalize())
+                .map(|c| {
+                    c.canonicalize().with_context(|| {
+                        format!(
+                            "--in {} cannot be used. Pass an existing folder where the agent \
+                             builds its apps.",
+                            c.display()
+                        )
+                    })
+                })
                 .transpose()?,
             held: HashMap::new(),
             client: None,
