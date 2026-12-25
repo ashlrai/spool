@@ -12,6 +12,8 @@ use std::{
     io::Write,
     path::Path,
     process::{Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -178,6 +180,39 @@ fn first_change_clock_times_setup_checks_and_a_proven_change() {
     assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(f.git(&["status", "--porcelain"]), "");
     println!("{}", String::from_utf8_lossy(&run.stdout));
+}
+
+#[test]
+fn the_loop_goes_on_as_soon_as_a_job_ends() {
+    let f = Factory::new();
+    // Nothing here lasts longer than a moment, but the loop looks by itself only
+    // after an hour.
+    let shift = f.spawn(&["queue", "work", "--live", "--for-seconds", "120"]);
+    let args = ["--for-seconds", "120", "--interval-seconds", "3600"];
+    let looping = f.spawn(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    let landed = || {
+        let branch = ["log", "--format=%s", "spool/improve", "--"];
+        let mut git = Command::new("git");
+        let said = git.current_dir(f.root().join("app")).args(branch).output();
+        String::from_utf8_lossy(&said.unwrap().stdout).contains("Return zero for an empty list")
+    };
+    let within = |done: &mut dyn FnMut() -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done() && Instant::now() < end {
+            sleep(Duration::from_millis(100));
+        }
+        done()
+    };
+    let landed = within(&mut || landed());
+    // It also hears at once that it should stop.
+    f.json(&["queue", "stop"]);
+    let stopped = [shift, looping].map(|mut child| {
+        let ended = within(&mut || child.try_wait().unwrap().is_some());
+        let _ = child.kill();
+        let _ = child.wait();
+        ended
+    });
+    assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
 }
 
 #[cfg(unix)]
