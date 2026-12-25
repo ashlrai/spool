@@ -443,6 +443,52 @@ fn cleanup_timeout_says_cleanup_hung_and_what_to_do() {
 }
 
 #[test]
+fn a_timed_out_reader_does_not_keep_receiving_odd_text() {
+    use std::{
+        sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+    struct Guard(mpsc::Sender<()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let wait = gate.clone();
+    let (done, dropped) = mpsc::channel();
+    let guard = Guard(done);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            vec!["[1]".to_string()],
+            move |_| {
+                let _ = &guard;
+                if seen.fetch_add(1, Ordering::Relaxed) == 0 {
+                    let (lock, wake) = &*wait;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = wake.wait(open).unwrap();
+                    }
+                }
+                true
+            },
+            Duration::from_millis(200),
+        );
+    }));
+    assert!(failed.is_err());
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    dropped.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;
