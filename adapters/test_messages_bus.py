@@ -370,7 +370,7 @@ class PacketTests(unittest.TestCase):
             cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
                    "--id", "task", "--target", "instinct", "preview"]
             stdout = io.StringIO()
-            with patch.object(bus.Path, "is_file", side_effect=OSError("PRIVATE")), \
+            with patch.object(bus.os, "lstat", side_effect=OSError("PRIVATE")), \
                     patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
                 self.assertEqual(bus.main(cmd), 2)
             result = json.loads(stdout.getvalue())
@@ -378,6 +378,19 @@ class PacketTests(unittest.TestCase):
             self.assertIn("wrote no claim and sent nothing", result["next"])
             self.assertNotIn("PRIVATE", stdout.getvalue())
             runner.assert_not_called()
+
+    def test_each_path_is_inspected_once_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            pool = Path(root) / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch()
+            self.args.__dict__.update(action="preview", spool=engine, pool=pool)
+            with patch.object(bus.os, "stat", wraps=bus.os.stat) as stated, \
+                    patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed, \
+                    patch.object(bus, "packet", return_value=self.row):
+                self.assertEqual(bus.bridge(self.args)[0], 0)
+            self.assertEqual(stated.call_count + listed.call_count, 2)
 
     def test_invalid_paths_says_nothing_was_sent_and_how_to_fix_paths(self):
         with tempfile.TemporaryDirectory() as root:

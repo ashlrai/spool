@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -102,7 +103,7 @@ def bridge(args):
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
         try:
-            valid = path.is_absolute() and path.is_file() and not path.is_symlink()
+            valid = path.is_absolute() and stat.S_ISREG(os.lstat(path).st_mode)
         except OSError:
             valid = False
         check(valid, "invalid_paths")
