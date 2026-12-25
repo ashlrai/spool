@@ -530,6 +530,27 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory", "--usage"])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
 
+    def test_oversized_usage_json_is_reported_as_invalid_response(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        outputs = [b"grok 1.0.0", b" " * (128 * 1024) + b"{}"]
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = io.BytesIO(outputs.pop(0))
+            child.wait.return_value = 0
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.local_scan", return_value=True),
+            patch("grok.stop_child"),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
+
     def test_userprofile_outranks_home_on_windows(self):
         shadow = self.root / "shadow"
         shadow.mkdir()

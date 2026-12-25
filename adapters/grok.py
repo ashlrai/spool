@@ -188,7 +188,7 @@ def local_process(binary, args, cwd, env, deadline, consume):
 def local_command(binary, args, cwd, env, deadline):
     def consume(child):
         raw = child.stdout.read(128 * 1024 + 1)
-        require(len(raw) <= 128 * 1024)
+        require(len(raw) <= 128 * 1024, "oversized")
         require(child.wait(timeout=1) == 0)
         return raw
 
@@ -300,6 +300,8 @@ def inventory(usage):
     except Problem as exc:
         if str(exc) == "missing":
             return unavailable("missing")
+        if str(exc) == "oversized" and info["cli"] == "ok":
+            info["usage"] = "invalid_response"
     except Exception:
         pass
     return info
