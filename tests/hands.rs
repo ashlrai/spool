@@ -869,6 +869,26 @@ fn an_interrupted_write_never_becomes_an_action_that_happened() {
 }
 
 #[test]
+fn a_run_name_cannot_send_the_record_outside_the_runs_folder() {
+    let project = Project::new();
+    for run in ["..", "../shared", "../../escape"] {
+        let see = [
+            "hands", "--worker", "maker", "--run", run, "see", "Mail",
+        ];
+        let (code, _, why) = project.spool(&see);
+        assert_eq!(code, 2, "{run}: {why}");
+        assert!(
+            why.contains("run names must be single folder names"),
+            "{run}: {why}"
+        );
+    }
+    assert!(!project.path().join(".spool/runs/hands.jsonl").exists());
+    assert!(!project.path().join(".spool/hands.jsonl").exists());
+    assert!(!project.path().join(".spool/shared/hands.jsonl").exists());
+    assert!(!project.path().join("escape/hands.jsonl").exists());
+}
+
+#[test]
 fn a_refusal_on_the_command_line_is_plain_text() {
     let project = Project::new();
     let see = |worker: &str| project.spool(&["hands", "--worker", worker, "see", "Mail"]);

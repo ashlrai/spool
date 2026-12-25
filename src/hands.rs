@@ -382,7 +382,15 @@ impl Hands {
         );
         fs::create_dir_all(state)?;
         let folder = match &options.run {
-            Some(run) => run_dir(state, run)?,
+            Some(run) => {
+                ensure!(
+                    !matches!(run.as_str(), "" | "." | "..")
+                        && !run.contains('/')
+                        && !run.chars().any(char::is_control),
+                    "run names must be single folder names, without separators or control characters"
+                );
+                run_dir(state, run)?
+            }
             None => state.into(),
         };
         Ok(Hands {
