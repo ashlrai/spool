@@ -1000,6 +1000,40 @@ fn security_report(
     Ok(report)
 }
 
+/// What DeepWiki, a public service, says about a public repository on GitHub. Somebody
+/// else wrote all of it.
+pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
+    let script = transport::with_runtime(SCRIPT);
+    let mut child =
+        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    child.arg("--wiki");
+    let asked = json!({"repository":repository,"question":question}).to_string();
+    let out = transport::run(child, asked.as_bytes(), 120_000, 1024 * 1024)
+        .context("DeepWiki did not answer")?;
+    ensure!(out.success, "DeepWiki did not answer");
+    let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
+    if let Some(error) = said["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    let answer = said["answer"].as_str().context("DeepWiki did not answer")?;
+    Ok(answer.into())
+}
+
+#[derive(clap::Args)]
+pub struct Wiki {
+    /// The repository on GitHub, as OWNER/REPO.
+    repository: String,
+    /// Your question. DeepWiki and its makers can read it.
+    question: String,
+}
+
+impl Wiki {
+    pub fn ask(&self) -> Result<Value> {
+        let answer = wiki(&self.repository, &self.question)?;
+        Ok(json!({"repository":self.repository,"by":"DeepWiki","answer":answer}))
+    }
+}
+
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     match action {
         Action::Status => Ok(News::load(state)?.view(pool)),

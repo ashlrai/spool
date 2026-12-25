@@ -34,15 +34,10 @@ function story(canvas) {
     beads.width = ROW * CELL
     beads.height = Math.ceil(marks.length / ROW) * CELL
     const c = beads.getContext('2d'), cell = document.createElement('canvas'), m = cell.getContext('2d')
-    const raster = document.createElement('canvas'), s = sprite.naturalWidth / ROW
-    // Decode the whole vector sheet once. Crop the resulting bitmap, not regions of the SVG.
-    // A browser restoring an offscreen canvas can then rebuild every mark from the same image.
-    const loaded = sprite.complete && s > 0 && sprite.naturalHeight >= Math.ceil(marks.length / ROW) * s
-    if (loaded) {
-      raster.width = sprite.naturalWidth
-      raster.height = sprite.naturalHeight
-      raster.getContext('2d').drawImage(sprite, 0, 0)
-    }
+    // The story has a dedicated, palette-optimized raster sheet. The ordinary logos below use
+    // SVG fragment views; never decode or crop that shared vector resource here.
+    const s = 64, loaded = sprite.complete && sprite.naturalWidth === ROW * s &&
+      sprite.naturalHeight === Math.ceil(marks.length / ROW) * s
     cell.width = cell.height = CELL
     const place = i => [i % ROW, floor(i / ROW)]
     marks.forEach((_, i) => {
@@ -59,7 +54,7 @@ function story(canvas) {
       const [x, y] = place(i)
       m.globalCompositeOperation = 'source-over'
       m.clearRect(0, 0, CELL, CELL)
-      m.drawImage(raster, x * s, y * s, s, s, 30, 30, CELL - 60, CELL - 60)
+      m.drawImage(sprite, x * s, y * s, s, s, 30, 30, CELL - 60, CELL - 60)
       if (!marks[i].dataset.thread) { // A mark without a color of its own takes the ink.
         m.globalCompositeOperation = 'source-in'
         m.fillStyle = color.ink
@@ -534,7 +529,7 @@ function story(canvas) {
 
   const load = (image, src) => new Promise(done => { image.onload = image.onerror = done; image.src = src })
   async function begin() {
-    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/logos.svg')])
+    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/story-logos.67746f1c.webp')])
     // The letters decide where there is room for the picture. It does not wait for them forever.
     await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
     root.classList.toggle('calm', calm)

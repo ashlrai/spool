@@ -195,6 +195,13 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
     }
 }
 
+/// Whether a leader may ask DeepWiki by itself. The makers of Devin run it, so it learns
+/// nothing that a worker of Devin would not tell them anyway.
+pub(crate) fn deepwiki(pool: &Pool) -> bool {
+    let mut on = pool.resources.values().filter(|r| !r.disabled);
+    on.any(|r| adapter(r, &pool.groups[&r.group].billing).1 == Some("devin"))
+}
+
 /// The program after the adapter's `--`, if it is one that Spool knows by name.
 fn program(args: &[String]) -> Option<&'static str> {
     let mut words = args.iter().skip_while(|word| *word != "--");
@@ -270,9 +277,12 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
             "billing":group.billing,"probe":r.probe,"target":r.target,"capabilities":r.capabilities,"windows":windows,
             "model":r.argument(|a|a=="--model")})))
     }).collect();
-    Ok(
-        json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"routes":routes}),
-    )
+    let mut found = json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"routes":routes});
+    // What comes with an account and is no program on any computer.
+    if deepwiki(pool) {
+        found["services"] = json!({"deepwiki":{"with":"devin","leader":true,"try":"spool wiki OWNER/REPO QUESTION"}});
+    }
+    Ok(found)
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
