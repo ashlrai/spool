@@ -288,7 +288,9 @@ fn dispatch_with_results_and_pool_at_scale() {
             let files = counts["files_read"].as_u64().unwrap();
             let (small_size, small_bytes, small_files) =
                 *baseline.get_or_insert((size, bytes, files));
-            assert!(files.abs_diff(small_files) <= 3, "{source}: {counts}");
+            // Two jobs that end at once save a round, and each round reads nine files.
+            // What grew here is hundreds of entries.
+            assert!(files.abs_diff(small_files) <= 30, "{source}: {counts}");
             if size > small_size {
                 let added = (size - small_size) as u64;
                 assert!(
@@ -353,8 +355,9 @@ fn a_job_that_ends_costs_no_look_at_all_that_wait() {
         // What four more jobs cost.
         long - short
     });
-    // A busy computer makes some rounds more.
-    assert!(many.abs_diff(few) <= 8, "{few} and {many} files");
+    // A busy computer makes some rounds more, and each reads nine files. Looks at
+    // all that wait, for each of four jobs, made 360.
+    assert!(many.abs_diff(few) <= 30, "{few} and {many} files");
 }
 
 #[test]
