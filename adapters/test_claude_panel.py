@@ -1016,6 +1016,9 @@ precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
+for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars"] {
+    precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
+}
 for kind in ["AXImage","AXGroup"] {
     precondition(!confirms([node(kind,["AXDescription":"You will be charged $5"])]))
 }

@@ -482,6 +482,19 @@ class Integrations(unittest.TestCase):
             for key in ["codex_apps", "codex_mcp"]:
                 self.assertEqual(found[key]["state"], "ok")
 
+    def test_mcp_method_errors_are_reported_without_losing_other_sources(self):
+        for frame, expected in [
+            (dict(id=4, error=dict(code=-32601, message=PRIVATE)), "unsupported"),
+            (dict(id=4, error=dict(code=-32000, message=PRIVATE)), "failed"),
+        ]:
+            child = wire(response(2, apps=[APP]), response(3, marketplaces=[]), frame)
+            found = {}
+            scan.server(child, found)
+            self.safe(found)
+            self.assertEqual(found["codex_mcp"], scan.source(expected))
+            for key in ["codex_apps", "codex_plugins"]:
+                self.assertEqual(found[key]["state"], "ok")
+
     def test_null_marketplace_load_errors_are_treated_as_empty(self):
         result = scan.codex_plugins(
             dict(

@@ -256,8 +256,8 @@ def model_servers(programs):
         if match:
             row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
             row[0] += memory
-            row[1] += round(seconds * 1000)
-    return [dict(name=name, memory_bytes=memory, cpu_ms=ms)
+            row[1] += seconds * 1000
+    return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
             for name, (memory, ms) in sorted(found.items()) if memory >= GIB]
 
 

@@ -249,6 +249,11 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.model_servers(rows),
                          [dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=1000)])
 
+    def test_model_server_cpu_is_rounded_after_its_programs_are_added(self):
+        rows = [(m.GIB // 10, 0.0004, "ollama serve")] * 20
+        server = dict(name="Ollama", memory_bytes=20 * (m.GIB // 10), cpu_ms=8)
+        self.assertEqual(m.model_servers(rows), [server])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
