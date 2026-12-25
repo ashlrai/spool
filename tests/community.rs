@@ -1540,7 +1540,10 @@ fn paused_account_replay_stages_the_pause_once_and_binary_searches_restarts() {
         .unwrap();
     let per_replay = setup.matches("starts(").count();
     let per_side = sides.matches("starts(").count();
-    assert_eq!(per_replay, 1, "called starts {per_replay} times before loop");
+    assert_eq!(
+        per_replay, 1,
+        "called starts {per_replay} times before loop"
+    );
     assert_eq!(per_side, 0, "called starts {per_side} times per side");
     let starts = source
         .split_once("fn starts([a, b, c, s]: Numbers)")
