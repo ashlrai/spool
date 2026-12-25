@@ -287,13 +287,26 @@ pub fn table(report: &Value) -> String {
         }
     }
     // What a job takes, where somebody knows it.
-    let known: Vec<_> = report["accounts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| a["cost"]["jobs"].is_u64())
-        .filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)))
-        .collect();
+    let mut known = Vec::new();
+    let mut chosen = Vec::new();
+    for a in report["accounts"].as_array().into_iter().flatten() {
+        let Some(name) = a["name"].as_str() else {
+            continue;
+        };
+        if a["cost"]["jobs"].is_u64() {
+            if let Some(says) = a["cost"]["says"].as_str() {
+                known.push((name, says));
+            }
+        }
+        // An account that nobody connected gives nothing in any case.
+        if a["workers"].as_array().is_none_or(|w| !w.is_empty())
+            && a["may_use"]["how"].as_str().is_some_and(|how| how != "all")
+        {
+            if let Some(says) = a["may_use"]["says"].as_str() {
+                chosen.push((name, says));
+            }
+        }
+    }
     let width = known
         .iter()
         .map(|(name, _)| name.chars().count())
@@ -303,12 +316,6 @@ pub fn table(report: &Value) -> String {
     for (name, says) in known {
         write!(takes, "\n{name:width$}  {says}").unwrap();
     }
-    let accounts = report["accounts"].as_array().into_iter().flatten();
-    // An account that nobody connected gives nothing in any case.
-    let accounts = accounts.filter(|a| a["workers"].as_array().is_none_or(|w| !w.is_empty()));
-    let chosen = accounts.filter(|a| a["may_use"]["how"].as_str().is_some_and(|how| how != "all"));
-    let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["may_use"]["says"].as_str()?)));
-    let chosen: Vec<_> = chosen.collect();
     let width = chosen.iter().map(|(name, _)| name.chars().count()).max();
     let width = width.unwrap_or(0);
     let mut uses = String::new();

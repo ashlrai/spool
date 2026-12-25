@@ -1276,3 +1276,9 @@ fn usage_snapshot_builds_collected_window_set_once() {
         "{snapshot_fn}"
     );
 }
+
+#[test]
+fn usage_table_scans_the_account_list_once() {
+    let source = include_str!("../src/report.rs");
+    assert_eq!(source.matches(r#"report["accounts"]"#).count(), 1);
+}
