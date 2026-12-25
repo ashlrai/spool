@@ -159,10 +159,8 @@ class Pins:
         return target
 
     def check(self, keys=None, root_keys=None):
-        roots = self.roots.items() if root_keys is None else [
-            (key, self.roots[key]) for key in root_keys
-        ]
-        for path, (root, inode) in roots:
+        for path in (self.roots if root_keys is None else root_keys):
+            root, inode = self.roots[path]
             try:
                 # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
                 if (found := directory(root)) != inode or (
@@ -172,10 +170,8 @@ class Pins:
                     self.roots[path] = root, found
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", "source_root") from None
-        files = self.files.items() if keys is None else [
-            (key, self.files[key]) for key in keys
-        ]
-        for path, (target, before, digest, kind) in files:
+        for path in (self.files if keys is None else keys):
+            target, before, digest, kind = self.files[path]
             try:
                 changed = not unchanged(target, before)
                 if not changed and path != target:
