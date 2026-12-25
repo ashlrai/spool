@@ -692,6 +692,13 @@ class CommandTests(unittest.TestCase):
                 self.assertIs(call.read(), chunk)
         self.assertEqual(copied[0], 0)
 
+    def test_stopping_a_call_twice_kills_it_only_once(self):
+        call = Mock(pid=20, ends=1)
+        with patch("os.kill") as kill:
+            fence.Call.stop(call)
+            fence.Call.stop(call)
+        kill.assert_called_once_with(20, signal.SIGKILL)
+
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
         call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):

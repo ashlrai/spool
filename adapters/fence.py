@@ -273,8 +273,9 @@ class Call:
         return said
 
     def stop(self):
-        os.kill(self.pid, signal.SIGKILL)
-        self.ends = float("inf")
+        if self.ends != float("inf"):
+            os.kill(self.pid, signal.SIGKILL)
+            self.ends = float("inf")
 
     def result(self):
         os.close(self.output)
