@@ -457,6 +457,7 @@ class IssueTests(unittest.TestCase):
             FileNotFoundError(2, "No such file or directory", "gh"),
             newcomer.subprocess.TimeoutExpired(["gh"], 60),
             newcomer.subprocess.CalledProcessError(1, ["gh"]),
+            RuntimeError("Cannot get ready: gh api exited 1"),
         )
         for error in errors:
             with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as room, \
