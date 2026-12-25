@@ -457,6 +457,9 @@ def spawn(command, cwd, env, *, pipe=False):
     )
 
 
+_AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+
+
 def agy_models(binary, cwd, env):
     """The models in the group that Spool reads the limits of. Others of Antigravity
     draw from a group of their own. The effort is a part of each name."""
@@ -478,7 +481,7 @@ def agy_models(binary, cwd, env):
     finally:
         timer.cancel()
         stop(child)
-    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said.decode())
+    names = _AGY_MODEL.findall(said.decode())
     names = [name for name in names if "orchestrator" not in name]
     return {name: {"model": name, "place": place} for place, name in enumerate(names)}
 

@@ -1306,6 +1306,20 @@ assert sys.stdin.read() == ""
         self.assertEqual(len(models), 21)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_agy_models_reuses_compiled_model_pattern(self):
+        payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
+        child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ), patch.object(usage.re, "findall", wraps=usage.re.findall) as findall:
+            models = [usage.agy_models("agy", ".", {}) for _ in range(64)]
+        expected = {
+            "gemini-4-neon-low": {"model": "gemini-4-neon-low", "place": 0},
+            "gemini-helium-high": {"model": "gemini-helium-high", "place": 1},
+        }
+        self.assertEqual(models, [expected] * 64)
+        self.assertEqual(findall.call_count, 0)
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(
