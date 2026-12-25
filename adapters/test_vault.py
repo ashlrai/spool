@@ -1051,6 +1051,13 @@ class VaultTests(unittest.TestCase):
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
 
+    def test_a_missing_stand_in_names_the_keys_for_that_host(self):
+        reply = self.ask()
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 401)
+        self.assertIn("KEY", error)
+        self.assertNotIn("OTHER", error)
+
     def test_an_unexpected_host_header_names_the_expected_values(self):
         port = self.door.server_address[1]
         reply = self.ask(Host="evil.example", Authorization=TICKET)

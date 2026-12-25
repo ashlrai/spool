@@ -265,7 +265,13 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
-        raise Refused(401, "send the stand-in from the environment where the key belongs")
+        names = ", ".join(sorted({k["name"] for k in keys if host in k["hosts"]}))
+        why = (
+            f"send the stand-in for {names} from the environment where the key belongs"
+            if names
+            else "send the stand-in from the environment where the key belongs"
+        )
+        raise Refused(401, why)
     if used_keys is not None:
         used_keys.extend(used)
     return out, pairs
