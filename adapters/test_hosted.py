@@ -775,7 +775,7 @@ class ServiceTests(unittest.TestCase):
             (hosted.DEVIN_KEY, self.DEVIN),
             (hosted.GROK_KEY, ["grok"]),
         ]:
-            for bad in ("short", "bad key"):
+            for bad in ("short", "bad key", "synthetic-é-key"):
                 with self.subTest((key, bad)), patch.dict(os.environ, {key: bad}):
                     self.assertEqual(self.say(*args, "--probe"),
                                      dict(version=1, state="unavailable", evidence="settings_missing"))

@@ -218,7 +218,7 @@ def identity(text):
 
 def token(name):
     key = os.environ.get(name, "")
-    return key if re.fullmatch(r"[\w.-]{8,512}", key) else None
+    return key if re.fullmatch(r"[\w.-]{8,512}", key, re.ASCII) else None
 
 
 def api(host, name, method, path, body=None, headers=None):
