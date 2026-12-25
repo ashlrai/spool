@@ -1320,6 +1320,23 @@ assert sys.stdin.read() == ""
         self.assertEqual(models, [expected] * 64)
         self.assertEqual(findall.call_count, 0)
 
+    def test_agy_models_joins_timer_before_reaping_child(self):
+        events = []
+        child = Mock(
+            pid=1234,
+            stdout=Mock(read=Mock(return_value=b"gemini-4-neon-low\tGemini Neon (Low)\n")),
+            wait=Mock(return_value=0),
+        )
+        timer = Mock()
+        timer.cancel.side_effect = lambda: events.append("cancel")
+        timer.join.side_effect = lambda: events.append("join")
+        stop = Mock(side_effect=lambda _: events.append("stop"))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=stop, Timer=Mock(return_value=timer)
+        ):
+            usage.agy_models("agy", ".", {})
+        self.assertEqual(events, ["cancel", "join", "stop"])
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(

@@ -480,6 +480,7 @@ def agy_models(binary, cwd, env):
         require(len(said) <= MAX_BYTES and child.wait() == 0)
     finally:
         timer.cancel()
+        timer.join()
         stop(child)
     names = _AGY_MODEL.findall(said.decode())
     names = [name for name in names if "orchestrator" not in name]
