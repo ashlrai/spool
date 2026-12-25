@@ -216,6 +216,18 @@ test("a loading tab waits for Chrome events instead of ownership polling", async
   assert.equal(w.loading, 1);
 });
 
+test("a failed page look breaks the run of consecutive matching readings", async () => {
+  const w = worker({
+    read: ({ n }) => {
+      if (n === 2) throw Error("frame navigated");
+    },
+  });
+  await w.click();
+  assert.equal(w.reads.length, 4);
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("a busy computer may take seconds to look at the page", async () => {
   const w = worker({ read: ({ wait }) => wait(4000) });
   await w.click();
