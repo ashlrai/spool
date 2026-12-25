@@ -80,8 +80,9 @@ def packet(args, action, reviewed=None):
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body))
     if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
-        check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn")
-                      for char in set(body) if not char.isascii()) and len(body.encode("utf-8")) <= 4096)
+        check(len(body.encode("utf-8")) <= 4096
+              and not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn")
+                          for char in set(body) if not char.isascii()))
     return row
 
 

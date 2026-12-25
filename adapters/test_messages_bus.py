@@ -94,6 +94,17 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(counted.call_count, 0)
 
+    def test_oversized_utf8_body_skips_unicode_category_lookup(self):
+        text = "a" + "\u00a0" * 2049
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with patch.object(bus.unicodedata, "category",
+                              wraps=bus.unicodedata.category) as counted:
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+        self.assertEqual(counted.call_count, 0)
+
     def test_unreadable_engine_output_is_held_before_any_claim(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
