@@ -218,7 +218,7 @@ class Mission:
         seen_dirs = {self.root}
         for name in files:
             windows = PureWindowsPath(name)
-            if windows.is_absolute() or windows.drive or not all(
+            if "\\" in name or windows.is_absolute() or windows.drive or not all(
                 p.lower() not in ("", ".", "..", ".git") for p in name.split("/")
             ):
                 raise Refused("invalid", "mission")

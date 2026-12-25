@@ -952,6 +952,8 @@ class WatchTests(unittest.TestCase):
             str(self.guard),
             "C:/project/src/file.py",
             "C:file.py",
+            "..\\guard.py",
+            ".git\\index",
             "./a b",
             "a//b",
         ):
