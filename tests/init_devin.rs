@@ -195,10 +195,7 @@ fn console_all_in_setup_includes_the_forecast_step() {
     );
     assert_eq!(kit["enabled"], json!(["claude-console"]));
     let steps = kit["steps"].as_array().unwrap();
-    let forecast = steps
-        .iter()
-        .find(|step| step["id"] == "forecast")
-        .unwrap();
+    let forecast = steps.iter().find(|step| step["id"] == "forecast").unwrap();
     assert_eq!(
         forecast["argv"],
         json!(["spool", "plan", "mission.json", "--all-in", "--forecast"])

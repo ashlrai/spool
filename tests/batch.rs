@@ -1555,7 +1555,10 @@ fn an_interrupted_manifest_write_names_the_file_on_resume() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("cannot read the batch manifest"), "{stderr}");
+    assert!(
+        stderr.contains("cannot read the batch manifest"),
+        "{stderr}"
+    );
     assert!(stderr.contains("manifest.json"), "{stderr}");
     assert_eq!(batch.calls(), "a writer\n");
 }

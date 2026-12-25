@@ -1230,7 +1230,11 @@ fn fifo_registration_or_open_marker_does_not_block_cancel_register_or_work() {
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["status"], "invalid");
     assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
-    assert!(!d.root().join(".spool/queue/registered/open-v2/fix").exists());
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
 
     let d = Shift::blocked();
     let ticket = d.root().join(".spool/queue/registered/fix.json");
@@ -1248,7 +1252,11 @@ fn fifo_registration_or_open_marker_does_not_block_cancel_register_or_work() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["plans"]["fix"]["status"], "invalid");
     assert_eq!(report["counts"], json!({"cancelled": 1}));
-    assert!(!d.root().join(".spool/queue/registered/open-v2/fix").exists());
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
 
     let d = Shift::new(&["fix"]);
     let open = d.root().join(".spool/queue/registered/open-v2");
