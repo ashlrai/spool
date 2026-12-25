@@ -233,7 +233,7 @@ class Call:
                 for stream, file in enumerate((os.open(os.devnull, os.O_RDONLY), theirs, theirs)):
                     os.dup2(file, stream)
                 os.chdir(room)
-                enter(folders, ["/bin/sh", "-c", command], True)
+                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True)
             except Exception as error:
                 print(error, file=sys.stderr, flush=True)
             finally:

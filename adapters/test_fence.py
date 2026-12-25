@@ -238,6 +238,15 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(end)
 
+    def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
+        with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), \
+                patch("fence.enter") as enter, patch("os._exit", side_effect=SystemExit(69)):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "echo x", 1)
+        self.assertEqual(enter.call_args[0], (
+            {}, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", "echo x"], True))
+
     def test_a_call_without_an_object_for_its_arguments_is_answered(self):
         for given in "true", ["true"], 7:
             line = json.dumps(dict(id=1, method="tools/call", params=dict(name="run", arguments=given))).encode() + b"\n"
