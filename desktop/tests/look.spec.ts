@@ -428,7 +428,7 @@ test('recent work is what came out, the latest first and a line each',async({pag
   await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
     row('left','abandoned',12),row('done-before','already_passing',30),...[40,50,60].map(ago=>row('old-'+ago,'verified',ago))]})
   const results=page.getByRole('table',{name:'Recent work'}).getByRole('row')
-  await expect(results).toHaveText(['lexerFailedGrok Model unknown3m ago','parserVerifiedGrok Model unknown9m ago','leftAbandonedGrok Model unknown12m ago','done-beforeAlready passingGrok Model unknown30m ago','old-40VerifiedGrok Model unknown40m ago','old-50VerifiedGrok Model unknown50m ago'])
+  await expect(results).toHaveText(['lexerFailedGrok3m ago','parserVerifiedGrok9m ago','leftAbandonedGrok12m ago','done-beforeAlready passingGrok30m ago','old-40VerifiedGrok40m ago','old-50VerifiedGrok50m ago'])
   expect(new Set(await results.evaluateAll(all=>all.map(r=>Math.round(r.getBoundingClientRect().height)))).size).toBe(1)
 })
 

@@ -49,7 +49,7 @@ function Results({app}:{app:App}){
   if(!rows.length)return <Empty icon={ListTodo} title="No results yet" body="What an agent did, and whether it passed its check, stands here once it is done.">
     <button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button></Empty>
   return <div className="tableWrap"><table className="results" aria-label="Recent work"><Slide as="tbody">{rows.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>
-    <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button></td><td><Status state={j.status}/></td><td><JobWorkers job={j} unassigned/></td>
+    <td><button className="rowButton" title={j.id} aria-description="Open job details, including model evidence"><JobName id={j.id}/></button></td><td><Status state={j.status}/></td><td><JobWorkers job={j} unassigned/></td>
     <td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td></tr>)}</Slide></table></div>
 }
 
@@ -106,10 +106,9 @@ function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;chan
     const works=j.status==='running',later=waits.includes(j.status),says=jobSays(s,j)
     const at=works?since(j):later&&j.submitted_ns?j.submitted_ns/1e9:j.updated_at
     return <tr key={j.id} title={later?says:undefined} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
-      <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button>
+      <td><button className="rowButton" title={j.id} aria-description="Open job details, including model evidence"><JobName id={j.id}/></button>
         {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}
-        {toReview(s,j)&&<small title={says}>{says}</small>}
-        <div className="jobModelCompact"><JobWorkers job={j}/></div></td>
+        {toReview(s,j)&&<small title={says}>{says}</small>}</td>
       <td>{works?doing(j.calling):!later&&!changes&&<Status state={j.status}/>}</td>
       <td><JobWorkers job={j}/></td>
       <td>{!works&&!later&&count(j.units,'unit')}</td>

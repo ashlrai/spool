@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { beside, calm, demo, keeps, offered, recordedModels, stuck } from './demo'
+import { beside, calm, demo, keeps, offered, stuck } from './demo'
 import { views } from '../src/model'
 import type { Snapshot } from '../src/types'
 
@@ -168,7 +168,7 @@ test('a mark says what the name beside it names: an account and its limits their
   const marks:[name:RegExp,mark:string][]=[[/^Claude subscription/,'claude-code'],[/^(Opus|Sonnet|Haiku|Fable) \d/,'claude'],
     [/^Claude( weekly| 5 hours|$)/,'claude-code'],[/^Google( weekly| 5 hours|$)/,'antigravity'],
     [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
-  await demo(page,{snapshot:recordedModels})
+  await demo(page)
   const seen=new Set<string>()
   for(const view of ['Home','Live','Queue','Changes','Everything','Usage','Analytics','Spend','opus','Settings']){
     await page.keyboard.press('Escape')

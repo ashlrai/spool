@@ -61,7 +61,6 @@ export function WorkerLabel({id}:{id:string|null|undefined}){
   const workers=useContext(Workers),worker=id&&Object.hasOwn(workers,id)?workers[id]:undefined
   return id?<span className="inlineName" title={workerTitle(id,worker?toolOf(id,worker):undefined)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
-/** The job's own model evidence. Never use the worker's latest configuration here. */
 export function jobWorkerEvidence(job:Job){
   const calling=job.status==='running'&&!job.away?job.calling:undefined
   if(calling?.workers.length)return calling.workers.map(id=>({
@@ -70,20 +69,27 @@ export function jobWorkerEvidence(job:Job){
   const reported=job.pending===false&&!job.away&&['verified','failed','already_passing','abandoned','cancelled','unanswered'].includes(job.status)
   return job.writer?[{id:job.writer,source:'Reported' as const,uses:reported?job.uses:undefined}]:[]
 }
+/** A job's worker identity is not proof of the model that worker used. */
 export function JobWorkers({job,unassigned=false}:{job:Job;unassigned?:boolean}){
   const workers=jobWorkerEvidence(job)
   if(!workers.length)return unassigned?<span className="secondary">Unassigned</span>:null
-  return <span className="resourceNames jobWorkers">{workers.map(({id,source,uses})=>{
-    const name=ownName(id),known=typeof uses?.words==='string'&&uses.words.trim()&&typeof uses.model==='string'&&uses.model.trim()
-    const words=known?source+': '+plain(uses!.words):'Model unknown'
-    const note=known?(source==='Selected'?'Selected for this call':'Named in this job receipt')+'. Not a provider confirmation.':'No attributable model in this job record'
-    return <span className="inlineName" key={id} title={[name,words,known?plain(uses!.model!):null,note].filter(Boolean).join('\n')}>
-      <Brand id={id} size={20}/><span>
-        <span className="jobWorkerIdentity"><b>{name}</b>{' '}<small>{known?source:'Model unknown'}</small></span>
-        {known&&<small className="modelLine">{uses!.mark&&<Brand id={uses!.mark} size={12}/>}<span>{plain(uses!.words)}</span></small>}
-      </span>
-    </span>
-  })}</span>
+  return <span className="resourceNames">{workers.map(({id})=><span className="inlineName" key={id} title={id+': model evidence in job details'}>
+    <Brand id={id} size={20}/><span>{ownName(id)}</span></span>)}</span>
+}
+export function JobModels({job}:{job:Job}){
+  const workers=jobWorkerEvidence(job)
+  return <section aria-label="Model evidence" className="jobModels">
+    {!workers.length&&<Detail label="Model evidence">Model unknown</Detail>}
+    {workers.map(({id,source,uses})=>{
+      const known=typeof uses?.words==='string'&&uses.words.trim()&&typeof uses.model==='string'&&uses.model.trim()
+      return <Detail key={id} label={known?source+' model':'Model unknown'}>
+        <span className="jobModelIdentity"><Brand id={id} size={20}/>{ownName(id)}</span>
+        {known?<><span className="jobModelWords">{uses!.mark&&<Brand id={uses!.mark} size={20}/>}<span>{plain(uses!.words)}</span></span>
+          <code>{plain(uses!.model!)}</code><p className="caption">{source==='Selected'?'Selected for this call':'Named in this job receipt'}. Not a provider confirmation.</p></>:
+          <p className="caption">No attributable model in this job record.</p>}
+      </Detail>
+    })}
+  </section>
 }
 /** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
 export function AgentLabel({id}:{id:string}){
