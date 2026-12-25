@@ -282,11 +282,16 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         require(all(parts) and len(set(parts)) == len(parts))
         return sorted(parts)
 
+    @cache
+    def cell_text(value):
+        require_text(value, 256)
+
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
         for cell in row:
-            require_text(cell, 256)
+            require(isinstance(cell, str))
+            cell_text(cell)
         require(row not in seen)
         seen.add(row)
         if source == "anthropic":

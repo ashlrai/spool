@@ -593,6 +593,25 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(splits, 1)
 
+    def test_shared_grant_cells_are_validated_once_per_table(self):
+        calls = []
+        real_require_text = D["require_text"]
+
+        def counted(value, limit=128, compact=False):
+            calls.append(value)
+            return real_require_text(value, limit, compact)
+
+        rows = [
+            [f"Nov {day}, 2029", "Inactive", "$0.00 / $120.00", "-"]
+            for day in range(1, 21)
+        ]
+        with mock.patch.dict(D["grants"].__globals__, {"require_text": counted}), \
+                self.assertRaises(D["NoEligibleGrant"]):
+            D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(len(calls), 23)
+        with self.assertRaises(ValueError):
+            D["grants"]("openai", [[[], "Inactive", "$0.00 / $120.00", "-"]], ZONE, NOW, None)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [
