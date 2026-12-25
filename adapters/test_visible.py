@@ -1324,11 +1324,13 @@ class VisibleTests(unittest.TestCase):
     def test_organization_is_data_and_never_part_of_the_program(self):
         rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
         self.read.return_value = (json.dumps(rows) + "\n").encode()
-        for account in ("Sample   Org", "Another Org"):
+        for account in ("Sample   Org", "-e Another Org"):
             self.assertEqual(visible.capture_dashboard("chrome", "openai", account), rows)
         first, second = self.spawn.call_args_list
         self.assertEqual(first.args[0][:-1], second.args[0][:-1])
         self.assertEqual(first.args[0][-1], "Sample Org")
+        self.assertEqual(first.args[0][-4:-1], ["--", "chrome", visible._PROFILES["openai"][0]])
+        self.assertEqual(second.args[0][-1], "-e Another Org")
         self.assertNotIn("Sample Org", first.args[0][4])
         self.assertIn("querySelectorAll('button", first.args[0][4])
 
