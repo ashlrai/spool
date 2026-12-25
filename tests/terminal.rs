@@ -868,26 +868,33 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
         .unwrap()
         .as_secs()
         + 2;
-    let events = json!([
-        {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
-        {"event":"worker_stopped","at":at,
-            "detail":{"step":1,"worker":"a","elapsed_ms":0,"stage":"deadline"}},
-    ]);
-    let record = json!({
-        "id":"q-slow","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
-        "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
-    });
     for folder in runs {
-        let slow = folder.join("q-slow");
-        fs::create_dir_all(&slow).unwrap();
-        fs::write(slow.join("record.json"), record.to_string()).unwrap();
+        for n in 0..10 {
+            let worker = format!("w{n}");
+            let id = format!("q-slow-{n}");
+            let slow = folder.join(&id);
+            let events = json!([
+                {"event":"dispatch","at":at,
+                    "detail":{"step":1,"role":"writer","workers":[worker.clone()]}},
+                {"event":"worker_stopped","at":at,
+                    "detail":{"step":1,"worker":worker,"elapsed_ms":0,"stage":"deadline"}},
+            ]);
+            let record = json!({
+                "id":id,"input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+                "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+            });
+            fs::create_dir_all(&slow).unwrap();
+            fs::write(slow.join("record.json"), record.to_string()).unwrap();
+        }
     }
     // The demo has more calls than a short list, and they can end in the same second.
     let args = ["--pool", "demo/pool.json", "activity", "--all"];
     let (code, shown) = run(dir.path(), true, &args);
     assert_eq!(code, 0, "{shown}");
-    let told = "a: it ran out of time (see spool status q-slow)";
+    let told = "w9: it ran out of time (see spool status q-slow-9)";
     assert!(shown.contains(told), "{shown}");
+    let reasons = shown.matches("it ran out of time").count();
+    assert!(reasons >= 10, "{shown}");
 }
 
 #[test]

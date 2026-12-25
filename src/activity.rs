@@ -477,10 +477,11 @@ pub fn table(report: &Value) -> String {
                     "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]}),
                 );
             } else {
-                let row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
+                let mut row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
                     "outcome":call["outcome"], "took_ms":call["elapsed_ms"],
                     "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]});
                 if let Some(why) = call["why"].as_str() {
+                    row["why"] = json!(why);
                     let agent = call["worker"].as_str().unwrap_or_default();
                     let id = run["run"].as_str().unwrap_or_default();
                     let told = format!("{agent}: {why} (see spool status {id})");
