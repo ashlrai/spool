@@ -1419,3 +1419,43 @@ fn repair_files_and_pins_matching_the_pool_file_are_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn unpinned_verifier_executable_inside_root_is_refused_before_checking() {
+    let r = Repo::new();
+    let abs = r.root().join("check script.py");
+    let abs = abs.to_str().unwrap();
+    for exe in ["check script.py", "./check script.py", abs] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                exe,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("verifier executable")
+                && error.contains("--pin")
+                && error.contains(&format!("{exe:?}")),
+            "{exe}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

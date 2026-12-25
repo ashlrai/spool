@@ -282,6 +282,19 @@ impl Options {
             }
             pins.insert(file);
         }
+        if let Some(exe) = self
+            .verify
+            .first()
+            .and_then(|exe| root.join(exe).canonicalize().ok())
+            && exe.starts_with(&root)
+            && exe.is_file()
+        {
+            ensure!(
+                pins.iter().any(|p| same_file(p, &exe)),
+                "verifier executable {:?} is an unpinned file; list it with --pin",
+                self.verify[0]
+            );
+        }
         for arg in &self.verify[1..] {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;
