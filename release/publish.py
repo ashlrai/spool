@@ -313,10 +313,10 @@ def merged(since):
     try:
         rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
                               "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
-    except (ReleaseError, ValueError):
-        rows = []  # The commits say most of it too.
+        told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
+    except (ReleaseError, ValueError, KeyError, TypeError):
+        rows, told = [], {}  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
-    told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
 
     def change(sha, title, text, most):
         # What follows is for those who check a change, or a tool put it there.

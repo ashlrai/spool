@@ -1014,6 +1014,22 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
                     publish.checksums(bad)
 
+    def test_malformed_pull_request_output_does_not_stop_the_release_notes(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Change")
+
+        def run(*argv, **_):
+            return "[{}]" if argv[0] == "gh" else git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual([change["title"] for change in sent], ["Change"])
+        self.assertEqual(own, [])
+
     def test_release_notes_read_only_the_pull_requests_since_the_last_release(self):
         repo, read = self.root / "repo", []
         repo.mkdir()
