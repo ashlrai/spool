@@ -425,6 +425,33 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(all(call.stopped for call in running))
         self.assertLess(reads, 500)
 
+    def test_keeping_the_end_of_a_large_output_copies_only_what_is_kept(self):
+        copied = [0]
+
+        class Counted:
+            def __init__(self, size):
+                self.size = size
+
+            def __len__(self):
+                return self.size
+
+            def __getitem__(self, part):
+                start, stop, step = part.indices(self.size)
+                length = len(range(start, stop, step))
+                copied[0] += length
+                return b"x" * length
+
+            def __radd__(self, left):
+                copied[0] += len(left) + self.size
+                return Counted(len(left) + self.size)
+
+        chunk = Counted(1 << 16)
+        call = object.__new__(fence.Call)
+        call.output, call.size, call.kept = 0, 0, b"x" * fence.KEPT
+        with patch("os.read", return_value=chunk):
+            self.assertIs(call.read(), chunk)
+        self.assertLessEqual(copied[0], fence.KEPT)
+
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
 

@@ -235,7 +235,14 @@ class Call:
     def read(self):
         """Take what it said by now. That is nothing only at its end."""
         said = os.read(self.output, 1 << 16)
-        self.size, self.kept = self.size + len(said), (self.kept + said)[-KEPT:]
+        size = len(said)
+        if size >= KEPT:
+            kept = said[-KEPT:]
+        elif size:
+            kept = (self.kept + said)[-KEPT:]
+        else:
+            kept = self.kept
+        self.size, self.kept = self.size + size, kept
         return said
 
     def stop(self):
