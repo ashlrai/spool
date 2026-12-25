@@ -207,6 +207,27 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(scan.call_count, 1)
         self.assertEqual(out[0][1], " ".join(key["secret"] for key in keys))
 
+    def test_the_stand_in_search_is_made_once_for_the_keys(self):
+        keys = self.door.RequestHandlerClass.keys
+        scan = MagicMock(wraps=vault.tickets)
+        with patch.object(vault, "tickets", scan):
+            door = vault.serve(keys)
+            threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+            self.addCleanup(door.server_close)
+            self.addCleanup(door.shutdown)
+
+            def ask():
+                conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+                self.addCleanup(conn.close)
+                conn.request("GET", f"/{self.host}/v1/x?q=1", headers={"Authorization": TICKET})
+                return conn.getresponse()
+
+            for _ in range(10):
+                reply = ask()
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(scan.call_count, 1)
+
     def test_a_longer_stand_in_is_used_before_a_shorter_prefix(self):
         keys = [
             {"name": "SHORT", "secret": "short-secret", "ticket": "spool-key",

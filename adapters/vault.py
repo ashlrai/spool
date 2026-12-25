@@ -181,13 +181,20 @@ def tickets(standins):
     return re.compile("|".join(re.escape(standin) for standin in unique) or "(?!)").sub
 
 
-def unlock(keys, host, headers):
-    """The headers with every stand-in replaced, and the pairs that hold a key."""
-    used, pairs, out = [], [], []
+def prepare(keys):
+    """The stand-ins for these keys, and one search for them all."""
     standins = {}
     for key in keys:
         standins.setdefault(key["ticket"], key)
-    scan = tickets(tuple(standins))
+    return standins, tickets(tuple(standins))
+
+
+def unlock(keys, host, headers, prepared=None):
+    """The headers with every stand-in replaced, and the pairs that hold a key."""
+    used, pairs, out = [], [], []
+    if prepared is None:
+        prepared = prepare(keys)
+    standins, scan = prepared
 
     def swap(text):
         seen = set()
@@ -337,7 +344,7 @@ class Door(BaseHTTPRequestHandler):
         if lengths and codings:
             raise Refused(400, "the request cannot have both Content-Length and Transfer-Encoding")
         # This notes the key as used, so every other refusal comes first.
-        headers, pairs = unlock(self.keys, host, kept)
+        headers, pairs = unlock(self.keys, host, kept, self.prepared)
         upstream = self.server.borrow(host)
         keep = False
         try:
@@ -497,7 +504,9 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 def serve(keys):
-    return Server(("127.0.0.1", 0), type("Keys", (Door,), {"keys": tuple(keys)}))
+    keys = tuple(keys)
+    door = type("Keys", (Door,), {"keys": keys, "prepared": prepare(keys)})
+    return Server(("127.0.0.1", 0), door)
 
 
 def main():
