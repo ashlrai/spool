@@ -271,9 +271,12 @@ def devin_look(args, job):
     status = now["status"]
     if not isinstance(status, str):
         raise ValueError("odd status")
+    over = status in ("exit", "error", "suspended")
+    if not over and status not in ("new", "claimed", "running", "resuming"):
+        raise ValueError("odd status")
     detail = now.get("status_detail")
     detail = detail if isinstance(detail, str) else ""
-    over = status in ("exit", "error", "suspended") or detail == "finished"
+    over = over or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
                 pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
 
