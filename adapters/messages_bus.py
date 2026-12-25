@@ -58,6 +58,7 @@ def packet(args, action, reviewed=None):
         completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         raise Hold("engine_unavailable") from None
+    check(completed.returncode >= 0, "engine_unavailable")
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:
