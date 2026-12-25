@@ -357,6 +357,16 @@ print(json.dumps(packet))
                                request("alive", "ping"))
         self.assertEqual([r["id"] for r in result], ["alive"])
 
+    def test_full_queue_says_no_call_started_and_when_to_retry(self):
+        server = m.Server(self.native, io.BytesIO())
+        for _ in range(server.jobs.maxsize):
+            server.jobs.put_nowait(None)
+        packet = server.handle(call(1, "inbox"))
+        self.assertTrue(packet["result"]["isError"])
+        self.assertEqual(packet["result"]["content"][0]["text"],
+                         "Local team queue is full. No call started. Try again when a pending call finishes.")
+        self.native.call.assert_not_called()
+
     def test_closed_output_stream_is_a_clean_disconnect(self):
         stream = io.BytesIO()
         stream.close()

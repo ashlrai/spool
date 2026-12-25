@@ -531,7 +531,7 @@ class Server:
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
         except queue.Full:
-            return self.result(idx, tool_error("Local team queue is full. No call started."), modern)
+            return self.result(idx, tool_error("Local team queue is full. No call started. Try again when a pending call finishes."), modern)
         self.pending[idx] = flag
         return None
 
