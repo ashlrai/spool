@@ -91,7 +91,10 @@ fn takes(r: &Resource, id: &str, offer: &Offer) -> bool {
 fn plain_swe(id: &str) -> bool {
     let number =
         |part: &&str| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
-    let mut parts = id.split('-').skip(1).peekable();
+    let Some(rest) = id.strip_prefix("swe-") else {
+        return false;
+    };
+    let mut parts = rest.split('-').peekable();
     let version = parts.next_if(number).is_some();
     parts.next_if(number);
     parts.next_if_eq(&"flash");
@@ -631,7 +634,7 @@ mod tests {
         let listed = json!({"devin":{
             "swe-2-1-high":model("swe-2-1-high", "free"),"swe-2-1-max":model("swe-2-1-max", "free"),
             "swe-2-2-high":model("swe-2-2-high", "low"),"swe-2-3-priority-high":model("swe-2-3-priority-high", "free"),
-            "swe-2-none":model("swe-2-none", "free"),"swe_2_high":model("swe_2_high", "free"),"swe-1-2-3-high":model("swe-1-2-3-high", "free"),
+            "swe-2-none":model("swe-2-none", "free"),"swe_2_high":model("swe_2_high", "free"),"swe.x-2-high":model("swe.x-2-high", "free"),"swe-1-2-3-high":model("swe-1-2-3-high", "free"),
             "glm-5.3":model("glm-5.3", "free"),"glm-5.4":model("glm-5.4", "free"),
             "gpt-6.2-sol-high":model("gpt-6.2-sol-high", "unknown"),"grok-4.7":model("grok-4.7", "high")}});
         let ids = |options: &str| -> Vec<String> {
@@ -652,7 +655,7 @@ mod tests {
         let one = "--model glm-5.3 --devin-included --devin-preview glm-5.3";
         assert_eq!(ids(one), ["glm-5.3"]);
         // One that uses the plan has a reading of it, and all of them count there.
-        assert_eq!(ids("--model grok-4.7").len(), 11);
+        assert_eq!(ids("--model grok-4.7").len(), 12);
         // Jobs try what is free by themselves, and what costs something only if asked.
         let new = |options: &str| new_for(&format!("worker.py devin {options}"), &listed, None);
         assert_eq!(
