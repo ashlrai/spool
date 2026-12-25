@@ -8,7 +8,7 @@ import type { App } from './useSpool'
 
 type Row={id:string;name:string;mark:string;says:string;copy:string;what:string;reference?:boolean}
 type Agent={id:string;name:string;mark:string;kind?:string;program?:string;needs?:string;tried?:string}
-const docs='https://spool.ashlr.ai/docs/',agents=table as Agent[]
+const docs='https://spoolsf.com/docs/',agents=table as Agent[]
 const coding=agents.filter(a=>a.program), names=new Set(coding.map(a=>a.name))
 /** Existing connection paths, then clearly separate documentation references. */
 const groups:[string,Row[]][]=[

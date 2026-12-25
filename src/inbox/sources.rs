@@ -66,7 +66,7 @@ const DAY: u64 = 24 * HOUR;
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
 /// How a person gives work to an agent with a computer of its own.
-const DUET: &str = "https://spool.ashlr.ai/docs/persistent-agents";
+const DUET: &str = "https://spoolsf.com/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
