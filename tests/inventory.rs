@@ -3051,7 +3051,10 @@ fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
     let p = Pool::new();
     for command in ["python3", "ssh"] {
         let bin = p.root().join("bin").join(command);
-        write(&bin, "#!/bin/sh\nwhile IFS= read -r line; do :; done\nexit 1\n");
+        write(
+            &bin,
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nexit 1\n",
+        );
         private(&bin, 0o700);
     }
     let local = p.ok(&["access", "--refresh"]);
