@@ -416,10 +416,17 @@ impl Routing {
             })
             .collect();
         let routing = Self { machines };
-        let current = fs::symlink_metadata(file)
-            .ok()
-            .filter(|meta| meta.is_file())
-            .and_then(|_| Self::load(file).ok())
+        let exists = match fs::symlink_metadata(file) {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "invalid routing cache");
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let current = exists
+            .then(|| Self::load(file).ok())
+            .flatten()
             .and_then(|saved| serde_json::to_vec(&saved).ok());
         if Some(serde_json::to_vec(&routing)?) != current {
             save(file, &routing)?;
@@ -591,6 +598,9 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
         .unwrap_or_else(now);
     h.receive(readings);
     let saved = locked.and_then(|_guard| {
+        if let Ok(meta) = fs::symlink_metadata(file) {
+            ensure!(meta.is_file(), "invalid machine history");
+        }
         ensure!(h.machines.len() <= 65, "too many hosts for one report");
         // A computer that stays away changes nothing after its first failure.
         if serde_json::to_vec(&h).ok() != before {

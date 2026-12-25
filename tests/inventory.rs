@@ -3077,3 +3077,46 @@ fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
         "{error}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn machine_refresh_never_writes_to_a_symlinked_history_or_routing_cache() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    let path = p.cache("compute", PEER);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    p.stub("ssh", &sample(p.now));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("invalid machine history"), "{error}");
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    assert!(!routing.exists());
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &routing).unwrap();
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert!(report.get("history_error").is_none());
+    assert!(path.is_file());
+    assert!(
+        fs::symlink_metadata(&routing)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+}
