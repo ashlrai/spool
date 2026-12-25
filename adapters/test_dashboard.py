@@ -567,6 +567,24 @@ class Dashboard(unittest.TestCase):
             D["grants"]("openai", rows, ZONE, NOW, None)
         self.assertEqual(scans, 2)
 
+    def test_shared_grant_amounts_are_parsed_once_per_table(self):
+        calls = []
+        real_dollars = D["dollars"]
+
+        def counted(value):
+            calls.append(value)
+            return real_dollars(value)
+
+        rows = [
+            [f"Nov {day}, 2029", "Inactive", f"${day} / $120", "-"]
+            for day in range(1, 21)
+        ]
+        with mock.patch.dict(D["grants"].__globals__, {"dollars": counted}), \
+                self.assertRaises(D["NoEligibleGrant"]):
+            D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(len(calls), 21)
+        self.assertEqual(calls.count("$120"), 1)
+
     def test_shared_grant_scopes_are_parsed_once_per_table(self):
         splits = 0
 

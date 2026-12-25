@@ -49,8 +49,10 @@ def dollars(value):
     return int(whole.replace(",", "")) * 100 + int(cents or "0")
 
 
-def cents_pair(text, separator):
-    a, b = map(dollars, text.split(separator))
+def cents_pair(text, separator, *, parse=None):
+    if parse is None:
+        parse = dollars
+    a, b = map(parse, text.split(separator))
     require(a <= b > 0)
     return a, b
 
@@ -279,9 +281,11 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     def when(value):
         return date_time(value, zone)
 
+    amount = cache(dollars)
+
     @cache
     def cents(text):
-        return cents_pair(text, " of " if source == "anthropic" else " / ")
+        return cents_pair(text, " of " if source == "anthropic" else " / ", parse=amount)
 
     @cache
     def grant_scopes(text):
