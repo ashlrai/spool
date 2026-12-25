@@ -497,3 +497,20 @@ test("billing reads each page button once and does not rescan the grant table fo
   t.children.push(foot);
   assert.equal(run("anthropic", [button(), ...nav, t], { labels: [] }), null);
 });
+
+test("nested footer pagination is matched to the containing grant table", () => {
+  const t = table();
+  const foot = element("tfoot");
+  foot.parentElement = t;
+  t.children.push(foot);
+  const more = button("Load more");
+  const nested = element("table", {}, [more]);
+  nested.parentElement = foot;
+  const holder = element("div");
+  holder.children.push(nested);
+  assert.equal(run("openai", [button(), t, holder]), null);
+
+  const complete = table();
+  const other = element("table", {}, [button("Load more")]);
+  assert.deepEqual(run("openai", [button(), complete, other]), [credit]);
+});
