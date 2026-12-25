@@ -60,6 +60,8 @@ def search_path(entries):
 def folder_entries(folder, windows):
     try:
         names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return frozenset()
     except OSError:
         return None
     return frozenset(name.casefold() if windows else name for name in names)

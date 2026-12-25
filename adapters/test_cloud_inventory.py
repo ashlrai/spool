@@ -796,19 +796,45 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(reads, [folder])
         self.assertEqual(stats, [])
 
-    def test_executable_checks_duplicate_path_entries_once(self):
+    def test_nonexistent_path_folder_skips_per_name_file_checks(self):
         missing = self.root / "missing"
-        checked = []
-        real = os.listdir
+        reads = []
+        stats = []
+        real_listdir = os.listdir
+        real_is_file = Path.is_file
 
         def listdir(path):
-            checked.append(Path(path))
-            return real(path)
+            if Path(path) == missing:
+                reads.append(Path(path))
+            return real_listdir(path)
 
-        with patch.object(cloud, "SEARCH", (missing,) * 16), patch.object(cloud, "WINDOWS", False):
-            with patch.object(os, "listdir", listdir):
+        def is_file(file):
+            if file.parent == missing:
+                stats.append(file)
+            return real_is_file(file)
+
+        with patch.object(cloud, "SEARCH", (missing,)), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, [missing])
+        self.assertEqual(stats, [])
+
+    def test_executable_checks_duplicate_path_entries_once(self):
+        blocked = self.root / "blocked"
+        checked = []
+
+        def listdir(path):
+            raise PermissionError(13, "Permission denied")
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "SEARCH", (blocked,) * 16), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
                 self.assertIsNone(cloud.executable("codex"))
-        self.assertEqual(checked, [missing])
+        self.assertEqual(checked, [blocked / "codex"])
 
     def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
         seen = {}
