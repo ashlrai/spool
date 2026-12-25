@@ -31,6 +31,7 @@ KEY = "GROK_BUILD_API_KEY"
 LIMIT = 1024 * 1024
 WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
+INDENT_END = re.compile(rb"[^ \t]").search
 TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
 TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
 PLAN_WORD = re.compile(rb"\bplan\b", re.IGNORECASE).search
@@ -101,6 +102,11 @@ class UsageScan:
                 pos = chunk.find(10, pos)
                 if pos < 0:
                     return
+            if fast and self.state == 1:
+                indent = INDENT_END(chunk, pos)
+                if indent is None:
+                    return
+                pos = indent.start()
             if fast and self.state == 4 and self.plan in (0, 6):
                 newline = chunk.find(10, pos)
                 limit = newline if newline >= 0 else len(chunk)
