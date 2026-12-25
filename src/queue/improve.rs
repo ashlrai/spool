@@ -1872,6 +1872,113 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .max_by_key(|(name, _)| name.len())
 }
 
+/// The area in the name of a job that this loop made, and nothing for any other.
+fn area_of<'a>(job: &'a str, id: &str, undo: bool) -> Option<&'a str> {
+    validate_id(job).ok()?;
+    let rest = job.strip_prefix(if undo { "undo-" } else { "improve-" })?;
+    let (area, serial) = rest.strip_prefix(id)?.strip_prefix('-')?.rsplit_once('-')?;
+    serial.parse::<u64>().ok()?;
+    Some(area)
+}
+
+/// So many commits of a project are read for the map.
+const PAST: usize = 1000;
+
+/// One change that landed, as the history of its project has it.
+pub(crate) struct Landed {
+    pub name: String,
+    pub facts: Value,
+    /// The commit that it repairs.
+    pub repairs: Option<String>,
+    pub undo: bool,
+}
+
+/// What landed in the project of each loop, the newest first: also what its log has
+/// forgotten, and what others merged. With it comes how far back that goes, where
+/// older ones exist. This starts Git, so only a question that needs it does this.
+pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let (mut all, mut back_to) = (vec![], None);
+    for dir in dirs.flatten() {
+        let tree = Tree {
+            dir: dir.path().join("tree"),
+            branch: String::new(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        let Some(id) = dir
+            .file_name()
+            .into_string()
+            .ok()
+            .filter(|_| tree.dir.is_dir())
+        else {
+            continue;
+        };
+        let most = format!("-{PAST}");
+        let args = ["log", &most, "--format=%H%x1f%ct%x1f%B%x1e", "HEAD"];
+        // Whoever has no history here has at least the log.
+        let Ok(text) = tree.text(&args) else { continue };
+        let own = tree.text(&["symbolic-ref", "--short", "HEAD"]);
+        let own = own.unwrap_or_default();
+        let mut count = 0;
+        for commit in text.split('\x1e') {
+            let mut parts = commit.trim_start().splitn(3, '\x1f');
+            let (Some(sha), Some(at), Some(said)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(at) = at.parse::<u64>() else { continue };
+            count += 1;
+            if count == PAST {
+                back_to = back_to.max(Some(at));
+            }
+            all.extend(landed(&id, &own, sha, at, said));
+        }
+    }
+    (all, back_to)
+}
+
+fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed> {
+    let mut lines = said.lines();
+    let first = lines.next()?;
+    let last = |key: &str| {
+        let own = |line: &str| line.strip_prefix(key).map(|text| text.trim().to_owned());
+        said.lines().rev().find_map(own)
+    };
+    let from = "the project's Git history";
+    if let Some(rest) = first.strip_prefix("Merge pull request #") {
+        let (number, from_branch) = rest.split_once(" from ")?;
+        let number = number.parse::<u64>().ok()?;
+        // Its changes have commits of their own.
+        let branch = from_branch.split_once('/')?.1;
+        let title = lines.find(|line| !line.trim().is_empty()).unwrap_or("");
+        return (branch != own).then(|| Landed {
+            name: format!("pull-{number}"),
+            facts: json!({"state":State::Landed,"at":at,"commit":sha,"pull":number,
+                "title":line(title, 160),"from":from}),
+            repairs: None,
+            undo: false,
+        });
+    }
+    let job = last("Spool-Job: ")?;
+    let undo = job.starts_with("undo-");
+    let area = area_of(&job, id, undo)?;
+    let judged = last("Reviewed by ");
+    let judged = judged.as_deref().and_then(|text| text.split_once(": "));
+    let facts = json!({"state":State::Landed,"at":at,"area":area,"commit":sha,
+        "title":line(first, 160),"writer":last("Written-By: "),
+        "reviewer":judged.map(|(who, _)| who),"why":judged.map(|(_, why)| line(why, 1200)),
+        "from":from});
+    let repairs = last("Repairs: ").filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()));
+    Some(Landed {
+        name: job,
+        facts,
+        repairs,
+        undo,
+    })
+}
+
 pub(crate) fn map_changes(
     state: &Path,
 ) -> impl Iterator<Item = (String, Value, Option<String>, bool)> {
@@ -1886,12 +1993,7 @@ pub(crate) fn map_changes(
     rows.flat_map(|(id, log)| {
         log.into_iter().filter_map(move |c| {
             let undo = c.angle == look::UNDO;
-            let job = c
-                .job
-                .strip_prefix(if undo { "undo-" } else { "improve-" })?;
-            let (area, serial) = job.strip_prefix(&id)?.strip_prefix('-')?.rsplit_once('-')?;
-            serial.parse::<u64>().ok()?;
-            validate_id(&c.job).ok()?;
+            let area = area_of(&c.job, &id, undo)?;
             let angle = ANGLES.iter().find(|(a, _)| *a == c.angle).map(|(a, _)| *a);
             let commit = c
                 .commit

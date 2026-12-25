@@ -82,13 +82,30 @@ commit ID. These questions use a change from the `usage` area as an example:
 | What did the leader decide? | `spool map decisions` |
 | Does a decision name the job that brought this change? | `spool map change:improve-main-usage-1 decision:turn.1` |
 
-The map reads the recent changes kept in each improvement loop's progress log,
-not Git history. It keeps the recorded state even after a repair: a repaired
+The recent changes come from the progress log of each improvement loop. For what
+landed the map also reads the newest 1,000 commits of the project: changes that the
+log has forgotten, and what others merged, such as `change:pull-12`. It knows nobody
+who wrote those. `back_to` in the answer is the time where that ends, if there is
+more. It keeps the recorded state even after a repair: a repaired
 change is still `landed`. The separate outcome is `faulty`, `repaired` or
 `taken_back`. A repair or reversal counts only after it lands; with
 `--state repaired` or `--state taken_back`, `--since` uses when that happened.
 The cost, where available, comes from the writing job's receipt. The leader's
 decision log says what a step was about, not whether it caused a change.
+
+## Ask who works and what is left
+
+These name an account, `plan`, and two jobs as an example:
+
+| Question | Command |
+| --- | --- |
+| Which jobs failed in the last hour, and why? | `spool map jobs --failed --since 1h` |
+| What does this job wait for? | `spool map job:waits` |
+| What depends on this account? | `spool map account:plan` |
+| Which computers does this account need? | `spool map computers --by account:plan` |
+| What is left of each account? | `spool map limits` |
+| Who works now, and on what? | `spool map agents --state working` |
+| What is wrong with the agents now? | `spool map faults` |
 
 ## The words
 
