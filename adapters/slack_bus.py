@@ -267,6 +267,7 @@ def proof(packet, row, reply=False, senders=None):
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
           and row.get("channel", packet["target"]) == packet["target"]
+          and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
                or reply and row.get("subtype") == "thread_broadcast")

@@ -498,7 +498,8 @@ class SlackTests(unittest.TestCase):
         with self.assertRaises(bus.Hold):
             bus.api(TOKEN, "https://example.invalid/", {})
         for extra in [dict(edited=True), dict(files=[1]), dict(subtype="message_changed"),
-                      dict(attachments=[{}]), dict(text="altered"), dict(thread_ts="1700000000.000002")]:
+                      dict(type="reaction_added"), dict(attachments=[{}]), dict(text="altered"),
+                      dict(thread_ts="1700000000.000002")]:
             with self.assertRaises(bus.Hold):
                 bus.proof(dict(ROUTE, text=BODY), dict(dict(ts="1700000000.000001", text=BODY), **extra))
 
