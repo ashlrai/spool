@@ -551,7 +551,8 @@ class Storage:
         """The outermost tagged folders below the roots. In one that is in use, look on."""
         found, seen, roots = {}, set(), {}
         # The last is what an interrupted build of Spool itself leaves.
-        for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
+        for given, listed in [*((path, True) for path in GIVEN["CACHES"] or []),
+                              *[("~/Library/Application Support/Spool/build-cache", False)] * MAC]:
             root = os.path.normpath(self.home + given[1:] if given == "~" or given.startswith("~/") else given)
             marker = os.path.normcase(root)
             if marker in seen:
@@ -567,7 +568,7 @@ class Storage:
             else:
                 roots[marker] = root
                 continue
-            if given in (GIVEN["CACHES"] or []):
+            if listed:
                 self.refused[given] = why
         unseen = set(roots)
         model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))

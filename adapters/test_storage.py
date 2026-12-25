@@ -457,6 +457,25 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row.path for row in rows], [str(folder)])
         self.assertEqual(scanned.count(str(self.work)), 1)
 
+    def test_a_cache_scan_reads_the_list_of_cache_roots_once(self):
+        class Counting(list):
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+            def __contains__(self, value):
+                return any(item == value for item in self)
+
+        roots = Counting(str(self.root / f"missing/{n}") for n in range(20))
+        roots.reads = 0
+        self.given["CACHES"] = roots
+        models = storage.argparse.Namespace(found={})
+        told = storage.Storage(60)
+        list(told.caches(models))
+        self.assertEqual(len(told.refused), 20)
+        self.assertLessEqual(roots.reads, 20)
+
     def test_a_cache_root_inside_another_is_not_scanned_again(self):
         folder = self.work / "outer"
         roots = []
