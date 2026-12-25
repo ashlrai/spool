@@ -406,8 +406,8 @@ fn load_cache<T: Default + serde::de::DeserializeOwned>(
 }
 
 /// Only what routing needs for a crowded computer, without the full sample.
+// Legacy routing caches stored full samples; ignore their extra fields when reading.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Hint {
     observed_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -3692,3 +3692,32 @@ fn invalid_machine_history_path_errors_omit_parent_directories() {
     );
     assert!(!stderr.contains(home), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_reads_legacy_full_sample_entries() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let legacy = sample(p.now);
+    let history = json!({"machines": {(PEER): {"trend": [legacy.clone()], "scan_failed": false}}});
+    write(&path, history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let before = json!({"machines": {(PEER): legacy}}).to_string();
+    write(&routing, &before);
+    p.stub("ssh", &legacy);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(fs::read_to_string(&routing).unwrap(), before);
+    let mut updated = sample(p.now);
+    updated["cpu_busy_bps"] = json!(9500);
+    p.stub("ssh", &updated);
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 9500);
+    assert!(cached["machines"][PEER].get("platform").is_none());
+}
