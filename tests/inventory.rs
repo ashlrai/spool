@@ -2411,6 +2411,28 @@ fn machine_history_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
+fn machine_history_never_follows_a_symlinked_inventory_directory() {
+    let p = Pool::new();
+    let outside = p.root().join("outside");
+    let path = p.cache("compute", "local");
+    let target = outside.join(path.file_name().unwrap());
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    fs::create_dir_all(p.state()).unwrap();
+    std::os::unix::fs::symlink(&outside, p.state().join("inventory")).unwrap();
+    p.reject(&["compute"], "invalid machine history");
+    p.stub("ssh", &sample(p.now));
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("invalid machine history"), "{error}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+    assert!(!outside.join(format!("routing-{}.json", p.revision)).exists());
+    assert!(!outside.join(format!("compute-{}.lock", p.revision)).exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn routing_pressure_keeps_one_sample_for_each_machine() {
     let p = Pool::new();
     let path = p.cache("compute", PEER);

@@ -335,6 +335,20 @@ impl Machine {
     }
 }
 
+fn owned_dir(file: &Path, label: &str) -> Result<bool> {
+    let Some(dir) = file.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(true);
+    };
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            ensure!(meta.is_dir(), "{label}");
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The newest sample of each computer, so routing does not read the whole trend.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -353,6 +367,9 @@ impl Routing {
         Self::file_for(&history).ok_or_else(|| anyhow!("invalid machine history path"))
     }
     fn load(file: &Path) -> Result<Self> {
+        if !owned_dir(file, "invalid routing cache")? {
+            return Ok(Self::default());
+        }
         let meta = match fs::symlink_metadata(file) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -411,6 +428,9 @@ impl History {
             .join(format!("compute-{}.json", hash(pool)?)))
     }
     fn load(file: &Path) -> Result<Self> {
+        if !owned_dir(file, "invalid machine history")? {
+            return Ok(Self::default());
+        }
         let meta = match fs::symlink_metadata(file) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -443,7 +463,7 @@ impl History {
     /// Resolve the history once for the decision. Sampling can never block
     /// dispatch or run inside the queue's planning lock.
     pub fn for_route(state: &Path, pool: &Pool) -> Option<Self> {
-        if !state.join("inventory").is_dir() {
+        if !fs::symlink_metadata(state.join("inventory")).is_ok_and(|meta| meta.is_dir()) {
             return None;
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
@@ -538,9 +558,16 @@ fn sample_hosts(pool: &Pool, hosts: &[String]) -> (Readings, Map<String>) {
 }
 // The lock is held only here. A shift, the app and a person sample side by side.
 fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
-    let locked = fs::create_dir_all(file.parent().unwrap())
-        .map_err(anyhow::Error::from)
-        .and_then(|()| lock(&file.with_extension("lock")));
+    let locked = owned_dir(file, "invalid machine history").and_then(|exists| {
+        if !exists {
+            fs::create_dir_all(file.parent().unwrap())?;
+        }
+        let guard = file.with_extension("lock");
+        if let Ok(meta) = fs::symlink_metadata(&guard) {
+            ensure!(meta.is_file(), "invalid machine history");
+        }
+        lock(&guard)
+    });
     let mut h = History::load(file).unwrap_or_default();
     let before = serde_json::to_vec(&h).ok();
     h.receive(readings);
