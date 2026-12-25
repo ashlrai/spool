@@ -272,7 +272,9 @@ def project(result, op, actor, scope, offset):
         if not offset:
             # Later pages continue this one. Do not repeat the whole roster.
             page["agents"] = members = [profile(a) for a in members]
-        ids = {a["id"] for a in members if isinstance(a, dict) and matches(a.get("id"), KEY)}
+            ids = {a["id"] for a in members}
+        else:
+            ids = {a["id"] for a in members if isinstance(a, dict) and matches(a.get("id"), KEY)}
         require(len(ids) == len(members) and actor in ids)
         rows = [note(m, revision) for m in rows]
         require(all(m["author"] in ids for m in rows))

@@ -633,6 +633,18 @@ print(json.dumps(packet))
                 m.project(dict(row, agents=bad, memories=notes[12:], next_offset=None),
                           "brief", "alice", SCOPE, 12)
 
+    def test_first_brief_page_validates_each_member_id_once(self):
+        agents = [dict(id=f"member{i}", role="agent", channel="local", provider="custom") for i in range(16)]
+        agents[0]["id"] = "alice"
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=0,
+                   agents=agents, memories=[], next_offset=None)
+        with patch.object(m, "matches", wraps=m.matches) as check:
+            view = m.project(row, "brief", "alice", SCOPE, 0)
+        self.assertEqual(view["agents"], agents)
+        member_ids = {a["id"] for a in agents}
+        id_checks = sum(1 for c in check.call_args_list if c.args == (c.args[0], m.KEY) and c.args[0] in member_ids)
+        self.assertEqual(id_checks, len(agents))
+
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)
         row = {"id": "relay-" + "f" * 48, "from": "operator", "to": "alice", "at": 4, "text": "Reported."}
