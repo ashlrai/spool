@@ -355,21 +355,48 @@ class KeepTests(unittest.TestCase):
         with updater.exclusive(other / "software.lock"):
             pass  # They go on.
 
-    def test_a_factory_that_nobody_can_open_or_read_holds_nothing_up(self):
+    def test_an_unreadable_existing_factory_lock_holds_the_staged_exchange(self):
         tool, state = self.tool(), self.factory("here")
+        other = self.factory("other")
+        self.github.publish("v1.1.0")
+        old = tool.read_bytes()
+        real = updater.exclusive
+        for fault in (state / "software.lock", other / "queue/worker.lock"):
+            def closed(path, wait=0):
+                if path == fault:
+                    raise PermissionError(path)
+                return real(path, wait)
+            with patch.object(updater, "exclusive", side_effect=closed):
+                report = self.keep()
+            row = self.row(report, tool)
+            self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0), fault)
+            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual(tool.read_bytes(), old)
+            self.now += 300
+        # lstat must not mistake an inaccessible path for an absent lock.
+        real_stat = Path.lstat
+        fault = other / "software.lock"
+        def unreadable(path, *args, **kwargs):
+            if path == fault:
+                raise PermissionError(path)
+            return real_stat(path, *args, **kwargs)
+        with patch.object(Path, "lstat", unreadable):
+            report = self.keep()
+        row = self.row(report, tool)
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0))
+        self.assertEqual(tool.read_bytes(), old)
+        self.now += 300
+        # Once the same locks are known idle, no new approval or stage is required.
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    def test_an_absent_factory_registration_holds_nothing_up(self):
+        tool = self.tool()
+        self.factory("here")
         self.factory("gone")
         shutil.rmtree(self.home / "gone")
         (self.home / ".config/spool/factories/broken.json").write_text("{")
         self.github.publish("v1.1.0")
-        real = updater.exclusive
-
-        def closed(path, wait=0):
-            if state in path.parents:
-                raise PermissionError(path)
-            return real(path, wait)
-
-        with patch.object(updater, "exclusive", side_effect=closed):
-            self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
 
     def test_in_a_pause_the_app_reads_that_it_can_end_now(self):
         tool, app = self.tool(), self.bundle()
