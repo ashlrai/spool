@@ -1340,6 +1340,56 @@ fn a_pressable_static_text_is_not_swallowed_or_hidden_by_its_parent() {
     assert!(view.target("Details").unwrap().is_some());
 }
 
+#[test]
+fn static_text_with_an_empty_value_falls_back_to_its_name() {
+    let text = |name: &str| view::Part {
+        role: "StaticText".into(),
+        name: name.into(),
+        value: Some(String::new()),
+        ..Default::default()
+    };
+    let row = |number: usize| view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![text(&format!("Room {number}"))],
+        ..Default::default()
+    };
+    let view_for = |number: usize| {
+        let list = view::Part {
+            role: "List".into(),
+            kids: vec![row(number)],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![text("Total"), list],
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let first = view_for(1);
+    let shown = first.show(None);
+    assert!(shown.contains("text \"Total\"\n"), "{shown}");
+    assert!(shown.contains("row \"Room 1\" @"), "{shown}");
+    let second = view_for(2);
+    let reference = |view: &view::View| {
+        view.lines
+            .iter()
+            .find(|line| line.part.role == "Row")
+            .unwrap()
+            .reference
+            .clone()
+    };
+    assert_ne!(reference(&first), reference(&second));
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]

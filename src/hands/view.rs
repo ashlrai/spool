@@ -207,7 +207,11 @@ impl Part {
                 continue;
             }
             if kid.role == "StaticText" {
-                let text = kid.value.as_ref().unwrap_or(&kid.name);
+                let text = kid
+                    .value
+                    .as_ref()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(&kid.name);
                 if !text.is_empty() && !to.contains(text) {
                     to.push(text.clone());
                 }
@@ -226,6 +230,7 @@ impl Part {
         let own = self
             .value
             .as_deref()
+            .filter(|v| !v.is_empty())
             .or((self.role == "StaticText").then_some(self.name.as_str()))
             .filter(|v| holds && !v.is_empty());
         own.or_else(|| self.kids.iter().find_map(Part::first))
@@ -238,7 +243,10 @@ impl Part {
         if self.foreign || self.lists() || !buttons && self.role.ends_with("Button") {
             return;
         }
-        let text = self.value.as_deref().filter(|_| self.role == "StaticText");
+        let text = self
+            .value
+            .as_deref()
+            .filter(|v| self.role == "StaticText" && !v.is_empty());
         let text = text.unwrap_or(&self.name);
         if !text.is_empty() {
             to.push(text);
@@ -485,7 +493,11 @@ impl View {
             "ScrollBar" | "Splitter" | "Column" | "ValueIndicator" | "GrowArea" | "Ruler" => true,
             "MenuItem" => !part.choice(),
             "StaticText" => {
-                part.name = part.value.take().unwrap_or(part.name);
+                part.name = part
+                    .value
+                    .take()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(part.name);
                 part.name.is_empty() || !part.usable() && said.contains(&part.name)
             }
             _ => ["ZoomButton", "FullScreenButton", "MinimizeButton"].contains(&part.kind.as_str()),
