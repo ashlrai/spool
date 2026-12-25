@@ -1034,6 +1034,15 @@ class DevinCommandTests(unittest.TestCase):
         ):
             devin.inventory()
 
+    def test_expired_inventory_command_is_reported_as_a_deadline(self):
+        with (
+            patch(
+                "subprocess.run", side_effect=subprocess.TimeoutExpired("devin", 1)
+            ),
+            self.assertRaises(TimeoutError),
+        ):
+            devin.inventory()
+
     def test_timeout_is_reported_apart_from_other_failures(self):
         message = "Devin did not answer within 20 seconds; check the connection and try again"
         for slow in (

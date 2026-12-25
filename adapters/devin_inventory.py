@@ -252,6 +252,8 @@ def inventory(included_only=False):
                         timeout=remaining,
                         **detached
                     )
+                except subprocess.TimeoutExpired as err:
+                    raise TimeoutError("Devin inventory deadline exceeded") from err
                 except TimeoutError:
                     raise
                 except OSError as err:
