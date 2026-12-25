@@ -140,7 +140,11 @@ impl Options {
         let mut context = BTreeSet::new();
         for name in &self.context {
             ensure!(
-                !seen.contains(name),
+                !seen.contains(name)
+                    && !self
+                        .write
+                        .iter()
+                        .any(|write| same_file(&root.join(write), &root.join(name))),
                 "file {name:?} is listed in both --write and --context; remove it from --context"
             );
             ensure!(
