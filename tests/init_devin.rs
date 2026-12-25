@@ -1156,3 +1156,24 @@ fn unreadable_devin_workspace_names_the_flag_and_path() {
     );
     assert!(!root.join("kit").exists());
 }
+
+#[test]
+fn opus_and_fable_without_track_also_name_all_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (worker, expected) in [
+        (
+            "opus",
+            "--connect opus requires --track claude-cli or claude-cli-dual and --all-in",
+        ),
+        (
+            "fable",
+            "--connect fable requires --track claude-cli or claude-cli-dual with fable and --all-in",
+        ),
+    ] {
+        let err = invoke(root, &["init", "kit", "--connect", worker], 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{worker}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
