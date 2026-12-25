@@ -66,7 +66,7 @@ pub(crate) enum Pressure {
 fn plain_label(value: Option<&str>) -> bool {
     value.is_none_or(|text| {
         let lower = text.to_ascii_lowercase();
-        !text.is_empty()
+        !text.trim().is_empty()
             && text.len() <= 80
             && text.chars().all(|c| !c.is_control())
             && !lower.contains("serial")

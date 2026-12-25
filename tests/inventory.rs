@@ -3464,3 +3464,45 @@ fn machine_history_never_follows_a_symlinked_state_directory() {
             .exists()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn compute_rejects_whitespace_only_machine_labels() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for (field, value) in [
+        ("model", json!("   ")),
+        ("processor", json!("   ")),
+        (
+            "model_servers",
+            json!([{"name": "   ", "memory_bytes": 0, "cpu_ms": 0}]),
+        ),
+    ] {
+        let mut row = sample(p.now);
+        row[field] = value;
+        p.stub("ssh", &row);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert!(peer["sample"].is_null());
+        assert!(
+            peer["scan_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid machine sample")
+        );
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut good = sample(p.now);
+    good["model"] = json!("MacBook Pro, M5 Max");
+    good["processor"] = json!("Apple M5 Max");
+    good["model_servers"] = json!([{"name": "LM Studio", "memory_bytes": 0, "cpu_ms": 0}]);
+    let history = json!({"machines":{"local":{"trend":[good],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["sample"]["model"], "MacBook Pro, M5 Max");
+    assert_eq!(local["sample"]["processor"], "Apple M5 Max");
+    assert_eq!(local["sample"]["model_servers"][0]["name"], "LM Studio");
+}
