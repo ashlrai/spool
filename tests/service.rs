@@ -1432,3 +1432,34 @@ fn a_deleted_pool_found_through_a_relative_link_is_not_waited_for() {
     assert!(done.is_some(), "service run is still waiting");
     assert!(status.success());
 }
+
+#[test]
+fn a_signal_is_reported_even_after_a_json_error() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let noisy = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" --kept "*)
+    echo '{"status":"error","error":"stale json error"}'
+    touch "$here/printed"
+    exec sleep 60;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("noisy");
+    executable(&new, noisy);
+    fs::rename(new, place.program()).unwrap();
+
+    assert!(kill(place.pid("usage"), libc::SIGKILL));
+    place.until_status("usage", "failed");
+    place.hurry();
+    place.until_status("usage", "running");
+    place.until("json output", || place.tools().join("printed").exists());
+
+    assert!(kill(place.pid("usage"), libc::SIGKILL));
+    let row = place.until_status("usage", "failed");
+    assert!(says(&row, "error", "signal: 9"), "{row}");
+    assert!(row["ended"].is_null(), "{row}");
+    place.end();
+}
