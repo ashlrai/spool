@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     ops::Range,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How much of it each reader gets.
@@ -153,7 +153,15 @@ pub(crate) fn each(valid: Vec<String>, read: impl FnMut(&[u8]) -> bool + Send + 
 
 pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     valid: Vec<S>,
+    read: impl FnMut(&[u8]) -> bool + Send + 'static,
+) {
+    each_within(valid, read, PATIENCE);
+}
+
+pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
+    valid: Vec<S>,
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
+    patience: Duration,
 ) {
     assert!(
         !valid.is_empty(),
@@ -188,12 +196,25 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
         let (input, bytes) = *given.lock().unwrap();
         format!("input {input} ({bytes} bytes)")
     };
-    if end.recv_timeout(PATIENCE) == Err(mpsc::RecvTimeoutError::Timeout) {
-        panic!(
-            "no answer within {} seconds to {}; make the reader return for every input",
-            PATIENCE.as_secs(),
-            last()
-        );
+    let mut progress = (0, 0);
+    let mut idle = Instant::now();
+    loop {
+        match end.recv_timeout(Duration::from_millis(10)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = *given.lock().unwrap();
+                if now != progress {
+                    progress = now;
+                    idle = Instant::now();
+                } else if idle.elapsed() >= patience {
+                    panic!(
+                        "no answer within {} seconds to {}; make the reader return for every input",
+                        patience.as_secs(),
+                        last()
+                    );
+                }
+            }
+            _ => break,
+        }
     }
     let took = match worker.join() {
         Ok(Some(took)) => took,

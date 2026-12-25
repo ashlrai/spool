@@ -213,6 +213,23 @@ fn reader_finishes_cleaning_up_before_each_returns() {
 }
 
 #[test]
+fn a_busy_reader_is_not_cut_off_by_the_total_time() {
+    use std::time::Duration;
+    let mut answered = 0usize;
+    odd::each_within(
+        vec!["[1]".to_string()],
+        move |_| {
+            answered += 1;
+            if answered <= 20 {
+                std::thread::sleep(Duration::from_millis(35));
+            }
+            true
+        },
+        Duration::from_millis(500),
+    );
+}
+
+#[test]
 fn reader_input_is_not_copied_into_a_panic_log() {
     let secret = "a-corpus-secret".to_string();
     let input = secret.clone();
