@@ -477,43 +477,28 @@ impl Rule {
 }
 
 impl Challenge {
+    /// The one example that some kinds can build without a search.
+    fn direct(self) -> Option<Numbers> {
+        let n = u8::try_from(self.n).ok()?;
+        match self.rule {
+            Checks => {
+                let d = n.checked_mul(2)?;
+                Some([n.checked_mul(3)?, 2, d.checked_sub(1)?, d])
+            }
+            Grant => {
+                let four = n.checked_mul(4)?;
+                let (c, s) = (four.checked_sub(1)?, four.checked_add(2)?);
+                Some([n.checked_mul(2)?, 2, c, s])
+            }
+            Pause if n.is_multiple_of(2) => Some([5, 2, n / 2, 6]),
+            Pause => Some([3, 2, n, 4]),
+            Tie => Some([1, 2, n.checked_mul(2)?, n.checked_mul(4)?]),
+            _ => None,
+        }
+    }
+
     fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
-        if self.rule == Checks
-            && let Ok(n) = u8::try_from(self.n)
-            && let Some(a) = n.checked_mul(3)
-            && let Some(d) = n.checked_mul(2)
-            && let Some(c) = d.checked_sub(1)
-        {
-            let values = [a, 2, c, d];
-            return (self.rule.covers(values) && check(values)).then_some(values);
-        }
-        if self.rule == Grant
-            && let Ok(n) = u8::try_from(self.n)
-            && let Some(a) = n.checked_mul(2)
-            && let Some(four) = n.checked_mul(4)
-            && let Some(c) = four.checked_sub(1)
-            && let Some(s) = four.checked_add(2)
-        {
-            let values = [a, 2, c, s];
-            return (self.rule.covers(values) && check(values)).then_some(values);
-        }
-        if self.rule == Pause
-            && let Ok(n) = u8::try_from(self.n)
-        {
-            let (a, c, s) = if n.is_multiple_of(2) {
-                (5, n / 2, 6)
-            } else {
-                (3, n, 4)
-            };
-            let values = [a, 2, c, s];
-            return (self.rule.covers(values) && check(values)).then_some(values);
-        }
-        if self.rule == Tie
-            && let Ok(n) = u8::try_from(self.n)
-            && let Some(c) = n.checked_mul(2)
-            && let Some(s) = n.checked_mul(4)
-        {
-            let values = [1, 2, c, s];
+        if let Some(values) = self.direct() {
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
         if self.rule == Turn {
