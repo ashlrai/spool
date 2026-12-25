@@ -82,6 +82,26 @@ fn verb_schema() -> Value {
 #[path = "../src/hands/serve.rs"]
 mod serve;
 
+struct Counting;
+
+thread_local! {
+    static ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        ALLOCS.with(|n| n.set(n.get() + 1));
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
 // Stands in for an agent. It talks to the server it was given and keeps the
 // answers for the test.
 const WORKER: &str = r#"
@@ -1908,6 +1928,66 @@ fn a_top_level_foreign_window_blocks_pictures_of_the_app() {
     let (found, blocked) = clean.window().expect("app window");
     assert_eq!(found.window, 7);
     assert!(!blocked);
+}
+
+#[test]
+fn comparing_views_does_not_rebuild_line_lists() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let view_of = |items: &[String]| {
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: items.iter().map(|s| text(s)).collect(),
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let mut before_items: Vec<_> = (0..200).map(|i| format!("Item {i}")).collect();
+    before_items.push("Old".into());
+    let mut after_items: Vec<_> = (0..200).map(|i| format!("Item {i}")).collect();
+    after_items.push("New".into());
+    let before = view_of(&before_items);
+    let same = view_of(&before_items);
+    let after = view_of(&after_items);
+
+    ALLOCS.with(|n| n.set(0));
+    assert!(before.same(&same));
+    assert_eq!(ALLOCS.with(|n| n.get()), 0);
+
+    ALLOCS.with(|n| n.set(0));
+    assert_eq!(before.changes(&same), "Nothing changed in its windows.\n");
+    assert_eq!(ALLOCS.with(|n| n.get()), 1);
+
+    ALLOCS.with(|n| n.set(0));
+    assert_eq!(
+        before.changes(&after),
+        "-   text \"Old\"\n+   text \"New\"\n"
+    );
+    let allocs = ALLOCS.with(|n| n.get());
+    assert!(allocs <= 12, "{allocs} allocations");
+
+    let dup_before = view_of(&["A".into(), "B".into(), "A".into()]);
+    let dup_after = view_of(&["A".into(), "C".into()]);
+    assert_eq!(
+        dup_before.changes(&dup_after),
+        "-   text \"B\"\n-   text \"A\"\n+   text \"C\"\n"
+    );
+    let order_before = view_of(&["A".into(), "B".into()]);
+    let order_after = view_of(&["B".into(), "A".into()]);
+    assert_eq!(
+        order_before.changes(&order_after),
+        "Some lines are in another order now. Use see to read them.\n"
+    );
 }
 
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
