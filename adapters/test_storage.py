@@ -1401,6 +1401,20 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(report["complete"])
         self.assertEqual(first.exists() + second.exists(), 1)
 
+    def test_a_sweep_that_runs_out_of_time_while_rechecking_a_removal_says_so(self):
+        folder = self.target()
+        measure = storage.Storage.measure
+
+        def slow(told, row, path, busy, moved=False, since=None):
+            if moved:
+                told.end = 0
+            return measure(told, row, path, busy, moved=moved, since=since)
+
+        with patch.object(storage.Storage, "measure", slow):
+            report = self.sweep("--free", "all")
+        self.assertFalse(report["complete"])
+        self.assertTrue(folder.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
