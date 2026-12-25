@@ -32,6 +32,7 @@ class InventoryTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         (self.root / ".claude").mkdir()
         self.calls = []
+        cloud.present.cache_clear()
         for item in (patch.object(cloud, "SEARCH", (self.root,)),
                      patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))):
             item.start()
@@ -230,6 +231,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(set(report["providers"]), set(VERSION))
         self.assertEqual(report["providers"]["codex"], cloud.empty("failed"))
         self.assertEqual(report["providers"]["claude"], cloud.empty("missing"))
+
+    def test_repeated_mac_computer_use_checks_each_app_bundle_once(self):
+        checked = []
+
+        def is_file(file):
+            if ".app" in str(file):
+                checked.append(file)
+            return False
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file):
+            for _ in range(16):
+                self.assertEqual(cloud.computer_use(),
+                                 {"freefall": False, "noca": False, "chatgpt_desktop": False})
+        self.assertEqual(len(checked), 4)
+        self.assertEqual(len(set(checked)), 4)
 
     def test_computer_use_detection_never_starts_clients(self):
         for name in ("freefall","noca"):

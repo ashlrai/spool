@@ -86,6 +86,7 @@ def executable_in(name, entries, windows):
     return None
 
 
+@lru_cache(maxsize=16)
 def present(path):
     try:
         return path.is_file()
