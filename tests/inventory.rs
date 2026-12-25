@@ -3380,3 +3380,44 @@ fn compute_rejects_disk_available_bytes_below_free_bytes() {
         assert_eq!(peer["sample"]["disk_available_bytes"], available);
     }
 }
+
+#[test]
+fn sign_in_reports_reject_an_empty_provider_map() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let empty = json!({
+        "version": 1,
+        "observed_at": p.now,
+        "platform": "linux",
+        "providers": {}
+    });
+    write(&path, empty.to_string());
+    let offline = p.ok(&["access"]);
+    let local = &offline["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert!(
+        local["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
+    #[cfg(unix)]
+    {
+        let peer_path = p.cache("access", PEER);
+        let saved = sign_ins(p.now);
+        write(&peer_path, saved.to_string());
+        p.stub("ssh", &empty);
+        let refreshed = p.ok(&["access", "--host", PEER, "--refresh"]);
+        let peer = &refreshed["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert_eq!(peer["fresh"], false);
+        assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+        assert!(
+            peer["scan_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid sign-in report")
+        );
+    }
+}
