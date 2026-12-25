@@ -129,15 +129,23 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:()=>void;dock:()=>void}){
+type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
+/** A draft belongs to the current factory, not whether its panel is open. */
+export function Leader(props:LeaderProps){
   const [input,setInput]=useLasting('leader.text','')
+  return props.app.panel||props.state.layout.orb?<LeaderPanel {...props} input={input} setInput={setInput}/>:null
+}
+function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:string;setInput:(text:string)=>void}){
   const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)
   const ref=useRef<HTMLDivElement>(null)
+  const aside=useRef<HTMLElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
+  // Only hand off focus from the panel itself after a deliberate open before its reading.
+  useLayoutEffect(()=>{if(app.panel&&ready&&document.activeElement===aside.current)box.current?.focus()},[app.panel,ready])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
@@ -164,7 +172,7 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
   const {side,leader:width,orb}=state.layout,recipient=profile.name.trim()||'the leader'
-  return <aside className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
+  return <aside ref={aside} className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
         width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
     <Head state={state}>
