@@ -2,24 +2,24 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "3140ad76d6455a17fbcee90705d38aa05988371b",
- "read_at": "2026-12-25T09:34:26Z",
+ "commit": "6c73cec051c85e81d112e16355935468fe7b8d5f",
+ "read_at": "2026-12-25T15:49:34Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 4,
- "changes": 3476,
- "verified": 3346,
+ "changes": 4699,
+ "verified": 4569,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 2072,
+ "written_by_loop": 3162,
  "last_7_days": {
-  "changes": 3476,
-  "verified": 3346
+  "changes": 4699,
+  "verified": 4569
  },
- "merges": 560,
- "verified_merges": 545,
+ "merges": 590,
+ "verified_merges": 575,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 60,
+ "minutes_to_land": 89,
  "releases": 12,
  "stars": 1,
  "agents": [
@@ -27,43 +27,43 @@
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 1621
+   "changes": 1655
   },
   {
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 900
+   "changes": 1291
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 413
-  },
-  {
-   "id": "grok",
-   "name": "Grok Build",
-   "mark": "grok",
-   "changes": 88
+   "changes": 1020
   },
   {
    "id": "anthropic",
    "name": "Anthropic",
    "mark": "anthropic",
-   "changes": 55
+   "changes": 110
+  },
+  {
+   "id": "grok",
+   "name": "Grok Build",
+   "mark": "grok",
+   "changes": 91
+  },
+  {
+   "id": "glm",
+   "name": "Z.ai",
+   "mark": "zai",
+   "changes": 70
   },
   {
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
    "changes": 40
-  },
-  {
-   "id": "glm",
-   "name": "Z.ai",
-   "mark": "zai",
-   "changes": 39
   },
   {
    "id": "instinct",
@@ -81,7 +81,7 @@
    "id": "Ashlr Dot",
    "name": "Ashlr Dot",
    "mark": null,
-   "changes": 1
+   "changes": 2
   }
  ],
  "people": [
@@ -693,9 +693,45 @@
     1
    ],
    [
-    "2026-12-25T09:34:26Z",
+    "2026-12-25T10:00:00Z",
     3476,
     3346,
+    1
+   ],
+   [
+    "2026-12-25T11:00:00Z",
+    3481,
+    3351,
+    1
+   ],
+   [
+    "2026-12-25T12:00:00Z",
+    3496,
+    3366,
+    1
+   ],
+   [
+    "2026-12-25T13:00:00Z",
+    3499,
+    3369,
+    1
+   ],
+   [
+    "2026-12-25T14:00:00Z",
+    3503,
+    3373,
+    1
+   ],
+   [
+    "2026-12-25T15:00:00Z",
+    4670,
+    4540,
+    1
+   ],
+   [
+    "2026-12-25T15:49:34Z",
+    4699,
+    4569,
     1
    ]
   ]
@@ -1707,6 +1743,76 @@
     1798189200,
     2,
     2
+   ],
+   [
+    1798193700,
+    3,
+    3
+   ],
+   [
+    1798195500,
+    2,
+    2
+   ],
+   [
+    1798196400,
+    4,
+    4
+   ],
+   [
+    1798198200,
+    7,
+    7
+   ],
+   [
+    1798199100,
+    4,
+    4
+   ],
+   [
+    1798202700,
+    3,
+    3
+   ],
+   [
+    1798206300,
+    4,
+    4
+   ],
+   [
+    1798208100,
+    2,
+    2
+   ],
+   [
+    1798209000,
+    1096,
+    1096
+   ],
+   [
+    1798209900,
+    69,
+    69
+   ],
+   [
+    1798210800,
+    19,
+    19
+   ],
+   [
+    1798211700,
+    7,
+    7
+   ],
+   [
+    1798212600,
+    2,
+    2
+   ],
+   [
+    1798213500,
+    1,
+    1
    ]
   ]
  },
