@@ -168,7 +168,10 @@ _TABLE = r"""
     if (tables.length !== 1) return '';
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+    var accountControls;
+    ACCOUNT_CHECK
+    if (accountControls === undefined &&
         document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
     for (const body of Array.from(table.tBodies)) {
         for (const tr of Array.from(body.rows)) {
@@ -183,11 +186,14 @@ _TABLE = r"""
     }
     const total = table.getAttribute('aria-rowcount');
     if (total !== null && total !== String(rows.length + 1)) return '';
-    ACCOUNT_CHECK
 """
 
 _BUTTONS = r"""
-    for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]'));
+    if (accountControls.some(control => /pagination/i.test(control.getAttribute('aria-label') || '') ||
+        ((control.tagName || '').toUpperCase() === 'A' &&
+         /^(?:next|prev)$/i.test(control.getAttribute('rel') || '')))) return '';
+    for (const b of accountControls) {
         const name = text(b);
         const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));

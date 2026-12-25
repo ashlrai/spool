@@ -843,6 +843,36 @@ if (checks !== 10) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_account_buttons_share_the_pagination_scan(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", visible._BUTTONS)
+        harness = r"""
+function project() {
+    let scans = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const visible = () => true;
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const grantTable = {
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+      tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+          getAttribute:()=>null, querySelector:()=>null}]}],
+      closest:()=>null, querySelector:()=>null, getAttribute:()=>null
+    };
+    const control = {value:"Example", getAttribute:()=>null, querySelector:()=>null, closest:()=>null};
+    const document = {querySelectorAll:s => {
+        scans++;
+        return s === "table" ? [grantTable] : s.startsWith("button") ? [control] : [];
+    }};
+    BODY
+    return {scans, count:rows.length, accounts};
+}
+const {scans, count, accounts} = project();
+if (count !== 1 || JSON.stringify(accounts) !== '["Example"]') process.exit(1);
+if (scans !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_account_offered_in_an_open_menu_is_not_the_selected_one(self):
         harness = r"""
 const button = (value, role) => ({value, getAttribute:()=>null, querySelector:()=>null,
