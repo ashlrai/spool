@@ -343,6 +343,12 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_run_rejects_relative_and_network_profiles(self):
+        for bad in (Path("relative") / ".claude", Path("//evil/share/.claude"), Path(r"\\evil\share\.claude")):
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+                with self.assertRaises(cloud.Invalid):
+                    cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=bad)
+
     def test_environment_resolves_the_home_folder_once(self):
         reads = []
         home = self.root / "home"
