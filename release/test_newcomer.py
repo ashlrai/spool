@@ -858,32 +858,24 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(list(self.tried()), ["app"])
         self.assertEqual(len(reads), 0)
 
-    def test_a_failed_repeat_install_is_not_read(self):
-        real_start = newcomer.start
-        self.installer = 'if [ -e ~/.local/bin/spool ]; then exit 1; fi; mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
-        reads = []
+    def test_a_failed_repeat_install_reports_the_installed_file(self):
+        changed = hashlib.sha256((PROGRAM + "# changed\n").encode()).hexdigest()
+        self.installer = (
+            'if [ -e ~/.local/bin/spool ]; then echo "# changed" >> ~/.local/bin/spool; exit 1; fi; '
+            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        )
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["again"])
+        self.assertNotIn("After:  None", failed["again"])
+        self.assertIn(changed, failed["again"])
 
-        def counted_program(*argv, **options):
-            if newcomer.LOOK in argv:
-                reads.append(argv)
-            return real_start(*argv, **options)
-
-        with patch.object(newcomer, "start", counted_program):
-            self.assertEqual(list(self.tried(FEDORA)), ["again"])
-        self.assertEqual(len(reads), 1)
-
+        (self.root / ".local/bin/spool").unlink()
         self.installer = 'mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || cp "$PROGRAM" ~/.local/bin/spool'
-        self.app = f"if [ -e {newcomer.MAC} ]; then exit 1; fi; {APP}"
-        app_reads = []
-
-        def counted_app(*argv, **options):
-            if newcomer.LOOK in argv and newcomer.MAC in argv:
-                app_reads.append(argv)
-            return real_start(*argv, **options)
-
-        with patch.object(newcomer, "start", counted_app):
-            self.assertEqual(list(self.tried()), ["app"])
-        self.assertEqual(len(app_reads), 1)
+        self.app = f'if [ -e {newcomer.MAC} ]; then echo "# changed" >> {newcomer.MAC}; exit 1; fi; {APP}'
+        failed = self.tried()
+        self.assertEqual(list(failed), ["app"])
+        self.assertNotIn("After:  None", failed["app"])
+        self.assertIn(changed, failed["app"])
 
 
 class LookTests(unittest.TestCase):
