@@ -465,6 +465,9 @@ class Door(BaseHTTPRequestHandler):
             or any(v.strip().lower() != "chunked" for v in codings)
         ):
             raise Refused(502, "the service sent an answer whose length was not clear")
+        # No upgrade was asked for, so the bytes after this are not HTTP.
+        if answer.status == 101:
+            raise Refused(502, "the service tried to switch protocols, where a key could not be seen")
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
