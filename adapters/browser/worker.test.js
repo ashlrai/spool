@@ -986,3 +986,26 @@ test("an alarm after a failed startup or install re-reads disabled settings and 
   assert.deepEqual(clearFail.opened, []);
   assert.deepEqual(clearFail.sent, []);
 });
+
+test("losing site access during a read stops retries and names the cause", async () => {
+  const denied = [];
+  const w = worker({
+    denied,
+    read: ({ n }) => {
+      if (n !== 1) return;
+      denied.push("https://claude.ai/*");
+      throw Error("private");
+    },
+  });
+  await w.click();
+  assert.equal(w.reads.length, 1);
+  assert.deepEqual(w.closed, [1]);
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.match(w.titles.at(-1),
+    /claude: dashboard unavailable\. Site access is off\. Allow it in chrome:\/\/extensions\./);
+  assert.doesNotMatch(w.titles.at(-1), /private/);
+  denied.length = 0;
+  await w.tick();
+  assert.deepEqual(w.sent[1].payload.rows, rows);
+  assert.match(w.titles.at(-1), /claude: accepted/);
+});
