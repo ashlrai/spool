@@ -634,6 +634,17 @@ fn the_reset_marker_does_not_write_through_a_symlink() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_reset_marker_link_is_not_evidence_of_a_check() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, d.path().join(OWN)).unwrap();
+    assert!(!by_itself(d.path()));
+}
+
 #[test]
 fn a_reading_is_judged_without_hashing_the_pool_again() {
     let (p, mut l, view) = fixture();
