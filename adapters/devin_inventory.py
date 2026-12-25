@@ -191,16 +191,16 @@ def eligible(report, uid, preview):
 
 
 def inventory(included_only=False):
-    names = ("USERPROFILE", "HOME") if os.name == "nt" else ("HOME",)
-    home = next(
-        (v for v in (os.getenv(name) for name in names) if v and Path(v).is_absolute()),
-        None,
-    )
-    if not home:
-        var = "USERPROFILE" if os.name == "nt" else "HOME"
+    def env_path(*names):
+        for name in names:
+            value = os.getenv(name)
+            if value and Path(value).is_absolute():
+                return value
         raise MissingEnvironment(
-            f"{var} must be set to an absolute path; set {var} and try again"
+            f"{names[0]} must be set to an absolute path; set {names[0]} and try again"
         )
+
+    home = env_path("USERPROFILE", "HOME") if os.name == "nt" else env_path("HOME")
     entries = [
         entry
         for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
@@ -208,12 +208,7 @@ def inventory(included_only=False):
     ]
     env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
-        systemroot = os.getenv("SYSTEMROOT")
-        if not (systemroot and Path(systemroot).is_absolute()):
-            raise MissingEnvironment(
-                "SYSTEMROOT must be set to an absolute path; set SYSTEMROOT and try again"
-            )
-        env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
+        env.update(USERPROFILE=home, SYSTEMROOT=env_path("SYSTEMROOT"))
     else:
         if os.pathsep not in home:
             entries.append(str(Path(home) / ".local/bin"))
