@@ -873,3 +873,30 @@ fn capturing_a_reading_does_not_reload_the_ledger() {
     assert_eq!(report["offer"]["observed_at"], at);
     assert_eq!(LEDGER_LOADS.with(|count| count.get()), 1);
 }
+
+#[test]
+fn capturing_after_a_pool_change_explains_what_happened_and_what_to_do() {
+    let (mut p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let old_key = hash(&p).unwrap();
+    p.groups.get_mut("claude").unwrap().limit += 1;
+    let error = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(old_key),
+            all_in: false,
+        },
+        &b""[..],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "pool changed since this browser reading started; review the pool and take a new reading"
+    );
+}

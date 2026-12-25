@@ -567,7 +567,10 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
 fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Result<Value> {
     let key = pool_hash(pool)?;
     if let Some(pin) = options.pool_sha256.as_deref() {
-        ensure!(pin == key, "review the changed pool first");
+        ensure!(
+            pin == key,
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
     }
     let mut saved = None;
     if options.refresh || options.capture {
