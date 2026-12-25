@@ -1,6 +1,12 @@
 //! Only the current child of a pinned plan can run. Promotion history is
 //! authoritative after a crash between publication and a progress update.
 use super::*;
+use std::{
+    ffi::OsStr,
+    io::Write,
+    os::fd::OwnedFd,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -39,28 +45,310 @@ struct Ticket {
     progress: Progress,
 }
 
-fn registered_dir(q: &Queue) -> Result<PathBuf> {
-    let dir = q.dir.join("registered");
-    match dir.symlink_metadata() {
-        Ok(meta) => ensure!(meta.is_dir(), "invalid plan registration directory"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+mod sys {
+    use std::{
+        ffi::{CString, OsStr, OsString, c_char, c_int, c_uint},
+        fs::File,
+        io,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Path,
+    };
+
+    #[cfg(target_os = "macos")]
+    type Mode = u16;
+    #[cfg(target_os = "linux")]
+    type Mode = u32;
+
+    #[cfg(target_os = "macos")]
+    const O_CREAT: c_int = 0x0200;
+    #[cfg(target_os = "macos")]
+    const O_EXCL: c_int = 0x0800;
+    #[cfg(target_os = "macos")]
+    const O_NOFOLLOW: c_int = 0x0100;
+    #[cfg(target_os = "macos")]
+    const O_DIRECTORY: c_int = 0x10_0000;
+    #[cfg(target_os = "macos")]
+    const O_CLOEXEC: c_int = 0x100_0000;
+    #[cfg(target_os = "macos")]
+    const AT_FDCWD: c_int = -2;
+    #[cfg(target_os = "macos")]
+    const AT_REMOVEDIR: c_int = 0x0080;
+    #[cfg(target_os = "macos")]
+    const ELOOP: i32 = 62;
+    #[cfg(target_os = "macos")]
+    const F_GETPATH: c_int = 50;
+
+    #[cfg(target_os = "linux")]
+    const O_CREAT: c_int = 0x0040;
+    #[cfg(target_os = "linux")]
+    const O_EXCL: c_int = 0x0080;
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    const O_NOFOLLOW: c_int = 0x8000;
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    const O_NOFOLLOW: c_int = 0x2_0000;
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    const O_DIRECTORY: c_int = 0x4000;
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    const O_DIRECTORY: c_int = 0x1_0000;
+    #[cfg(target_os = "linux")]
+    const O_CLOEXEC: c_int = 0x8_0000;
+    #[cfg(target_os = "linux")]
+    const AT_FDCWD: c_int = -100;
+    #[cfg(target_os = "linux")]
+    const AT_REMOVEDIR: c_int = 0x0200;
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+
+    const O_RDONLY: c_int = 0;
+    const O_WRONLY: c_int = 1;
+
+    unsafe extern "C" {
+        fn openat(dirfd: c_int, path: *const c_char, oflag: c_int, ...) -> c_int;
+        fn mkdirat(dirfd: c_int, path: *const c_char, mode: Mode) -> c_int;
+        fn unlinkat(dirfd: c_int, path: *const c_char, flag: c_int) -> c_int;
+        fn renameat(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+        ) -> c_int;
+        #[cfg(target_os = "macos")]
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     }
-    Ok(dir)
+
+    fn cstr(s: &OsStr) -> io::Result<CString> {
+        CString::new(s.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid path"))
+    }
+
+    pub(super) fn is_loop(e: &io::Error) -> bool {
+        e.raw_os_error() == Some(ELOOP)
+    }
+
+    pub(super) fn is_not_real_dir(e: &io::Error) -> bool {
+        is_loop(e) || e.kind() == io::ErrorKind::NotADirectory
+    }
+
+    pub(super) fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
+        let c = cstr(path.as_os_str())?;
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        let fd = unsafe { openat(AT_FDCWD, c.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub(super) fn open_dir_in(dir: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
+        let c = cstr(name)?;
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub(super) fn open_file_in(dir: &OwnedFd, name: &OsStr) -> io::Result<File> {
+        let c = cstr(name)?;
+        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
+        let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    pub(super) fn create_new_in(dir: &OwnedFd, name: &OsStr) -> io::Result<File> {
+        let c = cstr(name)?;
+        let flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
+        let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags, 0o644 as c_uint) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    pub(super) fn touch_in(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+        let c = cstr(name)?;
+        let flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+        let fd = unsafe { openat(dir.as_raw_fd(), c.as_ptr(), flags, 0o644 as c_uint) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        Ok(())
+    }
+
+    pub(super) fn mkdir_in(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+        let c = cstr(name)?;
+        if unsafe { mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o755 as Mode) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn unlink_in(dir: &OwnedFd, name: &OsStr, is_dir: bool) -> io::Result<()> {
+        let c = cstr(name)?;
+        let flag = if is_dir { AT_REMOVEDIR } else { 0 };
+        if unsafe { unlinkat(dir.as_raw_fd(), c.as_ptr(), flag) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn rename_in(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let from = cstr(from)?;
+        let to = cstr(to)?;
+        if unsafe { renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
+        let mut buf = [0u8; 4096];
+        if unsafe { fcntl(dir.as_raw_fd(), F_GETPATH, buf.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let path = OsStr::from_bytes(&buf[..len]);
+        let mut names = Vec::new();
+        for item in std::fs::read_dir(path)? {
+            names.push(item?.file_name());
+        }
+        Ok(names)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
+        let path = format!("/proc/self/fd/{}", dir.as_raw_fd());
+        let mut names = Vec::new();
+        for item in std::fs::read_dir(path)? {
+            names.push(item?.file_name());
+        }
+        Ok(names)
+    }
 }
 
-fn path(q: &Queue, id: &str) -> Result<PathBuf> {
+fn ticket_name(id: &str) -> Result<String> {
     validate_id(id)?;
     ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
-    Ok(registered_dir(q)?.join(format!("{id}.json")))
+    Ok(format!("{id}.json"))
 }
-fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
-    let file = path(q, id)?;
-    ensure!(
-        file.symlink_metadata()?.is_file(),
-        "invalid plan registration"
+
+fn open_registered_dir(q: &Queue, create: bool) -> Result<Option<OwnedFd>> {
+    let dir = q.dir.join("registered");
+    match sys::open_dir_nofollow(&dir) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+            fs::create_dir_all(&q.dir)?;
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+            match sys::open_dir_nofollow(&dir) {
+                Ok(fd) => Ok(Some(fd)),
+                Err(e) if sys::is_not_real_dir(&e) => {
+                    ensure!(false, "invalid plan registration directory");
+                    unreachable!()
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if sys::is_not_real_dir(&e) => {
+            ensure!(false, "invalid plan registration directory");
+            unreachable!()
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn open_subdir(dir: &OwnedFd, name: &str) -> Result<Option<OwnedFd>> {
+    open_subdir_os(dir, OsStr::new(name))
+}
+
+fn open_subdir_os(dir: &OwnedFd, name: &OsStr) -> Result<Option<OwnedFd>> {
+    match sys::open_dir_in(dir, name) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || sys::is_not_real_dir(&e) => {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn entry_exists_in(dir: &OwnedFd, name: &str) -> Result<bool> {
+    match sys::open_file_in(dir, OsStr::new(name)) {
+        Ok(_) => Ok(true),
+        Err(e) if sys::is_loop(&e) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn entry_present_in(dir: &OwnedFd, name: &str) -> bool {
+    !matches!(
+        sys::open_file_in(dir, OsStr::new(name)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+fn save_in(dir: &OwnedFd, name: &str, value: &impl Serialize) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let bytes = serde_json::to_vec(value)?;
+    let tmp = format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     );
-    let item: Ticket = read(&file)?;
+    let tmp_os = OsStr::new(&tmp);
+    let mut file = sys::create_new_in(dir, tmp_os)?;
+    let write = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = write {
+        let _ = sys::unlink_in(dir, tmp_os, false);
+        return Err(e.into());
+    }
+    if let Err(e) = sys::rename_in(dir, tmp_os, OsStr::new(name)) {
+        let _ = sys::unlink_in(dir, tmp_os, false);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
+    let _ = ticket_name(id)?;
+    let Some(dir) = open_registered_dir(q, false)? else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    };
+    ticket_in(&dir, id)
+}
+
+fn ticket_in(dir: &OwnedFd, id: &str) -> Result<Ticket> {
+    let name = ticket_name(id)?;
+    let file = match sys::open_file_in(dir, OsStr::new(&name)) {
+        Ok(file) => file,
+        Err(e) if sys::is_loop(&e) => {
+            ensure!(false, "invalid plan registration");
+            unreachable!()
+        }
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(file.metadata()?.is_file(), "invalid plan registration");
+    let item: Ticket = serde_json::from_reader(file)?;
     // The file names a job to look up. Never follow it to another plan's work.
     let owned = |job: &String| (0..item.checks.min(32)).any(|n| *job == key(&item.id, n));
     ensure!(
@@ -111,13 +399,15 @@ impl Ticket {
 }
 
 pub(super) fn authorized(p: &Producer) -> Result<bool> {
+    let name = ticket_name(&p.opts.id)?;
     // Only an absent registration leaves the work unowned. An unreadable one fails below.
-    if !p.opts.enqueue
-        && path(p.queue, &p.opts.id)?
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Ok(true);
+    if !p.opts.enqueue {
+        let Some(dir) = open_registered_dir(p.queue, false)? else {
+            return Ok(true);
+        };
+        if !entry_exists_in(&dir, &name)? {
+            return Ok(true);
+        }
     }
     let t = ticket(p.queue, &p.opts.id)?;
     Ok(t.plan_sha256 == p.suite.fingerprint
@@ -131,7 +421,7 @@ pub(super) fn authorized(p: &Producer) -> Result<bool> {
 pub(super) fn register(p: &Producer) -> Result<Value> {
     let q = p.queue;
     let id = &p.opts.id;
-    let dest = path(q, id)?;
+    let name = ticket_name(id)?;
     let reply = |t: &Ticket, duplicate| -> Result<Value> {
         ensure!(
             t.plan_sha256 == p.suite.fingerprint,
@@ -141,8 +431,10 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         result["duplicate"] = json!(duplicate);
         Ok(result)
     };
-    if dest.symlink_metadata().is_ok() {
-        return reply(&ticket(q, id)?, true);
+    if let Some(dir) = open_registered_dir(q, false)?
+        && entry_exists_in(&dir, &name)?
+    {
+        return reply(&ticket_in(&dir, id)?, true);
     }
     // Serialize the transition from manual production to automatic work.
     let _plan = lock(&p.checkpoint.with_extension("lock"))?;
@@ -170,8 +462,9 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     };
     p.unchanged()?;
     let _edit = q.edit()?;
-    if dest.symlink_metadata().is_ok() {
-        return reply(&ticket(q, id)?, true);
+    let dir = open_registered_dir(q, true)?.context("invalid plan registration directory")?;
+    if entry_exists_in(&dir, &name)? {
+        return reply(&ticket_in(&dir, id)?, true);
     }
     // A manual producer may have crashed after publishing its next job
     // but before recording it. Never adopt a job without a plan binding.
@@ -183,32 +476,51 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
             job
         );
     }
-    if !is_real_dir(&open_dir(q)?)? {
-        rebuild_open(q)?;
+    let open = match open_subdir(&dir, "open-v2")? {
+        Some(open) => open,
+        None => {
+            rebuild_open_in(&dir)?;
+            open_subdir(&dir, "open-v2")?.context("invalid plan registration directory")?
+        }
+    };
+    match sys::touch_in(&open, OsStr::new(id)) {
+        Ok(()) => {}
+        Err(e) if sys::is_loop(&e) || e.kind() == std::io::ErrorKind::IsADirectory => {
+            ensure!(false, "plan registration changed");
+        }
+        Err(e) => return Err(e.into()),
     }
-    let marker = open_path(q, id)?;
-    if let Ok(meta) = marker.symlink_metadata() {
-        ensure!(meta.is_file(), "plan registration changed");
-    }
-    fs::write(&marker, b"")?;
-    save(&dest, &item)?;
+    save_in(&dir, &name, &item)?;
     reply(&item, false)
 }
 
 pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let _edit = q.edit()?;
-    let file = path(q, id)?;
-    ensure!(
-        !entry_missing(&file)?,
-        "there is no plan called {id}. `spool queue status` lists them"
-    );
-    // One that cannot be opened may be whole, and would go on once it can be.
-    if file.symlink_metadata()?.is_file() {
-        fs::File::open(&file)?;
+    let name = ticket_name(id)?;
+    let Some(dir) = open_registered_dir(q, false)? else {
+        ensure!(
+            false,
+            "there is no plan called {id}. `spool queue status` lists them"
+        );
+        unreachable!()
+    };
+    match sys::open_file_in(&dir, OsStr::new(&name)) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            ensure!(
+                false,
+                "there is no plan called {id}. `spool queue status` lists them"
+            );
+            unreachable!()
+        }
+        // A symlink is treated as a damaged registration below.
+        Err(e) if sys::is_loop(&e) => {}
+        // One that cannot be opened may be whole, and would go on once it can be.
+        Err(e) => return Err(e.into()),
     }
-    let Ok(mut t) = ticket(q, id) else {
+    let Ok(mut t) = ticket_in(&dir, id) else {
         // A damaged registration publishes nothing, but a begun child could go on.
-        retract(q, id, 32)?;
+        retract_in(q, &dir, id, 32)?;
         return Ok(json!({"version":1,"id":id,"status":State::Invalid}));
     };
     ensure!(
@@ -217,16 +529,25 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     );
     if t.active() {
         t.progress.status = State::Cancelled;
-        save(&file, &t)?;
+        save_in(&dir, &name, &t)?;
     }
     // A crash after that save can leave children, so always finish them.
-    retract(q, id, t.checks)?;
+    retract_in(q, &dir, id, t.checks)?;
     Ok(t.report())
 }
 
 fn retract(q: &Queue, id: &str, checks: usize) -> Result<()> {
+    if cancel_children(q, id, checks)?
+        && let Some(dir) = open_registered_dir(q, false)?
+    {
+        close_open_in(&dir, id)?;
+    }
+    Ok(())
+}
+
+fn retract_in(q: &Queue, dir: &OwnedFd, id: &str, checks: usize) -> Result<()> {
     if cancel_children(q, id, checks)? {
-        close_open(q, id)?;
+        close_open_in(dir, id)?;
     }
     Ok(())
 }
@@ -250,55 +571,67 @@ fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
     Ok(all_closed)
 }
 
-fn rebuild_open(q: &Queue) -> Result<()> {
+fn remove_entry_in(dir: &OwnedFd, name: &OsStr) -> Result<()> {
+    if let Some(sub) = open_subdir_os(dir, name)? {
+        for child in sys::read_dir_names(&sub)? {
+            remove_entry_in(&sub, &child)?;
+        }
+        drop(sub);
+        match sys::unlink_in(dir, name, true) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    } else {
+        match sys::unlink_in(dir, name, false) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+fn rebuild_open_in(dir: &OwnedFd) -> Result<()> {
     // Index every earlier plan too, and publish the index only once it is whole.
     // A symlink here points at another directory; replace the link, not its target.
-    let open = open_dir(q)?;
-    let next = open.with_extension("next");
-    if let Ok(meta) = next.symlink_metadata() {
-        if meta.is_dir() {
-            fs::remove_dir_all(&next)?;
-        } else {
-            fs::remove_file(&next)?;
+    let next = OsStr::new("open-v2.next");
+    let open = OsStr::new("open-v2");
+    remove_entry_in(dir, next)?;
+    sys::mkdir_in(dir, next)?;
+    let next_fd = open_subdir_os(dir, next)?.context("invalid plan registration directory")?;
+    for earlier in ids_in(dir)? {
+        if ticket_in(dir, &earlier).map_or(true, |t| t.active() || t.closed()) {
+            sys::touch_in(&next_fd, OsStr::new(&earlier))?;
         }
     }
-    fs::create_dir_all(&next)?;
-    for earlier in ids(q)? {
-        if ticket(q, &earlier).map_or(true, |t| t.active() || t.closed()) {
-            fs::write(next.join(earlier), b"")?;
-        }
+    drop(next_fd);
+    match sys::unlink_in(dir, open, false) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
-    if open.symlink_metadata().is_ok() {
-        fs::remove_file(&open)?;
-    }
-    fs::rename(next, &open)?;
+    sys::rename_in(dir, next, open)?;
     Ok(())
 }
 
 fn ids(q: &Queue) -> Result<BTreeSet<String>> {
-    let dir = registered_dir(q)?;
+    let Some(dir) = open_registered_dir(q, false)? else {
+        return Ok(BTreeSet::new());
+    };
+    ids_in(&dir)
+}
+
+fn ids_in(dir: &OwnedFd) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    if is_real_dir(&dir)? {
-        for item in fs::read_dir(dir)? {
-            let name = item?.file_name();
-            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
-                && validate_id(id).is_ok()
-                && id.len() <= 80
-            {
-                names.insert(id.to_owned());
-            }
+    for name in sys::read_dir_names(dir)? {
+        if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
+            && validate_id(id).is_ok()
+            && id.len() <= 80
+        {
+            names.insert(id.to_owned());
         }
     }
     Ok(names)
-}
-
-fn is_real_dir(path: &Path) -> Result<bool> {
-    // Only a directory inode counts. A symlink names some other place.
-    match path.symlink_metadata() {
-        Ok(meta) => Ok(meta.is_dir()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-    }
 }
 
 fn entry_missing(path: &Path) -> Result<bool> {
@@ -309,23 +642,13 @@ fn entry_missing(path: &Path) -> Result<bool> {
     }
 }
 
-fn open_dir(q: &Queue) -> Result<PathBuf> {
-    // An `open` directory may be partial. Never trust one; this index replaces it.
-    Ok(registered_dir(q)?.join("open-v2"))
-}
-
-fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
-    validate_id(id)?;
-    ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
-    Ok(open_dir(q)?.join(id))
-}
-
-fn close_open(q: &Queue, id: &str) -> Result<()> {
+fn close_open_in(dir: &OwnedFd, id: &str) -> Result<()> {
+    let _ = ticket_name(id)?;
     // Removing through a symlink would delete another directory's file.
-    if !is_real_dir(&open_dir(q)?)? {
+    let Some(open) = open_subdir(dir, "open-v2")? else {
         return Ok(());
-    }
-    match fs::remove_file(open_path(q, id)?) {
+    };
+    match sys::unlink_in(&open, OsStr::new(id), false) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
@@ -333,17 +656,28 @@ fn close_open(q: &Queue, id: &str) -> Result<()> {
 }
 
 fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
-    let dir = open_dir(q)?;
+    let Some(dir) = open_registered_dir(q, false)? else {
+        return Ok(BTreeSet::new());
+    };
     // A symlink would list another directory and hide plans that are still open.
-    if !is_real_dir(&dir)? {
-        let _edit = q.edit()?;
-        if !is_real_dir(&dir)? {
-            rebuild_open(q)?;
+    let open = match open_subdir(&dir, "open-v2")? {
+        Some(open) => open,
+        None => {
+            let _edit = q.edit()?;
+            let dir = open_registered_dir(q, true)?
+                .context("invalid plan registration directory")?;
+            match open_subdir(&dir, "open-v2")? {
+                Some(open) => open,
+                None => {
+                    rebuild_open_in(&dir)?;
+                    open_subdir(&dir, "open-v2")?
+                        .context("invalid plan registration directory")?
+                }
+            }
         }
-    }
+    };
     let mut names = BTreeSet::new();
-    for item in fs::read_dir(dir)? {
-        let name = item?.file_name();
+    for name in sys::read_dir_names(&open)? {
         if let Some(id) = name.to_str()
             && validate_id(id).is_ok()
             && id.len() <= 80
@@ -418,13 +752,18 @@ impl Inbox {
                 continue;
             }
             let Ok(t) = ticket(q, &id) else {
-                if path(q, &id)?.symlink_metadata().is_ok() {
-                    ready.push(id.clone());
-                    self.done.insert(id);
-                } else {
-                    let _edit = q.edit()?;
-                    if path(q, &id)?.symlink_metadata().is_err() {
-                        close_open(q, &id)?;
+                if let Some(dir) = open_registered_dir(q, false)? {
+                    let name = ticket_name(&id)?;
+                    if entry_present_in(&dir, &name) {
+                        ready.push(id.clone());
+                        self.done.insert(id);
+                    } else {
+                        let _edit = q.edit()?;
+                        if let Some(dir) = open_registered_dir(q, false)?
+                            && !entry_present_in(&dir, &name)
+                        {
+                            close_open_in(&dir, &id)?;
+                        }
                     }
                 }
                 continue;
@@ -433,8 +772,8 @@ impl Inbox {
                 // A crash can close a plan before its children. Finish that once.
                 if t.closed() {
                     ready.push(id.clone());
-                } else {
-                    close_open(q, &id)?;
+                } else if let Some(dir) = open_registered_dir(q, false)? {
+                    close_open_in(&dir, &id)?;
                 }
                 self.done.insert(id);
             } else if t.pool_sha256 != pool_hash {
@@ -462,7 +801,10 @@ pub(in crate::queue) fn step(
             let _edit = q.edit()?;
             return retract(q, id, t.checks);
         }
-        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
+        Err(_)
+            if open_registered_dir(q, false)?
+                .is_some_and(|dir| ticket_name(id).is_ok_and(|n| entry_present_in(&dir, &n))) =>
+        {
             let _edit = q.edit()?;
             return retract(q, id, 32);
         }
@@ -509,7 +851,8 @@ pub(in crate::queue) fn step(
         Err(_) => t.progress.status = State::Invalid,
     }
     let _edit = q.edit()?;
-    let prior = ticket(q, id)?;
+    let dir = open_registered_dir(q, false)?.context("invalid plan registration")?;
+    let prior = ticket_in(&dir, id)?;
     ensure!(
         prior.plan_sha256 == t.plan_sha256,
         "plan registration changed"
@@ -521,9 +864,9 @@ pub(in crate::queue) fn step(
         } else {
             true
         };
-        save(&path(q, id)?, &t)?;
+        save_in(&dir, &ticket_name(id)?, &t)?;
         if all_closed && !t.active() {
-            close_open(q, id)?;
+            close_open_in(&dir, id)?;
         }
     }
     Ok(())
@@ -533,8 +876,12 @@ pub(in crate::queue) fn step(
 pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<bool> {
     let Some(id) = &e.plan else { return Ok(true) };
     let begun = e.binding.is_some();
-    let Ok(mut t) = ticket(q, id) else {
-        if path(q, id)?.symlink_metadata().is_ok() {
+    let Some(dir) = open_registered_dir(q, false)? else {
+        return Ok(begun);
+    };
+    let name = ticket_name(id)?;
+    let Ok(mut t) = ticket_in(&dir, id) else {
+        if entry_present_in(&dir, &name) {
             cancel_child(q, e)?;
             return Ok(false);
         }
@@ -556,9 +903,9 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     }
     if !Suite::load(&t.plan, pool).is_ok_and(|s| s.fingerprint == t.plan_sha256) {
         t.progress.status = State::Invalid;
-        save(&path(q, id)?, &t)?;
+        save_in(&dir, &name, &t)?;
         if cancel_child(q, e)? {
-            close_open(q, id)?;
+            close_open_in(&dir, id)?;
         }
         return Ok(false);
     }

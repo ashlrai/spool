@@ -1107,6 +1107,68 @@ fn a_symlinked_registered_directory_cannot_reach_another_directory() {
 }
 
 #[test]
+fn swapping_the_registered_directory_during_registration_cannot_touch_another_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Shift::new(&["fix"]);
+    let registered = d.root().join(".spool/queue/registered");
+    let staging = registered.join("open-v2.next");
+    fs::create_dir_all(&staging).unwrap();
+    for i in 0..1000 {
+        fs::write(staging.join(format!("f{i}")), b"").unwrap();
+    }
+    let outside = d.root().join("outside");
+    let outside_staging = outside.join("open-v2.next");
+    fs::create_dir_all(&outside_staging).unwrap();
+    let original_mode = fs::metadata(&outside_staging).unwrap().permissions();
+    fs::set_permissions(&outside_staging, fs::Permissions::from_mode(0o500)).unwrap();
+    let moved = d.root().join("moved");
+
+    let status = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            Command::new(env!("CARGO_BIN_EXE_spool"))
+                .current_dir(d.root())
+                .args([
+                    "queue",
+                    "advance",
+                    "fix/plan.json",
+                    "--id",
+                    "fix",
+                    "--enqueue",
+                ])
+                .output()
+                .unwrap()
+        });
+        let start = Instant::now();
+        while fs::read_dir(&staging)
+            .map(|entries| entries.count() == 1000)
+            .unwrap_or(false)
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "registration did not start"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        fs::rename(&registered, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &registered).unwrap();
+        worker.join().unwrap()
+    });
+
+    let after = fs::metadata(&outside_staging)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o777);
+    if outside_staging.exists() {
+        let _ = fs::set_permissions(&outside_staging, original_mode);
+    }
+    assert_eq!(after, Some(0o500), "{status:?}");
+    assert!(!outside.join("fix.json").exists());
+    assert!(!outside.join("open-v2").exists());
+    assert_eq!(status.status.code(), Some(0), "{status:?}");
+    assert!(moved.join("fix.json").is_file());
+    assert!(moved.join("open-v2/fix").is_file());
+}
+
+#[test]
 fn a_failed_check_takes_the_stopped_plan_off_the_open_index() {
     let d = Shift::new(&["fix"]);
     d.edit("fix/boundary.json", |m| {
