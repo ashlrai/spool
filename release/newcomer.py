@@ -299,13 +299,22 @@ def received(folder):
             print(f"Cannot read {path}: {error}")
 
 
+def threads(rows, failing):
+    """The first issue's thread, and only the body of each extra."""
+    first = True
+    for row in rows:
+        if not STATE.search(row["body"]):
+            continue
+        yield row["number"], thread(row) if first and failing else [row["body"]]
+        first = False
+
+
 def report(folder):
     run_id = os.environ.get("GITHUB_RUN_ID")
     if not run_id:
         return "GITHUB_RUN_ID is not set. Set it to the GitHub Actions run ID before running report."
     failing = trouble(received(folder))
-    issues = ((row["number"], thread(row) if failing else [row["body"]])
-              for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
+    issues = threads(written("issues?state=open&direction=asc&"), failing)
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     for method, route, fields in decide(failing, issues, link):
         print(method, route)
