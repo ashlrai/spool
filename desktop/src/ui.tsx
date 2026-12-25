@@ -78,7 +78,7 @@ export function JobWorkers({job,unassigned=false}:{job:Job;unassigned?:boolean})
 }
 export function JobModels({job}:{job:Job}){
   const workers=jobWorkerEvidence(job)
-  return <section aria-label="Model evidence" className="jobModels">
+  return <section role="group" aria-label="Model evidence" className="jobModels">
     {!workers.length&&<Detail label="Model evidence">Model unknown</Detail>}
     {workers.map(({id,source,uses})=>{
       const known=typeof uses?.words==='string'&&uses.words.trim()&&typeof uses.model==='string'&&uses.model.trim()

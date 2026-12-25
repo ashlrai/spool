@@ -1,6 +1,6 @@
-import { expect, type Locator } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { visit } from './app'
-import { createFleet, test } from './native'
+import { createFleet, nativeBridge, test } from './native'
 import type { Job, Snapshot, Uses } from '../src/types'
 
 const model=(words:string,id:string,mark:string,effort:string,fast=false):Omit<Uses,'from'>=>({
@@ -16,7 +16,7 @@ async function wraps(label:Locator){
   expect(size.height).toBeGreaterThan(size.line)
 }
 
-test('job models follow the call and receipt, not a later worker configuration',async({page,native})=>{
+async function setup(page:Page,native:ReturnType<typeof nativeBridge>){
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','example')
   await native.trust()
@@ -55,7 +55,7 @@ test('job models follow the call and receipt, not a later worker configuration',
     await r.getByRole('button').click()
     const dialog=page.getByRole('dialog')
     await expect(dialog).toBeVisible()
-    const evidence=dialog.getByRole('region',{name:'Model evidence'})
+    const evidence=dialog.getByRole('group',{name:'Model evidence'})
     await expect(evidence).toBeVisible()
     await expect(evidence).not.toContainText('Gemini 4 Neon high')
     return evidence
@@ -78,46 +78,63 @@ test('job models follow the call and receipt, not a later worker configuration',
     await expect(evidence).not.toContainText('Reported model')
     await close()
   }
-  await recorded(recent,'older-model',first,'Reported');await close()
-  await recorded(recent,'later-model',second,'Reported');await close()
-  await unknown(recent,'missing-model')
-  await unknown(recent,'unconfirmed-model')
-  await unknown(recent,'unknown-pending-model')
-  const recentLong=await recorded(recent,'long-model',long,'Reported')
-  await wraps(recentLong.getByText(long.words,{exact:true}));await close()
-
-  await visit(page,'Queue')
-  const working=page.getByRole('table',{name:'Working now'}),done=page.getByRole('table',{name:'Done'})
-  async function active(){
+  async function active(working:Locator){
     const evidence=await recorded(working,'running-model',selected,'Selected')
     await expect(evidence.getByText('Model unknown',{exact:true})).toBeVisible()
     await expect(evidence).not.toContainText(first.words)
     await close()
   }
-  await active()
+  async function paused(){
+    const paused=page.getByRole('row').filter({hasText:'paused-model'})
+    await paused.getByRole('button').click()
+    const evidence=page.getByRole('group',{name:'Model evidence'})
+    await expect(evidence.getByText('Model unknown',{exact:true})).toBeVisible()
+    await expect(evidence).not.toContainText('Selected model')
+    await expect(evidence).not.toContainText('Reported model')
+    await close()
+  }
+  return {recent,row,recorded,unknown,active,paused,close,first,second,long}
+}
+test('Home opens actual receipt models for the same worker despite its current model',async({page,native})=>{
+  const {recent,recorded,close,first,second,long}=await setup(page,native)
+  await recorded(recent,'older-model',first,'Reported');await close()
+  await recorded(recent,'later-model',second,'Reported');await close()
+  const evidence=await recorded(recent,'long-model',long,'Reported')
+  await wraps(evidence.getByText(long.words,{exact:true}));await close()
+})
+test('Home cannot attribute ambiguous or missing terminal model receipts',async({page,native})=>{
+  const {recent,unknown}=await setup(page,native)
+  await unknown(recent,'missing-model')
+  await unknown(recent,'unconfirmed-model')
+  await unknown(recent,'unknown-pending-model')
+})
+test('Queue opens selected and unknown models for active, away and paused jobs',async({page,native})=>{
+  const {active,unknown,paused}=await setup(page,native)
+  await visit(page,'Queue')
+  const working=page.getByRole('table',{name:'Working now'})
+  await active(working)
   await unknown(working,'away-model')
-  // Paused calls cannot prove a selected model.
-  const paused=page.getByRole('row').filter({hasText:'paused-model'})
-  await paused.getByRole('button').click()
-  const pausedEvidence=page.getByRole('region',{name:'Model evidence'})
-  await expect(pausedEvidence.getByText('Model unknown',{exact:true})).toBeVisible()
-  await expect(pausedEvidence).not.toContainText('Selected model')
-  await expect(pausedEvidence).not.toContainText('Reported model')
-  await close()
+  await paused()
+})
+test('Queue opens reported receipts including long model labels at full width',async({page,native})=>{
+  const {recorded,close,first,second,long}=await setup(page,native)
+  await visit(page,'Queue')
+  const done=page.getByRole('table',{name:'Done'})
   await recorded(done,'older-model',first,'Reported');await close()
   await recorded(done,'later-model',second,'Reported');await close()
   const wide=await recorded(done,'long-model',long,'Reported')
   await wraps(wide.getByText(long.words,{exact:true}));await close()
-
-  // The smallest supported window keeps the same evidence accessible through its job.
+})
+test('The smallest window opens the same selected, unknown and long receipt models',async({page,native})=>{
+  const {row,recorded,unknown,active,paused,close,long}=await setup(page,native)
+  await visit(page,'Queue')
+  const working=page.getByRole('table',{name:'Working now'}),done=page.getByRole('table',{name:'Done'})
   await page.setViewportSize({width:585,height:900})
   await expect.poll(()=>page.getByRole('main').evaluate(e=>e.clientWidth)).toBeLessThanOrEqual(560)
   await expect(row(working,'running-model').locator('td').nth(2)).toBeHidden()
-  await active()
+  await active(working)
   await unknown(working,'away-model')
-  await paused.getByRole('button').click()
-  await expect(pausedEvidence.getByText('Model unknown',{exact:true})).toBeVisible()
-  await close()
+  await paused()
   const narrow=await recorded(done,'long-model',long,'Reported')
   await wraps(narrow.getByText(long.words,{exact:true}))
   const fits=await page.getByRole('dialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1)
