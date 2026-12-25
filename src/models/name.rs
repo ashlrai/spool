@@ -123,6 +123,7 @@ pub fn asked(r: &Resource) -> Use {
 /// What every worker of a pool works with, and a name of one line for it that no
 /// other one has.
 pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
+    crate::io_counts::walked(pool.resources.len());
     let mut all: Map<Value> = pool
         .resources
         .iter()
@@ -145,15 +146,21 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
     let host = |id: &str| pool.resources[id].host.as_ref().map(|h| format!(" on {h}"));
     let own = |id: &str| Some(format!(" ({id})"));
     for more in [&host as &dyn Fn(&str) -> Option<String>, &own] {
-        let titles: Vec<_> = all
-            .iter()
-            .map(|(id, row)| (off(id), row["title"].clone()))
-            .collect();
+        // How many have each title, and how many of them are on.
+        let mut titles: Map<(usize, usize)> = Map::new();
+        for (id, row) in &all {
+            if let Some(title) = row["title"].as_str() {
+                let (all, on) = titles.entry(title.to_owned()).or_default();
+                *all += 1;
+                *on += usize::from(!off(id));
+            }
+        }
         for (id, row) in &mut all {
-            let same = titles
-                .iter()
-                .filter(|(other, title)| *title == row["title"] && (off(id) || !other));
-            let title = row["title"].as_str().filter(|_| same.count() > 1);
+            let same = |title: &&str| {
+                let (all, on) = titles[*title];
+                (if off(id) { all } else { on }) > 1
+            };
+            let title = row["title"].as_str().filter(same);
             if let (Some(title), Some(more)) = (title, more(id)) {
                 row["title"] = json!(title.to_owned() + &more);
             }

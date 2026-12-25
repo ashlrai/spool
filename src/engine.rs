@@ -305,6 +305,8 @@ pub struct Engine<'a> {
     pub mission: &'a Mission,
     pub files: Map<String>,
     pub verifier: Map<String>,
+    /// Whether any plan may take this job, once somebody has asked.
+    pub plans: std::sync::OnceLock<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -392,8 +394,12 @@ pub(crate) fn workers(action: &Action) -> impl Iterator<Item = &String> {
 /// What a person calls an action: the model of who works alone and how hard it thinks.
 /// Its own name where nobody knows that, or where several work together.
 pub(crate) fn called(pool: &Pool, id: &str, ledger: &Ledger) -> String {
+    titled(pool, id, &name::fleet(pool, ledger))
+}
+
+fn titled(pool: &Pool, id: &str, fleet: &Map<serde_json::Value>) -> String {
     let action = &pool.actions[id];
-    let row = &name::fleet(pool, ledger)[&action.writer];
+    let row = &fleet[&action.writer];
     let known = action.readers.is_empty() && row["exact"] == true;
     let title = row["title"].as_str().filter(|_| known);
     title.unwrap_or(id).to_owned()
@@ -729,12 +735,16 @@ impl Engine<'_> {
     /// Whether only models of one's own would work on it, and they are there for
     /// what the plans of this job cannot take.
     fn spare(&self, action: &Action) -> bool {
-        let own = |key: &String| self.pool.spare(&self.pool.resources[key].group);
+        let own = |key: &String| self.pool.stands_in(&self.pool.resources[key].group);
         let plan = |key: &String| {
             matches!(billing(self.pool, key), "subscription" | "credit")
                 && self.allowed(key).is_ok()
         };
-        workers(action).all(own) && self.pool.resources.keys().any(plan)
+        let any = || {
+            crate::io_counts::walked(self.pool.resources.len());
+            self.pool.resources.keys().any(plan)
+        };
+        workers(action).all(own) && *self.plans.get_or_init(any)
     }
 
     /// Whether it goes before the models that are spare. A paid API does not.
@@ -785,14 +795,16 @@ impl Engine<'_> {
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, route: Routing<'_>) -> String {
         let ledger = route.ledger;
-        let who = called(self.pool, id, ledger);
+        let fleet = name::fleet(self.pool, ledger);
+        let called = |id: &String| titled(self.pool, id, &fleet);
+        let who = called(id);
         let spare = |id: &String| self.spare(&self.pool.actions[id]);
         if spare(id) {
             return format!("{who} steps in because no plan can take this job now.");
         }
         let first = self.next(excluded, None, route);
         if let Some(first) = first.filter(|first| *first != id) {
-            let first = called(self.pool, first, ledger);
+            let first = called(first);
             return format!("{who} has more allowance to use up soon than {first}.");
         }
         let mut others = excluded.clone();
@@ -806,7 +818,7 @@ impl Engine<'_> {
         let spare = spare(next);
         let room = |id: &String| !self.crowded(&self.pool.actions[id], ledger);
         let moved = full != next_full && room(id) && !room(next);
-        let (id, next) = (who, called(self.pool, next, ledger));
+        let (id, next) = (who, called(next));
         if rank < 2 && next_rank == 2 {
             goes_before(&id, &next)
         } else if rank == next_rank && moved {
@@ -2387,6 +2399,7 @@ mod tests {
                     mission: &mission,
                     files: Map::new(),
                     verifier: Map::new(),
+                    plans: Default::default(),
                 };
                 LEDGER_CLONES.set(0);
                 RESERVATION_VISITS.set(0);
@@ -2545,6 +2558,7 @@ mod tests {
             mission: &mission,
             files: Map::new(),
             verifier: Map::new(),
+            plans: Default::default(),
         };
         let choose = |at| engine.choose_on(None, None, false, &ledger, &mut Map::new(), at);
         let before = choose(9)?;
