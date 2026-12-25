@@ -495,6 +495,18 @@ class Integrations(unittest.TestCase):
         with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
             scan.claude_plugins(b'[{"id":"github"}]')
 
+    def test_unknown_claude_plugins_ignore_non_boolean_enabled_values(self):
+        claude = [
+            dict(id="canva@" + PRIVATE, enabled=True),
+            dict(id=PRIVATE, enabled="yes"),
+            dict(id=PRIVATE + "@market", enabled=1),
+        ]
+        result = scan.claude_plugins(json.dumps(claude).encode())
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 2},
+        )
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_unknown_cli_and_failures_do_not_echo_errors_or_arguments(self):
         with patch("integrations.run_cli", return_value=b"not a supported command") as cli:

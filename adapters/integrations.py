@@ -211,8 +211,10 @@ def claude_plugins(raw):
         require(isinstance(row["id"], str))
         name, _, _market = row["id"].partition("@")
         key = label(name)
-        require(key is None or type(row.get("enabled")) is bool)
-        return item(key, enabled=row.get("enabled"))
+        if key is None:
+            return item(None)
+        require(type(row.get("enabled")) is bool)
+        return item(key, enabled=row["enabled"])
 
     return collect(decode(raw), project)
 
