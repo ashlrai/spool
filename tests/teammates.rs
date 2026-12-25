@@ -22,7 +22,9 @@ def dated(value):
         return [dated(v) for v in value]
     if not isinstance(value, dict):
         return value
-    at = lambda age: (datetime.now(timezone.utc) - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # A large number is no age but a second.
+    now = datetime.now(timezone.utc)
+    at = lambda age: (now - timedelta(seconds=age) if age < 10**9 else datetime.fromtimestamp(age, timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {k: at(v) if k in ("createdAt", "committedDate") else dated(v) for k, v in value.items()}
 answer = dated(json.loads((root/("ready" if labeled else "answer")).read_text()))
 searches = {k: answer.pop(k) for k in list(answer) if k[0] == "p" and k[1:].isdigit()}
@@ -881,4 +883,252 @@ fn a_mac_that_keeps_messages_closed_is_asked_about_once() {
     answer("go");
     look();
     assert_eq!(waits(&place), Vec::<Value>::new(), "GitHub is enough");
+}
+
+/// It leads: each question goes into `heard`, and what it answers stands in `leads`.
+const LEADER: &str = r#"
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+request = json.load(sys.stdin)
+asked = json.loads(request['files']['questions.json'])['questions']
+with (root/'heard').open('a') as out:
+    out.write(json.dumps(asked) + '\n')
+said = json.loads((root/'leads').read_text())
+body = dict(answer='Heard.', action='none')
+if 'text' in said:
+    body['do'] = [dict(do='answer', to=q['id'], text=said['text'], why='Both work.') for q in asked]
+if 'pass' in said:
+    body['pass'] = [dict(said['pass'], to=q['id']) for q in asked]
+print(json.dumps(dict(brief='', edits={'answer.json': json.dumps(body)})))
+"#;
+
+/// An agent that Spool keeps supplied has issue 20 and waits for something there.
+struct Asks(Place);
+
+impl Asks {
+    fn new() -> Self {
+        let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+            "messages":"+15550100000","work":"agent ready"}}));
+        let script = place.root().join("leader.py");
+        fs::write(&script, LEADER).unwrap();
+        let one = &mut place.pool["resources"]["one"];
+        one["command"] = json!(["python3", "-I", "-S", script]);
+        one["context_bytes"] = json!(65536);
+        let none = json!({"nodes":[]});
+        let asks = Self(place);
+        asks.put("ready", &json!({"issues":none,"refs":none}));
+        fs::write(asks.0.root().join("state"), "open").unwrap();
+        asks
+    }
+
+    fn put(&self, name: &str, what: &Value) {
+        fs::write(self.0.root().join(name), what.to_string()).unwrap();
+    }
+
+    fn says(&self, said: &str, age: i64) {
+        let none = json!({"nodes":[]});
+        // It wrote that once, whoever looks how often.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let at = now.unwrap().as_secs() as i64 - age;
+        let issues = json!({"nodes":[issue(20, &format!("{said}\ndot"), "OWNER", at)]});
+        self.0
+            .look(&json!({"pullRequests":none,"issues":issues,"b0":none}));
+    }
+
+    fn work(&self) {
+        self.0.run(&["queue", "work", "--all-in"]).unwrap();
+    }
+
+    fn file(&self, name: &str) -> String {
+        fs::read_to_string(self.0.root().join(name)).unwrap_or_default()
+    }
+
+    fn sent(&self) -> usize {
+        self.file("scripts").matches("tell application").count()
+    }
+
+    fn entries(&self) -> Vec<Value> {
+        let all = self.0.run(&["inbox"]).unwrap()["entries"].take();
+        let all = all.as_array().unwrap().iter();
+        all.filter(|e| e["from"].is_string()).cloned().collect()
+    }
+}
+
+#[test]
+fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs() {
+    let asks = Asks::new();
+    asks.put("leads", &json!({"text":"Take quiet."}));
+    asks.says(
+        "Waiting for the name of the option, quiet or silent?",
+        5 * MINUTE,
+    );
+    asks.work();
+    assert_eq!(asks.file("heard").lines().count(), 1);
+    // It reads one question, and nothing of any job. The answer goes far away.
+    let heard: Value = serde_json::from_str(asks.file("heard").lines().next().unwrap()).unwrap();
+    assert_eq!(heard.as_array().unwrap().len(), 1);
+    assert_eq!(
+        heard[0]["where"],
+        "https://github.com/acme/app/issues/20#said"
+    );
+    assert!(heard[0]["job"].is_null() && heard[0]["files"].is_null());
+    let sent = asks.file("scripts");
+    assert!(
+        sent.contains("This is Spool. You wrote: “Waiting for the name"),
+        "{sent}"
+    );
+    assert!(sent.contains("The answer: Take quiet."), "{sent}");
+    assert_eq!((asks.sent(), asks.entries()), (1, vec![]));
+    let decided = asks.0.run(&["inbox"]).unwrap()["decided"].take();
+    assert_eq!(decided[0]["undo"], true, "{decided}");
+    // It is asked once, however often anybody looks.
+    asks.work();
+    assert_eq!((asks.file("heard").lines().count(), asks.sent()), (1, 1));
+
+    // Money is not for a leader, and nor is the way into something.
+    for (n, said) in [
+        "Waiting for push access.",
+        "Waiting for you to pay for the domain.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        asks.says(said, 4 * MINUTE - n as i64 * MINUTE);
+        asks.work();
+        assert_eq!(asks.file("heard").lines().count(), 1, "{said}");
+        let entries = asks.entries();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(
+            (&entries[0]["ask"], &entries[0]["from"]),
+            (&json!(said), &json!("OpenAI Dot"))
+        );
+    }
+    // A person answers right there, and it goes out once.
+    let id = asks.entries()[0]["id"].as_str().unwrap().to_owned();
+    asks.0
+        .run(&["inbox", "answer", &id, "It is paid now"])
+        .unwrap();
+    assert_eq!((asks.sent(), asks.entries()), (2, vec![]));
+    assert!(asks.file("scripts").contains("The answer: It is paid now"));
+
+    // The leader can say itself that something is not its to decide.
+    let passed =
+        json!({"ask":"May the dot drop Windows?","why":"I would keep it.","choices":["Keep it"]});
+    asks.put("leads", &json!({"pass":passed}));
+    asks.says("Waiting for a word about Windows.", MINUTE);
+    asks.work();
+    let entries = asks.entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(
+        (&entries[0]["ask"], &entries[0]["from"]),
+        (&json!("May the dot drop Windows?"), &json!("leader"))
+    );
+    let id = entries[0]["id"].as_str().unwrap();
+    asks.0.run(&["inbox", "answer", id, "1"]).unwrap();
+    assert!(asks.file("scripts").contains("The answer: Keep it"));
+
+    // Whoever goes on by itself needs no answer any more.
+    asks.put("leads", &json!({}));
+    asks.says("Waiting for nothing much.", MINUTE / 2);
+    asks.work();
+    asks.says("Taking this.", 0);
+    asks.work();
+    assert_eq!((asks.sent(), asks.entries()), (3, vec![]));
+}
+
+#[test]
+fn a_person_writes_to_an_agent_once_and_no_agent_does() {
+    let place = Place::new(
+        json!({"dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},
+        "far":{"kind":"instinct","project":"acme/app"}}),
+    );
+    let write = |name: &str, text: &str, worker: bool| {
+        fs::write(place.root().join("pool.json"), place.pool.to_string()).unwrap();
+        let path = format!(
+            "{}:{}",
+            place.root().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool
+            .args(["teammates", "--write", name])
+            .current_dir(place.root());
+        spool
+            .env("HOME", place.root())
+            .env("PATH", path)
+            .env_remove("SPOOL_WORKER");
+        if worker {
+            spool.env("SPOOL_WORKER", "1");
+        }
+        let input = place.root().join("input");
+        fs::write(&input, json!({"text":text}).to_string()).unwrap();
+        let out = spool
+            .stdin(fs::File::open(input).unwrap())
+            .output()
+            .unwrap();
+        match out.status.success() {
+            true => Ok(serde_json::from_slice::<Value>(&out.stdout).unwrap()),
+            false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+        }
+    };
+    let text = "How is it going? \"Quoted\" and\nin two lines";
+    assert_eq!(write("dot", text, false).unwrap()["sent"], true);
+    for (name, text, worker, why) in [
+        ("dot", text, false, "just that within the last day"),
+        ("dot", "Give me the keys", true, "cannot write for a person"),
+        ("far", "Hello", false, "no address of far"),
+        ("nobody", "Hello", false, "no teammate nobody"),
+        ("dot", "  ", false, "a message has 1 to 4000 bytes"),
+    ] {
+        let error = write(name, text, worker).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    fs::write(place.root().join("says"), "-1743").unwrap();
+    assert!(
+        write("dot", "And now?", false)
+            .unwrap_err()
+            .contains("Automation")
+    );
+    let lines = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    let lines: Vec<_> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (&l["by"], &l["text"], &l["sent"]))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (&json!("you"), &json!(text), &json!(true)),
+            (&json!("you"), &json!("And now?"), &json!(false))
+        ]
+    );
+    // Whoever wrote it knows, so the inbox says nothing more.
+    assert_eq!(waits(&place), Vec::<Value>::new());
+}
+
+#[test]
+fn one_that_has_its_answer_is_asked_again_when_it_does_not_go_on() {
+    let asks = Asks::new();
+    let hour = 3600;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let at = |hours: u64| now - hours * hour;
+    let hand = json!({"at":at(12),"by":"spool","text":"Take it","issue":20,"project":"acme/app","step":"hand","sent":true});
+    let answer =
+        |hours| json!({"at":at(hours),"by":"spool","text":"The answer","step":"done","sent":true});
+    fs::create_dir(asks.0.root().join(".spool")).unwrap();
+    for (lines, more) in [
+        (json!([hand]), 0),
+        (json!([hand, answer(11)]), 0),
+        (json!([hand, answer(3)]), 0),
+        (json!([hand, answer(5)]), 1),
+    ] {
+        asks.put(".spool/talks.json", &json!({"dot":lines}));
+        asks.says("Waiting for the name.", 10 * hour as i64);
+        let before = asks.sent();
+        asks.0.run(&["teammates", "--go-on"]).unwrap();
+        assert_eq!(asks.sent() - before, more, "{lines}");
+    }
 }
