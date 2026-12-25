@@ -428,9 +428,11 @@ class PersonTests(unittest.TestCase):
     def test_command_output_cannot_run_github_actions_workflow_commands(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            _, _, log = newcomer.start(sys.executable, "-c", 'print("::error::bad\n  ::add-mask::secret")')
+            _, _, log = newcomer.start(sys.executable, "-c", 'print("::error::bad\n  ::add-mask::secret\nx ##[add-mask]old")')
         self.assertIn("::error::bad", log)
         self.assertNotIn("::", out.getvalue())
+        self.assertIn("##[add-mask]old", log)
+        self.assertNotIn("##[", out.getvalue())
 
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
