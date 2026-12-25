@@ -185,6 +185,34 @@ fn a_huge_odd_text_does_not_flood_the_log() {
 }
 
 #[test]
+fn reader_finishes_cleaning_up_before_each_returns() {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+    struct Guard(Arc<AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let guard = Guard(done.clone());
+    odd::each(vec!["[1]".to_string()], move |_| {
+        let _ = &guard;
+        true
+    });
+    assert!(
+        done.load(Ordering::Acquire),
+        "worker thread was still dropping the reader after each returned"
+    );
+}
+
+#[test]
 fn reader_input_is_not_copied_into_a_panic_log() {
     let secret = "a-corpus-secret".to_string();
     let input = secret.clone();

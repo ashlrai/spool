@@ -163,7 +163,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     let given = Arc::new(Mutex::new((0usize, 0usize)));
     let (done, end) = mpsc::channel();
     let now = given.clone();
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         let mut known = HashMap::new();
         let mut give = |text: Vec<u8>| {
             let input = known.len() + 1;
@@ -188,15 +188,24 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
         format!("input {input} ({bytes} bytes)")
     };
     let took = match end.recv_timeout(PATIENCE) {
-        Ok(Some(took)) => took,
-        Ok(None) => panic!(
-            "an example is no longer valid: {}; broaden the reader or correct the example",
-            last()
-        ),
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
-            "the reader panicked before answering {}; fix the reader and run again",
-            last()
-        ),
+        Ok(Some(took)) => {
+            let _ = worker.join();
+            took
+        }
+        Ok(None) => {
+            let _ = worker.join();
+            panic!(
+                "an example is no longer valid: {}; broaden the reader or correct the example",
+                last()
+            )
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = worker.join();
+            panic!(
+                "the reader panicked before answering {}; fix the reader and run again",
+                last()
+            )
+        }
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
             "no answer within {} seconds to {}; make the reader return for every input",
             PATIENCE.as_secs(),
