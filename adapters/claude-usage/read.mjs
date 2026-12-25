@@ -145,8 +145,7 @@ function efforts(row) {
 
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
-  const places = new Map();
-  const groups = [];
+  const groups = new Map();
   const seen = new Map();
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
@@ -160,24 +159,21 @@ function inventory(rows) {
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);
-    if (prev?.model === id) continue;
+    if (prev === id) continue;
     check(!prev);
-    let place = places.get(id);
-    if (place === undefined) {
-      place = places.size;
-      places.set(id, place);
-      groups.push({ id, entries: {} });
+    let group = groups.get(id);
+    if (!group) {
+      group = { place: groups.size, entries: {} };
+      groups.set(id, group);
     }
-    const entry = { model: id, place, efforts: efforts(row) };
-    seen.set(key, entry);
-    groups[place].entries[key] = entry;
+    seen.set(key, id);
+    group.entries[key] = { model: id, place: group.place, efforts: efforts(row) };
   }
-  check(places.size > 0);
+  check(groups.size > 0);
   const models = {};
-  for (const { id, entries } of groups) {
+  for (const [id, { entries }] of groups) {
     for (const name of [...order, id]) {
-      const entry = entries[name];
-      if (entry) models[name] = entry;
+      if (entries[name]) models[name] = entries[name];
     }
   }
   return models;
