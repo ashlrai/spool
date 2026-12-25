@@ -165,15 +165,8 @@ class Pins:
             (key, self.roots[key]) for key in root_keys
         ]
         for path, (root, inode) in roots:
-            try:
-                # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
-                if (found := directory(root)) != inode or (
-                    path != root and directory(path) != inode
-                ):
-                    require(path.resolve(strict=True) == root and found is not None)
-                    self.roots[path] = root, found
-            except (OSError, ValueError, RuntimeError):
-                raise Refused("trusted_input_changed", "source_root") from None
+            if directory(root) != inode or (path != root and directory(path) != inode):
+                raise Refused("trusted_input_changed", "source_root")
         files = self.files.items() if keys is None else [
             (key, self.files[key]) for key in keys
         ]

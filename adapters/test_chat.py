@@ -1491,6 +1491,20 @@ class ChatTests(unittest.TestCase):
                 self.assertIsNone(box.parse(bytes(m)), changes)
         self.assertEqual(parsed.call_count, 0)
 
+    def test_missing_or_non_string_setup_fields_report_trouble(self):
+        for kind, setup, state in [
+            (chat.Telegram, dict(service="telegram"), "bad_secret"),
+            (chat.Telegram, dict(TELEGRAM, secret=None), "bad_secret"),
+            (chat.Discord, dict(service="discord", person=DISCORD["person"]), "bad_secret"),
+            (chat.Discord, dict(service="discord", secret=DISCORD["secret"]), "bad_person"),
+            (chat.Slack, dict(service="slack", person=SLACK["person"]), "bad_secret"),
+            (chat.Slack, dict(service="slack", secret=SLACK["secret"]), "bad_person"),
+            (chat.Email, dict(EMAIL, person=None), "bad_person"),
+            (chat.Email, dict(EMAIL, secret=None), "bad_secret"),
+            (chat.Email, dict(EMAIL, tag=None), "bad_person"),
+        ]:
+            self.trouble(state, lambda kind=kind, setup=setup: kind(setup))
+
 
 if __name__ == "__main__":
     unittest.main()

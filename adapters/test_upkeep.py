@@ -101,6 +101,30 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
 
+    def test_invalid_expected_versions_name_the_rejected_option(self):
+        for args, problem in (
+            (
+                ["--apply", "--tool", "codex", "--expect-current", "v0.1.0", "--expect-available", "0.2.0"],
+                "The --expect-current value is not a valid version for this tool.",
+            ),
+            (
+                ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available", "1;PRIVATE"],
+                "The --expect-available value is not a valid version for this tool.",
+            ),
+        ):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("PRIVATE", err.getvalue())
+            self.assertIn("Nothing was updated.", err.getvalue())
+            self.assertIn(problem, err.getvalue())
+            self.assertIn("Copy the version from --check.", err.getvalue())
+
     def test_now_does_not_delay_a_command_line_update(self):
         newer = u.Install("claude", "2.1.346", "native", self.claude.path)
         updated = u.report("updated", "verified", newer, "2.1.346")

@@ -260,6 +260,26 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
             self.assertEqual(scandir.call_count, 1)
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_python_sdks_preserve_symlink_parent_components_in_site_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "real" / "nested"
+            target.mkdir(parents=True)
+            site_dir = root / "real" / ".local" / "site-packages"
+            (site_dir / "anthropic-0.8.dist-info").mkdir(parents=True)
+            link = root / "link"
+            link.symlink_to(target, target_is_directory=True)
+            candidate = os.path.join(str(link), "..", ".local", "site-packages")
+            with (
+                patch("integrations.sysconfig.get_path", return_value=candidate + os.sep),
+                patch("integrations.site.getusersitepackages", return_value=candidate),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
+            self.assertEqual(scandir.call_count, 1)
+
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1195,6 +1215,25 @@ class Integrations(unittest.TestCase):
                 patch("builtins.open", side_effect=AssertionError),
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex"]))
+
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_windows_node_sdks_never_follow_symlinked_npm_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "nodejs" / "node.exe"
+            appdata = root / "AppData" / "Roaming"
+            appdata.mkdir(parents=True)
+            outside = root / "outside-npm"
+            package = outside / "node_modules" / "@openai" / "codex-sdk"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(PRIVATE)
+            (appdata / "npm").symlink_to(outside, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", True),
+                patch.dict(os.environ, {"APPDATA": str(appdata)}),
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
     def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
         with tempfile.TemporaryDirectory() as temp:

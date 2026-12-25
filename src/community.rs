@@ -257,6 +257,7 @@ impl Packet {
 
     fn emit(self, Output { patch, out }: Output) -> Result<Value> {
         let record = serde_json::to_value(&self)?;
+        let diff = if patch { Some(self.diff()?) } else { None };
         if let Some(path) = out {
             // Keep JSON and patch bytes independent of shell redirection and
             // platform encoding. A retry never overwrites a reviewed file.
@@ -264,8 +265,8 @@ impl Packet {
             let mut tmp = tempfile::NamedTempFile::new_in(folder(&path))
                 .ok()
                 .context(OUTPUT_FAILED)?;
-            if patch {
-                tmp.as_file_mut().write_all(&self.diff()?)?;
+            if let Some(diff) = diff {
+                tmp.as_file_mut().write_all(&diff)?;
             } else {
                 writeln!(tmp.as_file_mut(), "{record}")?;
             }
@@ -278,8 +279,8 @@ impl Packet {
                     anyhow::anyhow!(OUTPUT_FAILED)
                 }
             })?;
-        } else if patch {
-            io::stdout().lock().write_all(&self.diff()?)?;
+        } else if let Some(diff) = diff {
+            io::stdout().lock().write_all(&diff)?;
             return Ok(Value::Null);
         }
         Ok(record)

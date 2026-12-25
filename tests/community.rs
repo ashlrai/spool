@@ -1759,3 +1759,44 @@ fn default_list_builds_compact_rows_without_full_summaries() {
     );
     assert_eq!(picks, 0, "rebuilt rows with show::pick {picks} times");
 }
+
+#[cfg(unix)]
+#[test]
+fn covered_patch_reports_covered_without_creating_an_output_tempfile() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    let case = json!({"version":1,"challenge":"alias-2","values":seeds["alias-2"]});
+    let case_path = root.join("case.json");
+    fs::write(&case_path, case.to_string()).unwrap();
+    let readonly = root.join("PRIVATE readonly");
+    fs::create_dir(&readonly).unwrap();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&case_path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    support::like_anyone(&mut command);
+    let out = command
+        .current_dir(root)
+        .args([
+            "community",
+            "check",
+            "case.json",
+            "--patch",
+            "--out",
+            "PRIVATE readonly/change.patch",
+        ])
+        .output()
+        .unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "challenge is already covered in this build. Run `spool community list` to find an open one."
+    );
+}

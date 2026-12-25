@@ -80,46 +80,20 @@ def posix_user():
         return str(os.geteuid())
 
 
-def cached_user():
+def cached(fn):
     cache, lock = [], Lock()
 
-    def lookup():
+    def call(*args):
         with lock:
-            if not cache:
-                cache.append(posix_user())
-            return cache[0]
-
-    return lookup
-
-
-def cached_search_path():
-    cache, lock = [], Lock()
-
-    def join(search):
-        with lock:
-            if not cache or cache[0] is not search:
-                cache[:] = [search, os.pathsep.join(map(str, search))]
+            if not cache or cache[0] != args:
+                cache[:] = [args, fn(*args)]
             return cache[1]
 
-    return join
+    return call
 
 
-join_search_path = cached_search_path()
-
-
-def cached_realpath():
-    cache, lock = [], Lock()
-
-    def resolve(path):
-        with lock:
-            if not cache or cache[0] != path:
-                cache[:] = [path, os.path.realpath(path)]
-            return cache[1]
-
-    return resolve
-
-
-resolve_profile = cached_realpath()
+join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
+resolve_profile = cached(lambda path: os.path.realpath(path))
 
 
 def executable(name):
@@ -393,7 +367,7 @@ def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
     entries = path_listings()
-    user = cached_user()
+    user = cached(posix_user)
 
     def probe(name):
         PATH_LISTINGS.current = entries

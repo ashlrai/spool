@@ -378,6 +378,11 @@ fn owned_dir(file: &Path, label: &str) -> Result<bool> {
     let Some(dir) = file.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(true);
     };
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let Some(_) = owned(parent, true, label)? else {
+            return Ok(false);
+        };
+    }
     Ok(owned(dir, true, label)?.is_some())
 }
 
@@ -494,13 +499,18 @@ impl History {
     /// Resolve the history once for the decision. Sampling can never block
     /// dispatch or run inside the queue's planning lock.
     pub fn for_route(state: &Path, pool: &Pool) -> Option<Self> {
-        if !fs::symlink_metadata(state.join("inventory")).is_ok_and(|meta| meta.is_dir()) {
+        if !fs::symlink_metadata(state).is_ok_and(|meta| meta.is_dir())
+            || !fs::symlink_metadata(state.join("inventory")).is_ok_and(|meta| meta.is_dir())
+        {
             return None;
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
     }
     /// The computers that had no room for more work a moment ago.
     pub(crate) fn all_crowded(state: &Path, pool: &Pool, at: u64) -> BTreeSet<String> {
+        if !fs::symlink_metadata(state).is_ok_and(|meta| meta.is_dir()) {
+            return BTreeSet::new();
+        }
         let routing = Routing::path(state, pool).ok().and_then(|file| {
             fs::symlink_metadata(&file)
                 .ok()

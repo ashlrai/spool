@@ -760,6 +760,30 @@ test("unsupported, custom and shadowed names close input without submitting a pr
   }
 });
 
+test("compare command names without rewriting them", async () => {
+  const commands = [
+    builtin,
+    ...Array.from({ length: 9 }, (_, i) => ({ name: `cmd-${i}`, aliases: [] })),
+  ];
+  const methods = ["trim", "replace", "toLowerCase"];
+  const originals = new Map(methods.map((name) => [name, String.prototype[name]]));
+  let rewrites = 0;
+  for (const [name, original] of originals) {
+    String.prototype[name] = function (...args) {
+      rewrites++;
+      return original.apply(this, args);
+    };
+  }
+  let sample;
+  try {
+    sample = await collect(mock(commands, events(), {}), { fable: true }, {});
+  } finally {
+    for (const [name, original] of originals) String.prototype[name] = original;
+  }
+  assert.equal(sample.windows.fable.remaining_bps, 9000);
+  assert.equal(rewrites, 0);
+});
+
 test("reject case, slash and whitespace variants that could shadow usage", async () => {
   for (const commands of [
     [builtin, { name: "Usage", builtin: false }],

@@ -263,6 +263,23 @@ class CommandTests(unittest.TestCase):
             os.close(ours)
             self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
 
+    def test_empty_filtered_path_does_not_look_up_bubblewrap(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, here = (os.path.join(os.path.realpath(place), name) for name in ("room", "here"))
+            for folder in room, here:
+                os.mkdir(folder)
+            Path(here, "bwrap").write_text(NO_FENCE)
+            Path(here, "bwrap").chmod(0o755)
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            for given in "", os.pathsep, room:
+                with self.subTest(given), patch.dict(os.environ, PATH=given), \
+                        patch("shutil.which", return_value=None) as which, self.assertRaises(OSError):
+                    fence.on_linux({room: held}, ["true"])
+                which.assert_not_called()
+
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))

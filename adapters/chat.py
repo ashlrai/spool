@@ -185,8 +185,8 @@ class Telegram:
     host, pause = "api.telegram.org", 0
 
     def __init__(self, setup):
-        self.token = setup["secret"]
-        if not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", self.token):
+        self.token = setup.get("secret")
+        if not isinstance(self.token, str) or not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", self.token):
             raise Trouble("bad_secret")
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
@@ -268,10 +268,10 @@ class Discord:
     epoch = 1420070400000
 
     def __init__(self, setup):
-        self.person, token = setup["person"], setup["secret"]
-        if not re.fullmatch(r"[A-Za-z0-9._-]{40,120}", token):
+        self.person, token = setup.get("person"), setup.get("secret")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{40,120}", token):
             raise Trouble("bad_secret")
-        if not re.fullmatch(r"[0-9]{16,20}", self.person):
+        if not isinstance(self.person, str) or not re.fullmatch(r"[0-9]{16,20}", self.person):
             raise Trouble("bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
@@ -347,10 +347,10 @@ class Slack:
               "channel_not_found": "cannot_reach_you", "ratelimited": "slow_down"}
 
     def __init__(self, setup):
-        self.person, token = setup["person"], setup["secret"]
-        if not re.fullmatch(r"xoxb-[A-Za-z0-9-]{20,200}", token):
+        self.person, token = setup.get("person"), setup.get("secret")
+        if not isinstance(token, str) or not re.fullmatch(r"xoxb-[A-Za-z0-9-]{20,200}", token):
             raise Trouble("bad_secret")
-        if not re.fullmatch(r"[UW][A-Z0-9]{7,23}", self.person):
+        if not isinstance(self.person, str) or not re.fullmatch(r"[UW][A-Z0-9]{7,23}", self.person):
             raise Trouble("bad_person")
         self.headers = {"Authorization": "Bearer " + token}
         self.after = setup.get("cursor") or f"{int(time.time()) - 600}.000000"
@@ -491,7 +491,12 @@ class Email:
     }
 
     def __init__(self, setup):
-        self.me, self.secret = setup["person"].lower(), setup["secret"].replace(" ", "")
+        person, secret = setup.get("person"), setup.get("secret")
+        if not isinstance(person, str):
+            raise Trouble("bad_person")
+        if not isinstance(secret, str):
+            raise Trouble("bad_secret")
+        self.me, self.secret = person.lower(), secret.replace(" ", "")
         if not re.fullmatch(r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", self.me):
             raise Trouble("bad_person")
         name, domain = self.me.split("@")
@@ -499,7 +504,10 @@ class Email:
         self.imap, self.smtp = setup.get("imap") or hosts[0], setup.get("smtp") or hosts[1]
         if not self.imap or not self.smtp:
             raise Trouble("unknown_mail_server")
-        tag = setup["tag"].lower()
+        tag = setup.get("tag")
+        if not isinstance(tag, str):
+            raise Trouble("bad_person")
+        tag = tag.lower()
         if not re.fullmatch(r"[a-z0-9]+", tag):
             raise Trouble("bad_person")
         self.tagged = f"{name}+spool-{tag}@{domain}"
