@@ -72,6 +72,11 @@ impl Timing {
     }
 
     fn times(&self, entry: &Entry, engine: &Engine<'_>, checked: bool) -> Option<(u64, u64)> {
+        let expected = match entry.status {
+            Status::Verified => "verified",
+            Status::Failed => "failed",
+            _ => return None,
+        };
         let first = self.events.first()?;
         let last = self.events.last()?;
         let verified = entry.status == Status::Verified;
@@ -82,7 +87,7 @@ impl Timing {
             || &self.action != entry.action.as_ref()?
             || self.units != entry.units
             || !self.comparable(engine)
-            || self.status != if verified { "verified" } else { "failed" }
+            || self.status != expected
             || first.event != "plan"
             || (checked && (last.event != "check" || last.detail.passed != Some(verified)))
             // A run cannot start before its job was submitted.

@@ -642,6 +642,43 @@ fn forecast_reports_a_failed_check_with_a_trailing_event() {
 }
 
 #[test]
+fn forecast_reports_an_unanswered_job_with_a_failed_check() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 1);
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    // The queue says the run went unanswered, while its record has a failed check.
+    let job_dir = f.dir.path().join(".spool/queue/jobs/two");
+    let mut updated = false;
+    for entry in fs::read_dir(&job_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().is_some_and(|name| name != "mission.json") && path.is_file() {
+            if let Ok(mut data) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap()) {
+                if data.get("status") == Some(&json!("failed")) {
+                    data["status"] = json!("unanswered");
+                    fs::write(&path, data.to_string()).unwrap();
+                    updated = true;
+                }
+            }
+        }
+    }
+    assert!(updated);
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "unanswered");
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 0);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    // Other permissions still make the run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
+#[test]
 fn forecast_names_only_a_few_of_many_damaged_jobs() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(40);
