@@ -301,11 +301,7 @@ def _fixed_programs():
 _PROGRAMS = _fixed_programs()
 
 
-class _ExpiredReset(ValueError):
-    pass
-
-
-class _ResetOutOfRange(ValueError):
+class _Problem(ValueError):
     pass
 
 
@@ -313,17 +309,9 @@ class _ReadFailed(ValueError):
     pass
 
 
-class _UnsupportedPlatform(ValueError):
-    pass
-
-
-class _InvalidOptions(ValueError):
-    pass
-
-
 def _problem(error, target, fallback):
-    if isinstance(error, _UnsupportedPlatform):
-        return "Reading the browser directly is only supported on macOS."
+    if isinstance(error, _Problem):
+        return str(error)
     if isinstance(error, _ReadFailed):
         return (f"The browser read failed. Open the {target} in the front tab, allow "
                 "Automation and JavaScript from Apple Events, and retry.")
@@ -340,7 +328,8 @@ def require(ok):
 
 def require_option(ok):
     if not ok:
-        raise _InvalidOptions()
+        raise _Problem("The options are invalid, so the browser was not read. Run this program "
+                       "with --help, correct them, and retry.")
 
 
 def _valid_label(label):
@@ -350,7 +339,7 @@ def _valid_label(label):
 
 def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
-        raise _UnsupportedPlatform()
+        raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
     try:
@@ -441,7 +430,7 @@ def remaining(value, args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise _InvalidOptions()
+        require_option(False)
 
 
 def observe(argv):
@@ -463,16 +452,19 @@ def observe(argv):
     require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
     require_option(_valid_label(args.label))
     require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    def check_reset(at):
+        if at >= args.reset_at:
+            raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
+                           "and retry.")
     now = int(time.time())
     if args.reset_at > 253402300799:
-        raise _ResetOutOfRange()
-    if now >= args.reset_at:
-        raise _ExpiredReset()
+        raise _Problem("The reset time is out of range. Set --reset-at to a future Unix "
+                       "timestamp in seconds and retry.")
+    check_reset(now)
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
     finished = int(time.time())
     require(now <= finished)
-    if finished >= args.reset_at:
-        raise _ExpiredReset()
+    check_reset(finished)
     return {"version": 1, "observed_at": now, "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
     }}
@@ -482,15 +474,6 @@ def main(argv):
     try:
         print(json.dumps(observe(argv), separators=(",", ":")))
         return 0
-    except _ExpiredReset:
-        problem = ("The reset time has passed. Set --reset-at to a future Unix timestamp "
-                   "and retry.")
-    except _ResetOutOfRange:
-        problem = ("The reset time is out of range. Set --reset-at to a future Unix "
-                   "timestamp in seconds and retry.")
-    except _InvalidOptions:
-        problem = ("The options are invalid, so the browser was not read. Run this program "
-                   "with --help, correct them, and retry.")
     except Exception as error:
         problem = _problem(error, "--url page",
                            "No visible amount matched the case-sensitive label exactly once. "
