@@ -305,11 +305,11 @@ fn load(state: &Path) -> Result<Book> {
     Ok(book)
 }
 
-fn load_or_empty(state: &Path) -> Result<Book> {
+fn load_or_empty(state: &Path) -> Result<(Book, bool)> {
     match load(state) {
-        Ok(book) => Ok(book),
+        Ok(book) => Ok((book, false)),
         Err(err) if err.root_cause().is::<io::Error>() => Err(err),
-        Err(_) => Ok(Book::default()),
+        Err(_) => Ok((Book::default(), true)),
     }
 }
 
@@ -454,7 +454,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let hold = hold(state)?;
     let alive = held(&life);
     // One that cannot be understood has nothing left to keep.
-    let mut book = load_or_empty(state)?;
+    let (mut book, _) = load_or_empty(state)?;
     let program = absolute(env::current_exe()?)?;
     let moved = book.program != program;
     book.program = program;
@@ -561,11 +561,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
 fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     let _hold = hold(state)?;
     let alive = alive(state);
-    let (mut book, unreadable) = match load(state) {
-        Ok(book) => (book, false),
-        Err(err) if err.root_cause().is::<io::Error>() => return Err(err),
-        Err(_) => (Book::default(), true),
-    };
+    let (mut book, unreadable) = load_or_empty(state)?;
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
