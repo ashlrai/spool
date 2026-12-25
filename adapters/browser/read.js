@@ -150,32 +150,25 @@ function readDashboard(source, account, labels, offers) {
       /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
-  function matchesAccount(tableButtons) {
-    if (typeof account !== "string" || !valid(clean(account)) || clean(account).length > 128) return false;
-    const wanted = clean(account);
-    const controls = document.querySelectorAll(tableButtons ?
-      'button,[role="button"],a[href]' : 'button,[role="button"]');
+  function matchesAccount(paginated) {
+    const wanted = typeof account === "string" ? clean(account) : "";
+    if (!valid(wanted) || wanted.length > 128) return false;
+    const button = 'button,[role="button"]';
+    const controls = document.querySelectorAll(paginated ? button + ",a[href]" : button);
     if (controls.length > 64) return false;
     let count = 0;
     for (const b of controls) {
       if (!rendered(b)) continue;
       const container = b.closest("form,table");
-      if (tableButtons) {
+      if (!container) {
         const label = text(b);
-        if (!container) {
-          if (turnsPage(b, label)) return false;
-          if (b.matches('button,[role="button"]') &&
-              !b.querySelector(unsafe) && label === wanted) count++;
-          continue;
-        }
-        let form = false;
+        if (paginated && turnsPage(b, label)) return false;
+        if ((!paginated || b.matches(button)) && !b.querySelector(unsafe) && label === wanted) count++;
+      } else if (paginated && turnsPage(b)) {
         for (let p = container; p; p = p.parentElement) {
-          if (p.matches("form")) form = true;
-          if (p.matches("table")) tableButtons.push([p, b, label]);
+          if (p.matches("form")) return false;
+          if (p.matches("table")) paginated.add(p);
         }
-        if (form && turnsPage(b, label)) return false;
-      } else if (!container && !b.querySelector(unsafe) && text(b) === wanted) {
-        count++;
       }
     }
     return count === 1;
@@ -202,8 +195,8 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function grants() {
-    const tableButtons = [];
-    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(tableButtons)) return null;
+    const paginated = new Set();
+    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(paginated)) return null;
     const openai = source === "openai";
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
@@ -218,10 +211,10 @@ function readDashboard(source, account, labels, offers) {
     if (tables.length !== 1) return null;
     const table = tables[0];
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
-    if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
+    if (paginated.has(table) || table.closest('[aria-busy="true"]') ||
+        table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el)))) return null;
-    if (tableButtons.some(([owner, b, label]) => owner === table && turnsPage(b, label))) return null;
     const rows = [];
     const deadlines = new Set();
     let positive = false;
