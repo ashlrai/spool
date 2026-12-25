@@ -188,7 +188,7 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' is selected':'Spool picks'}.</p>}
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
-        <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} rows={3} value={input}
+        <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
           disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
@@ -198,6 +198,7 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
+        <p className="caption" id="leader-dictation">Use your keyboard’s dictation, then review and send.</p>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
