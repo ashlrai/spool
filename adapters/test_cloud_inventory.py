@@ -666,6 +666,13 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(commands, {"exec", "cloud"})
 
+    def test_long_flags_with_trailing_short_aliases_are_parsed(self):
+        flags, _ = cloud.help_fields(
+            "Usage: claude [OPTIONS]\nOptions:\n  --print, -p  Print response\n  --cloud, -c  Cloud\n",
+            "claude",
+        )
+        self.assertEqual(flags, {"print", "cloud"})
+
     def test_command_rows_with_positional_arguments_are_commands(self):
         text = "Usage: codex\nCommands:\n  exec <prompt>   Run\n  help [command]  Help"
         _, commands = cloud.help_fields(text, "codex")

@@ -223,7 +223,7 @@ def help_fields(text, usage):
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = re.escape(" " + rest[0]) if rest else ""
     require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[]|$)", plain))
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
         if line and not line[0].isspace():
