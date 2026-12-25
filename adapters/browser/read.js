@@ -114,7 +114,10 @@ function readDashboard(source, account, labels, offers) {
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
     const counts = new Map();
     for (const bar of meters) {
-      for (let p = bar.parentElement; p && p !== panel; p = p.parentElement) {
+      let p = bar;
+      for (let depth = 0; depth < 5; depth++) {
+        p = p.parentElement;
+        if (!p || p === panel) break;
         const n = counts.get(p) || 0;
         if (n > 1) break;
         counts.set(p, n + 1);

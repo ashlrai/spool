@@ -599,3 +599,35 @@ test("Claude usage ignores headings, meters and offers inside unsafe containers"
       { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
   }
 });
+
+test("Claude usage counts only nearby ancestors of a deep meter card", () => {
+  const bar = element("div", { role: "meter", "aria-valuetext": week[1] });
+  const title = element("h2", {}, [], "Usage");
+  let counting = false;
+  Object.defineProperty(title, "innerText", { get() { counting = true; return "Usage"; } });
+  const wrappers = [];
+  let card = element("div", {}, [bar, title], [week[0], week[2]].join("\n"));
+  wrappers.push(card);
+  for (let i = 0; i < 100; i++) {
+    card = element("div", {}, [card]);
+    wrappers.push(card);
+  }
+  const dialog = element("section", { role: "dialog" }, [card]);
+  const ancestors = [];
+  for (let p = bar.parentElement; p; p = p.parentElement) ancestors.push(p);
+  bar.closest = selector => bar.matches(selector) ? bar :
+    ancestors.find(ancestor => ancestor.matches(selector)) || null;
+  let looks = 0;
+  for (const node of [bar, ...wrappers]) {
+    const parent = node.parentElement;
+    Object.defineProperty(node, "parentElement", {
+      configurable: true,
+      get() {
+        if (counting) looks++;
+        return parent;
+      },
+    });
+  }
+  assert.deepEqual(run("claude", [dialog]), [week]);
+  assert.equal(looks, 7);
+});
