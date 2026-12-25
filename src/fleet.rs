@@ -123,16 +123,14 @@ pub fn deliver<T: DeserializeOwned>(
         "invalid inventory argument"
     );
     let body = crate::transport::with_runtime_bytes(body);
+    let loader = || format!("import sys;exec(sys.stdin.buffer.read({}))", body.len());
     let (argv, env) = if host == LOCAL {
         let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into()];
         if files.is_empty() {
             cmd.push("-".into());
         } else {
             cmd.push("-c".into());
-            cmd.push(format!(
-                "import sys;exec(sys.stdin.buffer.read({}))",
-                body.len()
-            ));
+            cmd.push(loader());
         }
         cmd.extend_from_slice(args);
         (
@@ -160,10 +158,7 @@ pub fn deliver<T: DeserializeOwned>(
         // script, it has to be told where that is.
         let script = match files.len() {
             0 => "-".into(),
-            _ => format!(
-                "-c 'import sys;exec(sys.stdin.buffer.read({}))'",
-                body.len()
-            ),
+            _ => format!("-c '{}'", loader()),
         };
         let cmd = format!(
             r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S {script} {}"#,
