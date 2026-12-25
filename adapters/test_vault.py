@@ -84,6 +84,13 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/many-headers":
+            self.send_response(200)
+            for i in range(20):
+                self.send_header(f"X-Echo-{i}", f"Bearer {SECRET}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/part":
             data = SECRET[4:].encode()
             self.send_response(206)
@@ -759,6 +766,23 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(reply.status, 200)
             reply.read()
         self.assertEqual(n, 1)
+
+    def test_all_answer_headers_are_scrubbed_in_one_pass(self):
+        calls = 0
+        real = vault.Scrub.feed
+
+        def wrap(scrub, data, last=False):
+            nonlocal calls
+            calls += 1
+            return real(scrub, data, last)
+
+        with patch.object(vault.Scrub, "feed", wrap):
+            reply = self.ask(f"/{self.host}/many-headers", "HEAD", Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(calls, 1)
+        self.assertEqual(reply.headers["X-Echo-0"], "Bearer [KEY]")
+        self.assertEqual(reply.headers["X-Echo-19"], "Bearer [KEY]")
 
     def test_upstream_connections_are_reused_for_the_same_host(self):
         n = 0
