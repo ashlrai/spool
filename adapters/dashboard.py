@@ -315,9 +315,16 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             if key == "24-hour limit":
                 require(end <= now + 86400)
         elif source == "grok":
-            require(isinstance(rows, (list, tuple)) and len(rows) == 1)
-            label, value, reset = meter_row(rows[0])
-            require(label == "weekly" and value.endswith("% used"))
+            require(isinstance(rows, (list, tuple)))
+            weekly = None
+            for row in rows:
+                if meter_row(row)[0] == "weekly":
+                    require(weekly is None)
+                    weekly = row
+            if weekly is None:
+                raise MeterMissing("weekly")
+            _, value, reset = weekly
+            require(value.endswith("% used"))
             match = re.fullmatch(
                 r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
             )

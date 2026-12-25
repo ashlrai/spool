@@ -133,6 +133,18 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
 
+    def test_grok_reads_the_mapped_meter_beside_unmapped_meters(self):
+        rows = [
+            ["5-hour limit", "100% used", "Resets Jan 2, 2030 (UTC)"],
+            ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"],
+        ]
+        result = D["normalize"]("grok", rows, ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(result["windows"]["plan"]["remaining_bps"], 9900)
+        with self.assertRaises(D["MeterMissing"]):
+            D["normalize"]("grok", [rows[0]], ZONE, NOW, ["weekly=plan"])
+        with self.assertRaises(ValueError):
+            D["normalize"]("grok", rows + [rows[1]], ZONE, NOW, ["weekly=plan"])
+
     def test_grok_included_plan_is_a_command_line_source(self):
         rows = [["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]]
         argv = [
