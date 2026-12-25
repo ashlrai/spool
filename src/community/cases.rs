@@ -530,14 +530,15 @@ impl Challenge {
             }
             return None;
         }
-        self.rule.inputs(check)
+        None
     }
 
     // The bundled offline worker searches the public input space. It never
     // runs the engine, reads the answer file or supplies expected results.
     pub(super) fn example(self) -> Result<Numbers> {
         let fits = |v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n);
-        self.search(fits).context("no example for this challenge")
+        self.search(fits)
+            .with_context(|| format!("no example for {}", self.id()))
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {

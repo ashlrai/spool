@@ -1389,3 +1389,17 @@ fn fresh_checks_dangling_links_before_missing_parent_traversals() {
         "the two checks must keep separate filesystem passes"
     );
 }
+
+#[test]
+fn example_failures_are_fast_and_name_the_challenge() {
+    let source = include_str!("../src/community/cases.rs");
+    let search = source
+        .split_once("fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    // The bundled offline worker")
+        .unwrap()
+        .0;
+    assert!(!search.contains("self.rule.inputs(check)"));
+    assert!(source.contains("format!(\"no example for {}\", self.id())"));
+}
