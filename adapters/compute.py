@@ -273,7 +273,7 @@ def running():
             timer = threading.Timer(5, ps.kill)
             timer.start()
             for line in ps.stdout:
-                if line.isascii() and not SERVER_BYTES.search(line):
+                if not SERVER_BYTES.search(line):
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]

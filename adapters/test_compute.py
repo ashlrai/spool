@@ -279,6 +279,7 @@ class ComputeTests(unittest.TestCase):
                 return super().decode(*args)
 
         lines = [Line(f"1024 0:01.00 worker{number}\n".encode()) for number in range(12)]
+        lines += [Line(f"1024 0:01.00 caf\u00e9{number}\n".encode()) for number in range(12)]
         lines.append(Line(b"1024 0:01.00 omlx-server\n"))
         output = contextlib.nullcontext(Mock(stdout=iter(lines), returncode=0))
         with patch.object(m.subprocess, "Popen", return_value=output):
