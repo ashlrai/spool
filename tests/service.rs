@@ -1495,6 +1495,9 @@ fn a_supervisor_does_not_reread_its_own_record_writes() {
     let rounds = place.events("upkeep").len() as u64 + 1;
     let finished = &place.events("finished")[0];
     let reads = finished["record_reads"].as_u64().unwrap();
-    assert!(reads <= rounds + 1, "reads={reads} rounds={rounds}: {finished}");
+    assert!(
+        reads <= rounds + 1,
+        "reads={reads} rounds={rounds}: {finished}"
+    );
     place.end();
 }
