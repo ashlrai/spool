@@ -194,10 +194,33 @@ async function aliases(stream) {
 }
 
 // New versions of Claude Code add lines for a display, even before the first event.
-// A report, an answer or a cost never comes in one, so all others are still checked.
+// A report, an answer, a cost or a side effect never comes in one, so all others are still checked.
+const SYSTEM_EVENTS = new Set([
+  "init",
+  "api_retry",
+  "hook_started",
+  "hook_progress",
+  "hook_response",
+  "files_persisted",
+  "task_started",
+  "task_progress",
+  "task_notification",
+]);
+const CHECKED_EVENTS = new Set([
+  "assistant",
+  "user",
+  "result",
+  "rate_limit_event",
+  "tool_progress",
+  "tool_use_summary",
+  "stream_event",
+]);
+
 function showsOnly({ type, subtype }) {
-  if (type === "system") return subtype && !["init", "api_retry"].includes(subtype);
-  return type && !["assistant", "user", "result", "rate_limit_event"].includes(type);
+  if (type === "system") {
+    return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
+  }
+  return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
 }
 
 const namesUsage = (value) => {

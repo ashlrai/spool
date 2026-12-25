@@ -636,6 +636,38 @@ test("lines for a display never hide a report, not even before the first event",
   }
 });
 
+test("hooks, tools, tasks, persisted files and streamed replies are never skipped as display lines", async () => {
+  const [init, usage, result] = events();
+  const forbidden = [
+    { type: "system", subtype: "hook_started", session_id: "s" },
+    { type: "system", subtype: "hook_progress", session_id: "s" },
+    { type: "system", subtype: "hook_response", session_id: "s" },
+    { type: "system", subtype: "files_persisted", session_id: "s" },
+    { type: "system", subtype: "task_started", session_id: "s" },
+    { type: "system", subtype: "task_progress", session_id: "s" },
+    { type: "system", subtype: "task_notification", session_id: "s" },
+    { type: "tool_progress", session_id: "s" },
+    { type: "tool_use_summary", session_id: "s" },
+    { type: "stream_event", session_id: "s" },
+    { type: "system", subtype: 1, session_id: "s" },
+    { type: 1, session_id: "s" },
+  ];
+  for (const extra of forbidden) {
+    for (const bad of [
+      [extra, init, usage, result],
+      [init, extra, usage, result],
+      [init, usage, extra, result],
+    ]) {
+      const state = {};
+      await assert.rejects(
+        collect(mock([builtin], bad, state), {}, {}),
+        (err) => err.constructor === Error,
+      );
+      assert.equal(state.closed, true);
+    }
+  }
+});
+
 test("stop reading after too many display events without a result", async () => {
   const [init, usage, result] = events();
   const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
