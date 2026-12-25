@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -262,6 +263,14 @@ def active_count(body):
     return len(rows)
 
 
+def usable_profile(path, network):
+    try:
+        return (path.is_absolute() and not network
+                and stat.S_ISDIR(path.lstat().st_mode))
+    except OSError:
+        return False
+
+
 def empty(state):
     return {"state": state, "cli_version": None, "local": False, "cloud": False,
             "evidence": [], "active_local": None}
@@ -317,8 +326,7 @@ def inspect(tool, exe, folder, deadline):
             try:
                 profile = Path.home() / ".claude"
                 network = WINDOWS and str(profile).startswith(("\\\\", "//"))
-                if (profile.is_absolute() and not network
-                        and not profile.is_symlink() and profile.is_dir()):
+                if usable_profile(profile, network):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)

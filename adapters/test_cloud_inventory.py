@@ -174,6 +174,34 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn(ACTIVE, self.calls)
         self.assertNotIn(home / ".claude", touched)
 
+    def test_each_claude_scan_reads_the_profile_once(self):
+        reads = []
+        profile = self.root / ".claude"
+        real_stat = Path.stat
+        real_lstat = Path.lstat
+
+        def stat_call(path):
+            if path == profile:
+                reads.append("stat")
+            return real_stat(path)
+
+        def lstat_call(path):
+            if path == profile:
+                reads.append("lstat")
+            return real_lstat(path)
+
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                 "  --setting-sources <list>",
+            ACTIVE: "[]",
+        }
+        with patch.object(Path, "stat", stat_call), patch.object(Path, "lstat", lstat_call):
+            for _ in range(4):
+                row = self.inspect("claude", "Commands:\n  agents [options]",
+                                   additional)
+        self.assertEqual(row["active_local"], 0)
+        self.assertEqual(reads, ["lstat"] * 4)
+
     def test_devin_checks_help_hierarchy_without_listing_any_blueprints(self):
         top = "Sessions:\n  cloud    Cloud VM\nOptions:\n      --cloud\n  -p, --print [prompt]"
         row = self.inspect("devin", top, {
