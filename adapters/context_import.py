@@ -138,7 +138,6 @@ def valid_member(name):
 def archive_member(raw, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
-    valid_member(name)
     # Cap directory entries before constructing Python ZipInfo objects.
     require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -185,8 +184,6 @@ def read_source(args):
 def chatgpt(raw, args):
     # Support the exported conversation mapping, never HTML, archived
     # assistant state, tool payloads, hidden branches or session stores.
-    require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
-            "select_conversation_and_message")
     rows = decode(raw)
     require(isinstance(rows, list) and 0 < len(rows) <= 8192 and all(isinstance(r, dict) for r in rows))
     row = only([r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))],
@@ -290,7 +287,6 @@ def selected_text(args, raw):
     if args.source == "chatgpt":
         source, text = chatgpt(raw, args)
     else:
-        require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
         source = args.source
         if source == "project":
             source += "-" + Path(args.input).stem.lower()
