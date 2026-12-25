@@ -625,6 +625,7 @@ class Readiness(unittest.TestCase):
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
+        self.assertIn(b"No programs were checked", proc.stderr)
         self.assertIn(b"takes names of programs", proc.stderr)
         for name in access.COMMANDS:
             self.assertIn(name.encode("ascii"), proc.stderr)

@@ -324,6 +324,9 @@ if __name__ == "__main__":
     helping = sys.argv[1:] in (["-h"], ["--help"])
     if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
+        if not helping:
+            print("No programs were checked: at least one name is not a valid program name.",
+                  file=sys.stderr)
         print(f"access.py takes names of programs ({names}), or none to check all. "
               "It prints the sign-in status of each as JSON.",
               file=sys.stdout if helping else sys.stderr)
