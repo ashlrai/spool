@@ -199,7 +199,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let copied: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
     drop(valid);
     let valid = copied;
-    let given = Arc::new(Mutex::new((0usize, 0usize)));
+    let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let (done, end) = mpsc::channel::<()>();
     let now = given.clone();
     let worker = std::thread::spawn(move || {
@@ -209,7 +209,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
                 unseen(&mut known, fingerprint(text), |_| {
-                    *now.lock().unwrap() = (input, text.len());
+                    *now.lock().unwrap() = (input, text.len(), false);
                     read(text)
                 })
             };
@@ -229,15 +229,16 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 Some(took)
             }
         }));
+        now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
         drop(_done);
         result
     });
     let last = || {
-        let (input, bytes) = *given.lock().unwrap();
+        let (input, bytes, _) = *given.lock().unwrap();
         format!("input {input} ({bytes} bytes)")
     };
-    let mut progress = (0, 0);
+    let mut progress = (0, 0, false);
     let mut idle = Instant::now();
     let a_moment = Duration::from_millis(10);
     while let Err(mpsc::RecvTimeoutError::Timeout) = end.recv_timeout(a_moment) {
@@ -246,6 +247,13 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             progress = now;
             idle = Instant::now();
         } else if idle.elapsed() >= patience {
+            if now.2 {
+                panic!(
+                    "reader did not finish cleaning up within {} seconds after {}; make reader cleanup return",
+                    patience.as_secs(),
+                    last()
+                );
+            }
             panic!(
                 "no answer within {} seconds to {}; make the reader return for every input",
                 patience.as_secs(),

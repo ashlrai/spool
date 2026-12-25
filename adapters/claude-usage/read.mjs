@@ -150,11 +150,11 @@ function inventory(rows) {
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
   for (const row of rows) {
-    const { value, resolvedModel } = row;
+    const { value } = row;
     check(typeof value === "string");
     const key = value.replace(/\[1m\]$/, "");
     if (!order.includes(key) && !exact.test(key)) continue;
-    const id = (resolvedModel ?? key).replace(/\[1m\]$/, "");
+    const id = (row.resolvedModel ?? key).replace(/\[1m\]$/, "");
     const match = id.length <= 128 && exact.exec(id);
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);

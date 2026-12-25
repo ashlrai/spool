@@ -597,8 +597,20 @@ fn host(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
-    let host = authority.split(':').next()?;
-    (!host.is_empty() && !authority.contains('@')).then_some(host)
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, port),
+        None => (authority, ""),
+    };
+    let valid_port =
+        !authority.contains(':') || (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    let valid_host = !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    (valid_host && valid_port).then_some(host)
 }
 
 fn domain(host: &str) -> &str {
@@ -1314,5 +1326,21 @@ mod tests {
             assert!(SCRIPT.contains(&format!("\n    \"{}\": \"https://", s.id)));
         }
         assert_eq!(SCRIPT.matches("\": \"https://").count(), SOURCES.len());
+    }
+
+    #[test]
+    fn malformed_link_authorities_are_dropped() {
+        for bad in [
+            "https://evil.example\\.github.com/releases",
+            "https://evil.example%2f.github.com/releases",
+            "https://.github.com/releases",
+            "https://evil..github.com/releases",
+            "https://github.com:notaport/releases",
+            "https://github.com:/releases",
+        ] {
+            assert_eq!(safe_link(bad.into(), Some("github.com")), "", "{bad}");
+        }
+        let ok = "https://github.com:443/ollama/ollama/releases";
+        assert_eq!(safe_link(ok.into(), Some("github.com")), ok);
     }
 }

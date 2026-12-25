@@ -386,6 +386,20 @@ class WatchTests(unittest.TestCase):
         )
         self.assertNotIn("add ", self.calls.read_text())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX execute permission")
+    def test_spool_execute_permission_is_refused_until_restored(self):
+        pins = watch.Pins()
+        pins.pin(self.controller, "spool")
+        mode = self.controller.stat().st_mode & 0o777
+        self.controller.chmod(0o600)
+        try:
+            for _ in range(2):
+                with self.assertRaises(watch.Refused) as raised:
+                    pins.check()
+                self.assertEqual(raised.exception.fields["reason"], "not_executable")
+        finally:
+            self.controller.chmod(mode)
+
     def test_unrunnable_spool_is_named(self):
         for content in ("not an executable\n", "#!/nonexistent/spool-interpreter\n"):
             with self.subTest(content=content):

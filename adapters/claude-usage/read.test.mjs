@@ -1152,3 +1152,20 @@ test("validate ignored Fable limits even without --fable", () => {
     );
   }
 });
+
+test("read no model target for a name outside every model group", async () => {
+  let reads = 0;
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    ...Array.from({ length: 255 }, (_, i) => ({
+      value: `other-${i}`,
+      get resolvedModel() {
+        reads++;
+        return "claude-sonnet-1";
+      },
+    })),
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
+  assert.equal(reads, 0);
+});
