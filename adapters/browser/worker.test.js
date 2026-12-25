@@ -818,3 +818,37 @@ test("incognito tabs are rejected without reading, closing, or reopening on alar
   assert.deepEqual(normal.sent[0].payload.rows, rows);
   assert.deepEqual(normal.closed, [1]);
 });
+
+test("a poll that cannot read the setting shows unknown and recovers on the next alarm", async () => {
+  const w = worker();
+  await w.click();
+  assert.equal(w.badges.at(-1), "ON");
+  const { get } = w.chrome.storage.local;
+  w.chrome.storage.local.get = async () => { throw Error("private"); };
+  await w.tick();
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /could not be read or saved/);
+  assert.doesNotMatch(w.titles.at(-1), /private/);
+  assert.equal(w.opened.length, 1);
+  assert.equal(w.sent.length, 1);
+  w.chrome.storage.local.get = get;
+  await w.tick();
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+  assert.equal(w.sent.length, 2);
+
+  let started, fail;
+  const busy = new Promise(resolve => { started = resolve; });
+  w.chrome.storage.local.get = () => {
+    started();
+    return new Promise((_, reject) => { fail = reject; });
+  };
+  const reading = w.tick();
+  await busy;
+  w.chrome.storage.local.get = get;
+  const stop = w.click();
+  fail(Error("private"));
+  await Promise.all([reading, stop]);
+  assert.equal(w.badges.at(-1), "OFF");
+  assert.match(w.titles.at(-1), /Spool usage off/);
+});

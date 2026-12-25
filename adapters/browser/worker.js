@@ -230,11 +230,24 @@ async function display(enabled, results = []) {
   await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title })]);
 }
 
+async function unknown(ticket) {
+  if (ticket === generation) await Promise.all([
+    chrome.action.setBadgeText({ text: "!" }),
+    chrome.action.setTitle({ title: "Spool usage unknown. The setting could not be read or saved. Click again." }),
+  ]);
+}
+
 async function poll(ticket) {
   if (ticket !== generation || polling === ticket) return;
   polling = ticket;
   try {
-    const { enabled } = await chrome.storage.local.get("enabled");
+    let enabled;
+    try {
+      ({ enabled } = await chrome.storage.local.get("enabled"));
+    } catch {
+      await unknown(ticket);
+      return;
+    }
     if (enabled !== true || ticket !== generation) return;
     const results = await Promise.all(SPOOL.profiles.map(profile =>
       sample(profile, ticket).catch(() => "local storage unavailable")));
@@ -262,10 +275,7 @@ function configure(toggle) {
     return enabled;
   }).catch(async () => {
     // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
-    if (ticket === generation) await Promise.all([
-      chrome.action.setBadgeText({ text: "!" }),
-      chrome.action.setTitle({ title: "Spool usage unknown. The setting could not be read or saved. Click again." }),
-    ]);
+    await unknown(ticket);
     return false;
   }).catch(() => false);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});
