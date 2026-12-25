@@ -87,6 +87,23 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 2:30 AM", ZONE, int(pending.timestamp()))
 
+    def test_english_labels_do_not_use_locale_dependent_parsing(self):
+        class NoLocaleParse(datetime.datetime):
+            @classmethod
+            def strptime(cls, *args):
+                raise AssertionError("locale-dependent parse")
+
+        stamped = int(
+            datetime.datetime(2030, 2, 4, 19, 23, tzinfo=ZoneInfo("UTC")).timestamp()
+        )
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": NoLocaleParse}):
+            self.assertEqual(
+                D["next_reset"]("Resets Tuesday 12:00 PM", ZONE, NOW - 1), NOW
+            )
+            self.assertEqual(
+                D["date_time"]("Feb 4, 2030, 2:23 PM EST", ZONE), stamped
+            )
+
     def test_meter_numbers_do_not_build_fraction_objects(self):
         calls = []
 
