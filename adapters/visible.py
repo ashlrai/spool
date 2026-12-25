@@ -138,7 +138,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
         const hit = document.elementFromPoint((left+right)/2, (top+bottom)/2);
         return !!hit && el.contains(hit);
     }
-    const clean = s => s.trim().replace(/\s+/g, ' ');
+    const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => clean(el.innerText);
     const rows = [];
     let accounts = [];

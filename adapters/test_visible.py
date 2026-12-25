@@ -503,6 +503,31 @@ if (capture(String.fromCodePoint(0x1F600).repeat(257)) !== "") process.exit(2);
 """
         self.node(harness, body)
 
+    def test_dashboard_element_without_inner_text_does_not_crash(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "rows.push(['ok']);" + visible._BUTTONS)
+        harness = r"""
+function capture(label) {
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const svg = {parentElement:null, opacity:"1", closest:()=>null,
+        getBoundingClientRect:()=>rect, contains:()=>true,
+        getAttribute:()=>label, querySelector:()=>null};
+    const org = {parentElement:null, opacity:"1", innerText:"Selected Org", closest:()=>null,
+        getBoundingClientRect:()=>rect, contains:()=>true,
+        getAttribute:()=>null, querySelector:()=>null};
+    const getComputedStyle = el => ({visibility:"visible", display:"block", opacity:el.opacity, color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        querySelectorAll:()=>[svg, org], elementFromPoint:()=>svg};
+    const result = BODY;
+    return result;
+}
+if (capture(null) !== '{"rows":[["ok"]],"accounts":["Selected Org"]}') process.exit(1);
+if (capture("Next page") !== "") process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_unreadable_label_does_not_give_its_amount_to_an_earlier_label(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
