@@ -700,10 +700,11 @@ fn installs(repo: &Repo) -> usize {
     lines
 }
 
-/// A copy of what is installed takes one step on a Mac. Elsewhere each group
-/// installs it for itself, once.
+/// Folders share what is installed, but not on Windows.
+const SHARED: bool = !cfg!(windows);
+
 fn folders(groups: usize) -> usize {
-    if cfg!(target_os = "macos") { 1 } else { groups }
+    if SHARED { 1 } else { groups }
 }
 
 #[test]
@@ -742,10 +743,7 @@ fn packages_are_installed_once_and_again_when_their_files_change() {
     assert_eq!(run(&[]), (true, 3, folders(3)));
     // An older list of packages is no other one.
     repo.write("lock", "1\n");
-    assert_eq!(
-        run(&["--all"]),
-        (true, 3, if cfg!(target_os = "macos") { 0 } else { 3 })
-    );
+    assert_eq!(run(&["--all"]), (true, 3, if SHARED { 0 } else { 3 }));
 
     // What fails can fail because of its packages, so they come anew.
     repo.write("a.sh", "exit 1\n");
@@ -954,7 +952,7 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         assert_eq!(said["status"], "proven", "{said}");
     };
     prove(false);
-    if cfg!(target_os = "macos") {
+    if SHARED {
         assert_eq!(installs(&repo), 0);
         let places = fs::read_to_string(&places).unwrap();
         let runs: Vec<_> = places.lines().collect();
