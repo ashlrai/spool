@@ -407,11 +407,6 @@ pub(crate) fn practice(pool: &Pool) -> bool {
     })
 }
 
-fn dangling(path: &Path) -> bool {
-    path.ancestors()
-        .any(|p| p.is_symlink() && p.metadata().is_err())
-}
-
 // A directory we cannot create will never hold a mission. Check it before
 // reading a pool, which grows every time a resource is added.
 fn fresh(dir: &Path) -> Result<()> {
@@ -423,10 +418,10 @@ fn fresh(dir: &Path) -> Result<()> {
         Ok(meta) if meta.is_dir() => Ok(()),
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
-                && !dangling(parent)
                 && !parent.ancestors().any(|p| {
-                    p.components().next_back() == Some(std::path::Component::ParentDir)
-                        && !p.is_dir()
+                    (p.is_symlink() && p.metadata().is_err())
+                        || (p.components().next_back() == Some(std::path::Component::ParentDir)
+                            && !p.is_dir())
                 }) =>
         {
             Ok(())
