@@ -88,6 +88,14 @@ def unchanged(path, before):
         return False
 
 
+def failure_reason(code):
+    if code == 124:
+        return "spool_timeout"
+    if code == EX_TEMPFAIL:
+        return "resource_limit"
+    return "spool_exit"
+
+
 def directory(path):
     """Device and inode of the folder at path, or None when it is gone or not a folder."""
     try:
@@ -392,7 +400,13 @@ def main():
         for index, mission in enumerate(missions, 1):
             name, code = mission.poll(app, pins, index, seen)
             if code and mission.last_error != (name, code):
-                event(name, mission=index, code=code)
+                event(
+                    name,
+                    mission=index,
+                    code=code,
+                    reason=failure_reason(code),
+                    action="watch retries on the next tick",
+                )
             mission.last_error = (name, code)
             failure = failure or code
         if app.once:

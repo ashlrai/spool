@@ -654,6 +654,36 @@ class WatchTests(unittest.TestCase):
             ["inspect_failed", "add_failed", "queued"],
         )
 
+    def test_process_limit_failure_is_explained(self):
+        real = subprocess.run
+        blocked = iter([True, False, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        first, second = [json.loads(x) for x in output.getvalue().splitlines()]
+        self.assertEqual(
+            first,
+            dict(
+                version=1,
+                event="inspect_failed",
+                mission=1,
+                code=watch.EX_TEMPFAIL,
+                reason="resource_limit",
+                action="watch retries on the next tick",
+            ),
+        )
+        self.assertEqual(second["event"], "queued")
+
     def test_process_limit_is_retried_without_ex_tempfail(self):
         real = subprocess.run
         real_os = watch.os
