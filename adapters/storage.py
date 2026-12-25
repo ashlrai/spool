@@ -111,8 +111,7 @@ def start(path, size):
         with real(path, True) as file:
             return file.read(size)
     except OSError:
-        pass
-    return b""
+        return b""
 
 
 def noted(path):
@@ -150,10 +149,8 @@ def gone(path, name):
 def laid(build):
     """When a check last took this build. Without a list, it was interrupted."""
     for beside in (".json", ".lock"):
-        try:
+        with contextlib.suppress(OSError):
             return os.lstat(build + beside).st_mtime
-        except OSError:
-            pass
     return 0
 
 
@@ -331,7 +328,7 @@ class Models:
                 for path in sorted(glob.glob(os.path.join(glob.escape(top), "*", "*", "*", "*"))):
                     name = os.path.relpath(path, top).replace(os.sep, "/")
                     for part in (host, "library/"):
-                        name = name[len(part):] if name.startswith(part) else name
+                        name = name.removeprefix(part)
                     name = ":".join(name.rsplit("/", 1))
                     try:
                         layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
@@ -619,9 +616,8 @@ class Storage:
                             info = os.lstat(item.path)
                         except OSError:
                             continue  # A build took it away since it was listed.
-                        if ours(info) and info.st_dev == disk:
-                            if not model_paths or os.path.normcase(item.path) not in model_paths:
-                                stack.append(item.path)
+                        if ours(info) and info.st_dev == disk and os.path.normcase(item.path) not in model_paths:
+                            stack.append(item.path)
         for path, row in found.items():
             row.within = any(path.startswith(other + os.sep) for other in found)
         return found.values()
