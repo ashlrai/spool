@@ -561,7 +561,11 @@ fn status(entry: &Entry, state: &Path) -> Value {
 fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     let _hold = hold(state)?;
     let alive = alive(state);
-    let mut book = load_or_empty(state)?;
+    let (mut book, unreadable) = match load(state) {
+        Ok(book) => (book, false),
+        Err(err) if err.root_cause().is::<io::Error>() => return Err(err),
+        Err(_) => (Book::default(), true),
+    };
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
@@ -615,7 +619,12 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     ];
     let mut text = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
     if text.is_empty() {
-        text = "Nothing is kept going.".into();
+        let empty = if unreadable {
+            "The record cannot be read, so nothing is kept going. Give each command to spool service start again."
+        } else {
+            "Nothing is kept going."
+        };
+        text = empty.into();
     }
     Ok(
         json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}),

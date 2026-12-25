@@ -1201,6 +1201,19 @@ fn a_rotated_log_stays_whole_for_whoever_was_reading_it() {
 }
 
 #[test]
+fn stopping_with_an_unreadable_record_says_how_to_begin_again() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+
+    let answer = place.json(&["service", "stop"]);
+
+    assert!(says(&answer, "summary", "The record cannot be read"), "{answer}");
+    assert!(says(&answer, "summary", "spool service start"), "{answer}");
+    assert!(!place.at(".spool/service.json").exists());
+}
+
+#[test]
 fn an_unreadable_record_is_not_mistaken_for_an_empty_one() {
     let place = Place::new();
     place.start("usage --watch 60");
