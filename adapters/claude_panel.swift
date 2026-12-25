@@ -170,7 +170,16 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
 
 func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]]) throws -> [String]? {
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
-    guard let label = keys.first(where:{named(bar,$0)}) else {return nil}
+    let description=text(bar,"AXDescription")
+    var title: String?
+    func hasName(_ key: String) -> Bool {
+        if description == key { return true }
+        if let title { return title == key }
+        let value=text(bar,"AXTitle")
+        title=value
+        return value == key
+    }
+    guard let label = keys.first(where:hasName) else {return nil}
     let value = text(bar,"AXValueDescription")
     let readable = value.count <= 80 && matches(value,#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
     var reset = "", p = bar

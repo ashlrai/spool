@@ -728,6 +728,7 @@ FileHandle.standardOutput.write(result)
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
@@ -743,6 +744,7 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     if key == "AXValue" { valueReads[node,default:0] += 1 }
+    if key == "AXDescription" || key == "AXTitle" { nameReads += 1 }
     if key == "AXParent" { parentReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
@@ -774,7 +776,9 @@ func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
 let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
+nameReads = 0
 precondition(rows([day,credit,week]) == [week,credit,day])
+precondition(nameReads == 7)
 childReads = [:]
 valueReads = [:]
 let deepWeek = deepCard(week[0],week[1],week[2])
