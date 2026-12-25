@@ -160,14 +160,7 @@ function inventory(rows) {
     seen.set(key, { model: id, place: places.get(id), efforts: efforts(row) });
   }
   check(places.size > 0);
-  const models = {};
-  for (const id of places.keys()) {
-    for (const name of [...order, id]) {
-      const entry = seen.get(name);
-      if (entry?.model === id) models[name] = entry;
-    }
-  }
-  return models;
+  return Object.fromEntries(seen);
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.

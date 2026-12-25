@@ -532,6 +532,24 @@ test("a full model list is read in one pass instead of rescanning for every mode
   });
 });
 
+test("build the model list without rescanning every name for every model", async () => {
+  const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
+  const original = Map.prototype.get;
+  let gets = 0;
+  Map.prototype.get = function (key) {
+    gets++;
+    return original.call(this, key);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    Map.prototype.get = original;
+  }
+  assert.equal(Object.keys(sample.models.claude).length, rows.length);
+  assert.equal(gets, rows.length * 2);
+});
+
 test("1M suffixes and skipped rows still match and check effort levels", async () => {
   const rows = [
     { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]", supportedEffortLevels: ["low", "max"] },
