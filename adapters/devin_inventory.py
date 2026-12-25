@@ -248,9 +248,7 @@ if __name__ == "__main__":
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except MissingCLI as err:
-        sys.exit(str(err))
-    except UnusableCatalog as err:
+    except (MissingCLI, UnusableCatalog) as err:
         sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")
