@@ -534,3 +534,22 @@ test("unrelated table controls are not inspected for pagination", () => {
   const inForm = element("form", {}, [element("table", {}, [button("Next page")])]);
   assert.equal(run("openai", [button(), table(), inForm]), null);
 });
+
+test("billing checks shared table ancestry once however many row buttons it has", () => {
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  for (const tr of t.tBodies[0].rows) {
+    const details = button("Details");
+    details.parentElement = tr.cells[0];
+    tr.cells[0].children.push(details);
+  }
+  const wrap = element("div", {}, [t]);
+  let formChecks = 0;
+  const matches = wrap.matches;
+  wrap.matches = function (selector) {
+    if (selector === "form") formChecks++;
+    return matches.call(this, selector);
+  };
+  assert.deepEqual(run("anthropic", [button(), wrap], { labels: [] }), rows);
+  assert.equal(formChecks, 1);
+});

@@ -157,6 +157,7 @@ function readDashboard(source, account, labels, offers) {
     const controls = document.querySelectorAll(tableButtons ? button + ",a[href]" : button);
     if (controls.length > 64) return false;
     let count = 0;
+    const owners = new Map();
     for (const b of controls) {
       if (!rendered(b)) continue;
       const container = b.closest("form,table");
@@ -165,16 +166,21 @@ function readDashboard(source, account, labels, offers) {
         if (tableButtons && turnsPage(b, label)) return false;
         if ((!tableButtons || b.matches(button)) && !b.querySelector(unsafe) && label === wanted) count++;
       } else if (tableButtons) {
-        const tables = [];
-        for (let p = container; p; p = p.parentElement) {
-          if (p.matches("form")) {
-            if (turnsPage(b)) return false;
-            tables.length = 0;
-            break;
+        let tables = owners.get(container);
+        if (tables === undefined) {
+          tables = [];
+          for (let p = container; p; p = p.parentElement) {
+            if (p.matches("form")) {
+              tables = null;
+              break;
+            }
+            if (p.matches("table")) tables.push(p);
           }
-          if (p.matches("table")) tables.push(p);
+          owners.set(container, tables);
         }
-        for (const t of tables) tableButtons.push([t, b]);
+        if (tables) {
+          for (const t of tables) tableButtons.push([t, b]);
+        } else if (turnsPage(b)) return false;
       }
     }
     return count === 1;
