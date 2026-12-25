@@ -299,47 +299,37 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     require(rows)
     if mapped is None:
         mapped = destinations(source, mappings)
-    by_label = {}
-    if source == "claude":
+    if source in ("claude", "grok"):
+        by_label = {}
         resets = {}
         require(isinstance(rows, (list, tuple)))
         for row in rows:
-            meter_row(row)
-            label = row[0]
+            label = meter_row(row)[0]
             if label in mapped:
                 by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
-        if source == "claude":
+        if source in ("claude", "grok"):
             if key not in by_label:
                 raise MeterMissing(key)
             row = by_label[key]
             require(row is not None)
             _, value, reset = row
+            require(source == "claude" or value.endswith("% used"))
             bps = claude_meter(value)
-            end = resets.get(reset)
-            if end is None:
-                end = resets[reset] = next_reset(reset, zone, now)
-            if key == "24-hour limit":
-                require(end <= now + 86400)
-        elif source == "grok":
-            require(isinstance(rows, (list, tuple)))
-            weekly = None
-            for row in rows:
-                if meter_row(row)[0] == "weekly":
-                    require(weekly is None)
-                    weekly = row
-            if weekly is None:
-                raise MeterMissing("weekly")
-            _, value, reset = weekly
-            require(value.endswith("% used"))
-            match = re.fullmatch(
-                r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
-            )
-            require(match)
-            end = date_time(match[1], ZoneInfo("UTC"))
-            require(now < end <= now + 7 * 86400)
-            bps = claude_meter(value)
+            if source == "claude":
+                end = resets.get(reset)
+                if end is None:
+                    end = resets[reset] = next_reset(reset, zone, now)
+                if key == "24-hour limit":
+                    require(end <= now + 86400)
+            else:
+                match = re.fullmatch(
+                    r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
+                )
+                require(match)
+                end = date_time(match[1], ZoneInfo("UTC"))
+                require(now < end <= now + 7 * 86400)
         else:
             if account is not None:
                 require_text(account, compact=True)
