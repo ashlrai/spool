@@ -284,16 +284,19 @@ class Discord:
 
     def read(self):
         room = self.channel(self.room)
-        rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=50")
-        start, found = self.after, []
-        for m in sorted(rows, key=lambda m: int(m["id"])):
-            self.after = max(self.after, int(m["id"]))
-            if m["author"]["id"] == self.person and m.get("content"):
-                found.append(dict(
-                    id=m["id"], sender=self.person, chat=room,
-                    at=((int(m["id"]) >> 22) + self.epoch) // 1000,
-                    text=m["content"], cursor=str(self.after)))
-        yield from messages_or_cursor(found, str(self.after), self.after != start)
+        while True:
+            rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=100")
+            start, found = self.after, []
+            for m in sorted(rows, key=lambda m: int(m["id"])):
+                self.after = max(self.after, int(m["id"]))
+                if m["author"]["id"] == self.person and m.get("content"):
+                    found.append(dict(
+                        id=m["id"], sender=self.person, chat=room,
+                        at=((int(m["id"]) >> 22) + self.epoch) // 1000,
+                        text=m["content"], cursor=str(self.after)))
+            yield from messages_or_cursor(found, str(self.after), self.after != start)
+            if len(rows) < 100 or self.after == start:
+                break
 
     def send(self, chat, text, _reply):
         room = self.channel(chat)

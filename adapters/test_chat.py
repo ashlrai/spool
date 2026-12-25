@@ -1095,6 +1095,34 @@ class ChatTests(unittest.TestCase):
                 bot.send("D2", "hi", "")
         self.assertEqual(wire.sent, [])
 
+    def test_discord_catchup_reads_five_hundred_messages_in_one_poll(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        all_rows = [dict(id=str(snow + i), content=f"m{i}", author=dict(id=DISCORD["person"]))
+                    for i in range(1, 501)]
+
+        class PagedDiscord(Wire):
+            def request(self, method, path, body, headers):
+                super().request(method, path, body, headers)
+                query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+                after, limit = int(query["after"]), int(query["limit"])
+                page = [row for row in all_rows if int(row["id"]) > after][:limit]
+                self.replies.append((200, list(reversed(page))))
+
+        wire = PagedDiscord()
+        bot = chat.Discord(dict(DISCORD, cursor=str(snow)))
+        bot.room = "55"
+        got, polls = [], 0
+        with patch.object(chat.http.client, "HTTPSConnection", wire):
+            while len(got) < 500:
+                polls += 1
+                got.extend(bot.read())
+        self.assertEqual(polls, 1)
+        self.assertEqual(len(got), 500)
+        self.assertEqual(got[0]["text"], "m1")
+        self.assertEqual(got[-1]["text"], "m500")
+        self.assertEqual(bot.after, snow + 500)
+
 
 if __name__ == "__main__":
     unittest.main()
