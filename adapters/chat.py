@@ -426,11 +426,13 @@ def html_text(raw):
 
         def __init__(self):
             super().__init__(convert_charrefs=True)
-            self.parts, self.hidden = [], []
+            self.parts, self.hidden, self.kept = [], [], 0
 
         def handle_data(self, data):
             if not self.hidden:
                 self.parts.append(data)
+                if data.strip():
+                    self.kept += len(" ".join(data.split()))
 
         def handle_starttag(self, tag, attrs):
             if tag in self.void:
@@ -468,8 +470,12 @@ def html_text(raw):
             return "gmail_quote" in blob or "gmail_attr" in blob
 
     parser = Plain()
-    parser.feed(raw)
-    parser.close()
+    for start in range(0, len(raw), 4096):
+        parser.feed(raw[start:start + 4096])
+        if parser.kept > TEXT:
+            break
+    else:
+        parser.close()
     lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip())
 

@@ -1509,6 +1509,23 @@ class ChatTests(unittest.TestCase):
         ]:
             self.trouble(state, lambda kind=kind, setup=setup: kind(setup))
 
+    def test_html_mail_stops_parsing_once_it_has_enough_text(self):
+        fed = 0
+        real = chat.HTMLParser.feed
+
+        def counting(parser, data):
+            nonlocal fed
+            fed += len(data)
+            return real(parser, data)
+
+        raw = ("<p>" + "word " * 20 + "</p>\n") * 2000
+        with patch.object(chat.HTMLParser, "feed", counting):
+            text = chat.html_text(raw)
+        self.assertEqual(chat.Email.fresh(text), chat.Email.fresh(
+            (("word " * 20).strip() + "\n\n") * 200
+        ))
+        self.assertLess(fed, len(raw) // 10)
+
 
 if __name__ == "__main__":
     unittest.main()
