@@ -110,7 +110,7 @@ fn fixture() -> (Pool, Ledger, Panel) {
 }
 
 fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Result<Evidence> {
-    super::decide(pool, &hash(pool)?, l, p, at, native)
+    Ok(super::decide(pool, &hash(pool)?, l, p, at, native)?.0)
 }
 
 fn claimed() -> (Pool, Ledger) {
@@ -701,7 +701,7 @@ fn a_reading_is_judged_without_hashing_the_pool_again() {
     let (p, mut l, view) = fixture();
     let key = pool_hash(&p).unwrap();
     POOL_HASHES.with(|count| count.set(0));
-    let e = super::decide(&p, &key, &mut l, &view, 100, true).unwrap();
+    let (e, _) = super::decide(&p, &key, &mut l, &view, 100, true).unwrap();
     assert_eq!(e.pool_sha256, key);
     assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
 }
@@ -1085,4 +1085,79 @@ fn pool_pin_requires_a_browser_capture() {
         .unwrap_err();
         assert_eq!(error.to_string(), "pool pin requires a browser capture");
     }
+}
+
+#[test]
+fn unmatched_captures_report_the_claude_week_only_once() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+
+    WEEK_REPORTS.with(|count| count.set(0));
+    for _ in 0..5 {
+        let report = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(report["state"], "unmatched");
+    }
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 5);
+    let missed = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+    assert!(
+        missed.why.contains("Claude Code did not say"),
+        "{}",
+        missed.why
+    );
+
+    store::change(dir.path(), |ledger| {
+        ledger
+            .usage
+            .observe(&p, WEEK, 2000, view.reset_at, at, at)?;
+        Ok(())
+    })
+    .unwrap();
+    let mut mismatch = view.clone();
+    mismatch.remaining_bps = 1000;
+    let payload = serde_json::to_vec(&mismatch).unwrap();
+
+    WEEK_REPORTS.with(|count| count.set(0));
+    for _ in 0..5 {
+        let report = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(report["state"], "unmatched");
+    }
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 5);
+    let missed = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
+    assert!(missed.why.contains("different numbers"), "{}", missed.why);
 }

@@ -261,6 +261,7 @@ thread_local! {
     static MARKER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LEDGER_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn load_offer(state: &Path) -> Result<Option<Evidence>> {
@@ -281,6 +282,8 @@ fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64)> {
     if !account(pool) || l.unavailable.contains(WEEK) {
         return None;
     }
+    #[cfg(test)]
+    WEEK_REPORTS.with(|count| count.set(count.get() + 1));
     let data = l.usage.report(pool, at);
     let row = &data[WEEK];
     if !row["error"].is_null()
@@ -295,10 +298,6 @@ fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64)> {
         row["observed_remaining_bps"].as_u64()?,
     ))
 }
-fn matched(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> bool {
-    current_week(pool, l, at)
-        .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps))
-}
 fn idle(l: &Ledger) -> bool {
     !l.pending
         .values()
@@ -311,7 +310,7 @@ fn decide(
     p: &Panel,
     at: u64,
     native: bool,
-) -> Result<Evidence> {
+) -> Result<(Evidence, bool)> {
     ensure!(
         p.version == 1,
         "Claude usage reading version {} is not supported; update Spool or the browser reader",
@@ -341,7 +340,10 @@ fn decide(
     );
     let old = saved.filter(|e| e.pool_sha256 == key);
     // `key` is the hash of this pool, made once by the caller.
-    let coupled = matched(pool, l, p, at);
+    let week = current_week(pool, l, at);
+    let coupled = week.is_some_and(|(reset_at, bps)| {
+        reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
+    });
     let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
@@ -382,20 +384,23 @@ fn decide(
     let duet = coupled
         && p.duet_valid(at)
         && meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok();
-    Ok(Evidence {
-        pool_sha256: key.into(),
-        observed_at: p.observed_at,
-        remaining_bps: p.remaining_bps,
-        reset_at: p.reset_at,
-        weekly_expires_at: p.weekly_expires_at,
-        boost_until: p.boost_until,
-        holiday_weekly: p.holiday_weekly,
-        matched: coupled,
-        duet,
-        source: if native { "macos" } else { "browser" }.into(),
-        ready_since,
-        claim,
-    })
+    Ok((
+        Evidence {
+            pool_sha256: key.into(),
+            observed_at: p.observed_at,
+            remaining_bps: p.remaining_bps,
+            reset_at: p.reset_at,
+            weekly_expires_at: p.weekly_expires_at,
+            boost_until: p.boost_until,
+            holiday_weekly: p.holiday_weekly,
+            matched: coupled,
+            duet,
+            source: if native { "macos" } else { "browser" }.into(),
+            ready_since,
+            claim,
+        },
+        week.is_some(),
+    ))
 }
 
 /// Only known child exit categories are safe to report. No child output is
@@ -644,13 +649,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         let mut requested = None;
         store::change(state, |ledger| {
             let at = now();
-            let mut observed = decide(pool, &key, ledger, &p, at, options.refresh)?;
+            let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
             if observed.duet {
                 ledger.claude_page = None;
             } else if tracks_duet(pool) {
-                let current =
-                    updated || (!observed.matched && current_week(pool, ledger, at).is_some());
-                let why = unread(&p, &observed, current).into();
+                let why = unread(&p, &observed, updated || current).into();
                 ledger.claude_page = Some(Missed { at, why });
             }
             if redeem {
