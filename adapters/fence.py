@@ -348,7 +348,7 @@ def serve(folders, room):
                     text = f"The command did not start: {error}"
             result = {"content": [{"type": "text", "text": text}], "isError": True}
         else:
-            say(frame["id"], error={"code": -32601, "message": "Method not found"})
+            say(frame["id"], error={"code": -32601, "message": f"Method not found: {method!r}. Use initialize, ping, tools/list, or tools/call."})
             return
         say(frame["id"], result=result)
 
