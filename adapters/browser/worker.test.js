@@ -855,3 +855,19 @@ test("a poll that cannot read the setting shows unknown and recovers on the next
   assert.equal(w.badges.at(-1), "OFF");
   assert.match(w.titles.at(-1), /Spool usage off/);
 });
+
+test("a slow offer capture reply within the host bounds is accepted", async () => {
+  let waitForReply;
+  const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };
+  const w = worker({
+    profiles: [{ ...profile, offers: true }],
+    read: ({ result, wait }) => {
+      waitForReply = wait;
+      result.result = { rows, offer };
+    },
+    send: () => waitForReply(12_000).then(() => ({ ok: true })),
+  });
+  await w.click();
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+});
