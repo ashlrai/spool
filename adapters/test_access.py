@@ -190,6 +190,31 @@ class Readiness(unittest.TestCase):
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
 
+    def test_inspect_scans_a_version_line_once(self):
+        self.stub("codex")
+        steps = [(0, VERSIONS["codex"]),
+                 (0, "Usage: codex\nCommands:\n  login  Sign in"),
+                 (0, "Usage: codex login\nCommands:\n  status  Show status"),
+                 (0, "Logged in using ChatGPT")]
+        scans = []
+        real_fullmatch = access.re.fullmatch
+        real_search = access.re.search
+
+        def fullmatch(pattern, string, flags=0):
+            scans.append(string)
+            return real_fullmatch(pattern, string, flags=flags)
+
+        def search(pattern, string, flags=0):
+            scans.append(string)
+            return real_search(pattern, string, flags=flags)
+
+        with patch.object(access, "run", side_effect=steps), \
+                patch.object(access.re, "fullmatch", side_effect=fullmatch), \
+                patch.object(access.re, "search", side_effect=search):
+            inspected = access.inspect("codex", 100)
+        self.assertEqual(inspected, told("codex", IN))
+        self.assertEqual(scans.count(VERSIONS["codex"]), 1)
+
     def test_help_pages_as_devin_and_antigravity_write_them_today(self):
         page = ("A fast and minimal agent.\n\n  USAGE\n      devin [--flags] [path]... [command]\n\n  SESSIONS\n"
                 "      list, ls        List sessions\n\n  SETUP\n      setup           Interactive setup wizard\n"
