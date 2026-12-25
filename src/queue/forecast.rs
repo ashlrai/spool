@@ -44,7 +44,7 @@ struct Detail {
 }
 
 fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
-    if std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
+    if root.is_symlink() {
         return false;
     }
     let Ok(rest) = path.strip_prefix(root) else {
@@ -56,7 +56,7 @@ fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
             return false;
         }
         current.push(part.as_os_str());
-        if std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+        if current.is_symlink() {
             return false;
         }
     }
@@ -84,8 +84,7 @@ impl Timing {
             || !self.comparable(engine)
             || self.status != if verified { "verified" } else { "failed" }
             || first.event != "plan"
-            || (checked && last.event != "check")
-            || (checked && last.detail.passed != Some(verified))
+            || (checked && (last.event != "check" || last.detail.passed != Some(verified)))
             // A run cannot start before its job was submitted.
             || entry.submitted_ns / 1_000_000_000 > first.at as _
             || last.at > entry.updated_at
@@ -94,7 +93,7 @@ impl Timing {
                 .iter()
                 .enumerate()
                 .any(|(n, e)| e.seq != n || e.run != self.id)
-            || self.events.windows(2).any(|pair| pair[0].at > pair[1].at)
+            || !self.events.is_sorted_by_key(|e| e.at)
         {
             return None;
         }
@@ -171,10 +170,9 @@ pub(crate) fn forecast(
         // older failure once its input is counted, nor any repeat from another
         // family. Do not read their files.
         let input = &e.identity.input_sha256;
-        let seen = group.inputs.get(input);
         let family_match = families.get(input.as_str()).copied();
         if family_match == Some(false)
-            || seen.is_some_and(|timed| *timed || e.status != Status::Verified)
+            || group.inputs.get(input).is_some_and(|timed| *timed || e.status != Status::Verified)
         {
             continue;
         }
