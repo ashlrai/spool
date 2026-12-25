@@ -741,6 +741,30 @@ class VaultTests(unittest.TestCase):
         self.assertIsNot(idle, conn)
         self.assertTrue(conn.closed)
 
+    def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Stale(http.client.HTTPConnection):
+            def __init__(self, host):
+                super().__init__(host, timeout=10)
+                self.sock = left
+                self.closed = False
+
+            def endheaders(self, *args, **kwargs):
+                raise BrokenPipeError
+
+            def close(self):
+                self.closed = True
+
+        stale = Stale(self.host)
+        self.door.pool[self.host] = [stale]
+        reply = self.ask(Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+        self.assertTrue(stale.closed)
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):
