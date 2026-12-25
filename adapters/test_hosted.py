@@ -870,6 +870,12 @@ class ServiceTests(unittest.TestCase):
                         (200, dict(status="FINISHED", git=dict(branches=123)))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
 
+    def test_a_malformed_service_reply_is_refused_clearly(self):
+        self.replies = [(200, b"not json")]
+        said = self.say("grok", "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("returned invalid JSON", said["why"])
+
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]
         self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))

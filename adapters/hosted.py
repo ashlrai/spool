@@ -245,7 +245,10 @@ def api(host, name, method, path, body=None, headers=None):
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
-    return json.loads(raw.strip() or b"{}")
+    try:
+        return json.loads(raw.strip() or b"{}")
+    except (ValueError, TypeError):
+        raise Refused(f"{host} returned invalid JSON.") from None
 
 
 def pull_request(items, field, remote):
