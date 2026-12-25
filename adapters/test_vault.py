@@ -386,6 +386,13 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(scrub.feed(b"end secret-num"), b"end ")
         self.assertEqual(scrub.feed(b"ber-17 goes on", True), b"[K17] goes on")
 
+    def test_shared_key_beginnings_are_not_searched_for_once_per_key(self):
+        keys = [{"name": f"K{i}", "secret": f"secret-number-{i}"} for i in range(20)]
+        entries = vault.table(tuple((key["name"], key["secret"]) for key in keys))
+        scrub = vault.Scrub(keys)
+        prefixes = {form[:n] for form, _ in entries for n in range(len(form) - 1, 0, -1)}
+        self.assertEqual(scrub.part.pattern.count(b"|") + 1, len(prefixes))
+
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
         self.assertEqual(self.service.seen["x-api-key"], SECRET)
