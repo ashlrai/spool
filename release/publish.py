@@ -125,7 +125,9 @@ def wait(what, look, minutes):
             if failed == 15:
                 raise
         if row and row["status"] == "completed":
-            require(row["conclusion"] == "success", f"{what} ended with {row['conclusion']}: {row['html_url']}")
+            require(row["conclusion"] == "success",
+                    f"{what} ended with {row['conclusion']}: {row['html_url']}. "
+                    "Open the link, repair the cause, then run this again.")
             return row
         time.sleep(20)
     raise ReleaseError(f"{what} took more than {minutes} minutes. Run this again to carry on.")
