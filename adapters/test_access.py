@@ -256,6 +256,12 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_devin_status_does_not_hide_extra_server_errors(self):
+        text = ("Logged in (via Devin).\n"
+                "  Failed to fetch from server: Connection failed due to timeout")
+        with self.assertRaises(access.Unavailable):
+            access.classify("devin", 0, text)
+
     def test_devin_status_scans_extra_lines_together(self):
         lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
                  *[f"  Detail {i}: ok" for i in range(40)]]

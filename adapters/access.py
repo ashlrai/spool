@@ -220,7 +220,7 @@ def classify(tool, code, text):
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
-                body = re.sub(r"(?im)^.*failed to fetch from server[^\w\n]+connection failed\b.*$", "", body)
+                body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
             require(not re.search(r"\b(?:failed|error|denied|unavailable|timeout|locked|offline|unable)\b"
                                   r"|could not|timed out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
