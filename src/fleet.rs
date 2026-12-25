@@ -184,23 +184,26 @@ pub trait Snapshot: Serialize + DeserializeOwned {
     fn validate(&self) -> Result<()>;
     fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
         allowed(pool, host)?;
-        Ok(state.join("inventory").join(format!(
-            "{}-{}-{}.json",
-            Self::NAME,
-            hash(pool)?,
-            digest(host.as_bytes())
-        )))
+        Ok(Self::place(state, &hash(pool)?, host))
+    }
+    /// The same for a computer of this pool, whose hash takes a while with many agents.
+    fn place(state: &Path, pool_sha256: &str, host: &str) -> PathBuf {
+        let host = digest(host.as_bytes());
+        let name = format!("{}-{pool_sha256}-{host}.json", Self::NAME);
+        state.join("inventory").join(name)
     }
     fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
-        let path = Self::path(state, pool, host)?;
-        let meta = match fs::symlink_metadata(&path) {
+        Self::open(&Self::path(state, pool, host)?)
+    }
+    fn open(path: &Path) -> Result<Option<Self>> {
+        let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         ensure!(meta.file_type().is_file(), "invalid inventory file");
         ensure!(meta.len() <= 1024 * 1024, "invalid inventory size");
-        let row: Self = read(&path)?;
+        let row: Self = read(path)?;
         row.validate()?;
         Ok(Some(row))
     }
