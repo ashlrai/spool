@@ -597,7 +597,7 @@ class Email:
         except (imaplib.IMAP4.abort, OSError):
             raise Trouble("offline") from None
         except imaplib.IMAP4.error:
-            return None
+            raise Trouble("offline") from None
         return next((part[1] for part in parts or () if isinstance(part, tuple) and len(part) > 1), None)
 
     def read(self):

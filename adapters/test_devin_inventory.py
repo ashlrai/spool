@@ -1157,6 +1157,31 @@ class DevinCommandTests(unittest.TestCase):
                 devin.inventory()
         self.assertEqual(self.args, [])
 
+    def test_inventory_tolerates_non_utf8_in_status_but_not_catalog(self):
+        real = self.command
+
+        def bad_status(argv, **options):
+            if argv[1:3] == ["auth", "status"]:
+                options["stdout"].write(b"Signed in as \xff\nPlan: Max\n")
+                return subprocess.CompletedProcess(argv, 0)
+            return real(argv, **options)
+
+        with patch("subprocess.run", side_effect=bad_status):
+            report, _ = devin.inventory()
+        self.assertEqual(report["plan"], "max")
+
+        def bad_catalog(argv, **options):
+            if argv[1:3] == ["models", "list"]:
+                options["stdout"].write(b"\xff")
+                return subprocess.CompletedProcess(argv, 0)
+            return real(argv, **options)
+
+        with (
+            patch("subprocess.run", side_effect=bad_catalog),
+            self.assertRaises(devin.UnusableCatalog),
+        ):
+            devin.inventory()
+
 
 if __name__ == "__main__":
     unittest.main()

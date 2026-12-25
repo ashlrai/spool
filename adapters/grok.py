@@ -370,6 +370,8 @@ def exchange(path):
         return bounded(send, 14)
     except OSError:
         raise Problem("offline") from None
+    except http.client.HTTPException:
+        raise Problem("invalid_response") from None
 
 
 def cloud():

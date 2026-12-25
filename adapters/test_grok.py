@@ -736,6 +736,13 @@ print(commands[tuple(sys.argv[2:])])
         client.request.side_effect = OSError("unreachable")
         self.assertEqual(self.invoke(["cloud"])["state"], "offline")
 
+    def test_truncated_cloud_http_response_is_reported_as_invalid_response(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.getresponse.return_value.read.side_effect = (
+            grok.http.client.IncompleteRead(b"{")
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -171,6 +171,37 @@ class IssueTests(unittest.TestCase):
             (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             self.assertEqual(list(newcomer.received(room)), [])
 
+    def test_unrelated_directories_and_nested_results_are_not_scanned(self):
+        row = {"system": FEDORA, "failed": {"demo": "no Python"}}
+        scans, reads = 0, 0
+        real_scandir = os.scandir
+        real_read_text = Path.read_text
+
+        def counted_scandir(*args, **kwargs):
+            nonlocal scans
+            scans += 1
+            return real_scandir(*args, **kwargs)
+
+        def counted_read_text(path, *args, **kwargs):
+            nonlocal reads
+            reads += 1
+            return real_read_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as room:
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            for i in range(50):
+                nested = folder / f"sub{i}"
+                nested.mkdir()
+                (nested / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            with patch.object(os, "scandir", counted_scandir), \
+                    patch.object(Path, "read_text", counted_read_text), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(list(newcomer.received(room)), [row])
+        self.assertEqual(scans, 0)
+        self.assertEqual(reads, 1)
+
     def test_a_result_that_was_cut_short_does_not_silence_the_report(self):
         for cut in (0, 20):
             calls, log = [], io.StringIO()

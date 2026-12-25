@@ -165,6 +165,7 @@ mod fleet {
     pub const LOCAL: &str = "local";
     pub static READS: AtomicUsize = AtomicUsize::new(0);
     pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static CHECK_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
@@ -182,6 +183,7 @@ mod fleet {
     }
 
     pub fn check_dir(_: &Path) -> Result<bool> {
+        CHECK_DIR_CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
 
@@ -962,6 +964,27 @@ fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
     assert_eq!(
         spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
         1
+    );
+}
+
+#[test]
+fn a_sign_in_scan_checks_the_inventory_directory_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let empty = access::scan(&pool, Path::new(""), &[], false);
+    assert!(empty.is_empty());
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
 }
 
@@ -2949,4 +2972,50 @@ fn saved_machine_history_never_keeps_momentary_idle_seconds() {
         "nothing, somebody is using it"
     );
     assert_eq!(p.ok(&offline)["machines"][PEER]["could_take"], "3 cores");
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_drops_stale_overloaded_machines() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let mut quiet = sample(p.now);
+    quiet["cpu_busy_bps"] = json!(500);
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend":[quiet.clone()],"scan_failed":false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend":[sample(p.now - 300)],"scan_failed":false}),
+        );
+    }
+    machines.insert(
+        "future.invalid".to_owned(),
+        json!({"trend":[sample(p.now + 3600)],"scan_failed":false}),
+    );
+    write(&path, json!({"machines":machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &quiet);
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 0);
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 100 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    p.stub("ssh", &sample(p.now));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 1);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
 }

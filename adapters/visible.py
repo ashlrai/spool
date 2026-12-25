@@ -138,7 +138,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
         const hit = document.elementFromPoint((left+right)/2, (top+bottom)/2);
         return !!hit && el.contains(hit);
     }
-    const clean = s => s.trim().replace(/\s+/g, ' ');
+    const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => clean(el.innerText);
     const rows = [];
     let accounts = [];
@@ -181,14 +181,13 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
-        if (b.closest('form') ||
-            b.querySelector('input,textarea,select,[contenteditable]')) continue;
         const name = text(b);
         const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('table,[role="menu"],[role="listbox"]');
+            !b.closest('form,table,[role="menu"],[role="listbox"]') &&
+            !b.querySelector('input,textarea,select,[contenteditable]');
         if (!paging && !candidate) continue;
         if (!visible(b)) continue;
         if (paging) return '';

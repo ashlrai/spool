@@ -131,11 +131,10 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
         if url != nil { try check(found.count == 1) }
         dialogs.append(contentsOf: found.map { (area,$0) })
     }
-    // Drop roles, subroles and parent links from the dialog search. The next walk is the snapshot
-    // reused for the heading, meters and offers.
+    // Drop roles and subroles from the dialog search. The next walk is the snapshot
+    // reused for the heading, meters and offers. Keep the parent links that reach the dialog.
     knownRoles.removeAll()
     knownSubroles.removeAll()
-    knownParents.removeAll()
     var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
     for (area,dialog) in dialogs {
         let nodes = try descendants(dialog)
@@ -151,6 +150,7 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
 }
 
 func parent(_ n: AXUIElement) throws -> AXUIElement {
+    if let known=knownParents[n] { return known }
     guard let value=attr(n,"AXParent"), CFGetTypeID(value)==AXUIElementGetTypeID() else {
         throw PanelError.unavailable
     }
