@@ -723,6 +723,14 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["dollars"](value)
 
+    def test_dst_boundary_suffix_is_not_reported_as_a_time_zone_mismatch(self):
+        for value in ("Nov 3, 2030, 1:15 AM EST", "Mar 10, 2030, 2:35 AM EDT"):
+            with self.subTest(value=value), self.assertRaises(ValueError) as raised:
+                D["date_time"](value, ZONE)
+            self.assertNotIsInstance(raised.exception, D["TimeZoneMismatch"])
+        with self.assertRaises(D["TimeZoneMismatch"]):
+            D["date_time"]("Nov 3, 2030, 1:15 AM GMT", ZONE)
+
     def test_date_times_reject_browser_text_with_the_wrong_case_or_spacing(self):
         valid = "Feb 4, 2030, 2:23 PM EST"
         self.assertEqual(
