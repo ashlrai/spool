@@ -286,11 +286,11 @@ def inventory(usage):
             require(binary.lower().endswith(".exe"))
         deadline = time.monotonic() + 14
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
-            env = {"HOME": cwd, "PATH": os.pathsep.join(entries)}
+            env = {"HOME": cwd, "PATH": os.pathsep.join(entries), "TMPDIR": cwd}
             if WINDOWS:
                 systemroot = os.environ.get("SYSTEMROOT")
                 require(systemroot and os.path.isabs(systemroot) and os.path.isdir(systemroot))
-                env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot)
+                env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot, TEMP=cwd, TMP=cwd)
 
             def run(*args):
                 return local_command(binary, args, cwd, env, deadline)
