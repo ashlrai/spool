@@ -384,6 +384,18 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_printable_ascii_skips_per_character_validation(self):
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        converter.safe_text(Text("Keep\t" + ANS))
+        self.assertEqual(Text.steps, 0)
+
     def test_printable_ascii_skips_unicode_normalization(self):
         normalize = converter.unicodedata.normalize
         note = "Keep\t" + ANS

@@ -1797,3 +1797,30 @@ fn due_handles_timestamps_near_u64_max_without_overflowing() {
     view.reset_at = u64::MAX - 1;
     assert!(!view.due(u64::MAX - 200));
 }
+
+#[test]
+fn readings_without_duet_windows_skip_duet_updates() {
+    let (p, mut l, view) = fixture();
+    let mut without_duet = p.clone();
+    without_duet.windows.remove("duet-day");
+    without_duet.windows.remove("duet-week");
+    without_duet.validate().unwrap();
+    let mut only_day = p.clone();
+    only_day.windows.remove("duet-week");
+    only_day.validate().unwrap();
+
+    DUET_UPDATES.with(|count| count.set(0));
+    for pool in [&without_duet, &only_day] {
+        for _ in 0..5 {
+            let e = decide(pool, &mut l, &view, 100, true).unwrap();
+            assert!(e.matched);
+            assert!(!e.duet);
+        }
+    }
+    assert_eq!(DUET_UPDATES.with(|count| count.get()), 0);
+
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(e.matched);
+    assert!(e.duet);
+    assert_eq!(DUET_UPDATES.with(|count| count.get()), 1);
+}

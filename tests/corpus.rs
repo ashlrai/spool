@@ -439,7 +439,38 @@ fn cleanup_timeout_says_cleanup_hung_and_what_to_do() {
         message.contains("reader did not finish cleaning up"),
         "{message}"
     );
+    assert!(message.contains("within 200ms"), "{message}");
     assert!(message.contains("make reader cleanup return"), "{message}");
+}
+
+#[test]
+fn subsecond_timeout_reports_the_actual_limit_instead_of_zero_seconds() {
+    use std::{
+        sync::{Arc, Condvar, Mutex},
+        time::Duration,
+    };
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let wait = gate.clone();
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        odd::each_within(
+            vec!["[1]".to_string()],
+            move |_| {
+                let (lock, wake) = &*wait;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = wake.wait(open).unwrap();
+                }
+                true
+            },
+            Duration::from_millis(200),
+        );
+    }))
+    .expect_err("a hanging reader was accepted");
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(message.contains("within 200ms"), "{message}");
+    assert!(!message.contains("within 0 seconds"), "{message}");
 }
 
 #[test]

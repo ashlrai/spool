@@ -93,10 +93,10 @@ def unchanged(path, before):
         return False
 
 
-def directory(path):
+def directory(path, follow=True):
     """Device and inode of the folder at path, or None when it is gone or not a folder."""
     try:
-        info = os.stat(path)
+        info = os.stat(path) if follow else os.lstat(path)
     except OSError:
         return None
     return (info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else None
@@ -165,7 +165,9 @@ class Pins:
             (key, self.roots[key]) for key in root_keys
         ]
         for path, (root, inode) in roots:
-            if directory(root) != inode or (path != root and directory(path) != inode):
+            if directory(root, follow=False) != inode or (
+                path != root and directory(path) != inode
+            ):
                 raise Refused("trusted_input_changed", "source_root")
         files = self.files.items() if keys is None else [
             (key, self.files[key]) for key in keys

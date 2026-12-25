@@ -199,7 +199,7 @@ def attempt(person, newest):
     if code:
         failed["origin"] = log
     code, _, log = person.install(person.line)
-    second = person.look(person.program)
+    second = None if code else person.look(person.program)
     if code or second != first:
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
@@ -212,7 +212,7 @@ def attempt(person, newest):
         first = second = None if code else person.look(person.app)
         if not code and first:
             code, _, log = person.install(person.app_line)
-            second = person.look(person.app)
+            second = None if code else person.look(person.app)
         if code or not first or second != first:
             if not code and not first:
                 log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"

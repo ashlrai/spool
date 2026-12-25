@@ -253,7 +253,7 @@ def pull_request(items, field, remote):
         link = item.get(field) if isinstance(item, dict) else None
         found = isinstance(link, str) and re.fullmatch(
             r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
-        if found and own.isascii() and found[1].casefold() == own.casefold():
+        if found and found[1].casefold() == own.casefold():
             return link
 
 
@@ -292,10 +292,9 @@ def devin_start(args, job):
 
 def devin_look(args, job):
     now = devin(args, "GET", "/" + identity(job["id"]))
-    over = not status_is_working(now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended"))
     detail = now.get("status_detail")
     detail = detail if isinstance(detail, str) else ""
-    over = over or detail == "finished"
+    over = not status_is_working(now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended")) or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
                 pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
 
@@ -314,9 +313,9 @@ def grok_start(args, job):
         raise Refused("The commit is not a full hash.")
     remote = "https://github.com/" + repository(job["remote"])
     # The same job always has the same identity, so it cannot begin twice.
-    own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{job['commit']}/{job['job']}"))
+    own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{commit}/{job['job']}"))
     body = dict(agentId=own, name=job["title"], prompt=dict(text=job["task"]), autoCreatePR=True,
-                repos=[dict(url=remote, startingRef=job["commit"])])
+                repos=[dict(url=remote, startingRef=commit)])
     if args.model:
         body["model"] = dict(id=args.model)
     try:

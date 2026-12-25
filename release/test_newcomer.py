@@ -839,6 +839,33 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(list(self.tried()), ["app"])
         self.assertEqual(len(reads), 0)
 
+    def test_a_failed_repeat_install_is_not_read(self):
+        real_start = newcomer.start
+        self.installer = 'if [ -e ~/.local/bin/spool ]; then exit 1; fi; mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        reads = []
+
+        def counted_program(*argv, **options):
+            if newcomer.LOOK in argv:
+                reads.append(argv)
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", counted_program):
+            self.assertEqual(list(self.tried(FEDORA)), ["again"])
+        self.assertEqual(len(reads), 1)
+
+        self.installer = 'mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || cp "$PROGRAM" ~/.local/bin/spool'
+        self.app = f"if [ -e {newcomer.MAC} ]; then exit 1; fi; {APP}"
+        app_reads = []
+
+        def counted_app(*argv, **options):
+            if newcomer.LOOK in argv and newcomer.MAC in argv:
+                app_reads.append(argv)
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", counted_app):
+            self.assertEqual(list(self.tried()), ["app"])
+        self.assertEqual(len(app_reads), 1)
+
 
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):

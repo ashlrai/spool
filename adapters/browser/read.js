@@ -56,16 +56,26 @@ function readDashboard(source, account, labels, offers) {
     return total > 0 && left <= total ? left : null;
   }
 
+  function inside(el, blocked) {
+    if (blocked.size === 1) return false;
+    const path = [];
+    let p = el;
+    for (; p && !blocked.has(p); p = p.parentElement) path.push(p);
+    const hit = !!(p && blocked.get(p));
+    for (const node of path) blocked.set(node, hit);
+    return hit;
+  }
+
   // Read fixed labels, never the dialog body. A weekly reset row and a
   // matching banner are two views of the same benefit.
-  function bonus(panel, rows, nodes, under) {
+  function bonus(rows, nodes, under, blocked) {
     const item = [], promos = [];
     for (const g of nodes) {
       if (!g.matches(group)) continue;
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && g.closest(dialog) === panel && rendered(g) && !under.has(g) && (!under.size || !g.closest(unsafe))) target.push(g);
+      if (target && !under.has(g) && !inside(g, blocked) && rendered(g)) target.push(g);
     }
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
@@ -93,25 +103,28 @@ function readDashboard(source, account, labels, offers) {
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
-    const pass = [heading, busy, meter, unsafe, group, "button"].join(",");
+    const pass = [heading, busy, meter, unsafe, dialog, group, "button"].join(",");
     const looks = [...document.querySelectorAll(dialog)].filter(d => rendered(d) && !d.closest(unsafe)).map(d => {
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
+      const blocked = new Map([[d, false]]);
       for (const u of nodes) {
         if (u.matches(unsafe)) {
+          blocked.set(u, true);
           for (let p = u; p && p !== d; p = p.parentElement) {
             if (under.has(p)) break;
             under.add(p);
           }
+        } else if (u.matches(dialog)) {
+          blocked.set(u, true);
         }
       }
-      return { d, nodes, under };
+      return { d, nodes, under, blocked };
     });
-    const matches = looks.filter(({ d, nodes, under }) => nodes.some(h =>
-      h.matches(heading) && rendered(h) && h.closest(dialog) === d &&
-      !under.has(h) && (!under.size || !h.closest(unsafe)) && text(h) === "Usage"));
+    const matches = looks.filter(({ nodes, under, blocked }) => nodes.some(h =>
+      h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage"));
     if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
-    const { d: panel, nodes, under } = matches[0];
+    const { d: panel, nodes, under, blocked } = matches[0];
     const meters = nodes.filter(n => n.matches(meter));
     if (meters.length > 32) return null;
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
@@ -131,7 +144,7 @@ function readDashboard(source, account, labels, offers) {
     }
     const found = new Map();
     for (const bar of meters) {
-      if (!rendered(bar) || bar.closest(dialog) !== panel || (under.size && bar.closest(unsafe))) continue;
+      if (inside(bar, blocked) || !rendered(bar)) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
@@ -160,7 +173,7 @@ function readDashboard(source, account, labels, offers) {
     if (found.size !== labels.length) return null;
     const rows = requested.map(label => found.get(label));
     if (!offers) return rows;
-    const offer = bonus(panel, labels.map(label => found.get(label)), nodes, under);
+    const offer = bonus(labels.map(label => found.get(label)), nodes, under, blocked);
     return offer && { rows, offer };
   }
 
