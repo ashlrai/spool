@@ -82,7 +82,7 @@ telemetry setting). Its v1 fields are:
   `pool_sha256`: the exact selected pool digest. Neither is returned.
 - `not_before_utc`: proposed future start boundary in Unix seconds (not a
   claim of earlier observed work).
-- `routes`: 1–64 distinct selected local resources, each with `resource`,
+- `routes`: 1 to 64 distinct selected local resources, each with `resource`,
   `route`: `engine_local`, `provider`: `codex`, `proof_protocol`: 1,
   `adapter_sha256` and `executable_sha256` (declared lowercase 64-digit
   hexadecimal pins). This review step does not verify those executables.

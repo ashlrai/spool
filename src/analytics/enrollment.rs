@@ -51,7 +51,9 @@ struct Route {
 
 #[cfg(target_os = "linux")]
 fn hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    s.len() == len
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 fn status(state: &'static str, reason: &'static str) -> Value {
@@ -256,13 +258,13 @@ mod local {
         Ok(Some((raw, before)))
     }
 
-    enum Read {
+    enum DraftRead {
         Missing,
         Ready(Pool, Vec<u8>),
         InvalidPool,
     }
 
-    fn inspect(path: &Path) -> io::Result<Read> {
+    fn inspect(path: &Path) -> io::Result<DraftRead> {
         // Match the normal selected pool, but do not accept a final symlink or
         // an aliased/inaccessible file in this more narrowly scoped check.
         let before = path.symlink_metadata()?;
@@ -282,14 +284,14 @@ mod local {
             return Err(refused());
         }
         let Ok(pool) = serde_json::from_slice::<Pool>(&raw) else {
-            return Ok(Read::InvalidPool);
+            return Ok(DraftRead::InvalidPool);
         };
         if pool.validate().is_err() {
-            return Ok(Read::InvalidPool);
+            return Ok(DraftRead::InvalidPool);
         }
         let state = match directory(&parent, OsStr::new(".spool")) {
             Ok(state) => state,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Read::Missing),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DraftRead::Missing),
             Err(e) => return Err(e),
         };
         let state_meta = state.metadata()?;
@@ -297,7 +299,7 @@ mod local {
             return Err(refused());
         }
         let Some((raw, draft_meta)) = read_file(&state, OsStr::new(DRAFT), true, MAX_DRAFT)? else {
-            return Ok(Read::Missing);
+            return Ok(DraftRead::Missing);
         };
         // Detect replacements during the bounded read; no claim about future
         // state is made, and this never creates or activates an enrollment.
@@ -310,18 +312,21 @@ mod local {
             || !same_inode(&state_meta, &named_state_meta)
             || !safe_dir(&named_state_meta, true)
             || !same_file(&pool_meta, &file_at(&named_parent, name)?.metadata()?)
-            || !same_file(&draft_meta, &file_at(&named_state, OsStr::new(DRAFT))?.metadata()?)
+            || !same_file(
+                &draft_meta,
+                &file_at(&named_state, OsStr::new(DRAFT))?.metadata()?,
+            )
         {
             return Err(refused());
         }
-        Ok(Read::Ready(pool, raw))
+        Ok(DraftRead::Ready(pool, raw))
     }
 
     pub(super) fn check(path: &Path) -> Value {
         match inspect(path) {
-            Ok(Read::Missing) => missing(),
-            Ok(Read::InvalidPool) => status("unavailable", "invalid_pool"),
-            Ok(Read::Ready(pool, raw)) => validate(&raw, &pool, now()),
+            Ok(DraftRead::Missing) => missing(),
+            Ok(DraftRead::InvalidPool) => status("unavailable", "invalid_pool"),
+            Ok(DraftRead::Ready(pool, raw)) => validate(&raw, &pool, now()),
             Err(_) => unavailable(),
         }
     }

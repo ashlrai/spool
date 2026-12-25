@@ -1522,7 +1522,10 @@ fn enrollment_check_is_explicit_and_creates_nothing() {
     let fleet = Fleet::new();
     let checked = fleet.analytics(&["--check-run-enrollment"]);
     #[cfg(target_os = "linux")]
-    assert_eq!(checked, enrollment_status("not_configured", "missing_draft"));
+    assert_eq!(
+        checked,
+        enrollment_status("not_configured", "missing_draft")
+    );
     #[cfg(not(target_os = "linux"))]
     assert_eq!(
         checked,
@@ -1648,7 +1651,10 @@ fn invalid_enrollment_drafts_never_expose_data_or_enable_collection() {
         invalid.push(draft);
     }
     let mut duplicate = valid.clone();
-    duplicate["routes"].as_array_mut().unwrap().push(valid["routes"][0].clone());
+    duplicate["routes"]
+        .as_array_mut()
+        .unwrap()
+        .push(valid["routes"][0].clone());
     invalid.push(duplicate);
     for draft in invalid {
         write_private_draft(&path, draft.to_string().as_bytes());
@@ -1791,7 +1797,8 @@ fn enrollment_check_skips_pre_app_upkeep_but_ordinary_analytics_does_not() {
     let report: Value = serde_json::from_slice(&ordinary.stdout).unwrap();
     assert_eq!(report["days"], 7);
     assert!(report.get("collection_enabled").is_none());
-    let note: Value = serde_json::from_slice(&fs::read(updates.join("auto.json")).unwrap()).unwrap();
+    let note: Value =
+        serde_json::from_slice(&fs::read(updates.join("auto.json")).unwrap()).unwrap();
     assert_eq!(note["version"], 1);
     assert!(note["next_at"].as_u64().is_some());
     assert!(!updates.join("begun").exists());
