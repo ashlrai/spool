@@ -308,6 +308,11 @@ class ChatTests(unittest.TestCase):
         both.add_alternative("<p>run</p>", subtype="html")
         self.assertEqual(box.parse(bytes(both))["text"], "jobs")
 
+    def test_a_self_closed_quote_does_not_reveal_its_contents(self):
+        box = chat.Email(EMAIL)
+        page = "<p>status</p><blockquote/>stop</blockquote>"
+        self.assertEqual(box.parse(self.html(box, page))["text"], "status")
+
     def test_html_mail_with_no_head_end_still_keeps_the_words(self):
         box = chat.Email(EMAIL)
         for page in ("<html><head><title>unlink</title><body><p>status</p></body></html>",
