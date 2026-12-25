@@ -114,7 +114,10 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
                 now().abs_diff(row.observed_at) <= 300,
                 "machine clock mismatch"
             );
-            Some(error.to_string())
+            let next = format!("run access --host {host} --refresh to try again");
+            Some(format!(
+                "sign-in report could not be saved: {error}; {next}"
+            ))
         }
     };
     if cache_error.is_none() {

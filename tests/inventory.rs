@@ -2090,7 +2090,10 @@ fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     assert_eq!(peer["scan_failed"], false);
     assert_eq!(peer["fresh"], true);
     assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
-    assert!(peer["cache_error"].is_string());
+    let error = peer["cache_error"].as_str().unwrap();
+    let next = format!("run access --host {PEER} --refresh");
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(error.contains(&next), "{error}");
     fs::remove_dir(&path).unwrap();
     let report = p.ok(&refresh);
     let peer = &report["machines"][PEER];
