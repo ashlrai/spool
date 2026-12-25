@@ -576,8 +576,11 @@ class Email:
         for item in reversed(data or []):
             if item is None:
                 continue
-            token = item.split()[0] if isinstance(item, (bytes, str)) else item
-            return int(token)
+            try:
+                token = item.split()[0] if isinstance(item, (bytes, str)) else item
+                return int(token)
+            except (IndexError, TypeError, ValueError):
+                continue
         raise Trouble("offline")
 
     def sync(self, box):

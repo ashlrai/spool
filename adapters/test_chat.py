@@ -1245,6 +1245,17 @@ class ChatTests(unittest.TestCase):
             m.set_content("status\n")
             self.assertIsNone(box.parse(bytes(m)), headers)
 
+    def test_malformed_mail_generation_is_offline_and_closes_the_connection(self):
+        for bad in (b"", b"   ", b"bad"):
+            box = chat.Email(dict(EMAIL, cursor="8:4"))
+            mail = self.mailbox(8, 20, {})
+            mail.left = 0
+            mail.logout = lambda m=mail: setattr(m, "left", m.left + 1)
+            mail.response = lambda _name, v=bad: ("OK", [v])
+            with patch.object(box, "inbox", return_value=mail):
+                self.trouble("offline", lambda: list(box.read()))
+            self.assertEqual(mail.left, 1, bad)
+
 
 if __name__ == "__main__":
     unittest.main()
