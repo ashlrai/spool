@@ -1229,7 +1229,9 @@ fn a_rotated_log_drops_a_line_that_was_not_finished() {
     place.start("usage --watch 60");
 
     let text = fs::read_to_string(&log).unwrap();
-    let rows = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let rows = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
     assert_eq!(rows.filter(|row| row["event"] == "began").count(), 1);
     place.end();
 }
