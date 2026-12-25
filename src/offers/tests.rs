@@ -97,6 +97,10 @@ fn fixture() -> (Pool, Ledger, Panel) {
     (p, l, view)
 }
 
+fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Result<Evidence> {
+    super::decide(pool, &hash(pool)?, l, p, at, native)
+}
+
 fn claimed() -> (Pool, Ledger) {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
@@ -617,6 +621,16 @@ fn the_reset_marker_does_not_write_through_a_symlink() {
             .file_type()
             .is_symlink()
     );
+}
+
+#[test]
+fn a_reading_is_judged_without_hashing_the_pool_again() {
+    let (p, mut l, view) = fixture();
+    let key = pool_hash(&p).unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    let e = super::decide(&p, &key, &mut l, &view, 100, true).unwrap();
+    assert_eq!(e.pool_sha256, key);
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
 }
 
 #[test]

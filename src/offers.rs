@@ -248,10 +248,13 @@ thread_local! {
     static POOL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn same_pool(pool: &Pool, sha256: &str) -> bool {
+fn pool_hash(pool: &Pool) -> Result<String> {
     #[cfg(test)]
     POOL_HASHES.with(|count| count.set(count.get() + 1));
-    hash(pool).ok().as_deref() == Some(sha256)
+    hash(pool)
+}
+fn same_pool(pool: &Pool, sha256: &str) -> bool {
+    pool_hash(pool).ok().as_deref() == Some(sha256)
 }
 fn matched(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> bool {
     if !account(pool) || l.unavailable.contains(WEEK) {
@@ -271,7 +274,14 @@ fn idle(l: &Ledger) -> bool {
         .values()
         .any(|r| r.groups.iter().any(|g| g == "claude"))
 }
-fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Result<Evidence> {
+fn decide(
+    pool: &Pool,
+    key: &str,
+    l: &mut Ledger,
+    p: &Panel,
+    at: u64,
+    native: bool,
+) -> Result<Evidence> {
     ensure!(
         p.observed_at <= at,
         "Claude usage reading is {} seconds in the future; check the clock and take a new reading",
@@ -284,7 +294,6 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         at - p.observed_at
     );
     ensure!(p.valid(at), "expired or malformed usage panel");
-    let signature = hash(pool)?;
     let saved = l.claude_offer.as_ref();
     // A saved time still in the future means the clock was set back. It
     // cannot order readings, and is never fresh enough to confirm one.
@@ -292,7 +301,8 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         saved.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
         "Claude usage reading is older than the last saved one; take a new reading"
     );
-    let old = saved.filter(|e| e.pool_sha256 == signature);
+    let old = saved.filter(|e| e.pool_sha256 == key);
+    // `key` is the hash of this pool, made once by the caller.
     let coupled = matched(pool, l, p, at);
     let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
@@ -334,7 +344,7 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
         && p.duet_valid(at)
         && meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok();
     Ok(Evidence {
-        pool_sha256: signature,
+        pool_sha256: key.into(),
         observed_at: p.observed_at,
         remaining_bps: p.remaining_bps,
         reset_at: p.reset_at,
@@ -510,7 +520,7 @@ fn prune(dir: &Path, at: u64) {
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
-    let key = hash(pool)?;
+    let key = pool_hash(pool)?;
     if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(pin == key, "review the changed pool first");
     }
@@ -546,7 +556,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         let mut requested = None;
         store::change(state, |ledger| {
             let at = now();
-            let mut observed = decide(pool, ledger, &p, at, options.refresh)?;
+            let mut observed = decide(pool, &key, ledger, &p, at, options.refresh)?;
             if observed.duet {
                 ledger.claude_page = None;
             } else if options.refresh && tracks_duet(pool) {
