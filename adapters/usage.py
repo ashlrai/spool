@@ -507,8 +507,7 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.cancel()
         timer.join()
         stop(child)
-    names = _AGY_MODEL.findall(said.decode())
-    names = [name for name in names if "orchestrator" not in name]
+    names = [name for name in _AGY_MODEL.findall(said.decode()) if "orchestrator" not in name]
     return {name: {"model": name, "place": place} for place, name in enumerate(names)}
 
 
