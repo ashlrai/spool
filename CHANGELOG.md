@@ -3,6 +3,45 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.24 (2026-12-25)
+
+What changed since v0.1.23, in the words of those who did it.
+
+### Changed
+
+- `fix(update): hold on unreadable existing factory locks`
+- `Wait for the upstream connection to return before testing reuse`
+- `Keep the actual Claude Duet reader failure in the inbox`
+- `Restore story artwork after visibility and canvas context recovery`
+- `Show the model selected for a call and reported for a job`
+- `Classify positive Codex execution evidence without wiring it to dispatch`
+- `Validate a proposed local run enrollment without collecting`
+- `Keep same-factory leader drafts when the sidebar closes`
+- `Bind manual public numbers recovery to exact verified main`
+- `Handle Windows broken stdout in cloud inventory`
+- `Say with each job which model it worked with`
+- `Distinguish custom and unconfirmed peer upkeep status`
+- `Bring in all that the improvement loop made, with what it breaks repaired`
+- `Explain when required job input exceeds every considered route limit`
+- `Document existing system dictation separately from held #611 focus repair`
+- `Leave out the change that breaks a check, not the one its log mentions`
+- `Examine a leader in four made-up factories`
+- `Let the leader answer a persistent agent first, and write to one yourself`
+- `Hand out jobs as fast to a thousand agents as to ten`
+- `Let the leader speak first when something stands still`
+- `Read what a persistent agent answers in Messages, if you allow it`
+- `Let the improvement loop go on as soon as a job ends`
+- `Repair what the review of 675 found, and two tests that failed under load`
+- `Show who is signed in, which agents are on and who can work in a few lines`
+- `Install a project's packages once for all checks on Linux too`
+- `Keep spool status and the inbox fast with a thousand agents`
+- `Let the leader learn what came of its steps`
+- `Put what only a person can do for a persistent agent in the inbox`
+- `Let the map know what a loop's log forgot and what others merged`
+- `Look up what a Devin model costs before every prompt, and find all unittest folders`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.23...v0.1.24)
+
 ## v0.1.23 (2026-12-25)
 
 What changed since v0.1.22, in the words of those who did it.
