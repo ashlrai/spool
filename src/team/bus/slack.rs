@@ -382,7 +382,10 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let scope = scope.context(
         "Slack needs --expect-pool SHA between bus and slack; copy pool_sha256 from bus status",
     )?;
-    ensure!(key(&opts.id), "invalid local message ID; copy id from bus status");
+    ensure!(
+        key(&opts.id),
+        "invalid local message ID; copy id from bus status"
+    );
     let args = opts.action.args()?;
     let state = path
         .parent()
