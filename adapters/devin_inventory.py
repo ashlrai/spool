@@ -187,16 +187,16 @@ def eligible(report, uid, preview):
         if family is None:
             return False
     else:
-        matches = [
-            (family["id"], tier)
-            for family in report["families"]
-            for tier, names in family["tiers"].items()
-            for name in names
-            if name == uid
-        ]
-        if len(matches) != 1 or matches[0][1] != "free":
+        family = None
+        for entry in report["families"]:
+            for tier, names in entry["tiers"].items():
+                for name in names:
+                    if name == uid:
+                        if tier != "free" or family is not None:
+                            return False
+                        family = entry["id"]
+        if family is None:
             return False
-        family = matches[0][0]
     return preview is None or not re.match(r"swe(?:$|[._-])", family)
 
 

@@ -561,6 +561,31 @@ class DevinCatalogTests(unittest.TestCase):
         }
         self.assertFalse(devin.eligible(repeated, HIGH, None))
 
+    def test_eligible_stops_scanning_plain_dict_report_after_non_free_or_duplicate_match(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.reads = 0
+
+            def __iter__(self):
+                for item in super().__iter__():
+                    self.reads += 1
+                    yield item
+
+        tail = [{"id": f"f{i}", "tiers": {"free": [f"v{i}"]}} for i in range(98)]
+        paid = CountingList([{"id": "swe", "tiers": {"low": [HIGH]}}, *tail])
+        self.assertFalse(devin.eligible({"plan": "max", "families": paid}, HIGH, None))
+        self.assertEqual(paid.reads, 1)
+        duplicated = CountingList(
+            [
+                {"id": "swe-a", "tiers": {"free": [HIGH]}},
+                {"id": "swe-b", "tiers": {"free": [HIGH]}},
+                *tail,
+            ]
+        )
+        self.assertFalse(devin.eligible({"plan": "max", "families": duplicated}, HIGH, None))
+        self.assertEqual(duplicated.reads, 2)
+
     def test_permit_skips_inventory_for_ineligible_model_or_preview(self):
         with patch("devin_inventory.inventory") as load:
             for uid, preview in (
