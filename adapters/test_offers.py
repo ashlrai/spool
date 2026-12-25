@@ -278,6 +278,23 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
 
+    def test_offer_date_does_not_depend_on_the_computers_locale(self):
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["datetime"]
+
+        class LocaleDatetime(original):
+            @classmethod
+            def strptime(cls, text, format):
+                if "%b" in format or "%p" in format:
+                    raise ValueError("locale has no English month or meridiem names")
+                return original.strptime(text, format)
+
+        parse_globals["datetime"] = LocaleDatetime
+        self.addCleanup(parse_globals.__setitem__, "datetime", original)
+        panel = dict(labels(), weekly_reset="Dec 27, 2:59 AM EST",
+                     claim_by="Dec 27, 2:59 AM EST", boost_until="Jan 5, 4 PM PT")
+        self.assertTrue(D["parse"](panel, START)["holiday_weekly"])
+
     def test_clock_change_in_another_year_does_not_reject_deadline(self):
         utc = datetime.timezone.utc
         now = int(datetime.datetime(2025, 10, 12, 19, 0, tzinfo=utc).timestamp())

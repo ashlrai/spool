@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parent
 METER = runpy.run_path(str(ROOT / "dashboard.py"))
 require = METER["require"]
 
+MONTHS = {name: number for number, name in enumerate(
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+
 
 @lru_cache(maxsize=64)
 def plain_spaces(text):
@@ -38,7 +42,10 @@ def _zone(name):
 @lru_cache(maxsize=64)
 def _resolve_year(year, stamp, tz, zone):
     try:
-        local = datetime.strptime(f"{year} {stamp}", "%Y %b %d %I:%M %p")
+        month = MONTHS.get(stamp[:3], 0)
+        local = datetime.strptime(f"{year} {month} {stamp[4:-3]}", "%Y %m %d %I:%M")
+        hour = local.hour % 12 + (12 if stamp.endswith("PM") else 0)
+        local = local.replace(hour=hour)
         if tz and tz not in METER["zone_names"](local, zone):
             return None
         return METER["timestamp"](local, zone)
