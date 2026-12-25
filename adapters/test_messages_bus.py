@@ -158,6 +158,12 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "claim", self.row)
 
+    def test_child_never_inherits_the_parent_environment(self):
+        for opts in [{}, {"env": None}]:
+            with patch.object(bus.subprocess, "run") as runner:
+                bus.run([bus.SHORTCUTS, "list"], **opts)
+            self.assertEqual(runner.call_args[1]["env"], {"PATH": "/usr/bin:/bin"})
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:

@@ -43,7 +43,8 @@ def unique(items):
     return obj
 
 
-def run(cmd, env={"PATH": "/usr/bin:/bin"}, timeout=10, **opts):
+def run(cmd, env=None, timeout=10, **opts):
+    env = {"PATH": "/usr/bin:/bin"} if env is None else env
     return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env=env, timeout=timeout, **opts)
 
 
