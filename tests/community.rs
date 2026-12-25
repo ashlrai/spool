@@ -1115,6 +1115,16 @@ fn expiring_credit_demo_returns_the_direct_example() {
     assert_eq!(record["evidence"]["after"], json!([2, 1]));
 }
 
+#[test]
+fn deadline_tie_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "tie-4"]);
+    assert_eq!(record["values"], json!([1, 2, 8, 16]));
+    assert_eq!(record["evidence"]["before"], json!([0, 8]));
+    assert_eq!(record["evidence"]["after"], json!([8, 4]));
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_does_not_read_the_pool_for_an_empty_resource() {

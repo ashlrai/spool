@@ -508,6 +508,14 @@ impl Challenge {
             let values = [a, 2, c, s];
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
+        if self.rule == Tie
+            && let Ok(n) = u8::try_from(self.n)
+            && let Some(c) = n.checked_mul(2)
+            && let Some(s) = n.checked_mul(4)
+        {
+            let values = [1, 2, c, s];
+            return (self.rule.covers(values) && check(values)).then_some(values);
+        }
         if self.rule == Turn {
             for c in 1..=8_u8 {
                 for d in 1..=8_u8 {
@@ -968,6 +976,12 @@ mod tests {
     fn paused_account_examples_are_constructed_without_scanning_the_input_space() {
         let (first, last) = Pause.sizes();
         direct_examples(Pause, first..=last);
+    }
+
+    #[test]
+    fn deadline_tie_examples_are_constructed_without_scanning_the_input_space() {
+        let (first, last) = Tie.sizes();
+        direct_examples(Tie, first..=last);
     }
 
     #[test]
