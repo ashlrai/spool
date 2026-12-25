@@ -319,7 +319,12 @@ class Door(BaseHTTPRequestHandler):
                 upstream.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 upstream.putheader("Content-Length", str(int(lengths[0])))
-            upstream.endheaders()
+            try:
+                upstream.endheaders()
+            except ssl.SSLCertVerificationError as error:
+                why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
+                fix = "check this computer's clock, root certificates and any proxy before trying again"
+                raise Refused(502, f"{why}; {fix}") from None
             gone = False
 
             def send(data):

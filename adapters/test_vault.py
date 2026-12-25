@@ -653,6 +653,19 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(f"/{self.host}/full", "POST", b"abcd" * 50000, Authorization=TICKET)
         self.assertEqual((reply.status, reply.headers["Retry-After"]), (429, "60"))
 
+    def test_a_rejected_certificate_is_not_called_unreachable(self):
+        class Untrusted(http.client.HTTPConnection):
+            def connect(self):
+                error = vault.ssl.SSLCertVerificationError()
+                error.verify_message = "certificate has expired"
+                raise error
+
+        with patch.object(vault, "connect", Untrusted):
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn(f"{self.host} was not accepted (certificate has expired), so nothing was sent", error)
+
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
