@@ -60,8 +60,8 @@ _PREAMBLE = r"""
             if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
             if (p === el && invisible.get(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
-            blank.set(p, [style.color, style.webkitTextFillColor].some(
-                c => c && c.startsWith('rgba(') && c.endsWith(', 0)')));
+            const fill = style.webkitTextFillColor || style.color;
+            blank.set(p, !!fill && fill.startsWith('rgba(') && fill.endsWith(', 0)')); 
         }
         for (const p of path) concealed.set(p, result);
         return invisible.get(el) || result;

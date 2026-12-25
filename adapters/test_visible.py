@@ -181,6 +181,7 @@ if (capture({}) !== read || capture({webkitTextFillColor:"red"}) !== read) proce
 if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
+if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 """
         self.node(harness, body)
 
