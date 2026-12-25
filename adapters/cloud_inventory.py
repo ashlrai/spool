@@ -26,7 +26,7 @@ if not globals().get("READY"):
 
 MAC = sys.platform == "darwin"
 DEADLINE = 18
-CLEANUP = 2  # Time kept for a late probe to stop its CLI and still report.
+CLEANUP = 3  # Time kept for a late probe to stop its CLI and still report.
 MAX_HELP = 96 * 1024
 MAX_SESSIONS = 1024
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
