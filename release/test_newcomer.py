@@ -283,7 +283,8 @@ class IssueTests(unittest.TestCase):
             self.assertIn(f"Cannot read {loop}", log.getvalue())
 
     def test_a_malformed_result_file_does_not_silence_the_report(self):
-        for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]}),
+        for bad in ("null", "[]", "{}", json.dumps({"failed": {}}),
+                    json.dumps({"system": FEDORA, "failed": ["demo"]}),
                     json.dumps({"system": FEDORA, "failed": {"invented": "log"}}),
                     json.dumps({"system": FEDORA, "failed": {"demo": None}})): 
             calls, log = [], io.StringIO()
