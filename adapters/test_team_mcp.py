@@ -395,6 +395,24 @@ print(json.dumps(packet))
         server.serve(io.BytesIO(frames(request(1, "ping"))))
         self.assertTrue(server.disconnected)
 
+    def test_input_stream_read_errors_are_a_clean_disconnect(self):
+        class Broken:
+            def __init__(self):
+                self.lines = [frames(call(1, "inbox"))]
+
+            def readline(self, _):
+                if self.lines:
+                    return self.lines.pop()
+                raise OSError("PRIVATE")
+
+        stream = io.BytesIO()
+        m.Server(self.native, stream).serve(Broken())
+        replies = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual([packet["id"] for packet in replies], [1])
+        closed = io.BytesIO()
+        closed.close()
+        m.Server(self.native, io.BytesIO()).serve(closed)
+
     def test_eof_drains_queued_calls_before_closing(self):
         def slow_call(name, fields, cancelled, checked=None):
             if cancelled.wait(timeout=0.05):

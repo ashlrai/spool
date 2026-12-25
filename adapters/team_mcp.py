@@ -536,7 +536,10 @@ class Server:
         worker.start()
         try:
             while not self.disconnected:
-                raw = source.readline(FRAME_LIMIT + 1)
+                try:
+                    raw = source.readline(FRAME_LIMIT + 1)
+                except (OSError, ValueError):
+                    break
                 if not raw:
                     break
                 if len(raw) > FRAME_LIMIT or not raw.endswith(b"\n"):
