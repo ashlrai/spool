@@ -91,9 +91,12 @@ pub(super) fn project(
         "budget":budget,"eligible_groups":eligible_groups,"alternatives":alternatives,"recheck_by":recheck,
     });
     if uncovered {
-        let next = format!(
-            "No independent group can take over if {original} is lost. Inspect the reasons in alternatives, change the pool or mission, and run spool plan again."
-        );
+        let detail = if alternatives.is_empty() {
+            "No other actions are available in this plan. Inspect excluded, change the pool or mission, and run spool plan again."
+        } else {
+            "Inspect the reasons in alternatives, change the pool or mission, and run spool plan again."
+        };
+        let next = format!("No independent group can take over if {original} is lost. {detail}");
         projection["next"] = json!(next);
     }
     Ok(projection)
