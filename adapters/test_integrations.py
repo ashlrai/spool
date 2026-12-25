@@ -406,6 +406,21 @@ class Integrations(unittest.TestCase):
             result["items"], [scan.item("google-drive", enabled=True, callable=False)]
         )
 
+    def test_unknown_rows_do_not_allocate_placeholder_items(self):
+        apps = [dict(APP, id=PRIVATE, runtimeName=PRIVATE) for _ in range(32)]
+        servers = [dict(SERVER, name=PRIVATE) for _ in range(32)]
+        plugins = [dict(id=PRIVATE + "@market", enabled=True) for _ in range(32)]
+        with patch("integrations.item", wraps=scan.item) as build:
+            self.assertEqual(scan.collect(apps, scan.app), {"state": "ok", "items": [], "other": 32})
+            self.assertEqual(
+                scan.collect(servers, scan.mcp), {"state": "ok", "items": [], "other": 32}
+            )
+            self.assertEqual(
+                scan.claude_plugins(json.dumps(plugins).encode()),
+                {"state": "ok", "items": [], "other": 32},
+            )
+        self.assertEqual(build.call_count, 0)
+
     def test_canonical_labels_do_not_scan_every_row_with_a_regex(self):
         rows = [dict(SERVER, name="slack") for _ in range(32)]
         with patch("integrations.re.sub", wraps=scan.re.sub) as substitute:

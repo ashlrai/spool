@@ -92,6 +92,21 @@ def cached_user():
     return lookup
 
 
+def cached_search_path():
+    cache, lock = [], Lock()
+
+    def join(search):
+        with lock:
+            if not cache or cache[0] is not search:
+                cache[:] = [search, os.pathsep.join(map(str, search))]
+            return cache[1]
+
+    return join
+
+
+join_search_path = cached_search_path()
+
+
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
@@ -133,7 +148,7 @@ def environment(folder, status):
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
     require(folder.is_absolute() and home.is_absolute())
-    env = dict(PATH=os.pathsep.join(map(str, SEARCH)), HOME=str(home), USERPROFILE=str(home),
+    env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                NO_COLOR="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")

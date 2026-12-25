@@ -328,7 +328,18 @@ class PublishTests(unittest.TestCase):
             two = hashlib.sha256(f"print(2)  # {name}".encode()).hexdigest()
             now[name] = [f'    "{two}", // {after}', *self.workers(name)[:2]]
             self.work("print(2)", name)
-        self.assertEqual(self.run_all()[3], after)
+        writes = 0
+        real = Path.write_text
+
+        def write(path, text, *args, **kwargs):
+            nonlocal writes
+            if path == self.root / publish.WORKERS:
+                writes += 1
+            return real(path, text, *args, **kwargs)
+
+        with patch.object(Path, "write_text", write):
+            self.assertEqual(self.run_all()[3], after)
+        self.assertEqual(writes, 1)
         self.assertEqual({name: self.workers(name) for name in now}, now)
         self.assertTrue(any(d.startswith("git commit") and publish.WORKERS in d for d in self.did))
         with patch.object(publish, "ROOT", self.root):

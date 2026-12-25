@@ -3268,3 +3268,31 @@ fn compute_rejects_duplicate_model_server_names() {
     assert_eq!(peer["fresh"], true);
     assert_eq!(peer["sample"]["model_servers"].as_array().unwrap().len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn compute_rejects_out_of_order_machine_history_trends() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let reversed = json!({"machines":{
+        (PEER):{"trend":[sample(p.now), sample(p.now - 60)],"scan_failed":false}
+    }});
+    write(&path, reversed.to_string());
+    let offline = ["compute", "--host", PEER];
+    p.reject(&offline, "invalid machine history");
+    p.reject(&offline, "run compute --refresh");
+    p.stub("ssh", &sample(p.now));
+    let report = p.ok(&[&offline[..], &["--refresh"]].concat());
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(p.ok(&offline)["machines"][PEER]["fresh"], true);
+    let ordered = json!({"machines":{
+        (PEER):{"trend":[sample(p.now - 60), sample(p.now)],"scan_failed":false}
+    }});
+    write(&path, ordered.to_string());
+    let report = p.ok(&[&offline[..], &["--all"]].concat());
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(
+        report["machines"][PEER]["trend"].as_array().unwrap().len(),
+        2
+    );
+}

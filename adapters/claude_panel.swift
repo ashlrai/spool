@@ -105,7 +105,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         // A confirmation can be inside the dialog that it covers.
         if dialog && !findDialogs {continue}
         if dialog == findDialogs {out.append(n)}
-        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || frame || dialog {
+        if (["AXGroup","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || (r == "AXList" && !findDialogs)) || frame || dialog {
             let items=try children(n)
             for item in items {knownParents[item]=n}
             todo.append(contentsOf:items)

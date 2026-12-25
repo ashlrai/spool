@@ -719,6 +719,12 @@ class PersonTests(unittest.TestCase):
                 self.assertEqual(list(self.tried()), ["demo"])
                 (self.root / ".local/bin/spool").unlink()
 
+    def test_a_demo_that_exits_0_without_proven_json_explains_what_was_expected(self):
+        self.program = PROGRAM.replace("true", "false")
+        failed = self.tried()
+        self.assertEqual(list(failed), ["demo"])
+        self.assertIn('It exited 0, without JSON having "status": "verified" and "promoted": true.', failed["demo"])
+
     def test_an_app_that_fails_is_missing_or_changes_is_named(self):
         fails = "echo 'It runs.' >&2; exit 1"
         for app, says in ((fails, "Before: None"), ("true", "Before: None"), (APP, "After:"), (fails, "It runs.")):

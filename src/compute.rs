@@ -453,10 +453,13 @@ impl History {
         let mut data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
         ensure!(
             data.machines.len() <= 65
-                && data
-                    .machines
-                    .values()
-                    .all(|m| m.trend.len() <= HISTORY && m.trend.iter().all(Sample::valid)),
+                && data.machines.values().all(|m| {
+                    m.trend.len() <= HISTORY
+                        && m.trend.iter().all(Sample::valid)
+                        && m.trend
+                            .windows(2)
+                            .all(|two| two[0].observed_at <= two[1].observed_at)
+                }),
             "{label}"
         );
         for machine in data.machines.values_mut() {

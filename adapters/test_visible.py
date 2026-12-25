@@ -455,6 +455,29 @@ if (split.reads !== 2) process.exit(4);
 """
         self.node(harness, body)
 
+    def test_surrounding_whitespace_does_not_count_toward_the_line_limit(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const data = " ".repeat(80) + "Promotional credits: $5" + " ".repeat(80);
+    const nodes = [{data, length:data.length, parentElement:root}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
+"""
+        self.node(harness, body)
+
     def test_capture_reuses_one_range_across_text_nodes(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
@@ -924,6 +947,35 @@ if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.
 for (const tag of ["form", "iframe"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
+"""
+        self.node(harness, visible._METERS)
+
+    def test_meter_ancestor_without_inner_text_does_not_crash(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest:s => s.includes("busy") ? null : panel,
+        querySelector:() => null,
+        get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+let panel;
+function project() {
+    const meter = Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+    const wrapper = node("", meter);
+    delete wrapper.innerText;
+    const card = node("", node("This week"), wrapper, node("Resets Monday 3:30 PM"));
+    panel = node("", card);
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
 """
         self.node(harness, visible._METERS)
 
