@@ -50,18 +50,17 @@ def locate(path, kind):
         raise Refused("missing", kind) from None
 
 
-def contained(parent, name, kind, cache=None):
+def contained(parent, name, kind, cache):
     candidate = parent / name
     key = (parent, candidate)
     resolved = candidate.resolve()
     require(resolved.is_relative_to(parent))
-    if cache is not None and key in cache and cache[key][1] == resolved:
-        return cache[key]
+    if cache.get(key) == resolved:
+        return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
     if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
         raise Refused("invalid", "mission")
-    if cache is not None:
-        cache[key] = candidate, found
+    cache[key] = found
     return candidate, found
 
 
