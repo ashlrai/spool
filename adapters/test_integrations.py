@@ -260,6 +260,26 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
             self.assertEqual(scandir.call_count, 1)
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_python_sdks_preserve_symlink_parent_components_in_site_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "real" / "nested"
+            target.mkdir(parents=True)
+            site_dir = root / "real" / ".local" / "site-packages"
+            (site_dir / "anthropic-0.8.dist-info").mkdir(parents=True)
+            link = root / "link"
+            link.symlink_to(target, target_is_directory=True)
+            candidate = os.path.join(str(link), "..", ".local", "site-packages")
+            with (
+                patch("integrations.sysconfig.get_path", return_value=candidate + os.sep),
+                patch("integrations.site.getusersitepackages", return_value=candidate),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
+            self.assertEqual(scandir.call_count, 1)
+
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
