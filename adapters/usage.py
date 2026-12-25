@@ -109,7 +109,7 @@ def remaining_bps(value, *, fraction=False):
 
 _STAMP = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
-    r"(?:\.[0-9]{1,9})?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+    r"(?:\.([0-9]{1,9}))?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 
 
@@ -119,7 +119,9 @@ def reset_seconds(text):
     # would incorrectly extend the window if added to the current time.
     match = _STAMP.fullmatch(text)
     require(match)
-    date, clock, offset = match.groups()
+    date, clock, fraction, offset = match.groups()
+    if fraction is not None:
+        clock += "." + (fraction + "000000")[:6]
     if offset[0] in "Zz":
         offset = "+00:00"
     return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())

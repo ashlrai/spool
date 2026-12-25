@@ -1035,6 +1035,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
         self.check({"quota": {"bucket": bucket}}, *GOOGLE, short=10000)
 
+    def test_reset_seconds_accepts_nanoseconds_with_a_python_39_parser(self):
+        parse = usage.datetime.fromisoformat
+
+        def python39(text):
+            fraction = text.partition(".")[2].split("+", 1)[0].split("-", 1)[0]
+            if fraction and len(fraction) not in (3, 6):
+                raise ValueError()
+            return parse(text)
+
+        with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=python39)):
+            self.assertEqual(usage.reset_seconds(STAMP[:-1] + ".123456789Z"), RESET)
+
     def test_reset_seconds_reuses_compiled_timestamp_pattern(self):
         with _DIRECT, patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
             readings = [usage.reset_seconds(STAMP) for _ in range(64)]
