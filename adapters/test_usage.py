@@ -1402,6 +1402,28 @@ assert sys.stdin.read() == ""
             stderr.strip(), b"No observation. Writing to standard output failed."
         )
 
+    def test_closed_stdout_keeps_the_exit_code_of_a_late_fetch(self):
+        self.fake_cli("agy", "time.sleep(10)")
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-S", FILTER, *AGY, "--fetch", "--timeout", "1"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+        )
+        process.stdout.close()
+        try:
+            code = process.wait(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        stderr = process.stderr.read()
+        self.assertEqual(code, 75)
+        self.assertEqual(
+            stderr.strip(), b"No observation. Writing to standard output failed."
+        )
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)

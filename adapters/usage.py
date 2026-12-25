@@ -40,7 +40,7 @@ class Reason(Exception):
     it never holds anything that a provider sent."""
 
 
-def emit(text):
+def emit(text, code=1):
     """Write the one line of output. A reader that stopped waiting, as Spool
     may after a late CLI, gets neither shutdown noise nor another exit code."""
     try:
@@ -50,11 +50,12 @@ def emit(text):
             devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(devnull, sys.stdout.fileno())
             os.close(devnull)
-        sys.exit("No observation. Writing to standard output failed.")
+        print("No observation. Writing to standard output failed.", file=sys.stderr)
+        sys.exit(code)
 
 
 def refuse(reason, code=1):
-    emit(json.dumps({"version": 1, "reason": str(reason)}))
+    emit(json.dumps({"version": 1, "reason": str(reason)}), code)
     return code
 
 
