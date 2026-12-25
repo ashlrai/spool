@@ -385,6 +385,26 @@ class ChatTests(unittest.TestCase):
         self.assertGreaterEqual(box.after, 6)
         self.assertTrue(any(m.get("event") == "cursor" and m["cursor"] == "8:5" for m in rows))
 
+    def test_a_refused_fetch_is_offline_and_not_a_hole(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 6, {5: self.letter(box)})
+        mail.left = 0
+        mail.logout = lambda: setattr(mail, "left", mail.left + 1)
+        real = mail.uid
+
+        def uid(command, *args):
+            if command == "FETCH":
+                mail.fetches.append(int(args[0]))
+                raise chat.imaplib.IMAP4.error("unavailable")
+            return real(command, *args)
+
+        mail.uid = uid
+        with patch.object(box, "inbox", return_value=mail):
+            self.trouble("offline", lambda: list(box.read()))
+        self.assertEqual(box.after, 4)
+        self.assertEqual(mail.fetches, [5])
+        self.assertEqual(mail.left, 1)
+
     def mailbox(self, validity, uidnext, rows):
         class Mailbox:
             def __init__(self):
