@@ -259,6 +259,13 @@ fn account(pool: &Pool) -> bool {
 thread_local! {
     static POOL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MARKER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LEDGER_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn load_offer(state: &Path) -> Result<Option<Evidence>> {
+    #[cfg(test)]
+    LEDGER_LOADS.with(|count| count.set(count.get() + 1));
+    Ok(Ledger::load(state)?.claude_offer)
 }
 
 fn pool_hash(pool: &Pool) -> Result<String> {
@@ -554,10 +561,15 @@ fn may_redeem(pool: &Pool, options: &Options) -> bool {
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
+    run_with(pool, state, options, std::io::stdin())
+}
+
+fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Result<Value> {
     let key = pool_hash(pool)?;
     if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(pin == key, "review the changed pool first");
     }
+    let mut saved = None;
     if options.refresh || options.capture {
         ensure!(account(pool), "Track the Claude weekly subscription first");
         fs::create_dir_all(state)?;
@@ -567,7 +579,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         }
         let mut updated = false;
         let p = if options.capture {
-            capture(std::io::stdin())?
+            capture(input)?
         } else {
             let parsed = panel(&options);
             if parsed.is_err() && tracks_duet(pool) {
@@ -600,6 +612,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
             if may_redeem(pool, &options) {
                 requested = reserve(ledger, state, &p, &mut observed, at)?;
             }
+            saved = Some(observed.clone());
             ledger.claude_offer = Some(observed);
             Ok(())
         })?;
@@ -623,13 +636,18 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
                         .filter(|c| c.expires_at == end)
                         .context("review prior reset")?;
                     c.status = "submitted".into();
-                    save(&receipt(state, end), c)
+                    save(&receipt(state, end), c)?;
+                    saved = ledger.claude_offer.clone();
+                    Ok(())
                 })?;
             }
         }
     }
-    let l = Ledger::load(state)?;
-    let evidence = l.claude_offer.filter(|e| e.pool_sha256 == key);
+    let evidence = match saved {
+        Some(offer) => Some(offer),
+        None => load_offer(state)?,
+    }
+    .filter(|e| e.pool_sha256 == key);
     let at = now();
     Ok(
         json!({"version":1,"as_of":at,"pool_sha256":key,"supported":account(pool),

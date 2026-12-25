@@ -820,3 +820,56 @@ fn only_a_check_that_may_redeem_writes_the_reset_marker() {
     );
     assert_eq!(by_itself(dir.path()), cfg!(target_os = "macos"));
 }
+
+#[test]
+fn capturing_a_reading_does_not_reload_the_ledger() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let key = hash(&p).unwrap();
+
+    LEDGER_LOADS.with(|count| count.set(0));
+    for _ in 0..5 {
+        let report = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(report["offer"]["observed_at"], at);
+        assert_eq!(report["state"], "unmatched");
+    }
+    assert_eq!(LEDGER_LOADS.with(|count| count.get()), 0);
+
+    let report = run(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(report["offer"]["observed_at"], at);
+    assert_eq!(LEDGER_LOADS.with(|count| count.get()), 1);
+}
