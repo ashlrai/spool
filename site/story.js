@@ -92,6 +92,7 @@ function story(canvas) {
   /* A picture gets its size and is finished before anybody sees it. So none is ever empty, whatever happens next. */
   function fit(film) {
     const {el, hole, W, H} = film, dpr = min(2, devicePixelRatio || 1)
+    el.addEventListener('contextrestored', restorePicture)
     el.width = W * dpr
     el.height = H * dpr
     el.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -527,6 +528,18 @@ function story(canvas) {
   const wind = () => turns.style.setProperty('--wound', calm ? 1 : clamp((scrollY + innerHeight * .7 - length[0]) / length[1]))
   new ResizeObserver(lay).observe(turns)
 
+  // A backing canvas may lose its pixels while hidden or when the browser
+  // restores its drawing context. Rebuild the shared atlas and visible films
+  // together, once per frame, rather than copying the old pixels again.
+  let restoreFrame = 0
+  function restorePicture() {
+    if (document.hidden || restoreFrame) return
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = 0
+      if (!document.hidden) paint()
+    })
+  }
+
   const load = (image, src) => new Promise(done => { image.onload = image.onerror = done; image.src = src })
   async function begin() {
     const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/story-logos.67746f1c.webp')])
@@ -542,7 +555,9 @@ function story(canvas) {
     root.addEventListener('pointermove', point)
     // After a history-cache restore, detached bitmaps may no longer contain what was painted.
     // Start a new round; any painting that was suspended in the previous round stops.
-    addEventListener('pageshow', event => { if (event.persisted) paint() })
+    addEventListener('pageshow', event => { if (event.persisted) restorePicture() })
+    document.addEventListener('visibilitychange', restorePicture)
+    beads.addEventListener('contextrestored', restorePicture)
     dark.addEventListener('change', paint)
     still.addEventListener('change', () => { calm = still.matches; root.classList.toggle('calm', calm); wind(); paint() })
     await files // The marks come onto the beads when they are here.
