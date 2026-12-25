@@ -651,6 +651,8 @@ class Dashboard(unittest.TestCase):
                     self.assertRaises(SystemExit) as raised:
                 run(path, run_name="__main__")
             self.assertIn(message, raised.exception.code)
+            if row == closed:
+                self.assertIn("Select an account or grant with available credit, then run again", raised.exception.code)
             self.assertEqual(output.getvalue(), "")
 
     def test_command_says_when_its_own_options_are_wrong(self):

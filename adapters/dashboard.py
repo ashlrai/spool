@@ -565,7 +565,8 @@ if __name__ == "__main__":
         )
     except NoEligibleGrant:
         sys.exit(
-            "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
+            "No observation. The grant table was read, but every matching grant is spent, inactive or expired. "
+            "Select an account or grant with available credit, then run again."
         )
     except ObservationUnwritten:
         sys.exit(
