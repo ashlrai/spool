@@ -493,6 +493,16 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
 
+    def test_windows_environment_rejects_relative_or_unc_system_folders(self):
+        with patch.object(access, "WINDOWS", True):
+            for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
+                for bad in ("relative", r"\\server\share", "C:relative"):
+                    with patch.dict(os.environ, {key: bad}):
+                        with self.assertRaises(access.Unavailable):
+                            access.environment(self.root, True)
+            with patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}):
+                self.assertEqual(access.environment(self.root, False)["SystemRoot"], r"C:\Windows")
+
     @unittest.skipIf(access.WINDOWS, "POSIX identity")
     def test_a_uid_that_no_passwd_entry_names_still_probes(self):
         import pwd

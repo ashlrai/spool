@@ -142,7 +142,9 @@ def environment(folder, status):
             if not status and key != "SystemRoot":
                 env[key] = str(folder)
             elif key in os.environ:
-                env[key] = os.environ[key]
+                value = os.environ[key]
+                require(re.match(r"[A-Za-z]:[\\/]", value))
+                env[key] = value
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
