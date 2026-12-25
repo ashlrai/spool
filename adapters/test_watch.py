@@ -1512,6 +1512,14 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(sum(reads), mission_size)
 
+    def test_mission_already_pinned_as_verify_file_is_still_loaded(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["guard.py", "second.json"])))
+        events = self.once("--mission", second)
+        self.assertEqual([e["event"] for e in events], ["queued", "queued"])
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())

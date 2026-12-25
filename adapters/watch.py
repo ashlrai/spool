@@ -202,12 +202,14 @@ class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
+        raw = pins.contents.get(path)
         fd = os.open(self.path, open_flags())
-        with os.fdopen(fd, "rb"):
+        with os.fdopen(fd, "rb") as stream:
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+            if raw is None:
+                raw = stream.read(MAX + 1)
         require(stamp(self.path) == before)
-        raw = pins.contents[path]
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)
