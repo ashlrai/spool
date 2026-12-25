@@ -752,12 +752,14 @@ impl Keeper<'_> {
         };
         let book = match book {
             Ok(book) => book,
-            // Such as a folder that macOS keeps closed until the person agrees.
-            // The system tries again.
-            Err(err) if err.root_cause().is::<io::Error>() => return Err(err),
             Err(err) => {
-                // Trying again would not help, so end as if all was well.
                 self.log(json!({"event":"unreadable", "error":format!("{err:#}")}));
+                // Such as a folder that macOS keeps closed until the person agrees.
+                // The system tries again.
+                if err.root_cause().is::<io::Error>() {
+                    return Err(err);
+                }
+                // Trying again would not help, so end as if all was well.
                 return Ok(Value::Null);
             }
         };

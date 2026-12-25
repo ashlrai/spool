@@ -1235,3 +1235,17 @@ fn a_rotated_log_drops_a_line_that_was_not_finished() {
     assert_eq!(rows.filter(|row| row["event"] == "began").count(), 1);
     place.end();
 }
+
+#[test]
+fn an_unreadable_record_is_written_to_the_log() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::create_dir(place.at(".spool/service.json")).unwrap();
+
+    let error = place.error(&["service", "run"]);
+
+    assert!(error.contains("service.json"), "{error}");
+    let rows = place.events("unreadable");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(says(&rows[0], "error", "service.json"), "{rows:?}");
+}
