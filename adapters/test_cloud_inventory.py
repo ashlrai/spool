@@ -179,10 +179,11 @@ class InventoryTests(unittest.TestCase):
         real_stat = Path.stat
         real_lstat = Path.lstat
 
-        def stat_call(path):
-            if path == profile:
+        def stat_call(path, **how):
+            # Newer Pythons make `lstat` out of this.
+            if path == profile and how.get("follow_symlinks", True):
                 reads.append("stat")
-            return real_stat(path)
+            return real_stat(path, **how)
 
         def lstat_call(path):
             if path == profile:
