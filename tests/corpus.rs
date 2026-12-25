@@ -8,6 +8,54 @@ mod odd;
 
 const BIN: &str = env!("CARGO_BIN_EXE_spool");
 
+struct Alloc;
+
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[global_allocator]
+static ALLOC: Alloc = Alloc;
+
+unsafe impl std::alloc::GlobalAlloc for Alloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let ptr = unsafe { std::alloc::System.alloc(layout) };
+        if !ptr.is_null() {
+            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        LIVE.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.dealloc(ptr, layout) };
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        let new_ptr = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
+        if !new_ptr.is_null() {
+            if new_size >= layout.size() {
+                LIVE.fetch_add(
+                    new_size - layout.size(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            } else {
+                LIVE.fetch_sub(
+                    layout.size() - new_size,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        }
+        new_ptr
+    }
+}
+
 fn read(mut cmd: Command, root: &Path, code: i32) -> Value {
     let output = cmd.current_dir(root).output().unwrap();
     assert_eq!(output.status.code(), Some(code), "{cmd:?} {output:?}");
@@ -508,6 +556,34 @@ fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
         64,
         "read valid examples {} times",
         reads.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn odd_each_does_not_keep_every_seen_text_in_memory() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let before = LIVE.load(Ordering::Relaxed);
+    let kept = Arc::new(AtomicUsize::new(0));
+    let seen = kept.clone();
+    let mut count = 0usize;
+    odd::each(vec!["a ".repeat(1024)], move |_| {
+        count += 1;
+        if count == odd::MANY {
+            seen.store(
+                LIVE.load(Ordering::Relaxed).saturating_sub(before),
+                Ordering::Relaxed,
+            );
+        }
+        true
+    });
+    let kept = kept.load(Ordering::Relaxed);
+    assert!(
+        kept < 8_000_000,
+        "odd::each kept {kept} bytes in memory for {} texts of 2048 bytes",
+        odd::MANY
     );
 }
 

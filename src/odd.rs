@@ -1,7 +1,11 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{
+        HashMap,
+        hash_map::{DefaultHasher, Entry},
+    },
+    hash::Hasher,
     ops::Range,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -144,6 +148,17 @@ pub(crate) fn unseen<T: Eq + std::hash::Hash>(
     }
 }
 
+fn fingerprint(text: &[u8]) -> [u64; 2] {
+    let mut first = DefaultHasher::new();
+    first.write_usize(text.len());
+    first.write(text);
+    let mut second = DefaultHasher::new();
+    second.write_u64(0x9e37_79b9_7f4a_7c15);
+    second.write_usize(text.len());
+    second.write(text);
+    [first.finish(), second.finish()]
+}
+
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
@@ -175,18 +190,18 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         let _done = done;
         let result = {
             let mut known = HashMap::new();
-            let mut give = |text: Vec<u8>| {
+            let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
-                unseen(&mut known, text, |text| {
+                unseen(&mut known, fingerprint(text), |_| {
                     *now.lock().unwrap() = (input, text.len());
                     read(text)
                 })
             };
-            if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
+            if !valid.iter().all(|text| give(text).unwrap_or(true)) {
                 None
             } else {
                 let mut odd = Odd::new(5);
-                let took = std::iter::repeat_with(|| give(odd.text(&valid)))
+                let took = std::iter::repeat_with(|| give(&odd.text(&valid)))
                     .flatten()
                     .take(MANY)
                     .filter(|&took| took)
