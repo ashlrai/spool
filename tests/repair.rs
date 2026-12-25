@@ -1220,3 +1220,48 @@ fn blank_repair_verifier_executable_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn worker_file_as_verifier_executable_is_refused_before_checking() {
+    let r = Repo::new();
+    let mut exes = vec!["src/quota.py", "./src/quota.py", "private.txt", "./private.txt"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("src/quota.py", r.root().join("run_link.py")).unwrap();
+        fs::hard_link(r.root().join("src/quota.py"), r.root().join("run_hard.py")).unwrap();
+        exes.extend(["run_link.py", "run_hard.py"]);
+    }
+    for exe in exes {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--context",
+                "private.txt",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                exe,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("verifier executable") && error.contains(exe),
+            "{exe}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

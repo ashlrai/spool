@@ -205,6 +205,17 @@ impl Options {
         }
         let mut files = self.write.clone();
         files.extend(self.context);
+        if let Some(exe) = self
+            .verify
+            .first()
+            .and_then(|exe| root.join(exe).canonicalize().ok())
+        {
+            ensure!(
+                !files.iter().any(|p| same_file(&root.join(p), &exe)),
+                "repair verifier executable cannot be a worker file: {:?}",
+                self.verify[0]
+            );
+        }
         let mut pins = BTreeSet::new();
         for name in &self.pin {
             let file = root
