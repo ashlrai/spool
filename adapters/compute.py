@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ctypes as c
+import errno
 import io
 import json
 import math
@@ -766,8 +767,14 @@ def main(argv=()):
     try:
         print(payload)
         sys.stdout.flush()
-    except BrokenPipeError:
-        print("Compute sampling could not write its report because the reader closed the pipe.", file=sys.stderr)
+    except OSError as error:
+        if isinstance(error, BrokenPipeError):
+            reason = "the reader closed the pipe"
+        elif error.errno == errno.ENOSPC:
+            reason = "the output device is full"
+        else:
+            reason = "the output is not writable"
+        print(f"Compute sampling could not write its report because {reason}.", file=sys.stderr)
         optional(lambda: sys.stdout.close())
         return 1
     return status
