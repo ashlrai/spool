@@ -865,6 +865,25 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(self.args[-1][:3], ["models", "list", "--format"])
         self.assertNotIn(PRIVATE, str(stopped.exception.code))
 
+    def test_failed_command_is_named_with_its_exit_status(self):
+        real = self.command
+        for failing in ("auth status", "models list"):
+
+            def cli(argv, **options):
+                done = real(argv, **options)
+                return subprocess.CompletedProcess(argv, 1) if " ".join(argv[1:3]) == failing else done
+
+            with (
+                patch.object(sys, "argv", [devin.__file__]),
+                patch("subprocess.run", side_effect=cli),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(
+                stopped.exception.code,
+                f"`devin {failing}` failed with exit status 1; check the sign-in and connection and try again",
+            )
+
     def test_missing_cli_is_reported_apart_from_other_failures(self):
         message = "Devin CLI not found; install it or add it to PATH and try again"
         with (

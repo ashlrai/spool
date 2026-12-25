@@ -41,6 +41,10 @@ class UnusableCatalog(ValueError):
     pass
 
 
+class FailedCommand(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError("Devin inventory unavailable")
@@ -213,7 +217,11 @@ def inventory(included_only=False):
                     timeout=remaining,
                 )
                 # An old version can end its help with an error. That is no reason to stop.
-                require(result.returncode == 0 or args == ("--help",))
+                if result.returncode != 0 and args != ("--help",):
+                    raise FailedCommand(
+                        f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
+                        "check the sign-in and connection and try again"
+                    )
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 require(0 < len(raw) <= LIMIT)
@@ -266,7 +274,7 @@ if __name__ == "__main__":
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except (MissingCLI, UnusableCatalog) as err:
+    except (MissingCLI, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")
