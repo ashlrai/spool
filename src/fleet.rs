@@ -207,13 +207,37 @@ pub fn deliver<T: DeserializeOwned>(
     object(&out.stdout).context("invalid inventory response")
 }
 
+fn path_kind(meta: &fs::Metadata) -> &'static str {
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        "symlink"
+    } else if kind.is_dir() {
+        "directory"
+    } else if kind.is_file() {
+        "regular file"
+    } else {
+        "special file"
+    }
+}
+
+fn path_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "path".to_owned())
+}
+
 pub(crate) fn check_dir(path: &Path) -> Result<bool> {
     let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(true);
     };
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            ensure!(meta.file_type().is_dir(), "invalid inventory directory");
+            ensure!(
+                meta.file_type().is_dir(),
+                "invalid inventory directory: {} is a {}, expected a directory; remove or replace it",
+                path_name(dir),
+                path_kind(&meta)
+            );
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -225,9 +249,12 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
     if !check_dir(path)? {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
+        let meta = fs::symlink_metadata(dir)?;
         ensure!(
-            fs::symlink_metadata(dir)?.file_type().is_dir(),
-            "invalid inventory directory"
+            meta.file_type().is_dir(),
+            "invalid inventory directory: {} is a {}, expected a directory; remove or replace it",
+            path_name(dir),
+            path_kind(&meta)
         );
     }
     Ok(())
@@ -235,7 +262,12 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
 
 pub(crate) fn check_file(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) => ensure!(meta.file_type().is_file(), "invalid inventory file"),
+        Ok(meta) => ensure!(
+            meta.file_type().is_file(),
+            "invalid inventory file: {} is a {}, expected a regular file; remove or replace it",
+            path_name(path),
+            path_kind(&meta)
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
@@ -268,7 +300,12 @@ pub trait Snapshot: Serialize + DeserializeOwned {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        ensure!(meta.file_type().is_file(), "invalid inventory file");
+        ensure!(
+            meta.file_type().is_file(),
+            "invalid inventory file: {} is a {}, expected a regular file; remove or replace it",
+            path_name(path),
+            path_kind(&meta)
+        );
         ensure!(meta.len() <= 1024 * 1024, "invalid inventory size");
         let row: Self = read(path)?;
         row.validate()?;

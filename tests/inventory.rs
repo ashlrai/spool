@@ -3506,3 +3506,62 @@ fn compute_rejects_whitespace_only_machine_labels() {
     assert_eq!(local["sample"]["processor"], "Apple M5 Max");
     assert_eq!(local["sample"]["model_servers"][0]["name"], "LM Studio");
 }
+
+#[test]
+fn invalid_inventory_path_names_the_path_type_and_fix() {
+    let p = Pool::new();
+    let dir = p.state().join("inventory");
+    write(&dir, "not a directory");
+    let report = p.ok(&["access"]);
+    let error = report["machines"]["local"]["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains(
+            "invalid inventory directory: inventory is a regular file, expected a directory; remove or replace it"
+        ),
+        "{error}"
+    );
+    fs::remove_file(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = p.root().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        let report = p.ok(&["access"]);
+        let error = report["machines"]["local"]["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(
+                "invalid inventory directory: inventory is a symlink, expected a directory; remove or replace it"
+            ),
+            "{error}"
+        );
+        fs::remove_file(&dir).unwrap();
+
+        p.stub("ssh", &sign_ins(p.now));
+        let refresh = ["access", "--host", PEER, "--refresh"];
+        let path = p.cache("access", PEER);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        fs::create_dir_all(&path).unwrap();
+        let report = p.ok(&refresh);
+        let error = report["machines"][PEER]["cache_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid inventory file: {name} is a directory, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        fs::remove_dir(&path).unwrap();
+
+        let scan_lock = path.with_extension("scan.lock");
+        let lock_name = scan_lock.file_name().unwrap().to_string_lossy().into_owned();
+        let _ = fs::remove_file(&scan_lock);
+        std::os::unix::fs::symlink(p.root().join("outside.lock"), &scan_lock).unwrap();
+        let report = p.ok(&refresh);
+        let error = report["machines"][PEER]["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid inventory file: {lock_name} is a symlink, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+    }
+}
