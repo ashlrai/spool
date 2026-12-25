@@ -138,10 +138,20 @@ pub(crate) fn changed(dir: &Path) -> Vec<(&'static str, String)> {
 /// What to tell a person, if anything changed. While an agent works, or
 /// somebody asks an account, all stays as it is until later.
 fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
+    check_after_preview(dir, state, seen, || {})
+}
+
+struct Renewal {
+    old: Vec<(&'static str, &'static str)>,
+    changed: Vec<&'static str>,
+    notes: Notes,
+}
+
+fn plan(dir: &Path, state: &Path, seen: bool) -> Result<Option<Renewal>> {
     // The app and an installed Spool are older than what the loop built, and would put
     // theirs back.
     if newest::leads(state) {
-        return Ok(vec![]);
+        return Ok(None);
     }
     let path = dir.join(NOTES);
     let mut notes: Notes = read(&path).unwrap_or_default();
@@ -183,13 +193,42 @@ fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
         notes.contains_key(*name) || SCRIPTS.iter().any(|script| needs(script, *name))
     });
     if !ours || noted && old.len() + gone.len() + changed.len() == 0 {
+        return Ok(None);
+    }
+    old.extend(gone);
+    Ok(Some(Renewal {
+        old,
+        changed,
+        notes,
+    }))
+}
+
+/// Preview without creating state for unrelated or unchanged script folders.
+/// Only a plan taken under the existing exclusive lease may change scripts.
+fn check_after_preview(
+    dir: &Path,
+    state: &Path,
+    seen: bool,
+    before_lock: impl FnOnce(),
+) -> Result<Vec<String>> {
+    if plan(dir, state, seen)?.is_none() {
         return Ok(vec![]);
     }
+    before_lock();
     fs::create_dir_all(state)?;
     let Ok(_nobody) = lock(&state.join("software.lock")) else {
         return Ok(vec![]);
     };
-    old.extend(gone);
+    // Another command, a newer shift, or a person may have changed the
+    // scripts or their notes since the preview. Never commit that stale plan.
+    let Some(Renewal {
+        old,
+        changed,
+        notes,
+    }) = plan(dir, state, seen)?
+    else {
+        return Ok(vec![]);
+    };
     put(dir, &old, notes)?;
     let mut told = vec![];
     if !old.is_empty() {
@@ -347,6 +386,60 @@ mod tests {
         assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
         drop(busy);
         assert_eq!(old.renew().len(), 1);
+    }
+
+    #[test]
+    fn a_script_edited_after_the_preview_stays_theirs() {
+        let old = Old::new();
+        let state = old.dir().join(".spool");
+        let told = check_after_preview(old.dir(), &state, true, || {
+            old.write("usage.py", "print('mine after preview')\n");
+        })
+        .unwrap();
+        assert_eq!(old.has("usage.py"), "print('mine after preview')\n");
+        assert_eq!(old.has("fence.py"), ours("fence.py"));
+        assert!(
+            told.iter()
+                .any(|line| line.contains("left as it is: usage.py.")),
+            "{told:?}"
+        );
+        assert!(old.renew().is_empty());
+    }
+
+    #[test]
+    fn a_newer_shift_that_begins_after_preview_keeps_its_scripts() {
+        let old = Old::new();
+        let state = old.dir().join(".spool");
+        let before = old.has(NOTES);
+        let mut shift = None;
+        let told = check_after_preview(old.dir(), &state, true, || {
+            for folder in ["newest", "again", "queue"] {
+                fs::create_dir_all(state.join(folder)).unwrap();
+            }
+            let built = state.join("newest/spool-1234");
+            fs::write(&built, "").unwrap();
+            let built = built.canonicalize().unwrap();
+            save(
+                &state.join("newest/record.json"),
+                &serde_json::json!({"stage":"kept","to":built}),
+            )
+            .unwrap();
+            save(
+                &state.join("again/queue.json"),
+                &serde_json::json!({"program":built}),
+            )
+            .unwrap();
+            shift = Some(lock(&state.join("queue/worker.lock")).unwrap());
+        })
+        .unwrap();
+        assert!(shift.is_some());
+        assert!(told.is_empty());
+        assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
+        assert_eq!(old.has(NOTES), before);
+        assert!(!old.dir().join("fence.py").exists());
+        drop(shift);
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has("usage.py"), ours("usage.py"));
     }
 
     #[test]
