@@ -1200,3 +1200,17 @@ fn a_named_stop_keeps_other_stopped_commands_in_the_record() {
     fs::remove_file(place.at("hold")).unwrap();
     place.end();
 }
+
+#[test]
+fn the_log_does_not_write_through_a_link() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let target = place.at("target");
+    fs::write(&target, "untouched\n").unwrap();
+    symlink(&target, place.at(".spool/service.log")).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched\n");
+    place.end();
+}

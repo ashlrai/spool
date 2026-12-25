@@ -377,21 +377,39 @@ pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
 fn log(state: &Path, mut row: Value) {
     row["at"] = json!(now());
     let path = state.join(LOG);
-    if fs::metadata(&path).is_ok_and(|file| file.len() > LOG_BYTES)
-        && let Ok(text) = fs::read(&path)
+    if fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_symlink()) {
+        return;
+    }
+    let mut options = File::options();
+    options.create(true).append(true).read(true);
+    #[cfg(unix)]
     {
-        let newer = &text[text.len() / 2..];
-        let line = newer.iter().position(|byte| *byte == b'\n');
-        let half = &newer[line.map_or(0, |at| at + 1)..];
-        if let Ok(mut file) = tempfile::NamedTempFile::new_in(state)
-            && file.write_all(half).is_ok()
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let Ok(mut file) = options.open(&path) else {
+        return;
+    };
+    if file.metadata().is_ok_and(|file| file.len() > LOG_BYTES) {
+        let mut text = vec![];
+        if file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_to_end(&mut text))
+            .is_ok()
         {
-            let _ = replace(file, &path);
+            let newer = &text[text.len() / 2..];
+            let line = newer.iter().position(|byte| *byte == b'\n');
+            let half = &newer[line.map_or(0, |at| at + 1)..];
+            if let Ok(mut new) = tempfile::NamedTempFile::new_in(state)
+                && new.write_all(half).is_ok()
+                && writeln!(new, "{row}").is_ok()
+                && replace(new, &path).is_ok()
+            {
+                return;
+            }
         }
     }
-    if let Ok(mut file) = File::options().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{row}");
-    }
+    let _ = writeln!(file, "{row}");
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {
