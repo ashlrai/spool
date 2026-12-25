@@ -100,11 +100,16 @@ def aside(watch, *what):
     """Watch from a process that nobody waits for. The output stays open that long."""
     pid = os.fork()
     if not pid:
-        if not os.fork():  # A child of its own would keep a program waiting that waits for all of them.
+        try:
+            watching = os.fork()
+        except OSError:
+            os._exit(1)
+        if not watching:  # A child of its own would keep a program waiting that waits for all of them.
             os.setsid()
             watch(*what)
         os._exit(0)
-    os.waitpid(pid, 0)
+    if os.waitpid(pid, 0)[1]:
+        raise OSError("the watcher did not start")
 
 
 def end_the_rest(name, *starters):
