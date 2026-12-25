@@ -1046,6 +1046,9 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .accountMismatch:
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
     case .unavailable:
+        if arguments.first == "--redeem-free" {
+            return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
+        }
         return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\n"
     }
 }
