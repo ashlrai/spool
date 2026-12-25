@@ -78,6 +78,7 @@ impl Rule {
     }
 
     /// Every input in the range, until one is what `stop` looks for.
+    #[cfg(test)]
     fn inputs(self, mut stop: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
         let [a, b, c, d] = self.range();
         for a in 1..=a {

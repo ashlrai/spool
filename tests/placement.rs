@@ -689,14 +689,14 @@ fn forecast_reports_an_unanswered_job_with_a_failed_check() {
     let mut updated = false;
     for entry in fs::read_dir(&job_dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.file_name().is_some_and(|name| name != "mission.json") && path.is_file() {
-            if let Ok(mut data) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap()) {
-                if data.get("status") == Some(&json!("failed")) {
-                    data["status"] = json!("unanswered");
-                    fs::write(&path, data.to_string()).unwrap();
-                    updated = true;
-                }
-            }
+        if path.file_name().is_some_and(|name| name != "mission.json")
+            && path.is_file()
+            && let Ok(mut data) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap())
+            && data.get("status") == Some(&json!("failed"))
+        {
+            data["status"] = json!("unanswered");
+            fs::write(&path, data.to_string()).unwrap();
+            updated = true;
         }
     }
     assert!(updated);

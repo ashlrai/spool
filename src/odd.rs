@@ -221,22 +221,18 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     };
     let mut progress = (0, 0);
     let mut idle = Instant::now();
-    loop {
-        match end.recv_timeout(Duration::from_millis(10)) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let now = *given.lock().unwrap();
-                if now != progress {
-                    progress = now;
-                    idle = Instant::now();
-                } else if idle.elapsed() >= patience {
-                    panic!(
-                        "no answer within {} seconds to {}; make the reader return for every input",
-                        patience.as_secs(),
-                        last()
-                    );
-                }
-            }
-            _ => break,
+    let a_moment = Duration::from_millis(10);
+    while let Err(mpsc::RecvTimeoutError::Timeout) = end.recv_timeout(a_moment) {
+        let now = *given.lock().unwrap();
+        if now != progress {
+            progress = now;
+            idle = Instant::now();
+        } else if idle.elapsed() >= patience {
+            panic!(
+                "no answer within {} seconds to {}; make the reader return for every input",
+                patience.as_secs(),
+                last()
+            );
         }
     }
     let took = match worker.join() {

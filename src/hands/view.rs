@@ -711,7 +711,7 @@ impl View {
             let beside = match around.next() {
                 Some(part) if part.len() <= 10 => part.clone(),
                 Some(part) => {
-                    let window = around.last().unwrap_or(part);
+                    let window = around.next_back().unwrap_or(part);
                     i.saturating_sub(2).max(window.start)..window.end.min(i + 3)
                 }
                 None => i..i + 1,

@@ -462,37 +462,27 @@ fn odd_text_is_hashed_once_when_first_seen() {
     use std::{
         collections::HashMap,
         hash::{Hash, Hasher},
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+        sync::atomic::{AtomicUsize, Ordering},
     };
-    struct Counted {
-        byte: u8,
-        hashes: Arc<AtomicUsize>,
-    }
+    static HASHES: AtomicUsize = AtomicUsize::new(0);
+    struct Counted(u8);
     impl Hash for Counted {
         fn hash<H: Hasher>(&self, state: &mut H) {
-            self.hashes.fetch_add(1, Ordering::Relaxed);
-            self.byte.hash(state);
+            HASHES.fetch_add(1, Ordering::Relaxed);
+            self.0.hash(state);
         }
     }
     impl PartialEq for Counted {
         fn eq(&self, other: &Self) -> bool {
-            self.byte == other.byte
+            self.0 == other.0
         }
     }
     impl Eq for Counted {}
-    let hashes = Arc::new(AtomicUsize::new(0));
-    let key = |byte| Counted {
-        byte,
-        hashes: hashes.clone(),
-    };
     let mut known = HashMap::new();
-    assert_eq!(odd::unseen(&mut known, key(1), |_| true), Some(true));
-    assert_eq!(hashes.load(Ordering::Relaxed), 1);
-    assert_eq!(odd::unseen(&mut known, key(1), |_| true), None);
-    assert_eq!(hashes.load(Ordering::Relaxed), 2);
+    assert_eq!(odd::unseen(&mut known, Counted(1), |_| true), Some(true));
+    assert_eq!(HASHES.load(Ordering::Relaxed), 1);
+    assert_eq!(odd::unseen(&mut known, Counted(1), |_| true), None);
+    assert_eq!(HASHES.load(Ordering::Relaxed), 2);
 }
 
 #[test]

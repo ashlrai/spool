@@ -588,9 +588,7 @@ fn hidden(c: char) -> bool {
 
 fn host(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://")?;
-    let end = rest
-        .find(|c| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
     let host = authority.split(':').next()?;
     (!host.is_empty() && !authority.contains('@')).then_some(host)
