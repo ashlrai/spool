@@ -574,8 +574,7 @@ fn console_worker(
             pick: None,
         },
     );
-    pool.actions
-        .insert(CONSOLE.into(), action(CONSOLE, vec![]));
+    pool.actions.insert(CONSOLE.into(), action(CONSOLE, vec![]));
     Ok(())
 }
 
