@@ -581,6 +581,16 @@ class ServiceTests(unittest.TestCase):
                         (200, dict(status="FINISHED", git=dict(branches=[None, "main", dict(prUrl=wrong), dict(prUrl=PULL)])))]
         self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=PULL))
 
+    def test_look_handles_malformed_optional_fields(self):
+        self.replies = [(200, dict(status="running", status_detail=123, pull_requests=456))]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="working", pull_request=None))
+        self.replies = [(200, dict(latestRunId="run-1")),
+                        (200, dict(status="FINISHED", git="unexpected"))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+        self.replies = [(200, dict(latestRunId="run-1")),
+                        (200, dict(status="FINISHED", git=dict(branches=123)))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+
 
 if __name__ == "__main__":
     unittest.main()

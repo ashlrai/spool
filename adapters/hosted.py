@@ -249,10 +249,12 @@ def devin_start(args, job):
 
 def devin_look(args, job):
     now = devin(args, "GET", "/" + identity(job["id"]))
-    detail = now.get("status_detail") or ""
+    detail = now.get("status_detail")
+    detail = detail if isinstance(detail, str) else ""
     over = now["status"] in ("exit", "error", "suspended") or detail == "finished"
+    pulls = now.get("pull_requests")
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request((p.get("pr_url") for p in now.get("pull_requests") or []
+                pull_request=pull_request((p.get("pr_url") for p in (pulls if isinstance(pulls, list) else ())
                                           if isinstance(p, dict)), job["remote"]))
 
 
@@ -284,9 +286,11 @@ def grok_run(job):
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
     works = now["status"] in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
-    branches = (now.get("git") or {}).get("branches") or []
+    git = now.get("git")
+    branches = git.get("branches") if isinstance(git, dict) else None
     return dict(state="working" if works else "ended",
-                pull_request=pull_request((b.get("prUrl") for b in branches if isinstance(b, dict)), job["remote"]))
+                pull_request=pull_request((b.get("prUrl") for b in (branches if isinstance(branches, list) else ())
+                                          if isinstance(b, dict)), job["remote"]))
 
 
 def grok_stop(args, job):
