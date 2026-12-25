@@ -1833,6 +1833,17 @@ fn a_heard_phrase_cannot_be_added_for_two_names() {
 }
 
 #[test]
+fn a_page_opens_in_one_call_however_its_name_is_capitalized() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| run(dir.path(), false, &["docs", name]);
+    let expected = open("queue#keep-it-running");
+    assert_eq!(expected.0, 0, "{}", expected.1);
+    for name in ["Queue#Keep-It-Running", "QUEUE.md#keep-it-running"] {
+        assert_eq!(open(name), expected, "{name}");
+    }
+}
+
+#[test]
 fn a_quoted_alias_may_contain_a_colon() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
