@@ -860,7 +860,8 @@ def validate_npm_plan(plan, root, package, current, target):
             if label == "change":
                 old, new = item["from"], item["to"]
                 path = location(old)
-                require(path == location(new), "unexpected_package")
+                if new["path"] != old["path"]:
+                    require(path == location(new), "unexpected_package")
                 if path == root:
                     require(
                         old["name"] == new["name"] == package
