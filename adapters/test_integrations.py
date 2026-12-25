@@ -475,6 +475,18 @@ class Integrations(unittest.TestCase):
             for key in ["codex_apps", "codex_mcp"]:
                 self.assertEqual(found[key]["state"], "ok")
 
+    def test_null_marketplace_load_errors_are_treated_as_empty(self):
+        result = scan.codex_plugins(
+            dict(
+                marketplaces=[{"name": PRIVATE, "plugins": [CODEX_PLUGIN]}],
+                marketplaceLoadErrors=None,
+            )
+        )
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 0},
+        )
+
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [
             b'[{"id":"github","id":"canva"}]',

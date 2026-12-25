@@ -220,7 +220,7 @@ def claude_plugins(raw):
 
 
 def codex_plugins(result):
-    require(result.get("marketplaceLoadErrors", []) == [])
+    require(result.get("marketplaceLoadErrors") in (None, []))
     require(isinstance(result["marketplaces"], list) and len(result["marketplaces"]) <= MAX_ROWS)
     rows = []
     for market in result["marketplaces"]:
