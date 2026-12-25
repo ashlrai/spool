@@ -1087,6 +1087,17 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_impossible_reconcile_timestamp_reports_before_slack_authorization() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let early = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1700000000.000100",
+            f.digest
+        );
+        assert_eq!(receipt(f.slack(&early), 1), hold("invalid_receipt"));
+    }
+
+    #[test]
     fn a_reconcile_timestamp_before_the_attempt_does_not_start_the_adapter() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));

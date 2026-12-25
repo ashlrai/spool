@@ -402,7 +402,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     if token.is_none()
         && valid_paths
-        && let Action::Reconcile { ref review, .. } = opts.action
+        && let Action::Reconcile { ref review, ref timestamp, .. } = opts.action
         && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
     {
         if pending["sender_sha256"].as_str().is_none() {
@@ -410,6 +410,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         }
         if pending["expect"] != review.expect {
             return Ok(hold("preview_changed"));
+        }
+        if timestamp
+            .split_once('.')
+            .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+            .zip(pending["service_time"].as_u64())
+            .is_some_and(|(at, start)| at < start)
+        {
+            return Ok(hold("invalid_receipt"));
         }
     }
     let Some(token) = token else {
