@@ -409,6 +409,98 @@ fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
 }
 
 #[test]
+#[cfg(unix)]
+fn known_repair_after_a_dead_stopped_consumer_reads_no_other_jobs() {
+    let r = Repo::new();
+    let root_line = "root = pathlib.Path(__file__).parent\n";
+    let wait = "import time\nif (root / 'slow').exists():\n    (root / 'started').touch()\n    while (root / 'slow').exists():\n        time.sleep(0.05)\n";
+    let script = r.read("check script.py");
+    r.write(
+        "check script.py",
+        &script.replace(root_line, &format!("{root_line}{wait}")),
+    );
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/handoff.py",
+        "--context",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Another repair",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    let other = other["job"].as_str().unwrap();
+    args.splice(1..1, ["--submit", other]);
+    assert_eq!(r.call(&args, 0)["state"], "queued");
+    r.write("slow", "");
+    let mut consumer = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .args(["--pool", "repo in space/pool.json", "queue", "work", "--live"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if r.root().join("started").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let started = r.root().join("started").exists();
+    if started {
+        r.call(&["stop"], 0);
+    }
+    consumer.kill().unwrap();
+    consumer.wait().unwrap();
+    fs::remove_file(r.root().join("slow")).unwrap();
+    assert!(started);
+    let mut removed = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json")
+                && fs::read_to_string(&path).unwrap().contains(other)
+            {
+                fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1);
+    let again = r.repair(&submit, 0);
+    assert_eq!(again["state"], "duplicate");
+    assert_eq!(again["job"], job);
+    assert_eq!(again["granted_units"], 2);
+}
+
+#[test]
 fn new_repair_preview_reads_no_other_jobs() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);
