@@ -80,6 +80,70 @@ def seconds(text):
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
 
 
+# Manual recovery is tied to an exact successful Verify push, not just a current branch name.
+SPOOL_REPO, VERIFY_WORKFLOW = "ashlrai/spool", 462106041
+
+
+def verify_receipt(run_id):
+    """Read only the fixed public run endpoint, without a token or redirects."""
+    from urllib.error import URLError
+    from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    url = f"https://api.github.com/repos/{SPOOL_REPO}/actions/runs/{run_id}"
+    try:
+        with build_opener(NoRedirect).open(Request(url, headers={"Accept": "application/vnd.github+json",
+                                                                  "User-Agent": "spool-numbers"}), timeout=10) as response:
+            raw = response.read(128 * 1024 + 1)
+        if len(raw) <= 128 * 1024:
+            return json.loads(raw)
+    except (URLError, OSError, ValueError):
+        pass
+    raise Stop("cannot read the public Verify run")
+
+
+def bound_receipt(repo, expected, run_id, now):
+    if repo != SPOOL_REPO or not expected or not re.fullmatch(r"[a-f0-9]{40}", expected) or not run_id or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
+        raise Stop("manual count requires the canonical commit and Verify run ID")
+    if git("rev-parse", "--verify", "HEAD") != expected or git("rev-parse", "--verify", "refs/remotes/origin/main") != expected:
+        raise Stop("the checkout or fetched main moved beyond the requested commit")
+    run = verify_receipt(run_id)
+    if not isinstance(run, dict) or any(run.get(key) != value for key, value in {
+        "id": int(run_id), "workflow_id": VERIFY_WORKFLOW, "name": "Verify", "path": ".github/workflows/ci.yml",
+        "event": "push", "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": expected,
+    }.items()) or any(not isinstance(run.get(key), dict) or run[key].get("full_name") != repo for key in ("repository", "head_repository")):
+        raise Stop("Verify did not prove this exact canonical main push")
+    try:
+        prior = json.loads(published(NUMBERS))
+        old = prior["commit"]
+        at = seconds(prior["read_at"])
+        if (prior["version"] != 1 or prior["repository"] != repo or prior["branch"] != "main"
+                or not re.fullmatch(r"[a-f0-9]{40}", old)
+                or prior["read_at"] != stamp(at) or at > now - 45 * 60
+                or stamp(seconds(prior["started_at"])) != prior["started_at"] or prior["started_at"] > prior["read_at"]
+                or any(type(prior[key]) is not int or prior[key] < 0 for key in ("changes", "verified"))
+                or prior["verified"] > prior["changes"]):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
+        raise Stop("prior public count is missing, malformed or less than 45 minutes old") from None
+    # The old published source must still be in the immutable tree being counted.
+    git("merge-base", "--is-ancestor", old, expected)
+    return prior
+
+
+def bound_result(numbers, prior, expected):
+    if (numbers.get("commit") != expected or numbers.get("repository") != prior["repository"]
+            or numbers.get("branch") != "main" or numbers.get("version") != 1
+            or numbers.get("started_at") != prior["started_at"]
+            or numbers.get("read_at", "") <= prior["read_at"]
+            or any(type(numbers.get(key)) is not int or numbers[key] < prior[key] for key in ("changes", "verified"))
+            or numbers["verified"] > numbers["changes"]):
+        raise Stop("the bound count is not a monotonic receipt for the requested commit")
+
+
 class Agents:
     """Who of those that commits name is an agent."""
 
@@ -221,7 +285,7 @@ def count(repo, options, agents, now):
         raise Stop("this clone has only the newest commits. Run git fetch --unshallow first")
     (about,) = github(f"repos/{repo}")
     branch, stars = about["default_branch"], about["stargazers_count"]
-    line = list(steps(f"refs/remotes/origin/{branch}", agents))
+    line = list(steps(getattr(options, "expected_sha", None) or f"refs/remotes/origin/{branch}", agents))
     # A project says in one of two places what has to pass.
     rules = [rule["parameters"]["required_status_checks"] for rule in github(f"repos/{repo}/rules/branches/{branch}")
              if rule["type"] == "required_status_checks"]
@@ -335,6 +399,8 @@ def main():
     parser.add_argument("--check", action="append")
     parser.add_argument("--topic")
     parser.add_argument("--agents")
+    parser.add_argument("--expected-sha")
+    parser.add_argument("--verify-run")
     options = parser.parse_args()
     try:
         where = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", git("config", "--default", "", "--get", "remote.origin.url"))
@@ -342,7 +408,11 @@ def main():
             raise Stop("this is no clone of a project on GitHub. Run it in one, with origin as its address there")
         table = json.loads(options.agents or Path(__file__).with_name("agents.json").read_text(encoding="utf-8"))
         now = int(time.time())
+        prior = (bound_receipt(where[1], options.expected_sha, options.verify_run, now)
+                 if options.expected_sha is not None or options.verify_run is not None else None)
         numbers, rows = count(where[1], options, Agents(table), now)
+        if prior is not None:
+            bound_result(numbers, prior, options.expected_sha)
         if options.publish:
             publish({NUMBERS: json.dumps(numbers, indent=1) + "\n", PROVEN: rows, "numbers.svg": picture(numbers),
                      "numbers-dark.svg": picture(numbers, True)}, now)
