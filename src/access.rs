@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
@@ -86,17 +86,44 @@ impl Snapshot for Access {
     }
 }
 
+fn report_path(
+    pool: &Pool,
+    state: &Path,
+    host: &str,
+    pool_hash: Option<&str>,
+) -> Result<PathBuf> {
+    match pool_hash {
+        Some(pool_hash) => Access::path_with_hash(state, pool, pool_hash, host),
+        None => Access::path(state, pool, host),
+    }
+}
+
+fn cached_report(
+    pool: &Pool,
+    state: &Path,
+    host: &str,
+    pool_hash: Option<&str>,
+) -> Result<Option<Access>> {
+    let path = report_path(pool, state, host, pool_hash)?;
+    Access::read_path(&path)
+}
+
 // Record the last report's observation time before the scan. Failure leaves
 // that marker behind, so the same report cannot become fresh again. An
 // unreadable report records the top of the range. A file written after that
 // marker still counts when clearing it was interrupted.
-fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option<String>)> {
-    let path = Access::path(state, pool, host)?;
+fn refresh_host(
+    pool: &Pool,
+    state: &Path,
+    host: &str,
+    pool_hash: Option<&str>,
+) -> Result<(Access, Option<String>)> {
+    let path = report_path(pool, state, host, pool_hash)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
     let failed = path.with_extension("failed");
     // An unreadable report must not look newer than this scan.
-    let previous = match Access::cached(state, pool, host) {
+    let previous = match Access::read_path(&path) {
         Ok(Some(row)) => row.observed_at,
         Ok(None) => 0,
         Err(_) => u64::MAX,
@@ -106,7 +133,11 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
         .map(|(_, name)| name.to_owned())
         .collect();
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
-    let cache_error = match row.store(state, pool, host) {
+    let stored = match pool_hash {
+        Some(pool_hash) => row.store_with_hash(state, pool, pool_hash, host),
+        None => row.store(state, pool, host),
+    };
+    let cache_error = match stored {
         Ok(()) => None,
         Err(error) => {
             row.validate()?;
@@ -124,7 +155,7 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
         ensure!(
-            Access::cached(state, pool, host)?
+            Access::read_path(&path)?
                 .is_some_and(|stored| stored.observed_at == row.observed_at),
             "sign-in check superseded"
         );
@@ -167,10 +198,15 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                 .push(worker.as_str());
         }
     }
+    let pool_hash = if hosts.is_empty() {
+        None
+    } else {
+        hash(pool).ok()
+    };
     fleet::parallel(hosts, |host| {
-        let cached = || Access::cached(state, pool, host);
+        let cached = || cached_report(pool, state, host, pool_hash.as_deref());
         let (view, cache_error, reason) = if refresh {
-            match refresh_host(pool, state, host) {
+            match refresh_host(pool, state, host, pool_hash.as_deref()) {
                 Ok((row, cache_error)) => (Some(row), cache_error, None),
                 Err(error) => {
                     let reason = format!("sign-in scan failed: {error}");
@@ -180,18 +216,18 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         } else {
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
-            Access::path(state, pool, host)
+            report_path(pool, state, host, pool_hash.as_deref())
                 .and_then(|path| {
                     let failed = path.with_extension("failed");
                     if !failed.try_exists()? {
-                        return Ok((cached()?, true));
+                        return Ok((Access::read_path(&path)?, true));
                     }
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
                     let started = fs::read_to_string(&failed)
                         .ok()
                         .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
-                    let row = cached()?;
+                    let row = Access::read_path(&path)?;
                     let finished = match (&row, started) {
                         (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
                         // The unreadable sentinel is above every observation time. The replacement

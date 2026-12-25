@@ -87,7 +87,10 @@ mod upkeep {
 #[allow(dead_code)]
 mod spec {
     use serde::{Deserialize, Deserializer, Serialize};
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     pub type Map<T> = BTreeMap<String, T>;
 
@@ -125,7 +128,10 @@ mod spec {
         pub provider: String,
     }
 
+    pub static HASH_CALLS: AtomicUsize = AtomicUsize::new(0);
+
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
+        HASH_CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(String::new())
     }
 
@@ -167,14 +173,36 @@ mod fleet {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
-        fn path(state: &Path, _: &Pool, host: &str) -> Result<PathBuf> {
+        fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
+            let pool_hash = crate::spec::hash(pool)?;
+            Self::path_with_hash(state, pool, &pool_hash, host)
+        }
+        fn path_with_hash(
+            state: &Path,
+            _: &Pool,
+            _: &str,
+            host: &str,
+        ) -> Result<PathBuf> {
             Ok(state.join(host))
         }
-        fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
+        fn read_path(_: &Path) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
             bail!("unreadable")
         }
+        fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+            let path = Self::path(state, pool, host)?;
+            Self::read_path(&path)
+        }
         fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn store_with_hash(
+            &self,
+            _: &Path,
+            _: &Pool,
+            _: &str,
+            _: &str,
+        ) -> Result<()> {
             Ok(())
         }
     }
@@ -822,6 +850,22 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     }
     let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count, 2);
+}
+
+#[test]
+fn sign_in_scan_hashes_the_pool_once_for_a_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let hosts = (0..10)
+        .map(|n| format!("peer-{n}.invalid"))
+        .collect::<Vec<_>>();
+    let pool = spec::Pool::default();
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 10);
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 #[test]

@@ -188,37 +188,59 @@ pub trait Snapshot: Serialize + DeserializeOwned {
     fn observed_at(&self) -> u64;
     fn validate(&self) -> Result<()>;
     fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
+        let pool_hash = hash(pool)?;
+        Self::path_with_hash(state, pool, &pool_hash, host)
+    }
+    fn path_with_hash(
+        state: &Path,
+        pool: &Pool,
+        pool_hash: &str,
+        host: &str,
+    ) -> Result<PathBuf> {
         allowed(pool, host)?;
         Ok(state.join("inventory").join(format!(
             "{}-{}-{}.json",
             Self::NAME,
-            hash(pool)?,
+            pool_hash,
             digest(host.as_bytes())
         )))
     }
-    fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
-        let path = Self::path(state, pool, host)?;
-        let meta = match fs::symlink_metadata(&path) {
+    fn read_path(path: &Path) -> Result<Option<Self>> {
+        let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         ensure!(meta.file_type().is_file(), "invalid inventory file");
         ensure!(meta.len() <= 1024 * 1024, "invalid inventory size");
-        let row: Self = read(&path)?;
+        let row: Self = read(path)?;
         row.validate()?;
         Ok(Some(row))
     }
+    fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+        let path = Self::path(state, pool, host)?;
+        Self::read_path(&path)
+    }
     fn store(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
+        let pool_hash = hash(pool)?;
+        self.store_with_hash(state, pool, &pool_hash, host)
+    }
+    fn store_with_hash(
+        &self,
+        state: &Path,
+        pool: &Pool,
+        pool_hash: &str,
+        host: &str,
+    ) -> Result<()> {
         self.validate()?;
         ensure!(
             now().abs_diff(self.observed_at()) <= 300,
             "machine clock mismatch"
         );
-        let path = Self::path(state, pool, host)?;
+        let path = Self::path_with_hash(state, pool, pool_hash, host)?;
         fs::create_dir_all(path.parent().unwrap())?;
         let _lock = lock(&path.with_extension("lock"))?;
-        if let Ok(Some(prev)) = Self::cached(state, pool, host)
+        if let Ok(Some(prev)) = Self::read_path(&path)
             && prev.observed_at() > self.observed_at()
             && prev.observed_at().saturating_sub(now()) <= 300
         {
