@@ -981,7 +981,7 @@ fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Opti
     let uses = |name: &String| name == "node" || *name == group.first[0];
     let tools: Vec<_> = tools.iter().filter(|(name, _)| uses(name)).collect();
     let how = (&group.first, &group.keep, &group.env);
-    if cfg!(target_os = "macos") && Shelf::packages(group) {
+    if SHARED && Shelf::packages(group) {
         let env = package_env(group)?;
         let env: Vec<_> = env
             .iter()
@@ -1063,7 +1063,7 @@ impl ProofPackages {
         kept: &Kept,
         trees: impl IntoIterator<Item = &'a Files>,
     ) -> Option<Vec<tempfile::TempDir>> {
-        if !cfg!(target_os = "macos") || !Shelf::packages(&self.build) {
+        if !SHARED || !Shelf::packages(&self.build) {
             return None;
         }
         same_package_env(&self.build)?;
@@ -1094,6 +1094,9 @@ impl ProofPackages {
     }
 }
 
+/// Whether folders share packages. On Windows links between folders need more care.
+const SHARED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 /// Installed packages that every folder of this project can have. To install them
 /// takes a minute on a busy computer, and a copy of all of them a second.
 struct Shelf {
@@ -1117,8 +1120,7 @@ impl Shelf {
     }
 
     fn open(memory: &Path, group: &Group, made: &str) -> Result<Option<Self>> {
-        // Elsewhere a copy is no faster than to install them.
-        if !cfg!(target_os = "macos") || !Self::packages(group) {
+        if !SHARED || !Self::packages(group) {
             return Ok(None);
         }
         let at = Self::at(memory, made);
@@ -1167,9 +1169,42 @@ fn twin(from: &Path, to: &Path) -> bool {
     // SAFETY: both are texts that end with a zero and live until it returns.
     unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 }
 }
-#[cfg(not(target_os = "macos"))]
+/// A folder once more, with all it holds. A disk that can share the content of files
+/// does so. Nothing stays of a copy that broke off.
+#[cfg(target_os = "linux")]
+fn twin(from: &Path, to: &Path) -> bool {
+    let done = replicate(from, to).is_ok();
+    if !done {
+        let _ = fs::remove_dir_all(to);
+    }
+    done
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn twin(_: &Path, _: &Path) -> bool {
     false
+}
+
+#[cfg(target_os = "linux")]
+fn replicate(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir(to)?;
+    for item in fs::read_dir(from)? {
+        let item = item?;
+        let (at, copy, kind) = (item.path(), to.join(item.file_name()), item.file_type()?);
+        if kind.is_dir() {
+            replicate(&at, &copy)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&at)?, copy)?;
+        } else if kind.is_file() {
+            fs::copy(&at, &copy)?;
+            // A tool can take what looks new for something that has to be built.
+            let file = File::open(&copy)?;
+            file.set_modified(item.metadata()?.modified()?)?;
+        } else {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+    }
+    // Last, because nobody can write into some of them.
+    fs::set_permissions(to, from.metadata()?.permissions())
 }
 
 /// Bytes of all files in a folder and below.
@@ -2174,6 +2209,48 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn packages_are_copied_as_they_are_or_not_at_all() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = tempfile::tempdir().unwrap();
+        let [from, to] = ["from", "to"].map(|name| top.path().join(name));
+        let long_ago = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(499_162_500);
+        fs::create_dir_all(from.join("tool/shut")).unwrap();
+        fs::create_dir(from.join(".bin")).unwrap();
+        fs::write(from.join("tool/run.js"), "1").unwrap();
+        fs::write(from.join("tool/shut/data"), "2").unwrap();
+        let mode = |at: &Path, mode| fs::set_permissions(at, fs::Permissions::from_mode(mode));
+        mode(&from.join("tool/run.js"), 0o555).unwrap();
+        mode(&from.join("tool/shut"), 0o555).unwrap();
+        std::os::unix::fs::symlink("../tool/run.js", from.join(".bin/tool")).unwrap();
+        let file = File::open(from.join("tool/run.js")).unwrap();
+        file.set_modified(long_ago).unwrap();
+
+        assert!(twin(&from, &to));
+        let run = to.join("tool/run.js").metadata().unwrap();
+        assert_eq!(run.modified().unwrap(), long_ago);
+        assert_eq!(run.permissions().mode() & 0o777, 0o555);
+        let shut = to.join("tool/shut").metadata().unwrap();
+        assert_eq!(shut.permissions().mode() & 0o777, 0o555);
+        let link = fs::read_link(to.join(".bin/tool")).unwrap();
+        assert_eq!(link, Path::new("../tool/run.js"));
+        // A write into one of them stays there.
+        fs::remove_file(to.join("tool/run.js")).unwrap();
+        fs::write(to.join(".bin/new"), "").unwrap();
+        assert_eq!(fs::read_to_string(from.join("tool/run.js")).unwrap(), "1");
+        assert!(!from.join(".bin/new").exists());
+        for shut in [&from, &to] {
+            mode(&shut.join("tool/shut"), 0o755).unwrap();
+        }
+
+        fs::remove_dir_all(&to).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(from.join("socket")).unwrap();
+        assert!(!twin(&from, &to));
+        assert!(!to.exists());
+        assert!(from.join("tool/run.js").exists());
+    }
 
     #[test]
     fn proof_build_slots_are_separate_from_check_groups() {

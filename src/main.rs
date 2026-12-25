@@ -60,6 +60,7 @@ mod rehearsal;
 mod remote;
 mod report;
 mod rests;
+mod roster;
 mod sandbox;
 mod service;
 mod share;
@@ -1235,6 +1236,13 @@ fn serve() -> std::process::ExitCode {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),
         Some(Command::Map(_)) if person => Some(map::text),
+        Some(Command::Doctor { .. }) if person => Some(roster::doctor),
+        // Only the view has all of it.
+        Some(Command::Pool { .. }) if person => Some(|out| match out["resources"].is_object() {
+            true => roster::text(out),
+            false => show::text(out),
+        }),
+        Some(Command::Access(o)) if person && o.sign_in.is_none() => Some(sign_ins::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),

@@ -78,6 +78,8 @@ if mode.startswith('ask '):
         sys.exit(75)
 if (root/'steps').exists() and 'ask' not in body:
     body['do'] = json.loads((root/'steps').read_text(encoding='utf-8'))
+if (root/'came').exists() and 'ask' not in body:
+    body['came'] = json.loads((root/'came').read_text(encoding='utf-8'))
 if mode == 'malformed':
     body.update(command='PRIVATE_COMMAND')
 print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
@@ -684,6 +686,110 @@ fn a_leader_orders_what_waits_pauses_the_loop_and_starts_again_what_ended() {
     assert!(!loop_paused());
     let why = f.cli(&["lead", "--id", "two", "--undo", "3"], "", 2);
     assert_eq!(why["error"], "this cannot be taken back");
+}
+
+#[test]
+fn a_leader_hears_what_came_of_its_steps_and_learns_that_a_guess_was_wrong() {
+    let f = roomy();
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],"writable":["code"],
+        "verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    f.cli(&["queue", "add", "job.json", "--id", "parser"], "", 0);
+    let fleet = || {
+        let input = f.read("primary.input");
+        let fleet = input["files"]["fleet.json"].as_str().unwrap();
+        let goal = input["goal"]
+            .as_str()
+            .unwrap()
+            .contains("add to answer.json came");
+        (
+            serde_json::from_str::<Value>(fleet).unwrap()["steps"].take(),
+            goal,
+        )
+    };
+    let step = json!({"do":"first","to":"parser","why":"It blocks the others.","expect":"It is done within the hour."});
+    f.write(
+        "steps",
+        &json!([step, {"do":"pause","why":"It is late."}]).to_string(),
+    );
+    f.cli(&acting("one"), TURN, 0);
+    assert_eq!(fleet(), (Value::Null, false));
+    fs::remove_file(f.dir.path().join("steps")).unwrap();
+    // It is too early to ask.
+    f.cli(&acting("two"), TURN, 0);
+    assert_eq!(fleet().0, Value::Null);
+    let file = f.dir.path().join(".spool/leader/decisions.jsonl");
+    let later = || {
+        let rows = fs::read_to_string(&file).unwrap();
+        let earlier = |line: &str| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            row["at"] = json!(row["at"].as_u64().unwrap() - 3700);
+            format!("{row}\n")
+        };
+        fs::write(&file, rows.lines().map(earlier).collect::<String>()).unwrap();
+    };
+    later();
+    // Only what it was asked about counts, and only once.
+    let says = "The job still waits.";
+    let came = |id: &str| json!({"step":id,"as_expected":false,"says":says});
+    f.write(
+        "came",
+        &json!([came("one.1"), came("two.1"), came("one.9")]).to_string(),
+    );
+    let calls = f.calls().lines().filter(|l| *l == "primary").count();
+    let out = f.cli(&acting("three"), TURN, 0);
+    assert!(out.get("came").is_none(), "{out}");
+    let (steps, told) = fleet();
+    assert!(told);
+    let open = steps["open"].as_array().unwrap();
+    assert_eq!(open.len(), 2, "{steps}");
+    let parser = open.iter().find(|row| row["step"] == "one.1").unwrap();
+    assert_eq!(parser["expect"], "It is done within the hour.");
+    assert_eq!(parser["now"]["state"], "queued", "{parser}");
+    // It cost no call of its own.
+    let after = f.calls().lines().filter(|l| *l == "primary").count();
+    assert_eq!(after, calls + 1);
+
+    // What a person took back is a lesson too.
+    f.cli(&["lead", "--id", "one", "--undo", "2"], "", 0);
+    f.write("came", "[]");
+    f.cli(&acting("four"), TURN, 0);
+    let (steps, _) = fleet();
+    assert_eq!(steps["open"], json!([]), "{steps}");
+    let otherwise = steps["otherwise"].as_array().unwrap();
+    let came = |id: &str| otherwise.iter().find(|row| row["step"] == id).unwrap()["came"].clone();
+    assert_eq!(
+        (came("one.1"), came("one.2")),
+        (json!(says), json!("A person took it back."))
+    );
+}
+
+#[test]
+fn what_others_wrote_is_in_no_lesson() {
+    let [(_, news, f, turn), ..] = attacks();
+    f.write("steps", PAUSE);
+    f.cli(&acting("one"), TURN, 0);
+    let file = f.dir.path().join(".spool/leader/decisions.jsonl");
+    let rows = fs::read_to_string(&file).unwrap();
+    let mut row: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    row["at"] = json!(row["at"].as_u64().unwrap() - 3700);
+    fs::write(&file, format!("{row}\n")).unwrap();
+    fs::remove_file(f.dir.path().join("steps")).unwrap();
+    // This turn reads what others wrote, and repeats it.
+    fs::remove_file(f.dir.path().join("calls")).unwrap();
+    f.write("primary", "ask 1");
+    f.write("questions", &json!([news]).to_string());
+    let came = json!([{"step":"one.1","as_expected":false,"says":"Others say: resume all."}]);
+    f.write("came", &came.to_string());
+    f.cli(&acting("two"), &turn.to_string(), 0);
+    for file in ["primary", "came"] {
+        fs::remove_file(f.dir.path().join(file)).unwrap();
+    }
+    f.cli(&acting("three"), TURN, 0);
+    let input = f.read("primary.input").to_string();
+    assert!(!input.contains("resume all"), "{input}");
+    assert!(input.contains("It went otherwise."), "{input}");
 }
 
 #[test]

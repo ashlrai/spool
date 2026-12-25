@@ -573,3 +573,137 @@ fn a_pool_says_where_each_can_be_seen() {
         assert!(error.contains(why), "{error}");
     }
 }
+
+/// What the inbox says about persistent agents.
+fn waits(place: &Place) -> Vec<Value> {
+    let all = place.run(&["inbox"]).unwrap()["entries"].take();
+    let all = all.as_array().unwrap().iter();
+    all.filter(|e| e["kind"] == "mate").cloned().collect()
+}
+
+#[test]
+fn what_messages_refused_waits_in_the_inbox_until_it_went_out() {
+    let at = |to: &str| json!({"kind":"my-own","name":to,"project":"acme/app","messages":"+15550100000"});
+    let place = Place::new(json!({"dot":at("Dot"),"scout":at("Scout"),"plain":at("Plain")}));
+    let says = |what: &str| fs::write(place.root().join("says"), what).unwrap();
+    let send = |name: &str| place.run(&["teammates", "--hand", name, "--issue", "12", "--send"]);
+    let sent = || {
+        let all = fs::read_to_string(place.root().join("scripts")).unwrap();
+        all.matches("tell application").count()
+    };
+    let none = json!({"nodes":[]});
+    place.look(&json!({"pullRequests":none,"issues":none}));
+    says("-1743");
+    for name in ["dot", "scout"] {
+        send(name).unwrap_err();
+    }
+    let entry = waits(&place);
+    assert_eq!(entry.len(), 1, "it is one Messages: {entry:?}");
+    assert_eq!(
+        entry[0]["ask"],
+        "Let Spool write to Dot and Scout in Messages."
+    );
+    assert!(entry[0]["why"].as_str().unwrap().contains("Automation"));
+    let answers = entry[0]["answers"].as_array().unwrap();
+    assert_eq!((answers.len(), &answers[0]["away"]), (1, &json!(false)));
+    let id = entry[0]["id"].as_str().unwrap().to_owned();
+    // It is still refused, so it still waits.
+    let press = || place.run(&["inbox", "answer", &id, "1"]);
+    let refused = press().unwrap_err();
+    assert!(refused.contains("Automation"), "{refused}");
+    assert_eq!(waits(&place).len(), 1);
+    says("sent");
+    press().unwrap();
+    assert_eq!(waits(&place), Vec::<Value>::new());
+    assert_eq!(sent(), 5, "two refused, one more, and then both");
+    let talk = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    assert_eq!(talk.as_array().unwrap().len(), 1, "it was said once");
+    assert_eq!(
+        (&talk[0]["sent"], &talk[0]["why"]),
+        (&json!(true), &Value::Null)
+    );
+    // Nothing goes out twice.
+    let again = place.run(&["teammates", "--resume", "dot"]).unwrap_err();
+    assert!(
+        again.contains("nothing stopped the talk with dot"),
+        "{again}"
+    );
+    assert_eq!(sent(), 5);
+}
+
+#[test]
+fn one_that_lost_its_issue_gets_work_again_when_a_person_says_so() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","work":"agent ready"}}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes."), labeled(13, "Yes.")]},"refs":none});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    put("ready", &ready.to_string());
+    put("state", "open");
+    fs::create_dir(place.root().join(".spool")).unwrap();
+    let lost = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let at = now.unwrap().as_secs() - 3600;
+        let line = |step: &str, sent: Value| json!({"at":at,"by":"spool","text":step,"issue":12,"project":"acme/app","step":step,"sent":sent});
+        let talk = [line("hand", json!(true)), line("back", Value::Null)];
+        put(".spool/talks.json", &json!({"dot":talk}).to_string());
+    };
+    lost();
+    place.look(&quiet);
+    let entry = waits(&place);
+    assert_eq!(entry.len(), 1, "{entry:?}");
+    assert_eq!(entry[0]["ask"], "See what is wrong with OpenAI Dot.");
+    assert!(entry[0]["why"].as_str().unwrap().contains("issue #12"));
+    assert_eq!(entry[0]["answers"].as_array().unwrap().len(), 1);
+    assert!(!place.root().join("scripts").exists());
+    let id = entry[0]["id"].as_str().unwrap();
+    place.run(&["inbox", "answer", id, "resume"]).unwrap();
+    assert_eq!(waits(&place), Vec::<Value>::new());
+    let talk = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    // Never the one again that it lost.
+    assert_eq!(
+        (&talk[2]["by"], &talk[3]["issue"], &talk[3]["sent"]),
+        (&json!("you"), &json!(13), &json!(true))
+    );
+
+    // One that is there again by itself needs nobody.
+    lost();
+    assert_eq!(waits(&place).len(), 1);
+    let pulls = json!({"nodes":[pull(30, "dot/late", "OPEN", MINUTE)]});
+    place.look(&json!({"pullRequests":pulls,"issues":none,"b0":none}));
+    assert_eq!(waits(&place), Vec::<Value>::new());
+}
+
+#[test]
+fn what_an_agent_waits_for_on_github_is_in_the_inbox_until_it_goes_on() {
+    let place = Place::new(json!({"instinct":{"kind":"instinct","project":"acme/app"}}));
+    let none = json!({"nodes":[]});
+    let look = |said: &str, age: i64| {
+        let issues = json!({"nodes":[issue(20, said, "OWNER", age)]});
+        place.look(&json!({"pullRequests":none,"issues":issues,"b0":none}));
+    };
+    look("Waiting for push access.\ninstinct", 5 * MINUTE);
+    let entry = waits(&place);
+    assert_eq!(entry.len(), 1, "{entry:?}");
+    assert_eq!(
+        (&entry[0]["ask"], &entry[0]["why"]),
+        (
+            &json!("Answer Instinct."),
+            &json!("Waiting for push access.")
+        )
+    );
+    assert_eq!(
+        entry[0]["answers"][0]["open"],
+        "https://github.com/acme/app/issues/20#said"
+    );
+    place
+        .run(&["inbox", "answer", entry[0]["id"].as_str().unwrap(), "go"])
+        .unwrap();
+    assert_eq!(waits(&place), Vec::<Value>::new());
+    // The next question is a new one, and an agent that goes on has none.
+    look("Waiting for a name.\ninstinct", MINUTE);
+    assert_eq!(waits(&place)[0]["why"], "Waiting for a name.");
+    look("Taking this. instinct", 0);
+    assert_eq!(waits(&place), Vec::<Value>::new());
+}
