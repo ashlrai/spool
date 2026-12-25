@@ -260,10 +260,9 @@ fn rebuild_open(q: &Queue) -> Result<()> {
     }
     fs::create_dir_all(&next)?;
     for earlier in ids(q)? {
-        if ticket(q, &earlier).is_ok_and(|t| !t.active() && !t.closed()) {
-            continue;
+        if ticket(q, &earlier).map_or(true, |t| t.active() || t.closed()) {
+            fs::write(next.join(earlier), b"")?;
         }
-        fs::write(next.join(earlier), b"")?;
     }
     if open.symlink_metadata().is_ok() {
         fs::remove_file(&open)?;
