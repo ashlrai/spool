@@ -1742,3 +1742,27 @@ fn status_lists_only_followed_tools_before_any_check() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "ollama");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_link_with_a_backslash_to_another_site_is_dropped() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Factory::new();
+    let bad = r"https://evil.example\.github.com/ollama/releases";
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    page["sources"]["ollama"]["url"] = json!(bad);
+    page["sources"]["ollama"]["entries"][0]["url"] = json!(bad);
+    let reply = f.root().join("reply.json");
+    fs::write(&reply, page.to_string()).unwrap();
+    let shim = f.root().join("python3");
+    fs::write(&shim, format!("#!/bin/sh\ncat '{}'\n", reply.display())).unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let view = check_news(&f);
+    let rows = view["sources"].as_array().unwrap();
+    let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+    assert_eq!(ollama["url"], "");
+    assert_eq!(ollama["latest"]["url"], "");
+    let news = saved_news(&f);
+    assert_eq!(news["entries"]["a"]["url"], "");
+}
