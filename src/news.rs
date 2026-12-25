@@ -536,7 +536,9 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     let failed: Vec<_> = failed
         .filter_map(|(id, page)| {
             let (name, why) = (known(id)?.name, page.why.as_deref().unwrap_or("no answer"));
-            Some(json!({"name":name,"why":why,"url":safe_url(page.url.clone())}))
+            let site = fixed_host(id);
+            let url = safe_link(page.url.clone(), site.as_deref());
+            Some(json!({"name":name,"why":why,"url":url}))
         })
         .collect();
     news.merge(fetched);
