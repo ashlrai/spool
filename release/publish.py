@@ -373,6 +373,8 @@ def entry_for(path, tag):
     """One entry of the changelog, without reading what follows it."""
     parts = []
     prefix = f"## {tag} "
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    wanted = tuple(map(int, match.groups())) if match else None
     with path.open(encoding="utf-8") as text:
         while line := text.readline():
             if line.startswith(prefix) or line.rstrip() == f"## {tag}":
@@ -381,6 +383,9 @@ def entry_for(path, tag):
                 if line.startswith("## "):
                     break
                 parts.append(line)
+            elif wanted and (seen := re.match(r"## v(\d+)\.(\d+)\.(\d+)(?:\s|$)", line)):
+                if tuple(map(int, seen.groups())) < wanted:
+                    break
     return changelog.find("".join(parts), tag) if parts else None
 
 

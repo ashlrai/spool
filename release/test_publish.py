@@ -1225,6 +1225,45 @@ class PublishTests(unittest.TestCase):
         self.assertIn("Entry 50", page)
         self.assertLess(consumed * 10, len(history))
 
+    def test_a_missing_changelog_entry_does_not_read_the_whole_changelog(self):
+        history = "# Changelog\n\n" + "".join(
+            f"## v0.1.{number} (2026-01-01)\n\nEntry {number} {'x' * 90}.\n\n" for number in range(50, 0, -1))
+        path = self.root / publish.CHANGELOG
+        path.write_text(history, encoding="utf-8")
+        consumed = 0
+        real_open = Path.open
+
+        def opening(target, *args, **kwargs):
+            file = real_open(target, *args, **kwargs)
+            if target != path:
+                return file
+
+            class Counted:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return file.__exit__(*args)
+
+                def read(self, *args, **kwargs):
+                    nonlocal consumed
+                    text = file.read(*args, **kwargs)
+                    consumed += len(text)
+                    return text
+
+                def readline(self, *args, **kwargs):
+                    nonlocal consumed
+                    text = file.readline(*args, **kwargs)
+                    consumed += len(text)
+                    return text
+
+            return Counted()
+
+        with patch.object(Path, "open", opening):
+            self.assertIsNone(publish.entry_for(path, "v0.1.51"))
+        self.assertLess(consumed * 10, len(history))
+        self.assertEqual(publish.entry_for(path, "v0.1.49"), f"Entry 49 {'x' * 90}.")
+
     def test_an_empty_docs_file_does_not_stop_the_release_notes(self):
         root = self.root / "empty-doc"
         (root / "docs").mkdir(parents=True)
