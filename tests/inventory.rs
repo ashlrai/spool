@@ -2427,8 +2427,16 @@ fn machine_history_never_follows_a_symlinked_inventory_directory() {
     let error = report["history_error"].as_str().unwrap();
     assert!(error.contains("invalid machine history"), "{error}");
     assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
-    assert!(!outside.join(format!("routing-{}.json", p.revision)).exists());
-    assert!(!outside.join(format!("compute-{}.lock", p.revision)).exists());
+    assert!(
+        !outside
+            .join(format!("routing-{}.json", p.revision))
+            .exists()
+    );
+    assert!(
+        !outside
+            .join(format!("compute-{}.lock", p.revision))
+            .exists()
+    );
 }
 
 #[cfg(unix)]
