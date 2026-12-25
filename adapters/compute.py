@@ -89,7 +89,7 @@ def disk_signal(total, free, available):
     # large healthy SSDs as full, so cap the thresholds in absolute bytes.
     # macOS gives deleted files back only when it needs the room, and that
     # takes a moment. Nearly nothing free is critical whatever it could give.
-    if not total or free is None or not 0 <= free <= available <= total:
+    if not total or free is None or available is None or not 0 <= free <= available <= total:
         return "unknown"
     if available < min(total / 20, 5 * GIB) or free < min(total / 100, 2 * GIB):
         return "critical"
