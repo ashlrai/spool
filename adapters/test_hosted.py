@@ -466,6 +466,14 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(loads.call_count, 1)
 
+    def test_codex_look_stops_scanning_after_the_first_ending_event(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text((json.dumps(dict(type="turn.completed")) + "\n") * 50)
+        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(loads.call_count, 1)
+
     def test_codex_start_stops_reading_a_busy_log_at_its_deadline(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)

@@ -199,8 +199,7 @@ def codex_look(args, job):
             data = log.read(last - at) + fresh
     seen = last + len(fresh)
     lines = data.splitlines(True)
-    said = {event.get("type") for event in codex_events(lines, "turn.completed", "turn.failed")}
-    ended = bool(said)
+    ended = any(codex_events(lines, "turn.completed", "turn.failed"))
     if lines and not lines[-1].endswith((b"\n", b"\r")):
         data = data[:-len(lines[-1])]
     try:
