@@ -186,7 +186,9 @@ def prepare(keys):
     standins = {}
     for key in keys:
         standins.setdefault(key["ticket"], key)
-    return standins, tickets(tuple(standins))
+    letters = {letter for standin in standins for letter in standin}
+    boundary = next((chr(n) for n in range(sys.maxunicode + 1) if chr(n) not in letters), None)
+    return standins, tickets(tuple(standins)), boundary
 
 
 def unlock(keys, host, headers, prepared=None):
@@ -194,39 +196,69 @@ def unlock(keys, host, headers, prepared=None):
     used, pairs, out = [], [], []
     if prepared is None:
         prepared = prepare(keys)
-    standins, scan = prepared
+    standins, scan, boundary = prepared
 
-    def swap(text):
-        seen = set()
-
-        def use(hit):
-            key = standins[hit[0]]
-            if host not in key["hosts"]:
-                allowed = ", ".join(sorted(key["hosts"]))
-                why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
-                raise Refused(403, why)
-            if id(key) not in seen:
-                seen.add(id(key))
-                used.append(key)
-            return key["secret"]
-
-        return scan(use, text)
-
+    units = []
     for name, value in headers:
         scheme, _, rest = value.partition(" ")
-        if name.lower() == "authorization" and scheme.lower() == "basic":
+        basic = name.lower() == "authorization" and scheme.lower() == "basic"
+        if basic:
             # Git and Stripe send the key as half of a name and password.
             try:
-                pair = base64.b64decode(rest.strip(), validate=True).decode()
+                value = base64.b64decode(rest.strip(), validate=True).decode()
             except (binascii.Error, UnicodeDecodeError):
                 raise Refused(400, "the Authorization header is not valid") from None
-            before = len(used)
-            pair = base64.b64encode(swap(pair).encode()).decode()
-            if len(used) > before:
-                pairs.append({**used[-1], "secret": pair})
-            value = f"{scheme} {pair}"
-        else:
-            value = swap(value)
+        units.append((name, value, scheme, basic))
+
+    firsts = [[] for _ in units]
+    seen = [set() for _ in units]
+
+    def use(hit, n):
+        key = standins[hit[0]]
+        if host not in key["hosts"]:
+            allowed = ", ".join(sorted(key["hosts"]))
+            why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
+            raise Refused(403, why)
+        if id(key) not in seen[n]:
+            seen[n].add(id(key))
+            used.append(key)
+            firsts[n].append(key)
+        return key["secret"]
+
+    texts = [text for _, text, _, _ in units]
+    if boundary is None or len(texts) < 2:
+        values = [scan(lambda hit, n=n: use(hit, n), text) for n, text in enumerate(texts)]
+    else:
+        spans, deltas, at = [], [], 0
+        for text in texts:
+            spans.append((at, at + len(text)))
+            deltas.append(0)
+            at += len(text) + 1
+        index = 0
+
+        def swap(hit):
+            nonlocal index
+            start, end = hit.start(), hit.end()
+            while start >= spans[index][1]:
+                index += 1
+            secret = use(hit, index)
+            deltas[index] += len(secret) - (end - start)
+            return secret
+
+        joined = scan(swap, boundary.join(texts))
+        values, at = [], 0
+        for n, text in enumerate(texts):
+            end = at + len(text) + deltas[n]
+            values.append(joined[at:end])
+            at = end + 1
+
+    for n, (name, _, scheme, basic) in enumerate(units):
+        value = values[n]
+        if basic:
+            value = base64.b64encode(value.encode()).decode()
+            if firsts[n]:
+                pairs.append({**firsts[n][-1], "secret": value})
+            value = f"{scheme} {value}"
         out.append((name, value))
     if not used:
         raise Refused(401, "send the stand-in from the environment where the key belongs")
