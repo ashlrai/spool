@@ -246,6 +246,7 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(calls[-1], [bus.SHORTCUTS, "run", name.decode()])
                 else:
                     self.assertEqual(result["reason"], "shortcuts_unavailable")
+                    self.assertIn("exactly one line", result["next"])
                     self.assertIn("preview", calls[0])
                     self.assertEqual(calls[1:], [[bus.SHORTCUTS, "list"]])
 
@@ -306,9 +307,9 @@ class PacketTests(unittest.TestCase):
                     "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True,
                     "next": ("The Shortcut could not be verified before claiming, so no claim was "
                              "written and nothing was sent. This bridge requires macOS. Confirm "
-                             "that /usr/bin/shortcuts list completes and prints a line exactly "
-                             "'Spool iMessage - instinct'; create or rename that Shortcut if needed, "
-                             "then submit again.")})
+                             "that /usr/bin/shortcuts list completes and prints exactly one line "
+                             "equal to 'Spool iMessage - instinct'; create or rename one if needed, "
+                             "remove or rename any duplicates, then submit again.")})
                 self.assertEqual(runner.call_count, 2)
                 self.assertEqual(runner.call_args[0][0], [bus.SHORTCUTS, "list"])
 

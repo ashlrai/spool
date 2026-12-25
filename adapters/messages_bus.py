@@ -170,9 +170,9 @@ def main(argv=None):
                                 "message, and submit with the new expect digest."),
             "shortcuts_unavailable": ("The Shortcut could not be verified before claiming, so no claim was "
                                       "written and nothing was sent. This bridge requires macOS. Confirm "
-                                      "that /usr/bin/shortcuts list completes and prints a line exactly "
-                                      "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
-                                      "then submit again." % args.target),
+                                      "that /usr/bin/shortcuts list completes and prints exactly one line "
+                                      "equal to 'Spool iMessage - %s'; create or rename one if needed, "
+                                      "remove or rename any duplicates, then submit again." % args.target),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
                               "not symlinks or writable by everyone, so this run wrote no claim "
                               "and sent nothing. Resolve both paths to real files, then retry."),
