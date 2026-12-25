@@ -659,6 +659,13 @@ class PersonTests(unittest.TestCase):
                 self.assertEqual(list(failed), ["app"])
                 self.assertIn(says, failed["app"])
 
+    def test_an_app_installer_that_exits_0_and_leaves_nothing_names_the_path(self):
+        self.app = "true"
+        failed = self.tried()
+        self.assertEqual(list(failed), ["app"])
+        self.assertIn(f"It exited 0, and nothing is at {newcomer.MAC}", failed["app"])
+        self.assertIn("The line has to put the app there.", failed["app"])
+
     def test_a_failed_app_install_is_not_read(self):
         self.app = f"{APP}; exit 1"
         reads = []
