@@ -506,7 +506,9 @@ def scan(cli, binary, keys, deadline, path=None):
                     # Only a failure needs the option list, to tell a CLI without
                     # --json from a broken one. Each start of the CLI is the slow step.
                     help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
-                    if not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text):
+                    if not re.search(
+                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]+)?--json(?:[ \t,]|\r?$)", help_text
+                    ):
                         raise Unsupported()
                     raise
                 found[keys[0]] = claude_plugins(raw)
