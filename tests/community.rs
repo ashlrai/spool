@@ -1395,6 +1395,39 @@ fn prepare_refuses_a_current_dir_leaf_without_creating_missing_directories() {
 
 #[cfg(unix)]
 #[test]
+fn prepare_with_a_trailing_slash_on_a_file_or_link_refuses_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    fs::write(root.join("PRIVATE file"), "keep\n").unwrap();
+    std::os::unix::fs::symlink("PRIVATE missing", root.join("PRIVATE link")).unwrap();
+    for dir in ["PRIVATE file/", "PRIVATE link/"] {
+        assert_eq!(
+            refusal(
+                root,
+                &[
+                    "--pool",
+                    "PRIVATE missing-pool.json",
+                    "community",
+                    "prepare",
+                    &id,
+                    dir,
+                    "--resource",
+                    "search",
+                ]
+            ),
+            "choose a new directory for this challenge"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("PRIVATE file")).unwrap(),
+        "keep\n"
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
