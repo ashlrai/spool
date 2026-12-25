@@ -265,7 +265,7 @@ def website(release):
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
         # The release workflow looks into the packages and says it in these words.
-        "notarized": "Apple notarized its Mac apps" in (release["body"] or ""),
+        "notarized": "Apple notarized its Mac apps" in (release["body"] or "").rsplit("\n\n---\n\n", 1)[-1],
         "apps": {target: {"url": app["browser_download_url"], "size": app["size"]} for target, app in apps.items()},
     }, indent=2) + "\n"
     return put(f"Spool {release['tag_name']} on the website", SITE, text)

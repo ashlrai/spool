@@ -186,6 +186,7 @@ class PublishTests(unittest.TestCase):
             self.page = input.decode()
             self.out.append(argv[3])
             row = next(r for r in self.rows if r["tag_name"] == argv[3])
+            row["body"] = self.page
             self.tags.setdefault(argv[3], argv[argv.index("--target") + 1])
             row.update(draft=False, published_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
@@ -582,6 +583,15 @@ class PublishTests(unittest.TestCase):
         self.rows[0]["body"] = f"Notes.\n\n---\n\n{words}."
         self.run_all()
         self.assertTrue(self.site()["notarized"])
+
+    def test_the_words_of_the_notes_do_not_mark_the_app_as_notarized(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        text = ("Apple notarized its Mac apps in the notes.\n\n### New\n\n"
+                "- **More.** [See](docs/queue.md) [aaaaaaaa]\n")
+        with patch.object(publish, "written", return_value=text):
+            self.run_all()
+        self.assertIn("Apple notarized its Mac apps", self.page)
+        self.assertFalse(self.site()["notarized"])
 
     def test_a_local_tag_left_by_an_old_publisher_does_not_block_publication(self):
         self.local_tags[f"v{self.now}"] = NEW
