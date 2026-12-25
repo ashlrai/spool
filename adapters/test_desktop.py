@@ -205,6 +205,16 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             self.assertEqual(err.getvalue(), expected)
 
+    def test_missing_weekly_row_with_plan_is_not_plan_mismatch(self):
+        expected = "No display reading. Check Devin's focused Usage & limits panel and --help.\n"
+        for plan in ("pro", "max"):
+            self.read.return_value = json.dumps([DAY]).encode()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_reject_partial_ambiguous_or_unrelated_data(self):
         for rows in (
             [],
