@@ -128,6 +128,22 @@ class PacketTests(unittest.TestCase):
                         self.assertEqual(bus.packet(self.args, "preview")["text"], text)
             self.assertEqual(counted.call_count, 1)
 
+    def test_category_checks_collect_only_non_ascii_characters(self):
+        text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        collected = []
+
+        def counting_set(items=()):
+            kept = set(items)
+            collected.append(len(kept))
+            return kept
+
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus, "set", counting_set, create=True):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(collected, [1])
+
     def test_printable_non_ascii_text_skips_unicode_category_lookup(self):
         text = "".join(chr(0x400 + index) for index in range(64)) * 2
         data = json.dumps(dict(self.row, text=text)).encode()
