@@ -735,8 +735,8 @@ def collect(disk_only=False):
         machine = Linux()
     else:
         # The fixed reply looks like a failed reading, which invites a retry.
-        print("Compute sampling does not support this system. Retrying will not help. "
-              "Use a macOS, Linux or Windows computer.", file=sys.stderr)
+        print(f"Compute sampling does not support the {sys.platform} system. "
+              "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
         raise OSError
     try:
         return disk_fields(machine) if disk_only else sample(machine)
