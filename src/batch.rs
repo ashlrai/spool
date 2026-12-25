@@ -260,8 +260,21 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let batch: Batch = read(&options.file)
         .with_context(|| format!("cannot read the batch file {}", options.file.display()))?;
     ensure!(
-        batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
-        "expected batch v1 with 1 to 128 jobs"
+        batch.version == 1,
+        "batch file {} is version {}, use version 1",
+        options.file.display(),
+        batch.version
+    );
+    ensure!(
+        !batch.jobs.is_empty(),
+        "batch file {} has no jobs, add at least one job",
+        options.file.display()
+    );
+    ensure!(
+        batch.jobs.len() <= 128,
+        "batch file {} has {} jobs, split it into batches of at most 128",
+        options.file.display(),
+        batch.jobs.len()
     );
     let all_in = options.permissions.all_in;
     ensure!(

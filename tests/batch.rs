@@ -283,6 +283,40 @@ fn plan_projects_parallel_waves_without_writing_state_or_starting_workers() {
 }
 
 #[test]
+fn preflight_says_how_to_fix_a_batch_file_with_the_wrong_shape() {
+    let batch = Batch::new(&[("one", "a")]);
+    let jobs: Vec<Value> = (0..129)
+        .map(|i| json!({"id":format!("job-{}", i),"mission":"one/m.json"}))
+        .collect();
+    for (document, expected) in [
+        (
+            json!({"version":2,"jobs":[{"id":"one","mission":"one/m.json"}]}),
+            "batch file queue/jobs.json is version 2, use version 1",
+        ),
+        (
+            json!({"version":1,"jobs":[]}),
+            "batch file queue/jobs.json has no jobs, add at least one job",
+        ),
+        (
+            json!({"version":1,"jobs":jobs}),
+            "batch file queue/jobs.json has 129 jobs, split it into batches of at most 128",
+        ),
+    ] {
+        fs::write(batch.root().join("queue/jobs.json"), document.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(batch.root())
+            .args(["batch", "queue/jobs.json", "--id", "tasks"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!batch.root().join(".spool").exists());
+        assert!(!batch.root().join("calls").exists());
+    }
+}
+
+#[test]
 fn planning_a_batch_does_not_probe_a_worker_whose_rest_expired() {
     let batch = Batch::new(&[("first", "a")]);
     let path = batch.root().join("pool.json");
