@@ -270,7 +270,13 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         "--all-in requires automatic routing without --policy or job action pins"
     );
     let pool_sha256 = hash(pool)?;
-    let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
+    let policy: Option<Policy> = options
+        .policy
+        .as_deref()
+        .map(|path| {
+            read(path).with_context(|| format!("cannot read the batch policy {}", path.display()))
+        })
+        .transpose()?;
     if let Some(p) = &policy {
         ensure!(
             p.version == 1,
