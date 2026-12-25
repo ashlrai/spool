@@ -143,13 +143,10 @@ fn configured_origin(dir: &Path) -> Option<String> {
                     return None;
                 }
                 remote = line == "[remote \"origin\"]";
-            } else if remote {
-                let Some((key, value)) = line.split_once('=') else {
-                    continue;
-                };
-                if key.trim() != "url" {
-                    continue;
-                }
+            } else if remote
+                && let Some((key, value)) = line.split_once('=')
+                && key.trim() == "url"
+            {
                 let value = value.trim();
                 let complex = value.is_empty()
                     || value
