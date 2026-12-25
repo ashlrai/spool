@@ -72,7 +72,7 @@ _PREAMBLE = r"""
 _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address is committed before the body arrives; a TreeWalker rejects a null root.
     if (!document.body) return '';
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    const rows = [];
+    const rows = [], namePattern = /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/;
     const range = document.createRange();
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
@@ -80,7 +80,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const usable = match || /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(line.replace(/:$/, ''));
+        const usable = match || namePattern.test(line.replace(/:$/, ''));
         // With no label waiting, other text changes nothing and needs no layout read.
         if (!usable && !previous) continue;
         range.selectNodeContents(node);
@@ -109,8 +109,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left))) name = prior.text;
-        if (name && /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(name) &&
-            match[2].length <= 40) rows.push([name, match[2]]);
+        if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
     return focused() ? JSON.stringify(rows) : '';
