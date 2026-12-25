@@ -612,7 +612,61 @@ fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
 }
 
 #[test]
+fn odd_each_drops_examples_after_copying_them() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Counted {
+        bytes: Vec<u8>,
+        dropped: Arc<AtomicUsize>,
+    }
+    impl AsRef<[u8]> for Counted {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let valid: Vec<Counted> = (0..8)
+        .map(|i| Counted {
+            bytes: format!("[{i}]").into_bytes(),
+            dropped: dropped.clone(),
+        })
+        .collect();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = seen.clone();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        odd::each_from(valid, move |_| {
+            count.store(dropped.load(Ordering::Relaxed), Ordering::Relaxed);
+            false
+        });
+    }));
+    assert!(failed.is_err());
+    assert_eq!(seen.load(Ordering::Relaxed), 8);
+}
+
+#[test]
 fn odd_each_does_not_keep_every_seen_text_in_memory() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--test-threads=1",
+            "odd_each_memory_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore]
+fn odd_each_memory_in_a_process_of_its_own() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
