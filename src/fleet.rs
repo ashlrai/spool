@@ -73,16 +73,33 @@ pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
 }
 
 pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<T> {
-    let mut output = Map::new();
-    for batch in hosts.chunks(4) {
-        thread::scope(|s| {
-            let handles: Vec<_> = batch.iter().map(|id| (id, s.spawn(|| f(id)))).collect();
-            for (id, h) in handles {
-                output.insert(id.clone(), h.join().expect("machine task"));
+    thread::scope(|s| {
+        let f = &f;
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut output = Map::new();
+        let mut next = 0;
+        let mut active = 0;
+        while next < hosts.len() || active > 0 {
+            while next < hosts.len() && active < 4 {
+                let id = &hosts[next];
+                let tell = send.clone();
+                s.spawn(move || {
+                    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(id)));
+                    let _ = tell.send((id.clone(), value));
+                });
+                next += 1;
+                active += 1;
             }
-        })
-    }
-    output
+            let (id, value) = receive.recv().expect("machine task");
+            active -= 1;
+            let value = match value {
+                Ok(value) => value,
+                Err(error) => std::panic::resume_unwind(error),
+            };
+            output.insert(id, value);
+        }
+        output
+    })
 }
 
 // The embedded script is stdin, not a command-line argument (including on

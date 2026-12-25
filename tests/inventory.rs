@@ -2662,6 +2662,31 @@ fn first_machine_sample_ignores_claimed_model_server_idle_time() {
 }
 
 #[test]
+fn machine_scans_start_as_soon_as_a_slot_is_free() {
+    let hosts = ["first", "second", "third", "fourth", "fifth"]
+        .map(String::from)
+        .to_vec();
+    let fifth = std::sync::atomic::AtomicBool::new(false);
+    let finished = real_fleet::parallel(&hosts, |host| {
+        if host == "fifth" {
+            fifth.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if host != "first" {
+            return true;
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < end {
+            if fifth.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        false
+    });
+    assert_eq!(finished["first"], true);
+}
+
+#[test]
 fn local_script_delivery_with_files_stops_reading_code_before_the_files() {
     let pool = spec::Pool::default();
     let script = b"print(1)\n";
