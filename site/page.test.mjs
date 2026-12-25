@@ -185,20 +185,41 @@ describe('site pages', { concurrency: 6 }, () => {
     }
     await ready()
     // A synthetic damaged detached atlas: retain the bead circles but erase their marks.
-    const before = await page.evaluate(() => {
-      const trace = window.beadTrace, atlas = trace.atlas, context = atlas.getContext('2d')
-      trace.before = atlas.toDataURL()
-      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bead')
-      for (let y = 0; y < atlas.height; y += 128) for (let x = 0; x < atlas.width; x += 128) context.fillRect(x + 26, y + 26, 76, 76)
-      if (trace.before === atlas.toDataURL()) throw new Error('test did not damage the marks')
-      const previous = trace.last
-      const restored = new Event('pageshow')
-      Object.defineProperty(restored, 'persisted', { value: true })
-      dispatchEvent(restored)
-      return previous
-    })
-    await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(before)
-    await expect.poll(() => page.evaluate(() => window.beadTrace.atlas.toDataURL() === window.beadTrace.before)).toBe(true)
+    const damageAndRestore = async event => {
+      const before = await page.evaluate(async event => {
+        const trace = window.beadTrace, atlas = trace.atlas, context = atlas.getContext('2d')
+        trace.before = atlas.toDataURL()
+        context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bead')
+        for (let y = 0; y < atlas.height; y += 128) for (let x = 0; x < atlas.width; x += 128) context.fillRect(x + 26, y + 26, 76, 76)
+        if (trace.before === atlas.toDataURL()) throw new Error('test did not damage the marks')
+        const previous = trace.last
+        if (event === 'pageshow') {
+          const restored = new Event('pageshow')
+          Object.defineProperty(restored, 'persisted', { value: true })
+          dispatchEvent(restored)
+        } else if (event === 'visibilitychange') {
+          // Model a hidden document whose backing atlas was lost. A hidden page
+          // must not enqueue a rebuild, and showing it must restore exact pixels.
+          Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+          const crops = trace.crops
+          try {
+            document.dispatchEvent(new Event(event))
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+            if (trace.crops !== crops) throw new Error('hidden rebuild')
+          } finally {
+            delete document.hidden
+          }
+          document.dispatchEvent(new Event(event))
+        } else {
+          const target = event === 'film-contextrestored' ? document.querySelector('.map canvas') : atlas
+          target.dispatchEvent(new Event('contextrestored'))
+        }
+        return previous
+      }, event)
+      await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(before)
+      await expect.poll(() => page.evaluate(() => window.beadTrace.atlas.toDataURL() === window.beadTrace.before)).toBe(true)
+    }
+    for (const event of ['pageshow', 'visibilitychange', 'contextrestored', 'film-contextrestored']) await damageAndRestore(event)
     await page.goto('/docs')
     await page.goBack()
     await ready()
