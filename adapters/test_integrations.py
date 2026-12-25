@@ -428,6 +428,24 @@ class Integrations(unittest.TestCase):
                 scan.item("slack", tools=1),
             )
 
+    def test_unknown_mcp_rows_with_invalid_fields_do_not_discard_the_catalog(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, dict(SERVER, name=PRIVATE, tools=[]), SERVER),
+        )
+        found = {}
+        scan.server(child, found)
+        self.safe(found)
+        self.assertEqual(
+            found["codex_mcp"],
+            {
+                "state": "ok",
+                "items": [scan.item("slack", reachable=True, tools=1)],
+                "other": 1,
+            },
+        )
+
     def test_failed_tool_lookup_does_not_discard_the_mcp_catalog(self):
         row = dict(SERVER, toolsError=PRIVATE)
         del row["tools"]
