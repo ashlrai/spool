@@ -464,7 +464,9 @@ def observe(argv):
     check_reset(now)
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
     finished = int(time.time())
-    require(now <= finished)
+    if finished < now:
+        raise _Problem("The system clock moved backward during the browser read. "
+                       "Check the system clock and retry.")
     check_reset(finished)
     return {"version": 1, "observed_at": now, "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
