@@ -2670,6 +2670,20 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
+fn inventory_rejects_a_symlinked_state_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = home.path().join("outside");
+    fs::create_dir_all(outside.join("inventory")).unwrap();
+    let state = home.path().join(".spool");
+    std::os::unix::fs::symlink(&outside, &state).unwrap();
+    let path = state.join("inventory/access.json");
+    let error = fleet_transport::check_dir(&path).unwrap_err().to_string();
+    assert!(error.contains(".spool is a symlink"), "{error}");
+    assert!(fleet_transport::ensure_dir(&path).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn cached_inventory_never_follows_a_symlinked_inventory_directory() {
     let p = Pool::new();
     let outside = p.root().join("outside");

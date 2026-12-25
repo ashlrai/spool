@@ -230,6 +230,18 @@ pub(crate) fn check_dir(path: &Path) -> Result<bool> {
     let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(true);
     };
+    if let Some(state) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(state) {
+            Ok(meta) => ensure!(
+                meta.file_type().is_dir(),
+                "invalid inventory directory: {} is a {}, expected a directory; remove or replace it",
+                path_name(state),
+                path_kind(&meta)
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
             ensure!(
