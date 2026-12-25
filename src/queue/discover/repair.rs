@@ -248,7 +248,7 @@ impl Options {
             for arg in self.verify.iter_mut().filter(|arg| {
                 root.join(arg.as_str())
                     .canonicalize()
-                    .is_ok_and(|p| p == file)
+                    .is_ok_and(|p| same_file(&p, &file))
             }) {
                 *arg = path.into();
             }

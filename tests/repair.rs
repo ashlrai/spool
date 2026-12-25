@@ -285,6 +285,14 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
             0,
         )
     };
+    #[cfg(unix)]
+    {
+        fs::hard_link(
+            r.root().join("check.py"),
+            r.root().join("linked-check.py"),
+        )
+        .unwrap();
+    }
     let plain = preview("check.py", "check.py");
     assert_eq!(plain["state"], "finding");
     for (pin, arg) in [
@@ -296,6 +304,12 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
         let got = preview(pin, arg);
         assert_eq!(got["state"], "finding", "{pin} {arg}");
         assert_eq!(got["job"], plain["job"], "{pin} {arg}");
+    }
+    #[cfg(unix)]
+    {
+        let got = preview("check.py", "linked-check.py");
+        assert_eq!(got["state"], "finding");
+        assert_eq!(got["job"], plain["job"]);
     }
 }
 
