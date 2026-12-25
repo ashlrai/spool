@@ -167,10 +167,9 @@ class Pins:
             try:
                 if not unchanged(target, before):
                     require(path.resolve(strict=True) == target)
-                    if stamp(target) != before:
-                        now, current = fingerprint(target)
-                        require(digest == current)
-                        self.files[path] = (target, now, digest, kind)
+                    now, current = fingerprint(target)
+                    require(digest == current)
+                    self.files[path] = (target, now, digest, kind)
             except PermissionError:
                 raise Refused("unreadable", kind) from None
             except (OSError, ValueError, RuntimeError):

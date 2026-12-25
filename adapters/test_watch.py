@@ -874,6 +874,27 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_touched_pin_is_not_statted_twice_before_rehashing(self):
+        ticks = iter(range(1, 11))
+
+        def touch(_):
+            count = next(ticks)
+            if count > 1:
+                os.utime(self.pool, (count, count))
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=touch)), patch.object(
+                watch, "stamp", wraps=watch.stamp
+            ) as stat:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 2 startup stamps + 3 on submit tick + 3 per touched tick across 9 touched ticks.
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.pool), 32)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_source_parent_chain_stops_at_the_source_root(self):
         real_lstat = Path.lstat
         outside = []
