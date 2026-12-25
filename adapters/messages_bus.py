@@ -103,7 +103,9 @@ def bridge(args):
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
         try:
-            valid = path.is_absolute() and stat.S_ISREG(os.lstat(path).st_mode)
+            info = os.lstat(path)
+            valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
+                     and (stat.S_IMODE(info.st_mode) & stat.S_IWOTH) == 0)
         except OSError:
             valid = False
         check(valid, "invalid_paths")
@@ -172,8 +174,8 @@ def main(argv=None):
                                       "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
                                       "then submit again." % args.target),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
-                              "not symlinks, so this run wrote no claim and sent nothing. Resolve "
-                              "both paths to real files, then retry."),
+                              "not symlinks or writable by everyone, so this run wrote no claim "
+                              "and sent nothing. Resolve both paths to real files, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
                                "run wrote no claim and sent nothing. Point --spool at that file, "
                                "make it executable if needed, then retry."),

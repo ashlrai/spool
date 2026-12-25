@@ -411,6 +411,26 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("Resolve both paths", result["next"])
                 runner.assert_not_called()
 
+    def test_world_writable_trusted_files_are_held_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            pool = Path(root) / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch()
+            cmd = ["--spool", str(engine), "--pool", str(pool), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            for changed, mode in [(engine, 0o777), (pool, 0o666)]:
+                engine.chmod(0o700)
+                pool.chmod(0o600)
+                changed.chmod(mode)
+                stdout = io.StringIO()
+                with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["reason"], "invalid_paths")
+                self.assertIn("writable by everyone", result["next"])
+                runner.assert_not_called()
+
     def test_invalid_engine_says_nothing_was_sent_and_how_to_fix_it(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "not-spool"
