@@ -78,7 +78,7 @@ def packet(args, action, reviewed=None):
     body = row["text"]
     check(isinstance(body, str) and len(body) <= 4096 and body
           and not body.isspace()
-          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u2800\ud800-\udfff\ufe00-\ufe0f\U000e0100-\U000e01ef]", body))
+          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", body))
     if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
         check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
