@@ -279,7 +279,8 @@ class Call:
 
     def stop(self):
         if self.ends != float("inf"):
-            os.kill(self.pid, signal.SIGKILL)
+            with suppress(ProcessLookupError):
+                os.kill(self.pid, signal.SIGKILL)
             self.ends = float("inf")
 
     def result(self):
