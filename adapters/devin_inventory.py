@@ -253,7 +253,7 @@ def inventory(included_only=False):
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 require(0 < len(raw) <= LIMIT)
-                return raw.decode("utf-8")
+                return raw.decode("utf-8", "replace" if stderr else "strict")
 
         modern = "--process-model" in call("--help", stderr=True)
         mode = ["--process-model", "in-process"] if modern else []
