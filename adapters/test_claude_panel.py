@@ -824,6 +824,27 @@ func capture(_ name: String = label) -> [[String]]? {
     try? grantRows(area,site:site,account:name,field:{ $0.field($1) },list:{ $0.nodes($1) }).rows
 }
 let expected = [first,prior]
+final class EqualityCount { var value = 0 }
+struct CountedRow: Hashable {
+    let id: Int
+    let count: EqualityCount
+    static func == (left: Self, right: Self) -> Bool {
+        left.count.value += 1
+        return left.id == right.id
+    }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+let comparisons = EqualityCount()
+let distinct = (0..<32).map { CountedRow(id:$0,count:comparisons) }
+var earlier = [CountedRow]()
+for row in distinct {
+    precondition(!earlier.contains(row))
+    earlier.append(row)
+}
+precondition(comparisons.value == 496)
+comparisons.value = 0
+precondition(allDistinct(distinct) && comparisons.value < 49)
+precondition(!allDistinct(distinct + [distinct[0]]))
 var headerReads = 0
 let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ node, key in
     if node === headers.items[0] && key == "AXChildren" { headerReads += 1 }
