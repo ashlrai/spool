@@ -2863,6 +2863,39 @@ fn what_is_left_out_takes_its_failing_test_with_it_before_the_next_push() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_that_a_log_only_mentions_comes_back_once_another_one_proves_guilty() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    // Everything in this log is about `a`, but only `c` breaks the check.
+    let said = "check_a.py: case_of_a";
+    f.slow(&format!(
+        "import os\nif os.path.exists('c.py') and 'return 1' in open('c.py').read():\n    \
+         print({said:?})\n    raise SystemExit(1)\n"
+    ));
+    assert_eq!(f.pass()["landed"], 4);
+    f.checks(json!([{"name":"Linux","with":["c.py","return 1"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    let report = json!({"status":"failed","failed":[{"id":"slow","end":said}]});
+    let report = serde_json::to_string_pretty(&report).unwrap();
+    let log = format!("\u{2717} slow 0.1 s\n{report}\n##[error]Exit code 1.");
+    fs::write(f.root().join("said"), log).unwrap();
+
+    let done = f.until("merged", json!(1));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+    f.git(&["fetch", "-q", "origin", "main"]);
+    for (name, value) in [("a", 1), ("b", 1), ("c", 0), ("d", 1)] {
+        let there = f.git(&["show", &format!("FETCH_HEAD:{name}.py")]);
+        assert!(
+            there.contains(&format!("return {value}")),
+            "{name}: {there}"
+        );
+    }
+    // One request with the fault, and one without it.
+    assert_eq!(f.tried(), 2);
+}
+
+#[cfg(unix)]
+#[test]
 fn what_a_tool_repairs_after_an_exclusion_is_kept() {
     let f = four_wait("import a, b, c, d");
     let app = f.root().join("app");
