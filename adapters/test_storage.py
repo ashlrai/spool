@@ -1284,6 +1284,20 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(self.sweep("--free", 0)["complete"], "it did not look at everything")
         self.assertTrue(self.sweep()["complete"])
 
+    def test_a_sweep_that_runs_out_of_time_while_removing_says_so(self):
+        first, second = self.target("first"), self.target("second")
+        remove = storage.Storage.remove
+
+        def slow(told, row):
+            done = remove(told, row)
+            told.end = 0
+            return done
+
+        with patch.object(storage.Storage, "remove", slow):
+            report = self.sweep("--free", "all")
+        self.assertFalse(report["complete"])
+        self.assertEqual(first.exists() + second.exists(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

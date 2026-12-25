@@ -743,7 +743,10 @@ def main():
         for row in sorted(idle, key=lambda row: (not row.dead, row.used)):
             # Another disk gains nothing when this one is short of room.
             enough = freed >= want or want < float("inf") and row.key[0] != disk
-            if (row.dead or not enough) and time.monotonic() < storage.end:
+            if row.dead or not enough:
+                if time.monotonic() >= storage.end:
+                    storage.complete = False
+                    break
                 done = storage.remove(row)
                 kinds[row.kind]["freed"] += done
                 freed += done if row.key[0] == disk else 0
