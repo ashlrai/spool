@@ -402,7 +402,11 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     if token.is_none()
         && valid_paths
-        && let Action::Reconcile { ref review, ref timestamp, .. } = opts.action
+        && let Action::Reconcile {
+            ref review,
+            ref timestamp,
+            ..
+        } = opts.action
         && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
     {
         if pending["sender_sha256"].as_str().is_none() {
