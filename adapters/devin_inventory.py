@@ -98,9 +98,9 @@ def parse_plan(text):
     if plan is None or not positive:
         return "unknown"
     if re.search(
-        r"\b(?:not[ \t]+(?:currently[ \t]+)?(?:authenticated|(?:signed|logged)[ \t]+in)|unauthenticated|"
-        r"(?:signed|logged)[ \t]+in[ \t]*:[ \t]*(?:no|false)|"
-        r"(?:signed|logged)[ \t]+out|(?:authentication|login)[ \t]+failed|expired)\b",
+        r"\b(?:not[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[ \t\r\n]+in)|unauthenticated|"
+        r"(?:signed|logged)[ \t\r\n]+in[ \t\r\n]*:[ \t\r\n]*(?:no|false)|"
+        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login)[ \t\r\n]+failed|expired)\b",
         plain,
         re.I,
     ):
