@@ -171,6 +171,12 @@ def wait_for_the_rest(status, ours):
 
 
 def on_linux(folders, program, local=False):
+    # An earlier command could have left a bwrap of its own where PATH looks.
+    path = map(os.path.realpath, os.environ.get("PATH", os.defpath).split(os.pathsep))
+    path = [place for place in path if not any(Path(place).is_relative_to(folder) for folder in folders)]
+    bwrap = shutil.which("bwrap", path=os.pathsep.join(path))
+    if not bwrap:
+        raise OSError("no bwrap on PATH outside the folders to write in")
     status, ours = os.pipe()
     os.set_inheritable(ours, True)
     aside(wait_for_the_rest, status, ours)
@@ -186,7 +192,7 @@ def on_linux(folders, program, local=False):
     if not local and os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
-        shutil.which("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
+        bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
         *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
     ]
 
