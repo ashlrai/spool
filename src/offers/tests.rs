@@ -281,6 +281,28 @@ fn changed_pool_does_not_present_a_claimed_offer_as_fresh() {
 }
 
 #[test]
+fn changed_pool_does_not_reopen_an_already_observed_claim() {
+    let (mut p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    view.observed_at = 140;
+    view.remaining_bps = 10000;
+    view.weekly_expires_at = None;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
+    let observed = decide(&p, &mut l, &view, 140, true).unwrap();
+    assert_eq!(observed.state(140), "observed");
+    assert_eq!(observed.hold("claude", 140), None);
+    l.claude_offer = Some(observed);
+
+    p.groups.get_mut("claude").unwrap().limit += 1;
+    view.observed_at = 150;
+    l.usage.observe(&p, WEEK, 10000, 12000, 150, 150).unwrap();
+    let after = decide(&p, &mut l, &view, 150, true).unwrap();
+    assert_eq!(after.state(150), "observed");
+    assert_eq!(after.hold("claude", 150), None);
+}
+
+#[test]
 fn a_claimed_offer_stays_spent_after_its_week_renews() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();

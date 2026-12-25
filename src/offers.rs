@@ -325,6 +325,7 @@ fn decide(
     // restore a balance in this one.
     if old.is_none()
         && let Some(c) = claim.as_mut()
+        && c.status != "observed"
     {
         c.status = "review".into()
     }
