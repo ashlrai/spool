@@ -248,11 +248,15 @@ def decide(failing, issues, link):
     # Lazy, so no thread is read after the issue in use.
     ours = ((number, told[-1]) for number, said in issues if (told := STATE.findall("\n".join(said))))
     if not failing:
-        done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
+        empty = state(failing)
+        done = (f"<!-- newcomer {empty} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
-        return [call for number, _ in ours for call in (
-            ("POST", f"issues/{number}/comments", {"body": done}),
-            ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]
+        calls = []
+        for number, last in ours:
+            if last != empty:
+                calls.append(("POST", f"issues/{number}/comments", {"body": done}))
+            calls.append(("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
+        return calls
     number, last = next(ours, (None, None))
     if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
@@ -315,7 +319,7 @@ def threads(rows, failing):
     for row in rows:
         if not STATE.search(row["body"]):
             continue
-        yield row["number"], thread(row) if first and failing else [row["body"]]
+        yield row["number"], thread(row) if first or not failing else [row["body"]]
         first = False
 
 

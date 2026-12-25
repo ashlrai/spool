@@ -121,7 +121,7 @@ class IssueTests(unittest.TestCase):
                 return ""
             self.assertIn('.user.login == "github-actions[bot]"', options[-1])
             body = newcomer.describe({FEDORA: {"demo": ""}}, LINK)
-            return json.dumps({"number": 3, "body": body}) + "\n" if route.startswith("issues?") else ""
+            return json.dumps({"number": 3, "body": body, "comments": 0}) + "\n" if route.startswith("issues?") else ""
 
         with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
                 patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
@@ -360,8 +360,10 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
 
-    def test_comments_are_not_read_when_closing_issues(self):
+    def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
+        empty = newcomer.state({})
+        comment = f"<!-- newcomer {empty} -->\nEverything works again."
         issues = [{"number": n, "body": f"<!-- newcomer {old} -->", "comments": 900} for n in (3, 4)]
         comment_reads, sent = [], []
 
@@ -372,6 +374,8 @@ class IssueTests(unittest.TestCase):
             if route.startswith("issues?"):
                 return "\n".join(map(json.dumps, issues))
             comment_reads.append(route)
+            if route.endswith("comments?page=9&per_page=100"):
+                return json.dumps({"body": comment}) + "\n"
             return ""
 
         with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
@@ -381,8 +385,9 @@ class IssueTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             newcomer.main(["report", room])
-        self.assertEqual(comment_reads, [])
-        self.assertEqual(sent, ["issues/3/comments", "issues/3", "issues/4/comments", "issues/4"])
+        self.assertEqual(comment_reads, ["issues/3/comments?page=9&per_page=100",
+                                         "issues/4/comments?page=9&per_page=100"])
+        self.assertEqual(sent, ["issues/3", "issues/4"])
 
     def test_open_issues_from_others_are_filtered_on_github(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
