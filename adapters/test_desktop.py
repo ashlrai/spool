@@ -146,9 +146,9 @@ class DesktopTests(unittest.TestCase):
             [["Weekly quota", "0% used", "Resets in 1 day"]],
             {"weekly": {"remaining_bps": 10000, "reset_hint": "Resets in 1 day"}},
         )
-        self.assertEqual(self.tools.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
+        self.tools.assert_not_called()
         self.assertEqual(self.launch.call_args.args[0], ["/usr/bin/swift", str(desktop.HELPER)])
-        for call in (self.tools.call_args, self.launch.call_args):
+        for call in (self.launch.call_args,):
             self.assertEqual(call.kwargs["env"], {"PATH": "/usr/bin:/bin"})
             self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
@@ -156,11 +156,19 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.assert_called_with(timeout=15)
 
     def test_repeated_panel_reads_check_developer_tools_once(self):
-        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
-        self.display([WEEK], {"weekly": weekly})
-        self.display([WEEK], {"weekly": weekly})
+        self.child.wait.return_value = 1
+        self.display([WEEK])
+        self.display([WEEK])
         self.assertEqual(self.launch.call_count, 2)
         self.assertEqual(self.tools.call_count, 1)
+
+    def test_cold_successful_panel_reads_never_check_developer_tools(self):
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        for _ in range(10):
+            with patch("desktop.TOOLS_READY", False):
+                self.display([WEEK], {"weekly": weekly})
+        self.assertEqual(self.launch.call_count, 10)
+        self.tools.assert_not_called()
 
     def test_unsupported_inputs_never_launch(self):
         for args in (
@@ -294,16 +302,17 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn(PRIVATE, err.getvalue())
             return err.getvalue()
 
+        self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.CalledProcessError(2, PRIVATE)
         message = failure()
         self.assertIn("xcode-select --install", message)
         self.assertNotIn("panel", message)
-        self.launch.assert_not_called()
+        self.launch.assert_called_once()
         self.tools.side_effect = None
-        self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
     def test_missing_developer_tool_binaries_are_named(self):
+        self.child.wait.return_value = 1
         for step in (self.tools, self.launch):
             step.side_effect = FileNotFoundError(PRIVATE)
             out, err = io.StringIO(), io.StringIO()
@@ -316,6 +325,7 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn(PRIVATE, err.getvalue())
 
     def test_reader_timeout_is_named(self):
+        self.child.wait.return_value = 1
         for step in (self.tools, self.child.wait):
             step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
             out, err = io.StringIO(), io.StringIO()
@@ -606,11 +616,10 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("panel", failure(["devin"]))
 
     def test_no_tools_permission_or_stale_child_output(self):
+        self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])
-        self.launch.assert_not_called()
         self.tools.side_effect = None
-        self.child.wait.return_value = 1
         self.display([WEEK])
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
