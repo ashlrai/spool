@@ -285,7 +285,10 @@ def grok_run(job):
 
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
-    works = now["status"] in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
+    status = now["status"]
+    if not isinstance(status, str):
+        raise ValueError("odd status")
+    works = status in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
     git = now.get("git")
     branches = git.get("branches") if isinstance(git, dict) else None
     return dict(state="working" if works else "ended",
