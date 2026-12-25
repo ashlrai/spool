@@ -1337,3 +1337,78 @@ fn touch_reports_the_path_and_remedy_for_a_directory_marker() {
     assert_eq!(MARKER_WRITES.with(|count| count.get()), 0);
     assert!(!by_itself(d.path()));
 }
+
+#[test]
+fn refresh_only_and_conflicting_offer_options_are_rejected() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            Options {
+                refresh: true,
+                redeem_free: false,
+                open_usage: true,
+                behind: true,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+            "cannot combine --open-usage with --behind",
+        ),
+        (
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: true,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+            "opening the usage window requires a native refresh",
+        ),
+        (
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: true,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+            "opening the usage window requires a native refresh",
+        ),
+        (
+            Options {
+                refresh: false,
+                redeem_free: true,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: true,
+            },
+            "free weekly reset requires a native refresh with --all-in",
+        ),
+        (
+            Options {
+                refresh: true,
+                redeem_free: true,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+            "free weekly reset requires a native refresh with --all-in",
+        ),
+    ];
+
+    for (options, expected) in cases {
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+    assert!(!dir.path().join("offers.lock").exists());
+    assert!(!by_itself(dir.path()));
+}

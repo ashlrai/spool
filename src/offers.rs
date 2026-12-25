@@ -634,6 +634,18 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         ),
         _ => {}
     }
+    ensure!(
+        !(options.open_usage && options.behind),
+        "cannot combine --open-usage with --behind"
+    );
+    ensure!(
+        options.refresh || !(options.open_usage || options.behind),
+        "opening the usage window requires a native refresh"
+    );
+    ensure!(
+        !options.redeem_free || (options.refresh && options.all_in),
+        "free weekly reset requires a native refresh with --all-in"
+    );
     let mut saved = None;
     if options.refresh || options.capture {
         ensure!(account(pool), "Track the Claude weekly subscription first");
