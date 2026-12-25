@@ -967,11 +967,18 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             todo.append(contentsOf: kids.map { ($0, inButton || r == "AXButton") })
         }
         try check(todo.isEmpty)
-        let prose = proseNodes.flatMap { [text($0,"AXValue"), text($0,"AXTitle"), text($0,"AXDescription")] }
+        var names = [AXUIElement: [String]]()
+        func nameParts(_ node: AXUIElement) -> [String] {
+            if let known = names[node] { return known }
+            let value = [text(node,"AXValue"), text(node,"AXTitle"), text(node,"AXDescription")]
+            names[node] = value
+            return value
+        }
+        let prose = proseNodes.flatMap { nameParts($0) }
             .joined(separator:" ").lowercased()
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count < 1500)
         // A charge can be named by the dialog, a picture or a group, not only in prose.
-        let labels=([modal]+items).flatMap{[text($0,"AXValue"),text($0,"AXTitle"),text($0,"AXDescription")]}
+        let labels=([modal]+items).flatMap{nameParts($0)}
             .joined(separator:" ").lowercased()
         try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}

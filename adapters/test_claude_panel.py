@@ -1003,9 +1003,11 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     guard let view = try? View() else { return false }
     pressed = []
     parentReads = [:]
+    valueReads = [:]
     let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
     precondition(parentReads.values.reduce(0,+) == 0)
+    precondition(valueReads.values.allSatisfy { $0 <= 1 })
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
