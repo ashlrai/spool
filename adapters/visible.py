@@ -143,7 +143,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     let accounts = [];
     COLLECT_ROWS
     if (!focused() || !rows.length || rows.length > 32 ||
-        rows.some(row => row.some(s => s.length > 256))) return '';
+        rows.some(row => row.some(s => Array.from(s).length > 256))) return '';
     return JSON.stringify({rows, accounts});
 })()
 """
