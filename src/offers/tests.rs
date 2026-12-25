@@ -1289,3 +1289,32 @@ fn invalid_browser_captures_do_not_lock_or_load_the_ledger() {
     assert_eq!(report["offer"]["observed_at"], at);
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
 }
+
+#[test]
+fn reserve_waits_for_an_active_reset_hold_to_end() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    view.weekly_expires_at = Some(1300);
+    view.observed_at = 140;
+    l.usage.observe(&p, WEEK, 2000, 12000, 140, 140).unwrap();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 140, true).unwrap());
+
+    view.observed_at = 171;
+    l.usage.observe(&p, WEEK, 2000, 12000, 171, 171).unwrap();
+    let mut e = decide(&p, &mut l, &view, 171, true).unwrap();
+    assert_eq!(e.state(171), "ready");
+    assert_eq!(e.hold("claude", 171), Some(221));
+
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(reserve(&l, d.path(), &view, &mut e, 171).unwrap(), None);
+    assert!(!receipt(d.path(), 1300).exists());
+    assert_eq!(e.claim.as_ref().unwrap().expires_at, 1200);
+    assert_eq!(e.hold("claude", 171), Some(221));
+
+    assert_eq!(
+        reserve(&l, d.path(), &view, &mut e, 221).unwrap(),
+        Some(1300)
+    );
+    assert!(receipt(d.path(), 1300).exists());
+    assert_eq!(e.claim.as_ref().unwrap().expires_at, 1300);
+}
