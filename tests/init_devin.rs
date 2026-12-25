@@ -991,6 +991,30 @@ fn a_corrupt_scripts_note_does_not_block_script_renewal() {
 }
 
 #[test]
+fn duplicate_ssh_alias_names_the_alias_and_how_to_fix_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "mini=reader,mini=reader",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("duplicate SSH alias mini; remove or rename one --peer"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
 fn duplicate_claude_console_reports_the_duplicate_account() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

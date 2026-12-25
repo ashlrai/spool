@@ -165,7 +165,7 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
         );
         ensure!(
             hosts.insert(host.to_ascii_lowercase()),
-            "duplicate SSH alias"
+            "duplicate SSH alias {host}; remove or rename one --peer"
         );
         validate_model(model, port)?;
         peers.push(Peer { host, model, port });
