@@ -301,9 +301,15 @@ def held(tag, rows):
 
 def merged(since):
     """What came to main since then, with commits named Spool listed individually."""
+    fields = run("git", "log", "-z", "--format=%H%x00%P%x00%an%x00%s%x00%b%x00%cI", f"{since}..HEAD").split("\0")
+    commits = list(zip(*[iter(fields)] * 6))
+    if not commits:
+        return [], []
+    # Nothing in this range was merged before its oldest commit was made.
+    day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
     try:
         rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
-                              "--json", "mergeCommit,title,body,isCrossRepository"))
+                              "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
     except (ReleaseError, ValueError):
         rows = []  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
@@ -314,10 +320,6 @@ def merged(since):
         text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, flags=re.M)[0]
         return {"commit": sha[:8], "title": title, "text": " ".join(text.split())[:most]}
 
-    fields = run("git", "log", "-z", "--format=%H%x00%P%x00%an%x00%s%x00%b", f"{since}..HEAD").split("\0")
-    commits = list(zip(*[iter(fields)] * 5))
-    if not commits:
-        return [], []
     by_sha = {row[0]: row for row in commits}
     parents = {parent for row in commits for parent in row[1].split()}
     cur = next(row[0] for row in commits if row[0] not in parents)

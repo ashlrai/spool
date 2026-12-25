@@ -874,6 +874,31 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
                     publish.checksums(bad)
 
+    def test_release_notes_read_only_the_pull_requests_since_the_last_release(self):
+        repo, read = self.root / "repo", []
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Change")
+        sha = git(repo, "rev-parse", "HEAD").strip()
+        today = datetime.now(timezone.utc).date().isoformat()
+        new = dict(mergeCommit=dict(oid=sha), title="New", body="", isCrossRepository=False, day=today)
+        pulls = [new, *[dict(new, mergeCommit=dict(oid=OLD), title="Old", day="2020-01-01")] * 500]
+
+        def run(*argv, **_):
+            if argv[0] != "gh":
+                return git(repo, *argv[1:]).strip()
+            since = next((arg.split(">=")[1] for arg in argv if arg.startswith("merged:>=")), "")
+            rows = [row for row in pulls if row["day"] >= since][:int(argv[argv.index("--limit") + 1])]
+            read.extend(rows)
+            return json.dumps(rows)
+
+        with patch.object(publish, "run", run):
+            sent, _ = publish.merged("v0.1.0")
+        self.assertEqual([change["title"] for change in sent], ["New"])
+        self.assertEqual(len(read), 1)
+
     def test_merged_reads_the_git_history_in_one_call(self):
         repo, pulls, git_calls = self.root / "repo", [], []
         repo.mkdir()
