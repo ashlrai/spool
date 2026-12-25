@@ -546,17 +546,10 @@ class Storage:
                     self.refused[given] = why
                 continue
             roots.append(root)
-        markers = {root: os.path.normcase(root) for root in roots}
-        listed = set(markers.values())
-        nested = set()
-        for root, marker in markers.items():
-            for other, above in markers.items():
-                if root != other and marker.startswith(above.rstrip(os.sep) + os.sep):
-                    nested.add(marker)
-                    break
-        unseen = set(nested)
+        listed = {os.path.normcase(root) for root in roots}
+        unseen = set(listed)
         for root in sorted(roots, key=len):
-            if markers[root] in nested and markers[root] not in unseen:
+            if os.path.normcase(root) not in unseen:
                 continue
             disk, stack = os.lstat(root).st_dev, [root]
             while stack:
