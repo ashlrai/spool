@@ -156,12 +156,14 @@ describe('site pages', { concurrency: 6 }, () => {
   }
 
   test('The story raster is pinned to the original SVG and shares its mark order', () => {
-    const sheet = readFileSync(at('logos.svg')), raster = readFileSync(at('story-logos.224ef26b.webp'))
+    const sheet = readFileSync(at('logos.svg')), raster = readFileSync(at('story-logos.67746f1c.webp'))
     const digest = bytes => createHash('sha256').update(bytes).digest('hex')
-    // Regenerate from logos.svg with Inkscape at 512×512, then encode lossless WebP.
+    // Regenerate from logos.svg with Inkscape at 512×512, quantize the RGBA sheet
+    // to 256 colors without dithering, then encode the result as lossless WebP.
     // Keep the exact source and asset hashes and the content-addressed URL in sync.
     assert.equal(digest(sheet), 'e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707')
-    assert.equal(digest(raster), '224ef26b2ad0c488dc9192f81724ebfec4cf27e8f82d9b1472d5957fd49af040')
+    assert.equal(digest(raster), '67746f1c891b52fcbb2241b2107a569ba2118c11118685da964f8b8bcbcb6d5d')
+    assert.ok(raster.length < 40000, 'keep the full-resolution sheet small on first load')
     assert.deepEqual([...sheet.toString().matchAll(/<view id="([\w-]+)"/g)].map(m => m[1]),
       [...readFileSync(at('index.html'), 'utf8').matchAll(/data-mark="([\w-]+)"/g)].map(m => m[1]))
   })
@@ -209,7 +211,7 @@ describe('site pages', { concurrency: 6 }, () => {
       if (source instanceof HTMLImageElement) {
         const path = new URL(source.src).pathname
         if (path === '/logos.svg') trace.vectors++
-        if (path === '/story-logos.224ef26b.webp' && args.length === 8) trace.crops++
+        if (path === '/story-logos.67746f1c.webp' && args.length === 8) trace.crops++
       }
       if (source instanceof HTMLCanvasElement && source.width === 128 && source.height === 128 && this.canvas.width === 1024 && args.length === 2) {
         trace.atlas = this.canvas
@@ -509,7 +511,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await context.close()
     const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
-    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.224ef26b.webp'), files.join())
+    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 

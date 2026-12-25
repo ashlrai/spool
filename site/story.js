@@ -34,7 +34,7 @@ function story(canvas) {
     beads.width = ROW * CELL
     beads.height = Math.ceil(marks.length / ROW) * CELL
     const c = beads.getContext('2d'), cell = document.createElement('canvas'), m = cell.getContext('2d')
-    // The story has a dedicated, lossless raster sheet. The ordinary logos below use
+    // The story has a dedicated, palette-optimized raster sheet. The ordinary logos below use
     // SVG fragment views; never decode or crop that shared vector resource here.
     const s = 64, loaded = sprite.complete && sprite.naturalWidth === ROW * s &&
       sprite.naturalHeight === Math.ceil(marks.length / ROW) * s
@@ -529,7 +529,7 @@ function story(canvas) {
 
   const load = (image, src) => new Promise(done => { image.onload = image.onerror = done; image.src = src })
   async function begin() {
-    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/story-logos.224ef26b.webp')])
+    const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/story-logos.67746f1c.webp')])
     // The letters decide where there is room for the picture. It does not wait for them forever.
     await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
     root.classList.toggle('calm', calm)
