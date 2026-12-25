@@ -727,14 +727,16 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             }
         }
     }
+    let supported = account(pool);
     let evidence = match saved {
         Some(offer) => Some(offer),
-        None => load_offer(state)?,
+        None if supported => load_offer(state)?,
+        None => None,
     }
     .filter(|e| e.pool_sha256 == key);
     let at = now();
     Ok(
-        json!({"version":1,"as_of":at,"pool_sha256":key,"supported":account(pool),
+        json!({"version":1,"as_of":at,"pool_sha256":key,"supported":supported,
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
         "offer":evidence,"more":table::rows(pool, state, at)}),
     )
