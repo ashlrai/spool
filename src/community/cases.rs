@@ -457,13 +457,14 @@ impl Rule {
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
         let checks = (self == Checks).then(|| runs(values));
+        let pauses = (self == Pause).then(|| starts(values)).transpose()?;
         let turns = (self == Turn).then(|| job(values)).transpose()?;
         let mut units = [None; 2];
         for (i, expected) in results.into_iter().enumerate() {
             let changed = i == 1;
             let (actual, planned) = match self {
                 Checks => (checks.unwrap()[i], None),
-                Pause => (starts(values, changed)?, None),
+                Pause => (pauses.unwrap()[i], None),
                 Turn => (turns.unwrap()[i], None),
                 _ => mix(self, values, changed)?,
             };
@@ -600,54 +601,67 @@ fn pool(mut config: Value) -> Result<Pool> {
     Ok(pool)
 }
 
-/// The minutes at which the ledger lets A and B start again after a pause.
-fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
+/// The minutes at which the ledger lets A and B start again after a pause,
+/// before and after adding one shared unit.
+fn starts([a, b, c, s]: Numbers) -> Result<[[u64; 2]; 2]> {
     const WINDOW: u64 = 5 * 3600;
-    let limit = u64::from(s) + u64::from(changed);
-    let pool = pool(json!({
-        "default":"a",
-        "groups":{"both":{"billing":"subscription","limit":1000,"slots":1,"windows":["hours"]}},
-        "windows":{"hours":{"kind":"rolling","seconds":WINDOW,"limit":limit}},
-        "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
-    }))?;
-    let mut ledger = Ledger::default();
-    let accepts = |ledger: &Ledger, id: &str, at| {
+    let setup = |limit| {
+        pool(json!({
+            "default":"a",
+            "groups":{"both":{"billing":"subscription","limit":1000,"slots":1,"windows":["hours"]}},
+            "windows":{"hours":{"kind":"rolling","seconds":WINDOW,"limit":limit}},
+            "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
+        }))
+    };
+    let accepts = |pool: &Pool, ledger: &Ledger, id: &str, at| {
         let mut next = ledger.clone();
-        next.stage_at(&pool, &[id.to_owned()], at)
+        next.stage_at(pool, &[id.to_owned()], at)
             .ok()
             .map(|_| next)
     };
+    let before = setup(u64::from(s))?;
+    let after = setup(u64::from(s) + 1)?;
+    let mut base = Ledger::default();
     let every = u64::from(c) * 60;
     let mut calls = 0;
-    while let Some(next) = accepts(&ledger, "b", calls * every) {
-        ledger = next;
+    while let Some(next) = accepts(&before, &base, "b", calls * every) {
+        base = next;
         calls += 1;
-        ensure!(calls <= limit, "the account never runs out");
+        ensure!(calls <= u64::from(s), "the account never runs out");
     }
     let stop = calls * every;
-    ledger.pause_group(&pool, "b", None, stop);
-    ensure!(
-        ledger.paused_until("both", stop).is_some(),
-        "the account is not paused"
-    );
     // Units come back only with these calls. A second earlier is too early.
     let back = (0..calls).map(|k| k * every + WINDOW);
     let times: Vec<_> = [stop]
         .into_iter()
         .chain(back.flat_map(|t| [t - 1, t]))
         .collect();
-    let start = |id| {
-        let mut times = times
-            .iter()
-            .filter(|&&at| accepts(&ledger, id, at).is_some());
-        let at = *times.next().context("the account never starts again")?;
+    let mut both = [[0; 2]; 2];
+    for (changed, (pool, slot)) in [&before, &after].into_iter().zip(&mut both).enumerate() {
+        let mut ledger = base.clone();
+        if changed == 1 {
+            ensure!(
+                accepts(pool, &ledger, "b", stop).is_none(),
+                "the account never runs out"
+            );
+        }
+        ledger.pause_group(pool, "b", None, stop);
         ensure!(
-            at.is_multiple_of(60),
-            "{id} starts before its units are back"
+            ledger.paused_until("both", stop).is_some(),
+            "the account is not paused"
         );
-        Ok(at / 60)
-    };
-    Ok([start("a")?, start("b")?])
+        let start = |id| {
+            let at = times.partition_point(|&at| accepts(pool, &ledger, id, at).is_none());
+            let at = *times.get(at).context("the account never starts again")?;
+            ensure!(
+                at.is_multiple_of(60),
+                "{id} starts before its units are back"
+            );
+            Ok(at / 60)
+        };
+        *slot = [start("a")?, start("b")?];
+    }
+    Ok(both)
 }
 
 /// Who gets the next job of a kind that both did before, before and after the change.

@@ -1517,3 +1517,42 @@ fn slower_worker_search_keeps_scanning_after_a_rejected_candidate() {
     assert!(turn.contains("for c in 1..=8_u8"), "{turn}");
     assert!(turn.contains("check(values)"), "{turn}");
 }
+
+#[test]
+fn paused_account_replay_stages_the_pause_once_and_binary_searches_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"pause-15","values":[31,2,1,32]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let record = cli(root, &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([315, 300]));
+    assert_eq!(record["evidence"]["after"], json!([314, 300]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    let per_replay = setup.matches("starts(").count();
+    let per_side = sides.matches("starts(").count();
+    assert_eq!(per_replay, 1, "called starts {per_replay} times before loop");
+    assert_eq!(per_side, 0, "called starts {per_side} times per side");
+    let starts = source
+        .split_once("fn starts([a, b, c, s]: Numbers)")
+        .expect("starts should replay both sides in one call")
+        .1
+        .split_once("\n/// Who gets the next job")
+        .unwrap()
+        .0;
+    let searches = starts.matches(".partition_point(").count();
+    assert_eq!(searches, 1, "expected binary search over restart times");
+    assert!(
+        !starts.contains(".filter(|&&at|"),
+        "restart search should not linearly scan every timestamp"
+    );
+}
