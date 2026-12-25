@@ -268,6 +268,11 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .jobName small{color:var(--quiet);font-weight:430}
 /* The same columns under every heading. The job takes the room that the short facts leave. */
 .jobs{table-layout:fixed}
+.jobs .jobModelCompact{display:none}
+/* A job's model is part of its evidence, not a truncated worker preference. */
+.jobWorkers{max-width:100%}
+.jobWorkers .inlineName>span:last-child{flex:1;min-width:0}
+.jobWorkers .modelLine>span:last-child{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
 .jobs td:nth-child(2){width:128px}
 .jobs td:nth-child(3){width:192px}
 .jobs td:nth-child(4){width:80px}
@@ -313,8 +318,12 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .railTools{flex-direction:column;align-items:center}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}
-/* The sheet of a job has what goes here. */
-@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{flex-wrap:wrap}}
+/* The sheet of a job has what goes here; its model stays with its name. */
+@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{flex-wrap:wrap}
+  .jobs .jobModelCompact{display:block;margin-top:4px}
+  .jobs .jobModelCompact:empty{display:none}
+  .jobModelCompact .jobWorkers{display:flex;flex-direction:column;align-items:stretch;gap:4px}
+  .jobModelCompact .jobWorkers .inlineName{display:flex;align-items:flex-start;white-space:normal}}
 @media(max-width:680px){:root{--pad:16px;--bar:52px}.shell.mini{--rail:52px}.mini .rail{padding:0 8px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
   .topbar .btn{padding:4px 8px}.topbar h2{font-size:22px}.view{padding-top:16px}.btn{font-size:12px}.topbar .btn{min-height:28px}}
 @media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:4px}.topbar .push{display:none}.topbar{justify-content:space-between}
