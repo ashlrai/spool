@@ -517,8 +517,10 @@ def stop(child):
         try:
             child.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=1)
+            with suppress(OSError):
+                child.kill()
+            with suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=1)
         return
     def group_exists():
         child.poll()

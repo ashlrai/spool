@@ -596,6 +596,24 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
             child.stdout.close.assert_called_once_with()
             child.wait.assert_called_once_with(timeout=0.5)
 
+    def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
+        child = Mock(pid=1234)
+        child.wait.side_effect = [subprocess.TimeoutExpired("cli", 0.5), 0]
+        child.kill.side_effect = PermissionError("exited")
+        with _DIRECT, patch.object(usage, "WINDOWS", True):
+            usage.stop(child)
+        self.assertEqual(child.wait.call_count, 2)
+
+        stuck = Mock(pid=1234)
+        stuck.wait.side_effect = [
+            subprocess.TimeoutExpired("cli", 0.5),
+            subprocess.TimeoutExpired("cli", 1),
+        ]
+        with _DIRECT, patch.object(usage, "WINDOWS", True):
+            usage.stop(stuck)
+        stuck.kill.assert_called_once_with()
+        self.assertEqual(stuck.wait.call_count, 2)
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch", why=NO_READING)
