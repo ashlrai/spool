@@ -354,6 +354,8 @@ def inventory(usage):
                 info["usage"] = "timeout"
             else:
                 return unavailable("timeout")
+        if str(exc) == "invalid_response" and info["cli"] == "ok":
+            info["usage"] = "invalid_response"
         if str(exc) == "oversized":
             if info["cli"] == "ok":
                 info["usage"] = "invalid_response"
