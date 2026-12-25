@@ -374,7 +374,9 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         .parent()
         .context("missing pool directory")?
         .join(".spool");
-    let valid_paths = state.symlink_metadata().is_ok_and(|m| m.is_dir());
+    if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Ok(hold("invalid_paths"));
+    }
     let token = env::var(TOKEN)
         .ok()
         .map(|v| v.trim().to_owned())
@@ -383,7 +385,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
     );
-    if token.is_none() && valid_paths && unclaimed_only {
+    if token.is_none() && unclaimed_only {
         if load(pool, &state).ok().flatten().is_some_and(|t| {
             t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
         }) {
@@ -397,7 +399,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         }
     }
     if token.is_none()
-        && valid_paths
         && let Action::Reconcile {
             ref review,
             ref timestamp,
@@ -421,7 +422,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         }
     }
     if token.is_none()
-        && valid_paths
         && matches!(
             opts.action,
             Action::Reconcile { .. } | Action::Check { pending: true, .. }
@@ -431,7 +431,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("local_hold"));
     }
     if token.is_none()
-        && valid_paths
         && matches!(opts.action, Action::Replies { .. })
         && load(pool, &state).ok().flatten().is_some_and(|t| {
             t.pool_sha256 == scope
@@ -446,9 +445,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));
     };
-    if !valid_paths {
-        return Ok(hold("invalid_paths"));
-    }
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that

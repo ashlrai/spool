@@ -438,6 +438,18 @@ fn missing_local_state_is_an_invalid_path() {
 }
 
 #[test]
+fn missing_local_state_reports_invalid_paths_before_slack_authorization() {
+    let f = Fixture::setup();
+    fs::rename(
+        f.root.path().join(".spool"),
+        f.root.path().join("state-away"),
+    )
+    .unwrap();
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("invalid_paths"));
+    assert_eq!(receipt(f.slack("check"), 1), hold("invalid_paths"));
+}
+
+#[test]
 fn an_explicit_worker_environment_cannot_receive_slack_authorization() {
     let f = Fixture::setup();
     let mut cmd = f.command("doctor --live");
