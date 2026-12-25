@@ -2395,6 +2395,16 @@ fn machine_scans_reject_model_server_names_that_are_not_plain_labels() {
 
 #[cfg(unix)]
 #[test]
+fn a_peer_scan_opens_no_configured_port_forwards() {
+    let p = Pool::new();
+    p.stub("ssh", &sign_ins(p.now));
+    p.ok(&["access", "--host", PEER, "--refresh"]);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_machine_scan_says_how_to_recover() {
     let p = Pool::new();
     let offline = ["compute", "--host", PEER];
