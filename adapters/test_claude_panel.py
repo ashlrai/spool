@@ -204,6 +204,7 @@ precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--re
 precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
 precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
+precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
 precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))

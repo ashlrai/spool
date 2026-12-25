@@ -1097,7 +1097,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .automation:
         return "macOS Automation permission for Google Chrome is not granted for this program. Run `spool browser access`, then allow Automation with `--request automation --expect-pool POOL_SHA256`.\n"
     case .chromeNotRunning:
-        return "Google Chrome is not running. Open Chrome and leave one signed-in copy of \(page) alone in a normal window that is not minimized.\n"
+        return "Google Chrome is not running. Open Chrome and leave one signed-in copy of \(page) alone in a normal window that is not minimized; then try again.\n"
     case .chromeActive:
         return "Skipped background refresh because Google Chrome is active. Switch away from Chrome or run without `--behind`.\n"
     case .pageMissing:
