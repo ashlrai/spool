@@ -951,6 +951,50 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((result["state"], result["detail"]), ("failed", "invalid_metadata"))
         self.assertEqual(opened, [])
 
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_restart_wait_reads_an_unchanged_bundle_only_at_the_end(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        install = u.mac_app("grok-bot")
+        clock = {"now": 0.0}
+
+        def monotonic():
+            return clock["now"]
+
+        def sleep(seconds):
+            clock["now"] += seconds
+
+        def command(argv, cwd, **rest):
+            name = Path(argv[0]).name
+            if name == "ps":
+                return b""
+            if name == "osascript":
+                return b"10"
+            if name in {"codesign", "open"}:
+                return b""
+            raise AssertionError(argv)
+
+        read = u.bounded
+        reads = []
+
+        def counted(path):
+            if path == bot / "Contents/Info.plist":
+                reads.append(path)
+            return read(path)
+
+        with (
+            patch.object(u, "command", side_effect=command),
+            patch.object(u, "alive", return_value=False),
+            patch.object(u, "PATIENCE", 10),
+            patch.object(u.time, "monotonic", monotonic),
+            patch.object(u.time, "sleep", sleep),
+            patch.object(u, "bounded", counted),
+        ):
+            result = u.restart(install, "1.15.0", False)
+        self.assertEqual(
+            (result["state"], result["detail"]), ("failed", "restart_brought_nothing")
+        )
+        self.assertEqual(len(reads), 2)
+
     def test_restart_script_names_the_way_to_retry(self):
         self.assertIn("if (Number(all.count) === 0) return 'open_app_before_retry'", u.QUIT)
         self.assertIn(
