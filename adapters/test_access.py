@@ -960,6 +960,22 @@ class Readiness(unittest.TestCase):
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
 
+    def test_invalid_arguments_with_a_closed_stderr_still_exit_with_status_two(self):
+        class Closed(io.StringIO):
+            def write(self, s):
+                raise BrokenPipeError()
+
+        patches = (patch.object(sys, "argv", [access.__file__, "PRIVATE"]),
+                   patch.object(sys, "stderr", Closed()))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        source = Path(access.__file__).read_text()
+        with self.assertRaises(SystemExit) as ended:
+            exec(compile(source, access.__file__, "exec"),
+                 {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 2)
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)

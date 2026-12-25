@@ -421,16 +421,19 @@ if __name__ == "__main__":
     helping = sys.argv[1:] in (["-h"], ["--help"])
     if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
-        if not helping:
+        usage = (f"access.py takes names of programs ({names}), or none to check all. "
+                 "It prints the sign-in status of each as JSON.")
+        if helping:
+            try:
+                print(usage, flush=True)
+            except BrokenPipeError:
+                closed_pipe("usage")
+            raise SystemExit(0)
+        with suppress(BrokenPipeError):
             print("No programs were checked: at least one name is not a valid program name.",
                   file=sys.stderr)
-        try:
-            print(f"access.py takes names of programs ({names}), or none to check all. "
-                  "It prints the sign-in status of each as JSON.",
-                  file=sys.stdout if helping else sys.stderr, flush=helping)
-        except BrokenPipeError:
-            closed_pipe("usage")
-        raise SystemExit(0 if helping else 2)
+            print(usage, file=sys.stderr)
+        raise SystemExit(2)
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
     except BrokenPipeError:
