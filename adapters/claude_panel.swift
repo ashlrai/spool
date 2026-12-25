@@ -335,18 +335,20 @@ func grokRows<Element>(
                 next = .weekly
             }
         case "AXButton", "AXPopUpButton":
-            if scope == .navigation && hasName(node,account) {
+            if scope == .navigation {
                 try check(field(node,kAXElementBusyAttribute) == nil)
-                accounts += 1
+                if hasName(node,account) { accounts += 1 }
             }
             continue
         case "AXLevelIndicator", "AXProgressIndicator":
             if scope == .weekly { bars.append(node) }
             continue
         case "AXStaticText":
-            if scope == .weekly, let line = field(node,"AXValue"), line.hasPrefix("Resets") {
+            if scope == .weekly {
                 try check(field(node,kAXElementBusyAttribute) == nil)
-                resets.append(line)
+                if let line = field(node,"AXValue"), line.hasPrefix("Resets") {
+                    resets.append(line)
+                }
             }
             continue
         case "AXWebArea":
@@ -422,9 +424,10 @@ func grantRows<Element: Equatable>(
         }
         let control = ["AXButton","AXPopUpButton","AXLink","AXComboBox"].contains(role)
         if control || ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].contains(kind) {
+            try check(field(node,kAXElementBusyAttribute) == nil)
             let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
             if role == "AXPopUpButton" && title.utf8.elementsEqual(account.utf8) {
-                try check(field(node,kAXElementBusyAttribute) == nil && (description.isEmpty || description == title))
+                try check(description.isEmpty || description == title)
                 accounts += 1
             } else {
                 for name in [title,description] where !name.isEmpty {
@@ -466,8 +469,8 @@ func grantRows<Element: Equatable>(
             var leaves = try items(cell)
             if !openAI && index == 2 {
                 let info = try leaves.popLast().unwrap()
-                try check(field(info,"AXRole") == "AXPopUpButton" && field(info,"AXTitle") == "More info"
-                          && field(info,"AXDescription") == "More info")
+                try check(field(info,"AXRole") == "AXPopUpButton" && field(info,kAXElementBusyAttribute) == nil
+                          && field(info,"AXTitle") == "More info" && field(info,"AXDescription") == "More info")
             }
             try check(try value(only(leaves)) == headings[index])
         }

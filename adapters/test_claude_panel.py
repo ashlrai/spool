@@ -673,6 +673,32 @@ invalid(bar,"AXDescription",["Used",nil])
 invalid(bar,"AXValue",["1","2% used",nil])
 invalid(bar,"AXValueDescription",["1","2% used",nil])
 for node in [area,main,nav,button,panel,bar,reset] { invalid(node,kAXElementBusyAttribute,["busy"]) }
+// A busy control in navigation or busy text in the weekly panel is still loading,
+// not an account mismatch or a settled reading.
+let busyNavButton = Node("AXButton")
+busyNavButton.fields[kAXElementBusyAttribute] = "busy"
+nav.items.append(busyNavButton)
+precondition(result() == nil)
+nav.items.removeLast()
+button.fields["AXTitle"] = ""
+button.fields[kAXElementBusyAttribute] = "busy"
+do {
+    _ = try grokRows(area,account:label,field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected unavailable for busy account button")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+button.fields["AXTitle"] = label
+button.fields[kAXElementBusyAttribute] = nil
+let busyText = Node("AXStaticText")
+busyText.fields["AXValue"] = "Loading"
+busyText.fields[kAXElementBusyAttribute] = "busy"
+panel.items.append(busyText)
+precondition(result() == nil)
+panel.items.removeLast()
+precondition(result() == expected)
 invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
                          "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
 for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel,credits),
@@ -948,6 +974,28 @@ precondition(grantError() == .partialGrants)
 table.items = [headers]
 precondition(grantError() == .unavailable)
 table.items = complete
+precondition(capture() == expected)
+// Busy controls are still loading, not an account mismatch or a complete page.
+let busyControl = Node("AXButton")
+busyControl.fields[kAXElementBusyAttribute] = "busy"
+main.items.append(busyControl)
+precondition(grantError() == .unavailable)
+main.items.removeLast()
+let busyFilter = Node("AXPopUpButton",[],"Filters")
+busyFilter.fields[kAXElementBusyAttribute] = "busy"
+main.items.append(busyFilter)
+precondition(grantError() == .unavailable)
+main.items.removeLast()
+button.fields["AXTitle"] = ""
+button.fields[kAXElementBusyAttribute] = "busy"
+precondition(grantError() == .unavailable)
+button.fields["AXTitle"] = label
+button.fields[kAXElementBusyAttribute] = nil
+if !openAI {
+    info.fields[kAXElementBusyAttribute] = "busy"
+    precondition(grantError() == .unavailable)
+    info.fields[kAXElementBusyAttribute] = nil
+}
 precondition(capture() == expected)
 let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"] :
                            ["Extra","$1.00 of $2.00","API","Feb 1, 2030","Jan 2, 2030"])
