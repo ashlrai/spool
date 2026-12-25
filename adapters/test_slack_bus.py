@@ -376,6 +376,30 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
+        cases = [
+            ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
+            ("oversize", "π" * 2049), ("non_string", None),
+        ]
+        base = dict(ROUTE, pool_sha256="0" * 64, id="issue", expect="2" * 64)
+        for name, text in cases:
+            packet = dict(base, text=text)
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            with self.subTest(text=name):
+                with patch.object(bus, "connected", return_value=(USER, 1700000000)) as connected:
+                    with patch.object(bus, "api") as api:
+                        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                            bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                        self.assertEqual(calls, ["preview"])
+                        connected.assert_not_called()
+                        api.assert_not_called()
+
     def test_untrusted_service_bodies_never_enter_mail_or_trigger_redirects(self):
         with self.assertRaises(bus.Hold):
             bus.decode(b'{"ok":true,"ok":false}')

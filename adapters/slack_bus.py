@@ -300,7 +300,10 @@ def proof(packet, row, reply=False, senders=None):
 def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
-    text = html.escape(preview["text"], quote=False)
+    text = preview.get("text")
+    check(isinstance(text, str) and text.strip() and len(text.encode("utf8")) <= 4096
+          and all(sign.isprintable() or sign in "\n\t" for sign in text))
+    text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
