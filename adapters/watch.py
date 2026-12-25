@@ -44,10 +44,10 @@ class Refused(ValueError):
 def locate(path, kind):
     try:
         return path.resolve(strict=True)
-    except FileNotFoundError:
-        raise Refused("missing", kind) from None
     except PermissionError:
         raise Refused("unreadable", kind) from None
+    except (OSError, RuntimeError):
+        raise Refused("missing", kind) from None
 
 
 def contained(parent, name, kind):

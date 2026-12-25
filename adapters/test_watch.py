@@ -307,6 +307,29 @@ class WatchTests(unittest.TestCase):
         )
         self.assertNotIn("add ", self.calls.read_text())
 
+    def test_unresolvable_startup_input_is_named(self):
+        loop = self.root / "loop"
+        loop.symlink_to(loop)
+        for bad in (loop, self.pool / "child"):
+            for option, kind in (
+                ("--spool", "spool"),
+                ("--pool", "pool"),
+                ("--mission", "mission"),
+            ):
+                with self.subTest(bad=bad, kind=kind):
+                    (refusal,) = self.once(option, bad, code=2)
+                    self.assertEqual(
+                        refusal,
+                        dict(
+                            version=1,
+                            event="refused",
+                            reason="missing",
+                            component=kind,
+                            action="restore it or correct its path, then restart watch",
+                        ),
+                    )
+        self.assertFalse(self.calls.exists())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)
