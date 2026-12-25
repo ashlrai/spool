@@ -1466,7 +1466,7 @@ def inspect(tool, args, scan):
                 return None, report("missing", "not_found")
             if not install.current:
                 return install, report("manual", "version_not_reported", install)
-            ready = downloaded(install) if install.app else None
+            ready = downloaded(install) if install.app and install.manager == "app" else None
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)
