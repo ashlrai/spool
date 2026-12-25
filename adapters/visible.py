@@ -180,14 +180,18 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
-        if (!visible(b) || b.closest('form') ||
+        if (b.closest('form') ||
             b.querySelector('input,textarea,select,[contenteditable]')) continue;
         const name = text(b);
-        if ([name, b.getAttribute('aria-label') || ''].some(v =>
-            /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
+        const paging = [name, b.getAttribute('aria-label') || ''].some(v =>
+            /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
-        if (name && name.length <= 128 &&
-            !b.closest('table,[role="menu"],[role="listbox"]')) accounts.push(name);
+        const candidate = name && name.length <= 128 &&
+            !b.closest('table,[role="menu"],[role="listbox"]');
+        if (!paging && !candidate) continue;
+        if (!visible(b)) continue;
+        if (paging) return '';
+        accounts.push(name);
         if (accounts.length > 64) return '';
     }
 """

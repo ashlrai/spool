@@ -589,6 +589,31 @@ for (const role of ["menu", "listbox"]) {
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_irrelevant_buttons_skip_visibility_checks(self):
+        harness = r"""
+function project() {
+    let checks = 0;
+    const button = (value, area) => ({value, getAttribute:() => null, querySelector:() => null,
+        closest:s => area && s.includes(area) ? {} : null});
+    const visible = () => { checks++; return true; };
+    const text = b => b.value, accounts = [];
+    const buttons = [button("Selected Org")];
+    for (let i = 0; i < 10; i++) {
+        buttons.push(button("Action " + i, "table"));
+        buttons.push(button("Submit " + i, "form"));
+        buttons.push(button("Option " + i, '[role="menu"]'));
+        buttons.push(button(""));
+    }
+    const document = {querySelectorAll:() => buttons};
+    BODY
+    return {checks, accounts};
+}
+const {checks, accounts} = project();
+if (JSON.stringify(accounts) !== '["Selected Org"]') process.exit(1);
+if (checks !== 1) process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_meter_without_a_reset_does_not_hide_the_only_known_one(self):
         harness = r"""
 const all = e => [e, ...e.kids.flatMap(all)];
