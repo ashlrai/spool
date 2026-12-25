@@ -254,7 +254,14 @@ def inventory(included_only=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Devin inventory deadline exceeded")
-            with tempfile.TemporaryFile(dir=tmp) as f:
+            try:
+                output = tempfile.TemporaryFile(dir=tmp)
+            except OSError as err:
+                raise FailedCommand(
+                    "Could not create temporary storage for Devin output; "
+                    "check the temporary directory and free disk space and try again"
+                ) from err
+            with output as f:
                 try:
                     result = subprocess.run(
                         [binary, *args],
