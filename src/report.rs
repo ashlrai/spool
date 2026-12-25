@@ -169,6 +169,8 @@ pub fn table(report: &Value) -> String {
         .is_some_and(|c| c.values().any(|ok| *ok == false));
     let mut unread = false;
     let mut unobserved = vec![];
+    let mut doubted = vec![];
+    let mut doubted_refresh = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
@@ -208,6 +210,8 @@ pub fn table(report: &Value) -> String {
                 .unwrap_or(e)
                 .to_owned()
         } else if row["doubt"] == true {
+            doubted.push(id.as_str());
+            doubted_refresh |= row["reads"] == true;
             "reading it once more".to_owned()
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
@@ -248,6 +252,19 @@ pub fn table(report: &Value) -> String {
             "\nNo collector reads {}. Use spool observe, or what this page names:\n  \
              https://github.com/ashlrai/spool/blob/main/docs/usage.md#where-the-numbers-come-from",
             unobserved.join(", ")
+        )
+        .unwrap();
+    }
+    if !doubted.is_empty() {
+        let how = if doubted_refresh {
+            "spool usage --refresh"
+        } else {
+            "spool observe"
+        };
+        write!(
+            text,
+            "\nEarly reset reported for {}. No units are offered until a second reading confirms it. Run {how} in a minute.",
+            doubted.join(", ")
         )
         .unwrap();
     }

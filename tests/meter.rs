@@ -1282,3 +1282,42 @@ fn usage_table_scans_the_account_list_once() {
     let source = include_str!("../src/report.rs");
     assert_eq!(source.matches(r#"report["accounts"]"#).count(), 1);
 }
+
+#[test]
+fn usage_table_explains_an_early_reset_in_doubt_and_how_to_confirm_it() {
+    let f = Fixture::new();
+    let root = f.dir.path();
+    let (old, new) = (now() + 3600, now() + 5 * 86_400);
+    let write_sample = |bps: u64, end: u64| {
+        let mut sample = f.sample.clone();
+        sample["observed_at"] = json!(now());
+        sample["windows"]["account"] = json!({"remaining_bps": bps, "reset_at": end});
+        fs::write(root.join("sample"), sample.to_string()).unwrap();
+    };
+    let table = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+        stdout
+    };
+    write_sample(0, old);
+    f.cli(&["usage", "--refresh"], "", 0);
+    write_sample(10_000, new);
+    let doubted = table();
+    assert!(
+        doubted.contains("Early reset reported for account."),
+        "{doubted}"
+    );
+    assert!(
+        doubted.contains("Run spool usage --refresh in a minute."),
+        "{doubted}"
+    );
+    age(&f, 35);
+    let confirmed = table();
+    assert!(!confirmed.contains("Early reset reported"), "{confirmed}");
+}
