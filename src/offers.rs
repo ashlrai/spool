@@ -341,9 +341,8 @@ fn decide(
     let old = saved.filter(|e| e.pool_sha256 == key);
     // `key` is the hash of this pool, made once by the caller.
     let week = current_week(pool, l, at);
-    let coupled = week.is_some_and(|(reset_at, bps)| {
-        reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
-    });
+    let coupled = week
+        .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps));
     let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
