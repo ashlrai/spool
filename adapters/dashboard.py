@@ -230,6 +230,10 @@ class CaptureFailed(ValueError):
     """The page reader raised an error before returning any readings."""
 
 
+class ReadingsMalformed(ValueError):
+    """The page reader returned rows outside the provider's format."""
+
+
 class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
 
@@ -481,9 +485,14 @@ def main():
             rows = capture(args.browser, args.source, args.account)
         except (Exception, SystemExit):
             raise CaptureFailed() from None
-    observation = json.dumps(
-        normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
-    )
+    try:
+        observation = json.dumps(
+            normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
+        )
+    except ValueError as error:
+        if type(error) is ValueError:
+            raise ReadingsMalformed() from None
+        raise
     try:
         # print() silently does nothing when standard output was closed at startup.
         require(sys.stdout is not None)
@@ -514,6 +523,11 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page reader raised an error before returning readings. "
             "Check the browser connection and the focused page, then run again."
+        )
+    except ReadingsMalformed:
+        sys.exit(
+            "No observation. The page was read, but its rows do not match the provider's format. "
+            "Check the focused page, account, grant and displayed time zone."
         )
     except MeterMissing as error:
         sys.exit(

@@ -248,6 +248,23 @@ class Dashboard(unittest.TestCase):
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("Check the focused page, account, grant", raised.exception.code)
 
+    def test_command_says_when_page_rows_are_malformed(self):
+        rows = [["This week", None, "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("rows do not match the provider's format", raised.exception.code)
+        self.assertIn("Check the focused page", raised.exception.code)
+
     def test_page_reader_exit_is_reported_as_a_capture_failure(self):
         def capture(browser, source, account):
             raise SystemExit("page secret: hidden meter")
