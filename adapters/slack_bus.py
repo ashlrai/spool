@@ -315,14 +315,14 @@ def publish(local, token, msg, digest, sender):
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
     packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
-    check(packet == preview, "preview_changed")
-    body = {
-        "channel": packet["target"], "text": text, "mrkdwn": False,
-        "parse": "none", "unfurl_links": False, "unfurl_media": False,
-    }
-    if thread is not None:
-        body.update(thread_ts=thread, reply_broadcast=False)
     try:
+        check(packet == preview, "preview_changed")
+        body = {
+            "channel": packet["target"], "text": text, "mrkdwn": False,
+            "parse": "none", "unfurl_links": False, "unfurl_media": False,
+        }
+        if thread is not None:
+            body.update(thread_ts=thread, reply_broadcast=False)
         response = api(token, "chat.postMessage", body)
         sent = response.get("message")
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)

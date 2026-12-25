@@ -460,6 +460,20 @@ class SlackTests(unittest.TestCase):
                     bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual(held.exception.details, details)
 
+    def test_claim_mismatch_after_claiming_says_to_reconcile(self):
+        preview = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        claimed = dict(preview, text=BODY + "!")
+
+        def call(action, msg, digest=None, data=None, **kw):
+            return claimed if action == "claim" else preview
+
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "preview_changed") as held:
+                bus.publish(SimpleNamespace(call=call), TOKEN, "issue", preview["expect"], USER)
+        self.assertEqual(held.exception.details, {"next": "reconcile"})
+        api.assert_not_called()
+
     def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
         cases = [
             ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
