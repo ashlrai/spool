@@ -514,6 +514,27 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_inaccessible_helper_status_is_refused_not_missing(self):
+        real_lstat = Path.lstat
+
+        def deny(path, *args, **kwargs):
+            if os.fspath(path) == os.fspath(desktop.HELPER):
+                raise PermissionError("denied")
+            return real_lstat(path, *args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.object(Path, "lstat", deny),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("is not readable", err.getvalue())
+        self.assertNotIn("missing", err.getvalue())
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_panel_reads_helper_status_once(self):
         reads = []
         real_stat, real_lstat = Path.stat, Path.lstat

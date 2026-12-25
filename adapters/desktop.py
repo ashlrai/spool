@@ -72,8 +72,10 @@ def regular_file(path):
     # lstat so a symlink, writable helper, or writable folder cannot run beside this adapter.
     try:
         info = path.lstat()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError:
+        return False
     try:
         folder = path.parent.lstat()
     except OSError:
