@@ -683,6 +683,33 @@ class Dashboard(unittest.TestCase):
                 self.assertIn("the command is invalid", raised.exception.code)
                 capture.assert_not_called()
 
+    def test_timezone_keys_cannot_reach_files_outside_the_zone_database(self):
+        keys = []
+
+        def load(key):
+            keys.append(key)
+            raise ValueError()
+
+        for key in (
+            "../Outside",
+            "/outside",
+            "America//New_York",
+            "America/../New_York",
+            "America/New_York/",
+        ):
+            keys.clear()
+            argv = [
+                "dashboard.py", "claude", "--browser", "safari",
+                "--timezone", key, "--map", "This week=main",
+            ]
+            with self.subTest(key=key), \
+                    mock.patch.dict(D["main"].__globals__, {"ZoneInfo": load}), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(D["InvalidCommand"]) as raised:
+                D["main"]()
+            self.assertIn("not a valid IANA time zone", str(raised.exception))
+            self.assertEqual(keys, [])
+
     def test_help_explains_credit_mapping_for_api_grants(self):
         output = io.StringIO()
         with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \

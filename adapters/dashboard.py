@@ -390,6 +390,7 @@ def main():
             except ValueError:
                 raise InvalidCommand(message)
     try:
+        require(re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", args.timezone))
         zone = ZoneInfo(args.timezone)
     except Exception:
         raise InvalidCommand(
