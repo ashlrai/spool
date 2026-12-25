@@ -342,6 +342,19 @@ fn empty_examples_are_refused() {
 }
 
 #[test]
+fn empty_examples_error_says_what_happened_and_what_to_do() {
+    let failed = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
+    let error = failed.expect_err("empty examples were accepted");
+    let message = error
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+        .unwrap();
+    assert!(message.contains("no valid examples were given"), "{message}");
+    assert!(message.contains("pass at least one valid example"), "{message}");
+}
+
+#[test]
 fn odd_text_generates_pieces_when_given_no_valid_examples() {
     let mut rng = odd::Odd::new(1);
     let empty: &[&[u8]] = &[];
