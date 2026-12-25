@@ -366,6 +366,15 @@ class PacketTests(unittest.TestCase):
                     self.assertIn("preview", calls[0])
                     self.assertEqual(calls[1:], [[bus.SHORTCUTS, "list"]])
 
+    def test_oversized_shortcut_list_is_not_matched(self):
+        name = "Spool iMessage - instinct"
+        names = b"x" * (1024 * 1024) + b"\n" + name.encode("utf-8") + b"\n"
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=listed):
+            self.assertFalse(bus.available(name))
+
     def test_available_scans_large_shortcut_list_without_splitting_every_line(self):
         name = "Spool iMessage - instinct"
         needle = name.encode("utf-8")
