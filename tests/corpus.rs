@@ -394,6 +394,55 @@ fn a_reader_that_hangs_cleaning_up_after_a_panic_times_out() {
 }
 
 #[test]
+fn cleanup_timeout_says_cleanup_hung_and_what_to_do() {
+    use std::{
+        sync::{Arc, Condvar, Mutex, mpsc},
+        time::Duration,
+    };
+    struct Guard(Arc<(Mutex<bool>, Condvar)>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let (lock, wake) = &*self.0;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        }
+    }
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let guard = Guard(gate.clone());
+    let check = move || {
+        odd::each_within(
+            vec!["[1]".to_string()],
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(200),
+        );
+    };
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || {
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+            .expect_err("a reader that hung during cleanup was accepted");
+        let message = error
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| error.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap();
+        let _ = done.send(message);
+    });
+    let message = end.recv_timeout(Duration::from_secs(5)).unwrap();
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    assert!(
+        message.contains("reader did not finish cleaning up"),
+        "{message}"
+    );
+    assert!(message.contains("make reader cleanup return"), "{message}");
+}
+
+#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;
