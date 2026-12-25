@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 
 import fence
@@ -456,6 +457,54 @@ class CommandTests(unittest.TestCase):
                 patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
             fence.serve({}, 0)
         self.assertLess(reads, 500)
+
+    def test_finished_calls_are_released_behind_a_running_call(self):
+        made, released = [], []
+
+        class Command:
+            def __init__(self, request):
+                self.request = request
+                self.ends = time.monotonic() + (100 if request == 1 else 200)
+
+            def read(self):
+                return b""
+
+            def stop(self):
+                pass
+
+            def result(self):
+                return {"ok": True}
+
+        def make_call(request, *args):
+            call = Command(request)
+            made.append((request, weakref.ref(call)))
+            return call
+
+        step, reads = 0, 0
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(1, 6)
+        )
+
+        def choose(read, *_):
+            nonlocal step
+            step += 1
+            if step == 2:
+                return [call for call in read if call != 0 and call.request != 1], [], []
+            return [0], [], []
+
+        def read_stdin(fd, size):
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return lines
+            released.extend(reference() is None for request, reference in made if request != 1)
+            return b""
+
+        with patch("fence.Call", make_call), patch("select.select", choose), patch("os.read", read_stdin), \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(released, [True] * 4)
 
     def test_no_clock_is_read_when_no_call_waits_on_time(self):
         pings = [(json.dumps(dict(id=number, method="ping")) + "\n").encode() for number in range(100)]
