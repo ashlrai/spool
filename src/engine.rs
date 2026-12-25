@@ -1359,7 +1359,12 @@ impl Engine<'_> {
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
-            bail!(NoEligibleAction(nobody(pool, self.mission, excluded, &input_rejections)));
+            bail!(NoEligibleAction(nobody(
+                pool,
+                self.mission,
+                excluded,
+                &input_rejections
+            )));
         }
         Ok(Choice {
             why: match pin {
@@ -2500,7 +2505,10 @@ mod tests {
             assert!(ledger.pending.is_empty());
             let mut fits = pool.clone();
             fits.resources.get_mut("b").unwrap().context_bytes = needed;
-            let engine = Engine { pool: &fits, ..engine };
+            let engine = Engine {
+                pool: &fits,
+                ..engine
+            };
             let choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 100)?;
             assert_eq!(choice.action, "b");
             assert!(ledger.pending.is_empty());

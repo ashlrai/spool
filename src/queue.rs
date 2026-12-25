@@ -1508,7 +1508,9 @@ fn brief(report: &mut Value, omitted: usize) {
             ],
         );
         // What it waits for, in one line. A reason says more than who got it.
-        if !finished(job) && let Some(why) = job["why"].as_str() {
+        if !finished(job)
+            && let Some(why) = job["why"].as_str()
+        {
             if job["reason"].is_null() {
                 row["why"] = json!(improve::line(why, show::CELL - 1));
             } else if job["reason"] == "no_eligible_route"
