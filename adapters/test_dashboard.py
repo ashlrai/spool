@@ -965,3 +965,23 @@ class Dashboard(unittest.TestCase):
             (4000, int(datetime.datetime(2030, 1, 5, 14, 23, tzinfo=ZONE).timestamp())),
         )
         self.assertEqual(zone.conversions, 2)
+
+    def test_map_error_and_help_explain_weekly_mapping_for_grok(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "grok", "--browser", "safari", "--timezone",
+            "America/New_York", "--map", "This week=plan",
+        ]
+        with mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("weekly=WINDOW for grok", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as raised:
+            D["main"]()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("weekly=WINDOWforgrok", "".join(output.getvalue().split()))
