@@ -243,6 +243,11 @@ class ComputeTests(unittest.TestCase):
         row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(row["model_servers"], [])
 
+    def test_ollama_runner_processes_count_toward_ollama_memory(self):
+        rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]
+        self.assertEqual(m.model_servers(rows),
+                         [dict(name="Ollama", memory_bytes=2 * m.GIB, cpu_ms=1000)])
+
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"

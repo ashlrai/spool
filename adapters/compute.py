@@ -32,8 +32,9 @@ SPOOL_VERSION = re.compile(
 
 # Programs that keep models in memory for others, by how their command starts.
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
-           "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio"}
-SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama|omlx|llama-server|mlx_lm|vllm)"
+           "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio",
+           "ollama_llama_server": "Ollama"}
+SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)"
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 
 
