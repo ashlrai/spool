@@ -240,9 +240,14 @@ pub(crate) fn forecast(
     if !damaged.is_empty() || !unreadable.is_empty() {
         let mut next = String::new();
         if !damaged.is_empty() {
+            // A few names are enough to start on. `unreadable` counts them all.
+            let more = damaged.len().saturating_sub(3);
+            let mut named = damaged[..damaged.len() - more].join(", ");
+            if more > 0 {
+                named.push_str(&format!(" and {more} more"));
+            }
             next.push_str(&format!(
-                "No usable times for saved jobs: {}. Inspect each with spool queue status ID. ",
-                damaged.join(", ")
+                "No usable times for saved jobs: {named}. Inspect each with spool queue status ID. "
             ));
         }
         if !unreadable.is_empty() {

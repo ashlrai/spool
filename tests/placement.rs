@@ -611,6 +611,28 @@ fn forecast_reports_a_failed_check_with_a_trailing_event() {
 }
 
 #[test]
+fn forecast_names_only_a_few_of_many_damaged_jobs() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(40);
+    let jobs: Vec<_> = (0..30).map(|i| format!("job{i}")).collect();
+    for job in &jobs {
+        f.add(job, &["a"]);
+    }
+    assert_eq!(f.drain()["counts"], json!({"verified":30}));
+    for job in &jobs {
+        let path = format!(".spool/queue/jobs/{job}/mission.json");
+        fs::remove_file(f.dir.path().join(path)).unwrap();
+    }
+    let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
+    assert_eq!(plan["forecast"]["unreadable"], 30);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    let (_, rest) = next.split_once("saved jobs: ").unwrap();
+    let (named, _) = rest.split_once(". Inspect").unwrap();
+    assert_eq!(named.split(", ").count(), 3, "{next}");
+    assert!(named.ends_with(" and 27 more"), "{next}");
+}
+
+#[test]
 fn forecast_explains_unreadable_queue_entries() {
     let f = Fleet::new();
     f.add("broken", &["a"]);
