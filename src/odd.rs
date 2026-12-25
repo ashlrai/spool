@@ -182,7 +182,9 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
+    let copied: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
+    drop(valid);
+    let valid = copied;
     let given = Arc::new(Mutex::new((0usize, 0usize)));
     let (done, end) = mpsc::channel::<()>();
     let now = given.clone();
