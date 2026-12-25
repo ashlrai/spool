@@ -509,6 +509,19 @@ fn an_unmatched_reading_does_not_report_a_free_reset() {
 }
 
 #[test]
+fn a_changed_pool_still_rejects_an_out_of_order_reading() {
+    let (mut p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    p.groups.get_mut("claude").unwrap().limit += 1;
+    view.observed_at = 90;
+    let error = decide(&p, &mut l, &view, 100, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading is older than the last saved one; take a new reading"
+    );
+}
+
+#[test]
 fn an_out_of_order_reading_explains_what_happened_and_what_to_do() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());

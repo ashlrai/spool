@@ -285,16 +285,14 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
     );
     ensure!(p.valid(at), "expired or malformed usage panel");
     let signature = hash(pool)?;
-    let old = l
-        .claude_offer
-        .as_ref()
-        .filter(|e| e.pool_sha256 == signature);
+    let saved = l.claude_offer.as_ref();
     // A saved time still in the future means the clock was set back. It
     // cannot order readings, and is never fresh enough to confirm one.
     ensure!(
-        old.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
+        saved.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
         "Claude usage reading is older than the last saved one; take a new reading"
     );
+    let old = saved.filter(|e| e.pool_sha256 == signature);
     let coupled = matched(pool, l, p, at);
     let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
