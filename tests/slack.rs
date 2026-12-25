@@ -505,6 +505,9 @@ if mode == 'malformed':
     print(token, file=sys.stderr)
     print(json.dumps(dict(state='connected', sender='U0000000000', extra=token)))
     sys.exit()
+if mode == 'token_label':
+    print(json.dumps(dict(state='connected', sender='U0000000000', workspace_name=token)))
+    sys.exit()
 if mode == 'unknown':
     print(json.dumps(dict(state=token, check_local_receipt=True)))
     sys.exit(2)
@@ -1284,6 +1287,13 @@ sys.exit(code)
         symlink(&away, f.root.path().join(".spool")).unwrap();
         assert_eq!(f.call(&f.post(), "ok", 1), hold("invalid_paths"));
         assert!(!f.root.path().join("runtime/starts").exists());
+    }
+
+    #[test]
+    fn a_token_in_a_slack_label_is_never_forwarded() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call("check --labels", "token_label", 1), hold("unavailable"));
+        f.unclaimed();
     }
 
     #[test]
