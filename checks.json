@@ -113,6 +113,12 @@
       "needs": ["bench/**"]
     },
     {
+      "id": "exam",
+      "run": ["sh", "-c", "cd bench && SPOOL_BIN=$PWD/../target/debug/spool python3 -B -m unittest test_leader"],
+      "needs": ["bench/leader.py", "bench/test_leader.py", "bench/first_change.py"],
+      "from": "engine"
+    },
+    {
       "id": "training",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "training"],
       "needs": ["training/**"]
