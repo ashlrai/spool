@@ -195,23 +195,21 @@ def unique(pairs):
 
 def classify(tool, code, text):
     require(code in (0, 1) and text)
+    signed_in = code == 0
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
         notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
-        signed_in = code == 0
         state = r"Signed in as [^\r\n]{1,512}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
         require(re.fullmatch(notes + state + r"\r?\n?", text))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
-        signed_in = data["loggedIn"]
-        require(signed_in == (code == 0))
+        require(data["loggedIn"] == signed_in)
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
         # Read-only installations can warn when PATH setup is skipped.
         warnings = rf"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
-        signed_in = code == 0
         require(re.fullmatch(warnings + (r"Logged in using [^\r\n]{1,512}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         said, error = [], False
