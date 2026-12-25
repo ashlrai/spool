@@ -327,12 +327,12 @@ fn hold(state: &Path) -> Result<File> {
     wait(&state.join("service-edit.lock"))
 }
 
-fn edit(state: &Path, change: impl FnOnce(&mut Book)) -> Result<Book> {
+fn edit(state: &Path, change: impl FnOnce(&mut Book)) -> Result<(Book, Stamp)> {
     let _hold = hold(state)?;
     let mut book = load(state)?;
     change(&mut book);
     store(state, &mut book)?;
-    Ok(book)
+    Ok((book, stamp(&state.join(RECORD))))
 }
 
 /// Whether the supervisor of this pool lives.
@@ -751,8 +751,10 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
     Ok(())
 }
 
+type Stamp = Option<(u64, SystemTime, u64)>;
+
 /// Tells a file from another one that took its place.
-fn stamp(program: &Path) -> Option<(u64, SystemTime, u64)> {
+fn stamp(program: &Path) -> Stamp {
     let file = fs::metadata(program).ok()?;
     #[cfg(unix)]
     let id = std::os::unix::fs::MetadataExt::ino(&file);
@@ -903,7 +905,7 @@ impl Keeper<'_> {
             };
             for (name, status) in runs.iter_mut().filter_map(over).collect::<Vec<_>>() {
                 if let Some(run) = runs.remove(&name) {
-                    self.finish(&name, run, status)?;
+                    (book, marked) = self.finish(&name, run, status)?;
                 }
             }
             let mark = stamp(&record);
@@ -925,7 +927,7 @@ impl Keeper<'_> {
             if book.wanted().any(|(_, kept)| kept.halted(stops))
                 || book.commands.iter().any(|(name, kept)| gone(name, kept))
             {
-                book = edit(self.state, |book| {
+                (book, marked) = edit(self.state, |book| {
                     for kept in book.commands.values_mut() {
                         kept.stopped |= kept.halted(stops);
                     }
@@ -943,12 +945,19 @@ impl Keeper<'_> {
                     run.child.stdin = None;
                 }
             }
-            for (name, kept) in book.wanted().filter(|_| left > 0) {
-                if !runs.contains_key(name)
-                    && kept.due()
-                    && let Some(run) = self.begin(name, &kept.order, left, &book.program)?
-                {
-                    runs.insert(name.clone(), run);
+            let start: Vec<_> = if left > 0 {
+                book.wanted()
+                    .filter(|(name, kept)| !runs.contains_key(*name) && kept.due())
+                    .map(|(name, kept)| (name.clone(), kept.order.clone()))
+                    .collect()
+            } else {
+                vec![]
+            };
+            for (name, order) in start {
+                let (run, next, mark) = self.begin(&name, &order, left, &book.program)?;
+                (book, marked) = (next, mark);
+                if let Some(run) = run {
+                    runs.insert(name, run);
                 }
             }
             if runs.is_empty() && (left == 0 || longest.is_none()) {
@@ -958,7 +967,13 @@ impl Keeper<'_> {
         }
     }
 
-    fn begin(&self, name: &str, order: &Order, left: u64, program: &Path) -> Result<Option<Run>> {
+    fn begin(
+        &self,
+        name: &str,
+        order: &Order,
+        left: u64,
+        program: &Path,
+    ) -> Result<(Option<Run>, Book, Stamp)> {
         let mut command = apart(program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
         let mut seconds = left;
@@ -983,25 +998,29 @@ impl Keeper<'_> {
             Err(err) => {
                 let (program, folder) = (program.display(), order.folder.display());
                 let error = format!("cannot start {program} in {folder}: {err}");
-                self.ended(name, order, None, Some(error), true)?;
-                return Ok(None);
+                let (book, mark) = self.ended(name, order, None, Some(error), true)?;
+                return Ok((None, book, mark));
             }
         };
         self.log(json!({"event":"started", "name":name, "seconds":seconds, "pid":child.id()}));
-        self.note(name, order, |kept| {
+        let (book, mark) = self.note(name, order, |kept| {
             kept.starts += 1;
             (kept.since, kept.next_at, kept.after) = (Some(now()), None, false);
         })?;
-        Ok(Some(Run {
-            child,
-            order: order.clone(),
-            began,
-            seconds,
-            said,
-        }))
+        Ok((
+            Some(Run {
+                child,
+                order: order.clone(),
+                began,
+                seconds,
+                said,
+            }),
+            book,
+            mark,
+        ))
     }
 
-    fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<()> {
+    fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<(Book, Stamp)> {
         let line = run.last_line();
         // Nothing that it said can be about the signal that ended it.
         let told: Value = status
@@ -1026,7 +1045,7 @@ impl Keeper<'_> {
         status: Option<&str>,
         error: Option<String>,
         quick: bool,
-    ) -> Result<()> {
+    ) -> Result<(Book, Stamp)> {
         self.log(json!({"event":"ended", "name":name, "status":status, "error":error}));
         self.note(name, order, |kept| {
             (kept.since, kept.ended_at, kept.after) = (None, Some(now()), false);
@@ -1041,14 +1060,18 @@ impl Keeper<'_> {
     }
 
     /// Changes what is known about a command, unless it has a new order.
-    fn note(&self, name: &str, order: &Order, change: impl FnOnce(&mut Kept)) -> Result<()> {
+    fn note(
+        &self,
+        name: &str,
+        order: &Order,
+        change: impl FnOnce(&mut Kept),
+    ) -> Result<(Book, Stamp)> {
         edit(self.state, |book| {
             let kept = book.commands.get_mut(name);
             if let Some(kept) = kept.filter(|kept| kept.order == *order) {
                 change(kept);
             }
-        })?;
-        Ok(())
+        })
     }
 
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
