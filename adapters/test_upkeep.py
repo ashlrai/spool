@@ -1216,6 +1216,23 @@ class UpkeepTests(unittest.TestCase):
             u.validate_zip(archive, "Claude.app")
         self.assertEqual(normalize.call_count, 0)
 
+    def test_validate_zip_checks_each_ancestor_directory_once(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        prefix = "Claude.app/Contents/" + "/".join(f"d{i}" for i in range(24))
+        with zipfile.ZipFile(archive, "w") as z:
+            link = zipfile.ZipInfo("Claude.app/Contents/link")
+            link.external_attr = 0o120777 << 16
+            z.writestr(link, "inside")
+            for i in range(50):
+                file = zipfile.ZipInfo(f"{prefix}/file-{i}")
+                file.external_attr = 0o100644 << 16
+                z.writestr(file, b"data")
+        with patch.object(u, "require", wraps=u.require) as check:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(check.call_count, 130)
+
     def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
         stage = self.root / "stage"
         stage.mkdir()

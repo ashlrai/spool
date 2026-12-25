@@ -1130,11 +1130,15 @@ def validate_zip(archive, expected):
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")
     if links:
+        checked = set()
         for name in names:
             parent = name
             while "/" in parent:
                 parent = parent.rsplit("/", 1)[0]
+                if parent in checked:
+                    break
                 require(parent not in links, "unsupported_package")
+                checked.add(parent)
 
 
 def stage_app(install, archive, stage, cwd):
