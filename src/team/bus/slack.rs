@@ -391,129 +391,70 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         .parent()
         .context("missing pool directory")?
         .join(".spool");
-    let valid_paths = state.symlink_metadata().is_ok_and(|m| m.is_dir());
-    let token = env::var(TOKEN)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
-    let unclaimed_only = matches!(
-        opts.action,
-        Action::Post(_) | Action::Check { pending: false, .. }
-    );
-    if valid_paths && unclaimed_only {
-        match delivery::preview(pool, &state, opts.id.clone()) {
-            Ok(preview) => {
-                if let Action::Post(ref review) = opts.action
-                    && preview["expect"] != review.expect
-                {
-                    return Ok(hold("preview_changed"));
-                }
-            }
-            Err(_) => return Ok(hold("local_hold")),
-        }
-    }
-    if token.is_none()
-        && valid_paths
-        && let Action::Reconcile {
-            ref review,
-            ref timestamp,
-            ..
-        } = opts.action
-        && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
-    {
-        if pending["sender_sha256"].as_str().is_none() {
-            return Ok(hold("sender_unbound"));
-        }
-        if pending["expect"] != review.expect {
-            return Ok(hold("preview_changed"));
-        }
-        if timestamp
-            .split_once('.')
-            .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-            .zip(pending["service_time"].as_u64())
-            .is_some_and(|(at, start)| at < start)
-        {
-            return Ok(hold("invalid_receipt"));
-        }
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Reconcile { .. })
-        && !unresolved_attempt(pool, &state, &opts.id)
-    {
-        return Ok(hold("local_hold"));
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Check { pending: true, .. })
-        && !unresolved_attempt(pool, &state, &opts.id)
-    {
-        return Ok(hold("local_hold"));
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Check { pending: true, .. })
-        && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
-        && pending["sender_sha256"].as_str().is_none()
-    {
-        return Ok(hold("sender_unbound"));
-    }
-    if token.is_none()
-        && valid_paths
-        && matches!(opts.action, Action::Replies { .. })
-        && !delivered(pool, &state, scope, &opts.id)
-    {
-        return Ok(hold("local_hold"));
-    }
-    if !valid_paths {
+    if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Ok(hold("invalid_paths"));
     }
-    let Some(token) = token else {
-        return Ok(hold("missing_oauth"));
-    };
     // A claimed message can never be posted again, nor checked for a first
-    // post. A pending check requires an unresolved attempt, and a reconcile
-    // requires an attempt. Do not start an interpreter only to learn that
-    // from the same ledger.
-    let held = if let Action::Reconcile {
-        review, timestamp, ..
-    } = &opts.action
-    {
-        if let Ok(pending) = delivery::pending(pool, &state, &opts.id) {
-            if pending["sender_sha256"].as_str().is_none() {
-                return Ok(hold("sender_unbound"));
-            }
-            if pending["expect"] != review.expect {
-                return Ok(hold("preview_changed"));
-            }
-            if timestamp
-                .split_once('.')
-                .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-                .zip(pending["service_time"].as_u64())
-                .is_some_and(|(at, start)| at < start)
-            {
-                return Ok(hold("invalid_receipt"));
+    // post. A pending check or reconcile requires an unresolved attempt, and
+    // replies require a delivered thread root. Check the ledger before
+    // requiring authorization or starting an interpreter.
+    match &opts.action {
+        Action::Post(_) | Action::Check { pending: false, .. } => {
+            match delivery::preview(pool, &state, opts.id.clone()) {
+                Ok(preview) => {
+                    if let Action::Post(review) = &opts.action
+                        && preview["expect"] != review.expect
+                    {
+                        return Ok(hold("preview_changed"));
+                    }
+                }
+                Err(_) => return Ok(hold("local_hold")),
             }
         }
-        !unresolved_attempt(pool, &state, &opts.id)
-    } else if matches!(opts.action, Action::Check { pending: true, .. }) {
-        match delivery::pending(pool, &state, &opts.id) {
+        Action::Reconcile { review, timestamp } => {
+            if let Ok(pending) = delivery::pending(pool, &state, &opts.id) {
+                if pending["sender_sha256"].as_str().is_none() {
+                    return Ok(hold("sender_unbound"));
+                }
+                if pending["expect"] != review.expect {
+                    return Ok(hold("preview_changed"));
+                }
+                if timestamp
+                    .split_once('.')
+                    .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+                    .zip(pending["service_time"].as_u64())
+                    .is_some_and(|(at, start)| at < start)
+                {
+                    return Ok(hold("invalid_receipt"));
+                }
+            }
+            if !unresolved_attempt(pool, &state, &opts.id) {
+                return Ok(hold("local_hold"));
+            }
+        }
+        Action::Check { pending: true, .. } => match delivery::pending(pool, &state, &opts.id) {
             Ok(pending) => {
                 if pending["sender_sha256"].as_str().is_none() {
                     return Ok(hold("sender_unbound"));
                 }
-                false
             }
-            Err(_) => true,
+            Err(_) => return Ok(hold("local_hold")),
+        },
+        Action::Replies { .. } => {
+            if !delivered(pool, &state, scope, &opts.id)
+                || delivery::thread(pool, &state, &opts.id).is_err()
+            {
+                return Ok(hold("local_hold"));
+            }
         }
-    } else if matches!(opts.action, Action::Replies { .. }) {
-        !delivered(pool, &state, scope, &opts.id)
-    } else {
-        false
-    };
-    if held {
-        return Ok(hold("local_hold"));
     }
+    let Some(token) = env::var(TOKEN)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()))
+    else {
+        return Ok(hold("missing_oauth"));
+    };
     // The bridge calls this same binary several times. Keep idle software
     // replacement out of the interval between a claim and its receipt. A
     // local hold claims nothing, so it never waits for that lease.
