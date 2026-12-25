@@ -446,6 +446,19 @@ class GlmTests(unittest.TestCase):
         alarm.assert_not_called()
         handler.assert_not_called()
 
+    def test_fetch_falls_back_when_signal_alarm_is_unavailable_in_thread(self):
+        self.mock("glm_usage.signal.signal", side_effect=ValueError("not main thread"))
+        alarm = self.mock("glm_usage.signal.alarm", create=True)
+        with patch.object(glm_usage, "WINDOWS", False), patch.object(
+            glm_usage, "alarm_in_use", return_value=False
+        ):
+            self.invoke(
+                envelope(SHORT),
+                "--fetch",
+                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+            )
+        alarm.assert_not_called()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):

@@ -299,13 +299,17 @@ def observe(argv):
         raw = windows_fetch(10)
     elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
-        previous = signal.signal(signal.SIGALRM, deadline)
         try:
-            signal.alarm(10)
-            raw = fetch()
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
+            previous = signal.signal(signal.SIGALRM, deadline)
+        except ValueError:
+            raw = windows_fetch(10)
+        else:
+            try:
+                signal.alarm(10)
+                raw = fetch()
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
