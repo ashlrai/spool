@@ -325,6 +325,15 @@ class CommandTests(unittest.TestCase):
                 answer = json.loads(said.getvalue())
                 self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
 
+    def test_a_line_that_grows_without_end_is_a_parse_error(self):
+        line = b" " * (fence.LONGEST_LINE + 1)
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        answer = json.loads(said.getvalue())
+        self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
     def test_cancelling_with_true_does_not_stop_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         cancel = dict(method="notifications/cancelled", params=dict(requestId=True))

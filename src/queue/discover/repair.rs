@@ -67,10 +67,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Options {
-    fn mission(mut self, pool: &Pool, state: Option<&Path>) -> Result<Mission> {
+    fn mission(
+        mut self,
+        pool: &Pool,
+        state: Option<&Path>,
+        pool_file: Option<&Path>,
+    ) -> Result<Mission> {
         fn checked_file(
             root: &Path,
             state: Option<&Path>,
+            pool_file: Option<&Path>,
             name: &str,
             kind: &str,
             group: &str,
@@ -88,6 +94,10 @@ impl Options {
                 "keep {group} outside the queue directory: {name:?}"
             );
             ensure!(path.is_file(), "{kind} {name:?} is not a file");
+            ensure!(
+                !pool_file.is_some_and(|pool_file| same_file(&path, pool_file)),
+                "keep {group} separate from the pool file: {name:?}"
+            );
             Ok(path)
         }
         let root = self
@@ -125,7 +135,7 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            let path = checked_file(&root, state, name, "repair file", "repair files")?;
+            let path = checked_file(&root, state, pool_file, name, "repair file", "repair files")?;
             let rel = path
                 .strip_prefix(&root)
                 .ok()
@@ -260,7 +270,7 @@ impl Options {
         }
         let mut pins = BTreeSet::<PathBuf>::new();
         for name in &self.pin {
-            let file = checked_file(&root, state, name, "repair pin", "checker pins")?;
+            let file = checked_file(&root, state, pool_file, name, "repair pin", "checker pins")?;
             ensure!(
                 !files.iter().any(|p| root
                     .join(p)
@@ -349,7 +359,8 @@ pub(in crate::queue) fn run(
 ) -> Result<Value> {
     let submit = opts.submit.take();
     let state = q.dir.canonicalize().ok();
-    let mission = opts.mission(pool, state.as_deref())?;
+    let pool_file = pool_path.canonicalize().ok();
+    let mission = opts.mission(pool, state.as_deref(), pool_file.as_deref())?;
     let campaign = Campaign::repair(&mission, pool)?;
     let job = campaign.repair_job()?;
     ensure!(

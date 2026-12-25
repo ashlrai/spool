@@ -433,7 +433,13 @@ def unlisted():
     """What goes out now and later versions would not know, for each list."""
     known = (ROOT / WORKERS).read_text(encoding="utf-8")
     sent = {name: hashlib.sha256((ROOT / file).read_bytes()).hexdigest() for name, file in SENT.items()}
-    return {name: digest for name, digest in sent.items() if digest not in known}
+
+    def listed(name):
+        found = re.search(rf"const {name}: &\[&str\] = &\[(.*?)\];", known, re.S)
+        require(found, f"{WORKERS} has no list {name}.")
+        return found[1]
+
+    return {name: digest for name, digest in sent.items() if digest not in listed(name)}
 
 
 def state(tag, text):

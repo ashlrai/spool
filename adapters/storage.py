@@ -269,9 +269,10 @@ def told(path):
     """A file of settings. Empty when there is none."""
     try:
         with real(path) as file:
-            return json.load(file)
-    except FileNotFoundError:
+            data = json.load(file)
+    except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def ask(port, what):

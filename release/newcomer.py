@@ -219,7 +219,7 @@ def trouble(results):
 
 def tail(log, most):
     """The end of a log as text that GitHub shows and does not act on."""
-    log = ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
+    log = ESCAPES.sub("", log.rstrip()[-most:]).replace("\r\n", "\n").replace("\r", "\n")
     log = "".join(c for c in log if c in "\n\t" or unicodedata.category(c)[0] != "C")
     # Indented, a line stays code whatever it holds. A fence could be closed.
     # Code notifies nobody, and the invisible space makes sure of it.

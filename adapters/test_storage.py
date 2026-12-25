@@ -1097,6 +1097,15 @@ class StorageTests(unittest.TestCase):
         settings.parent.symlink_to(self.root / "linked", target_is_directory=True)
         self.assertNotIn("Chat-4bit", self.models())
 
+    def test_malformed_settings_are_treated_as_empty(self):
+        self.file(self.home / ".lmstudio/settings.json", b"not json")
+        self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
+        self.file(self.home / ".omlx/settings.json", b"[]")
+        self.file(self.home / ".omlx/models/own/model.safetensors")
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit", "own"])
+        self.assertEqual(report["refused"], {})
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")

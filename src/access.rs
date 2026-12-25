@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::UNIX_EPOCH,
 };
 
@@ -86,30 +86,16 @@ impl Snapshot for Access {
     }
 }
 
-fn cache_path(pool: &Pool, state: &Path, host: &str, pool_sha256: Option<&str>) -> Result<PathBuf> {
-    if let Some(pool_sha256) = pool_sha256 {
-        fleet::allowed(pool, host)?;
-        return Ok(Access::place(state, pool_sha256, host));
-    }
-    Access::path(state, pool, host)
-}
-
 // Record the last report's observation time before the scan. Failure leaves
 // that marker behind, so the same report cannot become fresh again. An
 // unreadable report records the top of the range. A file written after that
 // marker still counts when clearing it was interrupted.
-fn refresh_host(
-    pool: &Pool,
-    state: &Path,
-    host: &str,
-    pool_sha256: Option<&str>,
-) -> Result<(Access, Option<String>)> {
-    let path = cache_path(pool, state, host, pool_sha256)?;
-    fleet::ensure_dir(&path)?;
+fn refresh_host(pool: &Pool, path: &Path, host: &str) -> Result<(Access, Option<String>)> {
+    fleet::ensure_dir(path)?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
     let failed = path.with_extension("failed");
     // An unreadable report must not look newer than this scan.
-    let previous = match Access::open(&path) {
+    let previous = match Access::open(path) {
         Ok(Some(row)) => row.observed_at,
         Ok(None) => 0,
         Err(_) => u64::MAX,
@@ -119,7 +105,7 @@ fn refresh_host(
         .map(|(_, name)| name.to_owned())
         .collect();
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
-    let cache_error = match row.store_at(&path) {
+    let cache_error = match row.store_at(path) {
         Ok(()) => None,
         Err(error) => {
             row.validate()?;
@@ -127,17 +113,14 @@ fn refresh_host(
                 now().abs_diff(row.observed_at) <= 300,
                 "machine clock mismatch"
             );
-            let next = format!("run access --host {host} --refresh to try again");
-            Some(format!(
-                "sign-in report could not be saved: {error}; {next}"
-            ))
+            Some(format!("sign-in report could not be saved: {error}"))
         }
     };
     if cache_error.is_none() {
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
         ensure!(
-            Access::open(&path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
+            Access::open(path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
             "sign-in check superseded"
         );
         fs::remove_file(failed)?;
@@ -185,76 +168,75 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         }
     }
     fleet::parallel(hosts, |host| {
-        let cached = || {
-            cache_path(pool, state, host, pool_sha256.as_deref())
-                .and_then(|path| Access::open(&path))
+        let path = match &pool_sha256 {
+            Some(sha) => fleet::allowed(pool, host).map(|()| Access::place(state, sha, host)),
+            None => Access::path(state, pool, host),
         };
         let (view, cache_error, reason) = if refresh {
-            match refresh_host(pool, state, host, pool_sha256.as_deref()) {
+            let mut saved = None;
+            let result = path.and_then(|path| {
+                refresh_host(pool, &path, host).inspect_err(|_| {
+                    saved = Access::open(&path).ok().flatten();
+                })
+            });
+            match result {
                 Ok((row, cache_error)) => (Some(row), cache_error, None),
-                Err(error) => {
-                    let reason = format!("sign-in scan failed: {error}");
-                    (cached().ok().flatten(), None, Some(reason))
-                }
+                Err(error) => (saved, None, Some(format!("sign-in scan failed: {error}"))),
             }
         } else {
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
-            cache_path(pool, state, host, pool_sha256.as_deref())
-                .and_then(|path| {
-                    if !fleet::check_dir(&path)? {
-                        return Ok((None, true));
+            path.and_then(|path| {
+                if !fleet::check_dir(&path)? {
+                    return Ok((None, true));
+                }
+                let failed = path.with_extension("failed");
+                let meta = match fs::symlink_metadata(&failed) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok((Access::open(&path)?, true));
                     }
-                    let failed = path.with_extension("failed");
-                    let meta = match fs::symlink_metadata(&failed) {
-                        Ok(meta) => meta,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            return Ok((Access::open(&path)?, true));
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
-                    ensure!(
-                        meta.file_type().is_file() && meta.len() <= 64,
-                        "invalid sign-in marker"
-                    );
-                    // The marker stores the observation time the scan started
-                    // with. A newer saved report means removal was interrupted.
-                    let started = fs::read_to_string(&failed)
-                        .ok()
-                        .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
-                    let row = Access::open(&path)?;
-                    let finished = match (&row, started) {
-                        (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
-                        // The unreadable sentinel is above every observation time. The replacement
-                        // is the cache file written after that marker.
-                        (Some(_), Some(_)) => modified(&path)
-                            .zip(modified(&failed))
-                            .is_some_and(|(a, b)| a > b),
-                        _ => false,
-                    };
-                    Ok((row, finished))
-                })
-                .map(|(row, finished)| {
-                    let reason = "last sign-in check did not finish";
-                    (row, None, (!finished).then(|| reason.to_owned()))
-                })
-                .unwrap_or_else(|_| {
-                    let reason = "saved sign-in report could not be read";
-                    (None, None, Some(reason.to_owned()))
-                })
+                    Err(error) => return Err(error.into()),
+                };
+                ensure!(
+                    meta.file_type().is_file() && meta.len() <= 64,
+                    "invalid sign-in marker"
+                );
+                // The marker stores the observation time the scan started
+                // with. A newer saved report means removal was interrupted.
+                let started = fs::read_to_string(&failed)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
+                let row = Access::open(&path)?;
+                let finished = match (&row, started) {
+                    (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
+                    // The unreadable sentinel is above every observation time. The replacement
+                    // is the cache file written after that marker.
+                    (Some(_), Some(_)) => modified(&path)
+                        .zip(modified(&failed))
+                        .is_some_and(|(a, b)| a > b),
+                    _ => false,
+                };
+                Ok((row, finished))
+            })
+            .map(|(row, finished)| {
+                let reason = "last sign-in check did not finish";
+                (row, None, (!finished).then(|| reason.to_owned()))
+            })
+            .unwrap_or_else(|_| {
+                let reason = "saved sign-in report could not be read";
+                (None, None, Some(reason.to_owned()))
+            })
         };
-        let scan_error = reason.map(|reason| {
-            let next = format!("run access --host {host} --refresh to try again");
-            format!("{reason}; {next}")
-        });
-        let failed = scan_error.is_some();
+        let failed = reason.is_some();
         let at = now();
         let mut out = json!({"scan_failed":failed,"fresh":false,"providers":{}});
+        let with_next = |msg| format!("{msg}; run access --host {host} --refresh to try again");
         if let Some(error) = cache_error {
-            out["cache_error"] = json!(error);
+            out["cache_error"] = json!(with_next(error));
         }
-        if let Some(error) = scan_error {
-            out["scan_error"] = json!(error);
+        if let Some(error) = reason {
+            out["scan_error"] = json!(with_next(error));
         }
         if let Some(row) = &view {
             out["observed_at"] = json!(row.observed_at);

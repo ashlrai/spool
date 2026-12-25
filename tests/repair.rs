@@ -1376,3 +1376,31 @@ fn bad_repair_resource_names_enabled_alternatives_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn repair_files_and_pins_matching_the_pool_file_are_refused_before_checking() {
+    let r = Repo::new();
+    let check = |path: &str| {
+        for flag in ["--write", "--context", "--pin"] {
+            let refused = r.repair(&[flag, path], 2);
+            let error = refused["error"].as_str().unwrap();
+            assert!(
+                error.contains("separate from the pool file") && error.contains(path),
+                "{flag} {path}: {error}"
+            );
+        }
+    };
+    for path in ["pool.json", "./pool.json"] {
+        check(path);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("pool.json", r.root().join("pool-link.json")).unwrap();
+        fs::hard_link(r.root().join("pool.json"), r.root().join("pool-hard.json")).unwrap();
+        for path in ["pool-link.json", "pool-hard.json"] {
+            check(path);
+        }
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

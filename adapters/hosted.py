@@ -119,6 +119,7 @@ def codex_start(args, job):
                 for line in reversed(lines):
                     if line.strip():
                         last = line.decode("utf-8", "replace").strip()
+                        last = "".join(ch for ch in last if ch.isprintable())
                         break
                 for event in codex_events(lines, "thread.started"):
                     return started("codex", event["thread_id"])

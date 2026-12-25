@@ -153,12 +153,11 @@ class Scrub:
 
     def feed(self, data, last=False):
         data = self.rest + data
-        wait = 0
-        spans = []
+        stop = len(data)
         if self.keys:
             spans = self.whole.spans(data)
             if not last:
-                found = self.part.search(data, max(0, len(data) - self.cut))
+                found = self.part.search(data, max(0, stop - self.cut))
                 if found:
                     start = found.start()
                     for _, begin, end, _ in sorted(
@@ -166,11 +165,11 @@ class Scrub:
                     ):
                         if begin < start < end:
                             start = begin
-                    wait = len(data) - start
-        self.rest = data[len(data) - wait:]
-        data = data[:len(data) - wait]
+                    stop = start
+        self.rest = data[stop:]
+        data = data[:stop]
         if self.keys:
-            spans = [span for span in spans if span[2] <= len(data)]
+            spans = [span for span in spans if span[2] <= stop]
             data = self.whole.sub(lambda form: self.names[form], data, spans)
         return data
 
