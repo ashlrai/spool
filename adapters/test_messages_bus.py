@@ -511,7 +511,7 @@ class PacketTests(unittest.TestCase):
             pool.touch()
             cmd = ["--spool", str(engine), "--pool", str(pool), "--expect-pool", "a" * 64,
                    "--id", "task", "--target", "instinct", "preview"]
-            for changed, mode in [(engine, 0o777), (pool, 0o666)]:
+            for changed, mode in [(engine, 0o770), (pool, 0o660), (engine, 0o777), (pool, 0o666)]:
                 engine.chmod(0o700)
                 pool.chmod(0o600)
                 changed.chmod(mode)

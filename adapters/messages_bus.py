@@ -106,7 +106,7 @@ def bridge(args):
         try:
             info = os.lstat(path)
             valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
-                     and not info.st_mode & stat.S_IWOTH)
+                     and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         except (OSError, ValueError):
             valid = False
         check(valid, "invalid_paths")
