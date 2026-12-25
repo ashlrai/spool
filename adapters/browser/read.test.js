@@ -816,3 +816,31 @@ test("Claude usage caches dialog and unsafe ancestry inside the dialog instead o
     { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
   assert.deepEqual(run("claude", [element("div", { role: "dialog" }, [panel([week])])]), [week]);
 });
+
+test("non-HTML controls and headings without innerText do not break reads", () => {
+  const svg = (tag, attrs) => {
+    const node = element(tag, attrs);
+    delete node.innerText;
+    return node;
+  };
+  const icon = svg("svg", { role: "button", "aria-label": "Help" });
+  const link = svg("a", { href: "#help" });
+  assert.deepEqual(run("openai", [button(), icon, link, table()]), [credit]);
+  for (const extra of [
+    svg("svg", { role: "button", "aria-label": "Next page" }),
+    element("form", {}, [svg("svg", { role: "button", "aria-label": "Next page" })]),
+  ]) {
+    assert.equal(run("openai", [button(), table(), extra]), null);
+  }
+  const paged = table();
+  const foot = element("tfoot", {}, [svg("svg", { role: "button", "aria-label": "Load more" })]);
+  foot.parentElement = paged;
+  paged.children.push(foot);
+  assert.equal(run("openai", [button(), paged]), null);
+
+  const p = panel([week]);
+  const badge = svg("svg", { role: "heading" });
+  badge.parentElement = p;
+  p.children.unshift(badge);
+  assert.deepEqual(run("claude", [p]), [week]);
+});

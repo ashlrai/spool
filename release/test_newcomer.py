@@ -608,6 +608,15 @@ class IssueTests(unittest.TestCase):
             message = newcomer.main(["report", room])
         self.assertIn("Cannot reach GitHub:", message)
 
+    def test_report_includes_gh_stderr_when_github_call_fails(self):
+        error = newcomer.subprocess.CalledProcessError(1, ["gh", "api"], stderr="gh: HTTP 403: rate limit exceeded\n")
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer.subprocess, "check_output", side_effect=error) as call:
+            message = newcomer.main(["report", room])
+        self.assertEqual(call.call_args.kwargs["stderr"], newcomer.subprocess.PIPE)
+        self.assertIn("Cannot reach GitHub:", message)
+        self.assertIn("gh: HTTP 403: rate limit exceeded", message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

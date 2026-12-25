@@ -497,6 +497,31 @@ class StorageTests(unittest.TestCase):
             list(storage.Storage(60).caches(models))
         self.assertEqual(scanned.count(str(folder)), 1)
 
+    def test_separate_cache_roots_do_not_compare_every_found_cache(self):
+        roots = []
+        for n in range(20):
+            folder = self.target(f"{n}/target")
+            roots.append(str(folder.parent))
+        self.given["CACHES"] = roots
+        calls = 0
+        normpath = os.path.normpath
+
+        class Counting(str):
+            def startswith(self, prefix, *args):
+                nonlocal calls
+                if isinstance(prefix, str) and prefix.endswith("target" + os.sep):
+                    calls += 1
+                return super().startswith(prefix, *args)
+
+        def counting(path):
+            return Counting(normpath(path))
+
+        models = storage.argparse.Namespace(found={})
+        with self.later(24), patch.object(storage.os.path, "normpath", counting):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual(len(rows), 20)
+        self.assertLessEqual(calls, 19)
+
     def test_a_cache_root_that_vanishes_as_the_scan_starts_is_skipped(self):
         root = self.work / "gone"
         root.mkdir()

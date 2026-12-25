@@ -588,7 +588,13 @@ class Storage:
             if marker not in unseen:
                 continue
             try:
-                inside = any(root.startswith(path + os.sep) for path in found)
+                parent = os.path.dirname(root)
+                inside = False
+                while parent != os.path.dirname(parent):
+                    if parent in found:
+                        inside = True
+                        break
+                    parent = os.path.dirname(parent)
                 disk, stack = os.lstat(root).st_dev, [(root, inside)]
             except OSError:
                 continue

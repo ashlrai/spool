@@ -497,6 +497,8 @@ class Email:
         if not isinstance(secret, str):
             raise Trouble("bad_secret")
         self.me, self.secret = person.lower(), secret.replace(" ", "")
+        if not re.fullmatch(r"[!-~]+", self.secret):
+            raise Trouble("bad_secret")
         if not re.fullmatch(r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", self.me):
             raise Trouble("bad_person")
         name, domain = self.me.split("@")

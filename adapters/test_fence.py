@@ -349,6 +349,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
             "content": [{"type": "text", "text": 'Unknown tool \'bash\'. Call "run" instead.'}], "isError": True}})
 
+    def test_an_unknown_method_names_the_supported_methods(self):
+        line = json.dumps(dict(id=1, method="resources/list")).encode() + b"\n"
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]), \
+                redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "error": {
+            "code": -32601,
+            "message": "Method not found: 'resources/list'. Use initialize, ping, tools/list, or tools/call."}})
+
     def test_a_call_with_a_non_string_tool_name_follows_the_schema(self):
         for name in None, 7, ["run"]:
             call = dict(id=1, method="tools/call", params=dict(name=name, arguments=dict(command="true")))

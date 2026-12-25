@@ -222,6 +222,14 @@ class VaultTests(unittest.TestCase):
         self.folder.cleanup()
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
+    def test_a_mark_symlink_does_not_touch_another_file(self):
+        other = Path(self.folder.name, "other")
+        other.write_bytes(b"")
+        os.utime(other, (1, 1))
+        self.mark.symlink_to(other)
+        self.ask(Authorization=TICKET).read()
+        self.assertEqual(other.stat().st_mtime, 1)
+
     def test_a_key_used_twice_in_one_request_is_noted_once(self):
         with patch.object(vault.Path, "touch", autospec=True) as touch:
             reply = self.ask(Authorization=TICKET, x_api_key=TICKET)
@@ -1050,6 +1058,13 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 403)
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
+
+    def test_a_missing_stand_in_names_the_keys_for_that_host(self):
+        reply = self.ask()
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 401)
+        self.assertIn("KEY", error)
+        self.assertNotIn("OTHER", error)
 
     def test_an_unexpected_host_header_names_the_expected_values(self):
         port = self.door.server_address[1]

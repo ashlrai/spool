@@ -286,7 +286,7 @@ def python_sdks():
     def scan(root):
         try:
             entries = os.scandir(root)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return
         with entries:
             for entry in entries:
@@ -295,7 +295,7 @@ def python_sdks():
                     continue
                 name, _, version = lower[:-10].rpartition("-")
                 name = name.replace("-", "_")
-                with suppress(OSError):
+                with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         name in PYTHON
                         and "0" <= version[:1] <= "9"

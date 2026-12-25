@@ -662,6 +662,27 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory", "--usage"])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
 
+    def test_oversized_version_output_is_reported_as_unsupported(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = io.BytesIO(b"x" * (128 * 1024 + 1))
+            child.wait.return_value = 0
+            return child
+
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            dry = self.invoke(["inventory"])
+            full = self.invoke(["inventory", "--usage"])
+        self.assertEqual((dry["cli"], dry["usage"]), ("unsupported", "offline"))
+        self.assertEqual((full["cli"], full["usage"]), ("unsupported", "unsupported"))
+
     def test_oversized_usage_json_is_reported_as_invalid_response(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)
