@@ -1289,6 +1289,57 @@ fn a_numbered_row_whose_text_is_only_a_name_gets_a_new_reference() {
     assert_ne!(first, second);
 }
 
+#[test]
+fn a_pressable_static_text_is_not_swallowed_or_hidden_by_its_parent() {
+    let row = view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![
+            view::Part {
+                role: "StaticText".into(),
+                value: Some("Item 1".into()),
+                ..Default::default()
+            },
+            view::Part {
+                role: "StaticText".into(),
+                value: Some("Edit".into()),
+                does: vec!["Press".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let group = view::Part {
+        role: "Group".into(),
+        name: "Details".into(),
+        kids: vec![view::Part {
+            role: "StaticText".into(),
+            value: Some("Details".into()),
+            does: vec!["Press".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![row, group],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let shown = view.show(None);
+    assert!(shown.contains("row \"Item 1\" @"), "{shown}");
+    assert!(!shown.contains("row \"Item 1, Edit\""), "{shown}");
+    assert!(shown.contains("text \"Edit\" @"), "{shown}");
+    assert!(shown.contains("text \"Details\" @"), "{shown}");
+    assert!(view.target("Edit").unwrap().is_some());
+    assert!(view.target("Details").unwrap().is_some());
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]

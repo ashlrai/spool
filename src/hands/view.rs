@@ -203,7 +203,7 @@ impl Part {
     /// The text inside, without what belongs to a control of its own.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
-            if kid.foreign {
+            if kid.foreign || kid.usable() {
                 continue;
             }
             if kid.role == "StaticText" {
@@ -211,7 +211,7 @@ impl Part {
                 if !text.is_empty() && !to.contains(text) {
                     to.push(text.clone());
                 }
-            } else if !kid.usable() {
+            } else {
                 Self::texts(&kid.kids, to);
             }
         }
@@ -486,7 +486,7 @@ impl View {
             "MenuItem" => !part.choice(),
             "StaticText" => {
                 part.name = part.value.take().unwrap_or(part.name);
-                part.name.is_empty() || said.contains(&part.name)
+                part.name.is_empty() || !part.usable() && said.contains(&part.name)
             }
             _ => ["ZoomButton", "FullScreenButton", "MinimizeButton"].contains(&part.kind.as_str()),
         };
