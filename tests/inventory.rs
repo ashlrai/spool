@@ -3019,3 +3019,28 @@ fn routing_cache_drops_stale_overloaded_machines() {
     assert_eq!(cached["machines"].as_object().unwrap().len(), 1);
     assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
 }
+
+#[test]
+fn compute_cores_rejects_remote_and_fleet_scopes_before_changing_local_limit() {
+    let p = Pool::new();
+    let before = p.ok(&["compute"])["spool"]["cores_allowed"].clone();
+    for args in [
+        &["compute", "--cores", "1", "--host", PEER][..],
+        &["compute", "--cores", "1", "--fleet"],
+    ] {
+        p.reject(args, "--cores only sets this computer");
+    }
+    p.reject(
+        &["compute", "--cores", "1", "--host", "missing.invalid"],
+        "enabled SSH alias",
+    );
+    assert_eq!(p.ok(&["compute"])["spool"]["cores_allowed"], before);
+    assert_eq!(
+        p.ok(&["compute", "--cores", "1"])["spool"]["cores_allowed"],
+        1
+    );
+    assert_eq!(
+        p.ok(&["compute", "--cores", "1", "--host", "local"])["spool"]["cores_allowed"],
+        1
+    );
+}
