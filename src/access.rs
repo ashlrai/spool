@@ -68,7 +68,6 @@ impl Snapshot for Access {
             self.version == 1
                 && self.observed_at > 0
                 && matches!(self.platform.as_str(), "linux" | "macos" | "windows")
-                && !self.providers.is_empty()
                 && self.providers.values().all(|s| matches!(
                     (s.state.as_str(), s.evidence.as_str(), s.ends_at, &s.version),
                     ("signed_in", "status", None | Some(1..), _)
