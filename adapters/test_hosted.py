@@ -837,6 +837,20 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
         self.assertEqual(scan.call_count, 0)
 
+    def test_pull_request_folds_the_repository_once(self):
+        class Repository(str):
+            calls = 0
+
+            def casefold(self):
+                self.calls += 1
+                return super().casefold()
+
+        own = Repository("ashlrai/spool")
+        items = [dict(pr_url="https://github.com/a/b/pull/1")] * 20 + [dict(pr_url=PULL)]
+        with patch.object(hosted, "repository", return_value=own):
+            self.assertEqual(hosted.pull_request(items, "pr_url", self.job["remote"]), PULL)
+        self.assertEqual(own.calls, 1)
+
     def test_look_skips_non_dict_pull_request_entries(self):
         wrong = "https://github.com/a/b/pull/1"
         self.replies = [(200, dict(status="exit", pull_requests=[None, "bad", dict(pr_url=wrong), dict(pr_url=PULL)]))]
