@@ -1226,7 +1226,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
         (Command::Status(_), None) => {
             let mut workers = json!({});
             for (id, r) in read::<Pool>(pool)?.resources {
-                if !r.apps.is_empty() {
+                if !r.disabled && !r.apps.is_empty() {
                     workers[id] = json!(r.apps);
                 }
             }

@@ -173,6 +173,17 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
 }
 
 #[test]
+fn hands_status_leaves_out_disabled_workers() {
+    let project = Project::new();
+    let pool = project.path().join("pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["disabled"] = json!(true);
+    fs::write(&pool, edited.to_string()).unwrap();
+    let status = project.json(&["hands", "status"]);
+    assert_eq!(status["workers"], json!({}));
+}
+
+#[test]
 fn stopping_and_resuming_read_the_pool_zero_times() {
     let project = Project::new();
     fs::write(project.path().join("pool.json"), "{").unwrap();
