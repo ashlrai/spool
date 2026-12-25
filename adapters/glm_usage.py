@@ -184,6 +184,8 @@ def limits(raw):
         refuse(data["code"])
         if data["code"] not in (0, 200):
             raise QuotaError(NO_READING)
+    if data.get("success") is False:
+        raise QuotaError(NO_READING)
     require("error" not in data and data.get("success", True) is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and len(rows) <= 32)

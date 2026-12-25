@@ -260,6 +260,9 @@ class GlmTests(unittest.TestCase):
         data = {"code": 500, "msg": PRIVATE, "success": False}
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
+        data = {"msg": PRIVATE, "success": False}
+        self.invoke(data, "--summary", reason="Try again later")
+        self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
     def test_error_field_does_not_hide_envelope_refusal_or_service_failure(self):
         for code, reason in (
