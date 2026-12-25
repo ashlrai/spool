@@ -499,10 +499,6 @@ def agy_models(binary, cwd, env):
     return {name: {"model": name, "place": place} for place, name in enumerate(names)}
 
 
-def deadline(*_):
-    raise TimeoutError()
-
-
 def not_started(name):
     raise Reason(f"Could not start {name}. Check that it is installed and on PATH.")
 
@@ -568,7 +564,6 @@ def fetch(provider, timeout, *, want_models=True):
         raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
     if WINDOWS and not env["SYSTEMROOT"]:
         raise Reason("SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI.")
-    require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         try:
             child = spawn(command, cwd, env, pipe=bool(read))
@@ -588,7 +583,7 @@ def fetch(provider, timeout, *, want_models=True):
         else:
             def expire(*_):
                 expired.append(1)
-                deadline()
+                raise TimeoutError()
 
             signal.signal(signal.SIGALRM, expire)
             signal.alarm(timeout)
@@ -616,7 +611,7 @@ def fetch(provider, timeout, *, want_models=True):
             stop(child)
             # A model list may swallow the deadline's error. Late is still late.
             if expired:
-                deadline()
+                raise TimeoutError()
 
 
 class Parser(argparse.ArgumentParser):
