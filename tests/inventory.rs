@@ -695,7 +695,10 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
         report["machines"][PEER]["sample"]["disk_pressure"],
         "critical"
     );
-    assert!(report["history_error"].is_string());
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(error.contains("were not kept"), "{error}");
+    assert!(error.contains("run the same command again"), "{error}");
     fs::remove_dir(&path).unwrap();
     let report = p.ok(&refresh);
     assert_eq!(report["machines"][PEER]["fresh"], true);

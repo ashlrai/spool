@@ -699,7 +699,9 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
     let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines,
         "spool":cores::report()});
     if let Some(error) = unsaved {
-        view["history_error"] = json!(error);
+        view["history_error"] = json!(format!(
+            "machine history could not be saved: {error}; refresh results were not kept; after the cause is fixed, run the same command again"
+        ));
     }
     Ok(view)
 }
