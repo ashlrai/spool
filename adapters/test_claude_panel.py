@@ -1063,7 +1063,7 @@ let refreshedClaude = try refreshed(selected:{ claudeTab }, prior:{ url in
     guard let view = try? View(at:url,replacing:priorArea), let data = try? panelData(view.payload()) else { return nil }
     return Render(area:view.area,panel:view.panel,data:data)
 }, pause:{ poll < 16 })
-precondition(poll == 12 && staleRoleReads == 0 && staleReads == 10)
+precondition(poll == 12 && staleRoleReads == 0 && staleReads == 0)
 precondition(String(data:refreshedClaude,encoding:.utf8)?.contains("80% used") == true)
 let siblingBlank = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!])
 page = staleClaude

@@ -118,7 +118,9 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
     knownRoles.removeAll()
     knownSubroles.removeAll()
     knownParents.removeAll()
-    let candidates = try areas().filter { url == nil || address($0) == url }
+    let pages = try areas()
+    if let prior, pages.count == 1, CFEqual(pages[0], prior) { throw PanelError.unavailable }
+    let candidates = pages.filter { url == nil || address($0) == url }
     // A refresh must be unambiguous even when another dialog (for example a
     // confirmation) covers Usage. Do not dismiss it or reload underneath it.
     if url != nil { try check(candidates.count == 1) }
