@@ -171,7 +171,7 @@ def classify(tool, code, text):
     require(code in (0, 1) and text)
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
-        locked = r"W\d+ .+ Failed to load stored token from keyring, falling back to file: exit status 36"
+        locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
         notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
         signed_in = code == 0
         state = r"Signed in as [^\r\n]{1,512}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"

@@ -85,6 +85,11 @@ class Readiness(unittest.TestCase):
                 "exit status 36\nError: not signed in; run 'agy login' to sign in")
         with patch.object(access, "SSH", True):
             self.assertEqual(access.classify("agy", 1, text), OUT)
+            malformed = ("W1 x malformed\r"
+                         "W2 x Failed to load stored token from keyring, falling back to file: exit status 36"
+                         "\rSigned in as PRIVATE")
+            with self.assertRaises(access.Unavailable):
+                access.classify("agy", 0, malformed)
             for other in (text.replace("status 36", "status 1"), "PRIVATE\n" + text):
                 with self.assertRaises(access.Unavailable):
                     access.classify("agy", 1, other)
