@@ -384,6 +384,8 @@ def serve(folders, room):
                 except OSError:
                     break
                 if not said:
+                    if rest:
+                        say(None, error={"code": -32700, "message": "Parse error"})
                     break
                 if overlong:
                     at = said.find(b"\n")

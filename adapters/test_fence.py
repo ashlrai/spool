@@ -375,6 +375,14 @@ class CommandTests(unittest.TestCase):
         answer = json.loads(said.getvalue())
         self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
 
+    def test_an_unfinished_input_line_at_the_end_is_a_parse_error(self):
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b'{"id": 1, "method": "ping"', b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        answer = json.loads(said.getvalue())
+        self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
     def test_a_long_input_line_in_chunks_is_not_copied_on_every_read(self):
         copied = [0]
 
