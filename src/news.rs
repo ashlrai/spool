@@ -346,12 +346,14 @@ impl News {
                 .unwrap_or(2);
             for (n, row) in page.entries.into_iter().enumerate() {
                 if let Some(e) = self.entries.get_mut(&row.id) {
-                    // Without dates the page's order counts. An edit further
-                    // down must not pass for the newest entry.
-                    if e.at.is_none() {
+                    if let Some(entry_at) = &mut e.at {
+                        *entry_at = (*entry_at).min(at);
+                    } else {
+                        // Without dates the page's order counts. An edit further
+                        // down must not pass for the newest entry.
                         e.found_at = at;
-                        e.rank = n;
                     }
+                    e.rank = n;
                     continue;
                 }
                 // A first look starts from the last two weeks, not from years
