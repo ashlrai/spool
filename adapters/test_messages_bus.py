@@ -680,7 +680,8 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(bus.main(cmd), 2)
                 result = json.loads(stdout.getvalue())
                 self.assertEqual(result["reason"], "invalid_paths")
-                self.assertIn("writable by everyone", result["next"])
+                self.assertIn("not writable by the group or others", result["next"])
+                self.assertIn("remove write permission for the group and others", result["next"])
                 runner.assert_not_called()
 
     def test_invalid_engine_says_nothing_was_sent_and_how_to_fix_it(self):
