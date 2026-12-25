@@ -301,7 +301,7 @@ class Door(BaseHTTPRequestHandler):
                 return
             if isinstance(error, socket.timeout):
                 # The request may have arrived, so asking again could repeat work.
-                self.say(504, "the service took too long, and may still have acted on the request")
+                self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
             else:
                 self.say(502, "the service could not be reached")
 
@@ -382,7 +382,7 @@ class Door(BaseHTTPRequestHandler):
                 answer = upstream.getresponse()
             except (ConnectionError, ssl.SSLEOFError, http.client.HTTPException):
                 # It was reached, so asking again could repeat work.
-                raise Refused(502, "the service gave no answer, and may still have acted on the request") from None
+                raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.
             self.back(answer, host, pairs)
             keep = not gone and not answer.will_close and answer.isclosed()
