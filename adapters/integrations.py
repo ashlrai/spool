@@ -279,7 +279,8 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = lower.partition("-")
+                name, _, version = lower[:-10].rpartition("-")
+                name = name.replace("-", "_")
                 with suppress(OSError):
                     if (
                         name in PYTHON
