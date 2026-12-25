@@ -469,6 +469,19 @@ class Import(unittest.TestCase):
         self.note.write_text("You said: ship weekly.\nyou\nyou: " + ANS)
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_copied_gemini_transcript_requires_a_single_selected_answer(self):
+        for mark in ("", "##### "):
+            self.note.write_text(mark + "You said\nPRIVATE_QUESTION\n" + mark + "Gemini said\n" + ANS)
+            args = self.args("markdown", self.note)
+            with self.subTest(mark=mark):
+                with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+            chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))
+            self.assertEqual(chosen["memories"][0]["bytes"], len(ANS.encode()))
+        self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
+        self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
