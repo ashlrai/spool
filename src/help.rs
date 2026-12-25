@@ -24,7 +24,7 @@ const GROUPS: [(&str, &str); 9] = [
         "Watch",
         "status map inbox activity outside factories trace analytics numbers remote",
     ),
-    ("Talk", "lead team teammates ask words"),
+    ("Talk", "lead team teammates ask wiki words"),
     (
         "Resources",
         "usage credit pool providers models integrations offers topology browser hands",
@@ -502,6 +502,7 @@ spool team proposal submit --agent desk --id slots --file return.json
 spool team proposal verify --id slots --expect DIGEST
 spool team proposal patch --id slots --expect DIGEST
 spool team proposal close --id slots --expect DIGEST
+spool wiki tauri-apps/tauri "How does a window get its menu?"
 spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent
 spool words
 spool words add Ashlr.AI --heard "ashley ai"
