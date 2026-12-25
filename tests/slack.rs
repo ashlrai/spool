@@ -315,7 +315,7 @@ fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     ] {
         assert_eq!(receipt(f.slack(action), 1), hold("missing_oauth"));
     }
-    for token in ["", " ", "invalid token", "a\nb", &"x".repeat(2048)] {
+    for token in ["", " "] {
         let mut cmd = f.slack(&f.post());
         cmd.env(TOKEN, token);
         assert_eq!(receipt(cmd, 1), hold("missing_oauth"));
@@ -323,6 +323,17 @@ fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let mut missing_runtime = f.slack(&f.post());
     missing_runtime.env(TOKEN, FAKE);
     assert_eq!(receipt(missing_runtime, 1), hold("unavailable"));
+    f.unclaimed();
+}
+
+#[test]
+fn a_malformed_slack_token_is_not_reported_as_missing() {
+    let f = Fixture::setup();
+    for token in ["invalid token", "a\nb", &"x".repeat(2048)] {
+        let mut cmd = f.slack(&f.post());
+        cmd.env(TOKEN, token);
+        assert_eq!(receipt(cmd, 1), hold("invalid_token"));
+    }
     f.unclaimed();
 }
 

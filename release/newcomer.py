@@ -320,7 +320,6 @@ def received(folder):
                 raise ValueError("outside results folder")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
-                    or not isinstance(row.get("system"), str)
                     or not isinstance(row.get("failed"), dict)
                     or path.relative_to(Path(folder)).parts != (row["system"], "result.json")
                     or any(step not in STEPS or not isinstance(log, str)

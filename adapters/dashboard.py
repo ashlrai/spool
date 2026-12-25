@@ -446,7 +446,7 @@ def main():
     with discard_output():
         try:
             rows = capture(args.browser, args.source, args.account)
-        except Exception:
+        except (Exception, SystemExit):
             raise CaptureFailed() from None
     observation = json.dumps(
         normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)

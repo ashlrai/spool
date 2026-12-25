@@ -174,10 +174,8 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
     var title: String?
     func hasName(_ key: String) -> Bool {
         if description == key { return true }
-        if let title { return title == key }
-        let value=text(bar,"AXTitle")
-        title=value
-        return value == key
+        if title == nil { title=text(bar,"AXTitle") }
+        return title == key
     }
     guard let label = keys.first(where:hasName) else {return nil}
     let value = text(bar,"AXValueDescription")

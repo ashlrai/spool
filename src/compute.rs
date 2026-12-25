@@ -448,7 +448,7 @@ impl History {
     fn load(file: &Path) -> Result<Self> {
         let label = "invalid machine history";
         let parse = "invalid machine history: unreadable or duplicate entries";
-        let data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
+        let mut data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
         ensure!(
             data.machines.len() <= 65
                 && data
@@ -457,6 +457,11 @@ impl History {
                     .all(|m| m.trend.len() <= HISTORY && m.trend.iter().all(Sample::valid)),
             "{label}"
         );
+        for machine in data.machines.values_mut() {
+            for sample in &mut machine.trend {
+                sample.idle_seconds = None;
+            }
+        }
         Ok(data)
     }
     fn receive(&mut self, readings: Readings) {

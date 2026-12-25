@@ -217,7 +217,7 @@ function readDashboard(source, account, labels, offers) {
       el.getAttribute("aria-label") === label && rendered(el));
     if (sections.length !== 1) return null;
     const section = sections[0];
-    if (section.closest('[aria-busy="true"]') ||
+    if (section.closest(unsafe + ',[aria-busy="true"]') ||
         section.querySelector(unsafe + ',[role="region"],[aria-busy="true"]')) return null;
     const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
     if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||

@@ -1452,6 +1452,7 @@ print(json.dumps(%r))
         ), patch.object(usage, "_EFFORT", Efforts()):
             _, models = usage.read_codex(Mock())
         self.assertEqual(len(models), 9)
+        self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
         self.assertEqual(checked, ["medium", "low"] * 8)
 
     def test_read_codex_never_validates_efforts_it_drops(self):

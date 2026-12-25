@@ -579,6 +579,15 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(KEY, out.getvalue())
         return json.loads(out.getvalue())
 
+    def test_a_malformed_job_is_answered_in_json(self):
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["hosted.py", "grok", "start"]), redirect_stdout(out), \
+                patch.object(sys, "stdin", io.StringIO("{")):
+            hosted.main()
+        said = json.loads(out.getvalue())
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("not valid JSON", said["why"])
+
     def test_a_routine_of_claude_gets_the_task(self):
         claude, link = ["claude", "--routine", ROUTINE], "https://claude.ai/code/session_01Synthetic"
         self.replies = [(200, dict(type="routine_fire", claude_code_session_id="session_01Synthetic",

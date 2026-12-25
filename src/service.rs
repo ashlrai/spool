@@ -538,21 +538,25 @@ fn status(entry: &Entry, state: &Path) -> Value {
         commands.insert(name.clone(), kept.row(alive));
         lines += &kept.text(name, wide, alive);
     }
-    let more = match book.wanted().next() {
-        _ if error.is_some() => {
-            "The record cannot be read. Give each command to spool service start again."
+    let more = if let Some(error) = &error {
+        format!(
+            "The record cannot be read: {error}\nGive each command to spool service start again."
+        )
+    } else {
+        match book.wanted().next() {
+            None if lines.is_empty() => {
+                "Nothing is kept going. To begin: spool service start queue work --all-in --live --learn"
+            }
+            None => "Nothing starts again.",
+            Some(_) if !known => {
+                "The system does not know about this. Give a line from above to spool service start."
+            }
+            Some(_) if !alive => {
+                "It starts when you sign in. To start now, give a line from above to spool service start."
+            }
+            Some(_) => "It also starts when you sign in.",
         }
-        None if lines.is_empty() => {
-            "Nothing is kept going. To begin: spool service start queue work --all-in --live --learn"
-        }
-        None => "Nothing starts again.",
-        Some(_) if !known => {
-            "The system does not know about this. Give a line from above to spool service start."
-        }
-        Some(_) if !alive => {
-            "It starts when you sign in. To start now, give a line from above to spool service start."
-        }
-        Some(_) => "It also starts when you sign in.",
+        .into()
     };
     let gap = if lines.is_empty() { "" } else { "\n" };
     json!({

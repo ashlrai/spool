@@ -606,6 +606,15 @@ class Import(unittest.TestCase):
         self.note.write_text("GitLab runner tokens use the glrt- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_gitlab_deploy_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Deploy uses gldt-PRIVATE0abcdefghj0123", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("GitLab deploy tokens use the gldt- prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_telegram_bot_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Bot 123456789:ABCDEFGHIJ0123456789abcdefghijABCDE", encoding="utf-8")

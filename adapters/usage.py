@@ -461,7 +461,7 @@ def read_codex(child, *, want_models=True):
                     if level not in checked:
                         checked.add(level)
                         require(_EFFORT.fullmatch(level))
-                uses["efforts"] = efforts
+                uses["efforts"] = list(dict.fromkeys(efforts))
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
                 if row.get("isDefault") is True:
