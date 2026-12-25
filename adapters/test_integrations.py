@@ -1254,6 +1254,31 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
+    def test_unreadable_node_sdk_paths_are_failed_not_empty(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            package = root / "lib" / "node_modules" / "openai"
+            package.mkdir(parents=True)
+            marker = package / "package.json"
+            marker.write_text(PRIVATE)
+            real_stat = os.stat
+
+            for denied in (root / "lib", marker):
+                def refuse(path, *args, **kwargs):
+                    if os.fspath(path) == os.fspath(denied):
+                        raise PermissionError(PRIVATE)
+                    return real_stat(path, *args, **kwargs)
+
+                with (
+                    patch("integrations.executable", return_value=str(binary)),
+                    patch("integrations.WINDOWS", False),
+                    patch("integrations.os.stat", side_effect=refuse),
+                ):
+                    result = scan.inventory(False)
+                self.assertEqual(result["sources"]["node_sdks"], scan.source("failed"))
+                self.assertNotIn(PRIVATE, json.dumps(result))
+
     def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

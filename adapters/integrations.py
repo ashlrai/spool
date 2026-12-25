@@ -257,14 +257,14 @@ def sdks(labels):
 def real_directory(path):
     try:
         return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
 def real_file(path):
     try:
         return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
