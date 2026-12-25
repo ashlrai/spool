@@ -358,7 +358,7 @@ def merged(since):
 
 def entries(path, count):
     """The newest entries of the changelog, without the rest of it."""
-    parts, seen = [], 0
+    parts, seen = ["\n"], 0
     with path.open(encoding="utf-8") as text:
         while line := text.readline():
             if line.startswith("## v"):
@@ -366,27 +366,24 @@ def entries(path, count):
                     parts[-1] = parts[-1][:-1]
                     break
                 seen += 1
-                if seen == 1:
-                    parts.append("\n")
             if seen:
                 parts.append(line)
-    return "".join(parts)
+    return "".join(parts) if seen else ""
 
 
 def entry_for(path, tag):
     """One entry of the changelog, without reading what follows it."""
-    parts, found = [], False
+    parts = []
     prefix = f"## {tag} "
     with path.open(encoding="utf-8") as text:
         while line := text.readline():
             if line.startswith(prefix) or line.rstrip() == f"## {tag}":
-                found = True
                 parts.append(line)
-            elif found:
+            elif parts:
                 if line.startswith("## "):
                     break
                 parts.append(line)
-    return changelog.find("".join(parts), tag) if found else None
+    return changelog.find("".join(parts), tag) if parts else None
 
 
 def heading(path):
