@@ -938,6 +938,28 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(stopped.exception.code, message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_uses_absolute_userprofile_when_home_is_relative(self):
+        seen = []
+        original = self.command
+
+        def capture(argv, **options):
+            seen.append(options["env"])
+            return original(argv, **options)
+
+        env = {**self.ambient, "HOME": "relative", "USERPROFILE": str(self.home)}
+        with (
+            patch.object(devin.os, "name", "nt"),
+            patch.object(devin, "Path", type(self.home)),
+            patch.dict(os.environ, env, clear=True),
+            patch("subprocess.run", side_effect=capture),
+        ):
+            report, _ = devin.inventory()
+        self.assertEqual(report["plan"], "max")
+        self.assertEqual(len(seen), 3)
+        for child_env in seen:
+            self.assertEqual(child_env["HOME"], str(self.home))
+            self.assertEqual(child_env["USERPROFILE"], str(self.home))
+
     def test_unexpected_arguments_are_reported_apart_from_other_failures(self):
         message = "Devin inventory takes no arguments; run python3 -I -S devin_inventory.py"
         with (

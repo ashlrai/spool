@@ -190,8 +190,11 @@ def eligible(report, uid, preview):
 
 
 def inventory(included_only=False):
-    home = os.getenv("HOME") or os.getenv("USERPROFILE")
-    if not (home and Path(home).is_absolute()):
+    home = next(
+        (v for v in (os.getenv("HOME"), os.getenv("USERPROFILE")) if v and Path(v).is_absolute()),
+        None,
+    )
+    if not home:
         var = "USERPROFILE" if os.name == "nt" else "HOME"
         raise MissingEnvironment(
             f"{var} must be set to an absolute path; set {var} and try again"
