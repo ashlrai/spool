@@ -365,9 +365,9 @@ def main():
         parser.error("name a program after --, or a folder with --serve")
     if sys.platform != "darwin" and not shutil.which("bwrap"):
         parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
-    if not all(map(os.path.exists, args.write)):
-        parser.exit(69, "A folder to write in is missing.\n")
     for folder in args.write:
+        if not os.path.exists(folder):
+            parser.exit(69, f"A folder to write in is missing: {folder}. Create it or name an existing folder.\n")
         if not os.path.isdir(folder):
             parser.exit(69, f"A path to write in is not a folder: {folder}. Name a folder instead.\n")
     # Held once for all calls of a server. An agent could put a link in their place later.

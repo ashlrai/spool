@@ -74,6 +74,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Install bubblewrap", said.getvalue())
 
+    def test_a_missing_folder_is_named_in_the_error(self):
+        with tempfile.TemporaryDirectory() as place:
+            missing = os.path.join(place, "nowhere")
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", missing, "--", "true"]), \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("is missing", said.getvalue())
+        self.assertIn(missing, said.getvalue())
+
     def test_a_file_cannot_be_a_folder_to_write_in(self):
         with tempfile.NamedTemporaryFile() as item:
             said = io.StringIO()
@@ -604,7 +616,10 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
         done = subprocess.run([*self.argv, "sh", "-c", "yes | head -1; exit 7"], capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (7, "y\n", ""))
         missing = subprocess.run([*FENCE, "--write", self.out / "nowhere", "--", "true"], capture_output=True, text=True)
-        self.assertEqual((missing.returncode, missing.stderr), (69, "A folder to write in is missing.\n"))
+        self.assertEqual(
+            (missing.returncode, missing.stderr),
+            (69, f"A folder to write in is missing: {self.out / 'nowhere'}. Create it or name an existing folder.\n"),
+        )
 
     def test_nothing_is_left_when_its_output_ends(self):
         for end in ("by itself", "killed", "group killed", "starter killed"):
