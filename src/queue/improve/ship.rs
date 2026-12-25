@@ -403,6 +403,15 @@ fn check_lines(log: &str) -> Vec<String> {
     lines
 }
 
+/// The last try counts within a job, not across systems or shards.
+fn failed_across_jobs(logs: impl IntoIterator<Item = String>) -> Vec<String> {
+    logs.into_iter()
+        .flat_map(|log| checks::failed(&log))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn report(lines: &[String]) -> Option<Value> {
     let start = lines.iter().rposition(|l| l == "{")?;
     let text = lines[start..].join("\n");
@@ -1132,8 +1141,7 @@ impl<'a> Hub<'a> {
         d: &Delivery,
         bad: &[&Value],
     ) -> Result<Option<JoinHandle<Result<Option<Search>>>>> {
-        let logs: String = bad.iter().map(|c| self.log(c)).collect();
-        let ids = checks::failed(&logs);
+        let ids = failed_across_jobs(bad.iter().map(|c| self.log(c)));
         if ids.is_empty() {
             return Ok(None);
         }
@@ -2010,6 +2018,25 @@ pub fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_in_another_failed_job_does_not_erase_a_failure() {
+        let linux = "Linux 1\tcheck\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n\
+                     ✗ engine/retried 1.0 s\n✓ engine/retried 1.1 s\n✓ engine/b 1.0 s\n";
+        let windows = "Windows 1\tcheck\t2026-01-01T12:00:00.2Z ✓ engine/a 1.0 s\n\
+                       ✗ engine/b 1.0 s";
+        for logs in [[linux, windows], [windows, linux]] {
+            assert_eq!(
+                failed_across_jobs(logs.map(str::to_owned)),
+                ["engine/a", "engine/b"]
+            );
+        }
+        assert_eq!(
+            failed_across_jobs([linux.to_owned(), linux.to_owned(), String::new()]),
+            ["engine/a"]
+        );
+        assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
 
     #[test]
     fn a_merge_during_a_release_gets_its_own() {
