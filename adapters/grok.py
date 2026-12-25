@@ -120,12 +120,10 @@ class UsageScan:
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5
             elif self.state == 1:
-                if byte in b" \t":
-                    pass
-                elif byte == self.WORD[0]:
+                if byte == self.WORD[0]:
                     self.state = 2
                     self.at = 1
-                else:
+                elif byte not in b" \t":
                     self.state = 5
             elif self.state == 2:
                 if byte == self.WORD[self.at]:
