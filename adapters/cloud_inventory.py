@@ -402,9 +402,6 @@ def report():
             work[tool] = None
     providers = {}
     for tool, task in work.items():
-        if task is None:
-            providers[tool] = empty("failed")
-            continue
         try:
             providers[tool] = task.result(timeout=max(0, deadline - time.monotonic()))
         except Exception:
