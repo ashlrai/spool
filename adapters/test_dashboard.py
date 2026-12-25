@@ -29,6 +29,23 @@ class Dashboard(unittest.TestCase):
             NOW + 7 * 86400,
         )
 
+    def test_command_says_when_a_meter_resets_this_minute(self):
+        rows = [["This week", "100% used", "Resets Tuesday 12:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("a meter resets this minute", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_finished_dst_transition_does_not_block_next_valid_reset(self):
         for month, day, hour, minute, clock in (
             (3, 10, 2, 30, "2:30 AM"), (11, 3, 1, 15, "1:15 AM")

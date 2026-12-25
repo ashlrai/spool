@@ -123,7 +123,8 @@ def next_reset(line, zone, now):
                     continue
         reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
-        require(reset // 60 != now // 60)
+        if reset // 60 == now // 60:
+            raise ResetDue()
         if reset > now:
             return reset
     raise ValueError()
@@ -182,6 +183,10 @@ class ReaderUnavailable(ValueError):
 
 class MeterMissing(ValueError):
     """A mapped meter label does not appear on the focused page."""
+
+
+class ResetDue(ValueError):
+    """A meter resets this minute, so its reading may be from either window."""
 
 
 class NoEligibleGrant(ValueError):
@@ -429,6 +434,11 @@ if __name__ == "__main__":
             f"No observation. The page was read, but no meter labeled "
             f"{str(error)!r} is visible. Focus the provider's usage page or correct "
             "the LABEL in --map."
+        )
+    except ResetDue:
+        sys.exit(
+            "No observation. The page was read, but a meter resets this minute. "
+            "Refresh the page after a minute and run again."
         )
     except NoEligibleGrant:
         sys.exit(
