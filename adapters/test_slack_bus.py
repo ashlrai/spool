@@ -52,6 +52,20 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(labels, {"channel_name": "développement_42"})
 
 
+    def test_clock_mismatch_names_missing_time_or_skew_and_the_next_step(self):
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        cases = [(None, {"cause": "missing_service_time", "next": "retry"}),
+                 (1699999970, {"service_time_skew_seconds": -30, "next": "sync_clock"})]
+        for stamp, details in cases:
+            responses = [{"team_id": ROUTE["workspace"], "user_id": USER},
+                         {"channel": channel, "_service_time": stamp}]
+            with self.subTest(stamp=stamp), patch.object(bus, "api", side_effect=responses), \
+                    patch.object(bus.time, "time", return_value=1700000000):
+                with self.assertRaisesRegex(bus.Hold, "clock_mismatch") as held:
+                    bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"], posting=True)
+            self.assertEqual(held.exception.details, details)
+
+
     def test_threaded_posts_scan_their_parent_thread_from_the_post_boundary(self):
         parent = "1700000000.000001"
         posted = "1700000000.000100"

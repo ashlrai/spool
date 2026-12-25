@@ -186,7 +186,11 @@ def connected(token, workspace, target, labels=None, *, posting=False):
         # Bind the sender and a recent lower bound from Slack's clock in
         # one local transaction. A missing Date never blocks read-only sync.
         stamp = response.get("_service_time")
-        check(type(stamp) is int and abs(stamp - int(time.time())) <= 5, "clock_mismatch")
+        if type(stamp) is not int:
+            raise Hold("clock_mismatch", cause="missing_service_time", next="retry")
+        skew = stamp - int(time.time())
+        if abs(skew) > 5:
+            raise Hold("clock_mismatch", service_time_skew_seconds=skew, next="sync_clock")
         return user, stamp
     return user
 
