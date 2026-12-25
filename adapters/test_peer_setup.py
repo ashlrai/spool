@@ -704,6 +704,13 @@ class PeerSetupTests(unittest.TestCase):
         self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_installing_without_a_worker_keeps_an_orphaned_backup(self):
+        self.folder.mkdir(mode=0o700)
+        self.backup.write_bytes(OLD)
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+        self.assertEqual(self.backup.read_bytes(), OLD)
+
     def test_works_uses_fixed_ps_path_not_env_path(self):
         with patch.object(peer.sys, "platform", "darwin"), \
                 patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")) as run:

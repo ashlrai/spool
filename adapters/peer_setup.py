@@ -294,7 +294,8 @@ def setup(worker_sha256, expected, payload_hex):
                 for entry in entries:
                     name = entry.name
                     stale_stage = name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
-                    old_backup = (name != backup_name
+                    old_backup = (previous is not None
+                                  and name != backup_name
                                   and name.startswith(".worker-") and name.endswith(".bak")
                                   and DIGEST.fullmatch(name[8:-4]))
                     if stale_stage or old_backup:
