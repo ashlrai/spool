@@ -1010,6 +1010,14 @@ fn non_hourly_prompts_state_their_ranges_in_plain_words() {
 }
 
 #[test]
+fn changed_file_prompts_state_the_range_of_a_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("a is 1 to 150"), "{prompt}");
+}
+
+#[test]
 fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
