@@ -856,6 +856,24 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertLessEqual(zone.conversions, 4)
 
+    def test_claude_normalize_reads_shared_meter_values_once(self):
+        calls = []
+        real_meter = D["claude_meter"]
+
+        def counted(value):
+            calls.append(value)
+            return real_meter(value)
+
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        with mock.patch.dict(D["normalize"].__globals__, {"claude_meter": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(calls, ["0% used"])
+
     def test_invalid_command_names_the_failing_option(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))

@@ -327,6 +327,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     if source in ("claude", "grok"):
         by_label = {}
         resets = {}
+        readings = {}
         require(isinstance(rows, (list, tuple)))
         for row in rows:
             label = meter_row(row)[0]
@@ -343,7 +344,9 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             require(row is not None)
             _, value, reset = row
             if source == "claude":
-                bps = claude_meter(value)
+                bps = readings.get(value)
+                if bps is None:
+                    bps = readings[value] = claude_meter(value)
                 end = resets.get(reset)
                 if end is None:
                     end = resets[reset] = next_reset(reset, zone, now)
