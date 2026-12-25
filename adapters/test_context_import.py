@@ -602,6 +602,23 @@ class Import(unittest.TestCase):
                 self.convert(*self.args("markdown", self.note))
         self.assertEqual(matches, 1)
 
+    def test_long_tokens_skip_python_digit_checks(self):
+        checks = 0
+
+        def counted(items):
+            nonlocal checks
+            for item in items:
+                checks += 1
+                if item:
+                    return True
+            return False
+
+        with mock.patch.object(converter, "any", side_effect=counted, create=True):
+            converter.safe_text("g" * 2000)
+        self.assertEqual(checks, 0)
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            converter.safe_text("ghijklmnopqrstuvwxyz0123456789" * 2)
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
