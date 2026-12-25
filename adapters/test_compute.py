@@ -255,6 +255,15 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(rows, [(m.GIB, 5412.42, "omlx-server  -a b"),
                                 (2 * 1024**2, 93784, "ollama serve")])
 
+    def test_malformed_program_rows_are_skipped_without_hiding_the_rest(self):
+        text = (b"bad 0:01.00 omlx-server\n"
+                b"-5 0:01.00 omlx-server\n"
+                b"1024 0:nan omlx-server\n"
+                b"1024 1e999:01 omlx-server\n"
+                b"1024 0:01.00 omlx-server\n")
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
+            self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
+
     def test_a_long_command_is_not_cut_before_the_name_of_its_model_server(self):
         line = ("/opt/homebrew/Cellar/python@3.12/3.12.4/Frameworks/Python.framework/Versions/3.12/"
                 "Resources/Python.app/Contents/MacOS/Python -m mlx_lm.server")
@@ -316,11 +325,15 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(events, ["start", "wait", "cancel"])
 
         events.clear()
+        class Broken:
+            def __iter__(self):
+                raise OSError("input failed")
+
         bad = Process()
-        bad.stdout = io.BytesIO(b"bad 0:01.00 omlx-server\n")
+        bad.stdout = Broken()
         with patch.object(m.subprocess, "Popen", return_value=bad), \
                 patch.object(m.threading, "Timer", Timer):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(OSError):
                 list(m.running())
         self.assertEqual(events, ["start", "wait", "cancel"])
 

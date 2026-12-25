@@ -270,11 +270,18 @@ def running():
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
                 if not SERVER.match(command):
                     continue
-                days, _, clock = clock.rpartition("-")
-                seconds = 0
-                for part in clock.split(":"):
-                    seconds = seconds * 60 + float(part)
-                yield int(memory) * 1024, int(days or 0) * 86400 + seconds, command
+                try:
+                    memory_bytes = int(memory) * 1024
+                    days, _, clock = clock.rpartition("-")
+                    seconds = 0
+                    for part in clock.split(":"):
+                        seconds = seconds * 60 + float(part)
+                    seconds += int(days or 0) * 86400
+                except (ValueError, OverflowError):
+                    continue
+                if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
+                    continue
+                yield memory_bytes, seconds, command
     finally:
         if timer is not None:
             timer.cancel()
