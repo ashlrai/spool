@@ -107,6 +107,16 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("agy", 0, text), IN)
         self.assertEqual(len(fullmatches), 1)
 
+    def test_agy_status_accepts_crlf_and_trailing_newlines(self):
+        note = "W1 x Failed to load stored token from keyring, falling back to file: exit status 36"
+        for code, text, expected in [
+            (0, "Signed in as PRIVATE\n", IN),
+            (0, f"{note}\r\nSigned in as PRIVATE\r\n", IN),
+            (1, f"{note}\r\nError: not signed in; run 'agy login' to sign in\r\n", OUT),
+        ]:
+            with patch.object(access, "SSH", True):
+                self.assertEqual(access.classify("agy", code, text), expected)
+
     def test_a_sign_in_tells_from_when_on_it_can_end(self):
         said = '{"loggedIn":true,"loginExpiresAt":%s}'
         # The maker asks for a new one three days before the last moment.

@@ -172,14 +172,10 @@ def classify(tool, code, text):
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ .+ Failed to load stored token from keyring, falling back to file: exit status 36"
-        notes = rf"(?:{locked}\n)*" if SSH else ""
-        state = (r"(?:(?P<account>Signed in as [^\r\n]{1,512})"
-                 r"|(?P<error>Error: not signed in; run 'agy login' to sign in))")
-        found = re.fullmatch(notes + state, text)
-        require(found)
-        signed_in = bool(found.group("account"))
-        signed_out = bool(found.group("error"))
-        require((code == 0 and signed_in) or (code == 1 and signed_out))
+        notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
+        signed_in = code == 0
+        state = r"Signed in as [^\r\n]{1,512}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
+        require(re.fullmatch(notes + state + r"\r?\n?", text))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
         require(isinstance(data, dict) and type(data.get("loggedIn")) is bool)
