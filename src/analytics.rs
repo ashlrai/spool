@@ -22,6 +22,8 @@ const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 65_536;
 const RECORD_LIMIT: usize = 10_000;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
+// Smallest valid JSON receipt has id, pool_sha256, status, units, and a plan event.
+const MIN_BODY: u64 = 262;
 const MAX_CALLS: u64 = 100_000;
 const MAX_SERIES: usize = 1024;
 
@@ -625,8 +627,8 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         if saved < floor {
             return Ok(None);
         }
-        ensure!(meta.len() <= MAX_BODY);
-        let intact = meta.len() >= 2;
+        let min = MIN_BODY + 2 * id.len() as u64;
+        let intact = (min..=MAX_BODY).contains(&meta.len());
         #[cfg(unix)]
         let intact = intact && std::os::unix::fs::MetadataExt::nlink(&meta) == 1;
         Ok(Some((std::cmp::Reverse(saved), id, intact)))

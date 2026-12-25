@@ -1482,3 +1482,26 @@ fn an_empty_receipt_beyond_the_record_limit_is_not_counted() {
     assert_eq!(r["coverage"]["reads"], 10_000);
     assert_eq!(r["coverage"]["truncated"], true);
 }
+
+#[test]
+fn skips_opening_truncated_receipts_shorter_than_a_valid_plan() {
+    let p = Fleet::new();
+    let minimal = format!(
+        "{{\"id\":\"m\",\"pool_sha256\":\"{}\",\"status\":\"failed\",\"units\":0,\"events\":[{{\"seq\":0,\"run\":\"m\",\"at\":1,\"event\":\"plan\",\"detail\":{{\"pool_sha256\":\"{}\"}}}}]}}",
+        p.current, p.current
+    );
+    assert_eq!(minimal.len(), 264);
+    let path = p.save("m", &json!({}));
+    fs::write(path.join("record.json"), &minimal).unwrap();
+    for i in 0..20 {
+        let path = p.save(&format!("short_{i}"), &json!({}));
+        let body = if i % 2 == 0 { "{}" } else { &minimal[..260] };
+        fs::write(path.join("record.json"), body).unwrap();
+    }
+    p.save("good", &one("good", &p.current, p.now));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 20);
+    assert_eq!(r["coverage"]["records"], 2);
+    assert_eq!(r["coverage"]["reads"], 2);
+    assert_eq!(r["workload"]["calls"], 1);
+}
