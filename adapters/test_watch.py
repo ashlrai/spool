@@ -1076,6 +1076,41 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(raised.exception.fields["component"], "source_root")
         self.assertFalse(self.calls.exists())
 
+    def test_retargeted_symlink_is_refused_without_touching_target(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        (outside / "guard.py").write_text("PRIVATE")
+        root_link = self.root / "root_link"
+        root_link.symlink_to(self.source.parent)
+        guard_link = self.root / "guard_link.py"
+        guard_link.symlink_to(self.guard)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(
+            json.dumps(dict(spec, root="root_link", verify_files=["guard_link.py"]))
+        )
+        for link, target, component in (
+            (root_link, outside, "source_root"),
+            (guard_link, outside / "guard.py", "verify_file"),
+        ):
+            with self.subTest(component=component):
+                original = link.readlink()
+                self.mock_spool(
+                    after=(
+                        f"if action == 'inspect': "
+                        f"(root / {link.name!r}).unlink(); "
+                        f"(root / {link.name!r}).symlink_to({str(target)!r})"
+                    )
+                )
+                try:
+                    (refusal,) = self.once(code=2)
+                finally:
+                    link.unlink()
+                    link.symlink_to(original)
+                self.assertEqual(refusal["reason"], "trusted_input_changed")
+                self.assertEqual(refusal["component"], component)
+        self.assertNotIn("add ", self.calls.read_text())
+
     def test_sampling_many_sources_avoids_per_file_resolve(self):
         pkg = self.source.parent / "pkg"
         pkg.mkdir()
