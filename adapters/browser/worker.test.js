@@ -557,7 +557,7 @@ test("missing site access explains how to re-enable it and recovers on the next 
   const unreadable = worker({ read: ({ result }) => { result.result = null; } });
   await unreadable.click();
   assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable\. It retries automatically\./);
-  assert.match(unreadable.titles.at(-1), /check the account text and time zone in browser\.json/);
+  assert.match(unreadable.titles.at(-1), /check the time zone in browser\.json/);
   assert.match(unreadable.titles.at(-1), /page is in English with US dollars\./);
 });
 
@@ -897,6 +897,24 @@ test("a slow offer capture reply within the host bounds is accepted", async () =
   await w.click();
   assert.equal(w.badges.at(-1), "ON");
   assert.match(w.titles.at(-1), /claude: accepted/);
+});
+
+test("unreadable dashboard guidance names only the settings each source uses", async () => {
+  const profiles = [
+    profile,
+    { source: "grok", account: "Example Org", labels: ["weekly"] },
+    { source: "openai", account: "Example Org", labels: ["credit"] },
+  ];
+  const w = worker({ profiles, read: ({ result }) => { result.result = null; } });
+  await w.click();
+  assert.deepEqual(w.titles.at(-1).split("\n").slice(1), [
+    "claude: dashboard unavailable. It retries automatically. If it continues, check the time zone " +
+      "in browser.json, and that the page is in English with US dollars.",
+    "grok: dashboard unavailable. It retries automatically. If it continues, check the account text " +
+      "in browser.json, and that the page is in English.",
+    "openai: dashboard unavailable. It retries automatically. If it continues, check the account text " +
+      "and time zone in browser.json, and that the page is in English with US dollars.",
+  ]);
 });
 
 test("an unopened browser tab is named and the next poll retries it", async () => {
