@@ -159,8 +159,18 @@ if __name__ == "__main__":
         if not isinstance(offer, dict):
             sys.exit("Claude offer labels were not a JSON object. "
                      "Pipe the Usage dialog object itself to standard input.")
-        print(json.dumps(parse(offer, int(time.time())), separators=(",", ":")))
-        sys.stdout.flush()
+        output = json.dumps(parse(offer, int(time.time())), separators=(",", ":"))
+        try:
+            print(output)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            raise
+        except OSError:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+            sys.exit("Claude offer output could not be written. "
+                     "Check the output destination and run the command again.")
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:

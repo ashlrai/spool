@@ -352,6 +352,19 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"output reader closed", bad.stderr)
         self.assertNotIn(b"BrokenPipeError", bad.stderr)
 
+    def test_unwritable_output_says_the_output_could_not_be_written(self):
+        output = os.open(os.devnull, os.O_RDONLY)
+        try:
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=json.dumps(labels()).encode(), stdout=output,
+                                 stderr=subprocess.PIPE, timeout=10)
+        finally:
+            os.close(output)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn(b"output could not be written", bad.stderr)
+        self.assertNotIn(b"Could not confirm", bad.stderr)
+        self.assertNotIn(b"OSError", bad.stderr)
+
     def test_time_zone_cannot_open_a_drive_path(self):
         parse_globals = D["parse"].__globals__
         original = parse_globals["ZoneInfo"]
