@@ -589,6 +589,7 @@ class Email:
             # The mailbox was rebuilt. Those UIDs belong to another life, so
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
+            self.misses.clear()
         self.validity = validity
         return changed, nxt
 
