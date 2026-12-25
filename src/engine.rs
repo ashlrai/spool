@@ -516,10 +516,15 @@ fn stage_dispatch(
 }
 
 impl Engine<'_> {
-    /// A leader answers a person. Its later attempts are for what it looked up in
-    /// between, not to try a bad answer again.
-    fn leads(&self) -> bool {
+    /// A person waits for this answer, so it has a place of its own.
+    fn waits_for_leader(&self) -> bool {
         self.mission.family == crate::lead::LEADER
+    }
+
+    /// A leader answers, or speaks first. Its later attempts are for what it looked up
+    /// in between, not to try a bad answer again.
+    fn leads(&self) -> bool {
+        self.waits_for_leader() || self.mission.family == crate::lead::SPEAKS
     }
 
     pub(crate) fn allowed(&self, id: &str) -> Result<()> {
@@ -685,7 +690,7 @@ impl Engine<'_> {
     /// The ledger, as it stands for who asks here.
     pub(crate) fn books(&self) -> Result<Ledger> {
         let mut ledger = Ledger::load(self.state)?;
-        ledger.first = self.leads();
+        ledger.first = self.waits_for_leader();
         Ok(ledger)
     }
 
@@ -1497,7 +1502,7 @@ impl Engine<'_> {
             // Stage against a clone so a declined handoff cannot commit
             // half a reader group or bill a worker that never started.
             let mut trial = l.clone();
-            trial.first = self.leads();
+            trial.first = self.waits_for_leader();
             let admission = health::require(checked, self.permissions, required())
                 .and_then(|_| {
                     for key in required() {
@@ -1525,7 +1530,7 @@ impl Engine<'_> {
                     role: role.to_string(),
                     total_units: rec.units + units,
                     until: Some(until),
-                    first: self.leads(),
+                    first: self.waits_for_leader(),
                 },
             );
             Ok(())

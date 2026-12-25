@@ -112,7 +112,7 @@ kind asks you until you select **From now on** below its answers.
 spool inbox always held
 ```
 
-**Spool does 7 things by itself** below the list shows them, each with its switch. Turn
+**Spool does 8 things by itself** below the list shows them, each with its switch. Turn
 one off there to be asked about it, with all-in too. In a terminal `spool inbox always`
 lists them and those that you turned off, and `--off` turns one off.
 
@@ -120,6 +120,7 @@ lists them and those that you turned off, and `--off` turns one off.
 | --- | --- |
 | `held` | It tries a job that broke off again |
 | `question` | With all-in, the leader answers. After three tries that fail, it tells agents to decide their questions themselves. Without all-in, it tells them that at once |
+| `still` | With all-in, the leader [acts when something stands still](lead.md#it-speaks-first) |
 | `failed` | It lets failed jobs go |
 | `review` | It lets a change go that came back as you asked |
 | `closed` | It lets a closed pull request go |
