@@ -919,6 +919,21 @@ class DevinCommandTests(unittest.TestCase):
             runpy.run_path(devin.__file__, run_name="__main__")
         self.assertEqual(stopped.exception.code, message)
 
+    def test_missing_or_relative_home_is_reported_apart_from_other_failures(self):
+        var = "USERPROFILE" if os.name == "nt" else "HOME"
+        message = f"{var} must be set to an absolute path; set {var} and try again"
+        for bad in ({}, {"HOME": ""}, {"HOME": "relative"}):
+            env = {k: v for k, v in self.ambient.items() if k not in ("HOME", "USERPROFILE")}
+            env.update(bad)
+            with (
+                patch.object(sys, "argv", [devin.__file__]),
+                patch.dict(os.environ, env, clear=True),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(stopped.exception.code, message)
+        self.assertEqual(self.args, [])
+
     def test_unexpected_arguments_are_reported_apart_from_other_failures(self):
         message = "Devin inventory takes no arguments; run python3 -I -S devin_inventory.py"
         with (

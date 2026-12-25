@@ -37,6 +37,10 @@ class MissingCLI(ValueError):
     pass
 
 
+class MissingEnvironment(ValueError):
+    pass
+
+
 class UnusableCatalog(ValueError):
     pass
 
@@ -187,7 +191,11 @@ def eligible(report, uid, preview):
 
 def inventory(included_only=False):
     home = os.getenv("HOME") or os.getenv("USERPROFILE")
-    require(home and Path(home).is_absolute())
+    if not (home and Path(home).is_absolute()):
+        var = "USERPROFILE" if os.name == "nt" else "HOME"
+        raise MissingEnvironment(
+            f"{var} must be set to an absolute path; set {var} and try again"
+        )
     entries = [
         entry
         for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
@@ -196,7 +204,10 @@ def inventory(included_only=False):
     env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
         systemroot = os.getenv("SYSTEMROOT")
-        require(systemroot and Path(systemroot).is_absolute())
+        if not (systemroot and Path(systemroot).is_absolute()):
+            raise MissingEnvironment(
+                "SYSTEMROOT must be set to an absolute path; set SYSTEMROOT and try again"
+            )
         env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
     else:
         if os.pathsep not in home:
@@ -287,7 +298,7 @@ if __name__ == "__main__":
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except (MissingCLI, UnusableCatalog, FailedCommand) as err:
+    except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")
