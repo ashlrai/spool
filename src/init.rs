@@ -920,12 +920,24 @@ pub fn init(options: Options) -> Result<Value> {
     let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
     let devin_workspace = if let Some(path) = &devin_workspace {
         ensure!(
-            path.is_absolute()
-                && !path.is_symlink()
-                && path.is_dir()
-                && fs::read_dir(path)?.next().is_none()
-                && !root.starts_with(path.canonicalize()?),
-            "choose an absolute, empty, pre-trusted Devin directory outside the kit"
+            path.is_absolute(),
+            "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
+        );
+        ensure!(
+            !path.is_symlink(),
+            "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
+        );
+        ensure!(
+            path.is_dir(),
+            "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
+        );
+        ensure!(
+            fs::read_dir(path)?.next().is_none(),
+            "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
+        );
+        ensure!(
+            !root.starts_with(path.canonicalize()?),
+            "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
         );
         Some(path.to_str().context("expected a UTF-8 Devin workspace")?)
     } else {

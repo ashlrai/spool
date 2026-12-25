@@ -296,6 +296,47 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
 }
 
 #[test]
+fn devin_workspace_errors_name_the_cause_and_next_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let missing = root.join("missing");
+    let check = |kit: &str, workspace: &str, expected: &str| {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                kit,
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+            ],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{kit} {workspace}: {text}");
+        assert!(!root.join(kit).exists());
+    };
+    check("kit", "trusted", "must be an absolute path");
+    check("kit", missing.to_str().unwrap(), "must be an existing directory");
+    check("kit", root.to_str().unwrap(), "must be empty");
+    check("trusted/kit", empty.to_str().unwrap(), "cannot be inside --devin-workspace");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
+        for name in ["link", "link/", "link/."] {
+            let link = root.join(name);
+            check("kit", link.to_str().unwrap(), "cannot be a symlink");
+        }
+    }
+}
+
+#[test]
 fn connect_without_matching_track_names_the_account_and_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
