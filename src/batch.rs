@@ -485,6 +485,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         || !resuming.is_empty()
         || (!paused.is_empty() && !waiting.is_zero())
     {
+        let wave_start = Instant::now();
         wave += 1;
         // A job whose agent may still work is uncertain and never enters this
         // set. Only an explicit resume may recover running work.
@@ -675,7 +676,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
             save_report(&dir.join("report.json"), &snapshot)?;
-            if !retry_now {
+            let elapsed = if retry_now {
+                wave_start.elapsed()
+            } else {
                 let interval = refreshed.map_or(REFRESH_INTERVAL, |last| {
                     Duration::from_secs(
                         REFRESH_INTERVAL
@@ -684,8 +687,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                     )
                     .max(CAPACITY_INTERVAL)
                 });
-                let elapsed = wait_for_capacity(pool, state, &blocked, waiting.min(interval))?;
-                waiting = waiting.saturating_sub(elapsed);
+                wait_for_capacity(pool, state, &blocked, waiting.min(interval))?
+            };
+            waiting = waiting.saturating_sub(elapsed);
+            if retry_now && waiting.is_zero() {
+                break;
             }
             resuming = std::mem::take(&mut paused);
             siblings_finished = false;

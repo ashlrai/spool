@@ -1719,3 +1719,68 @@ print(json.dumps(dict(brief="reviewed", edits=dict(code="fixed"))))
         .collect();
     assert_eq!(overlap, vec![10; 10]);
 }
+
+#[test]
+fn retry_now_wave_subtracts_its_elapsed_time_from_the_wait_budget() {
+    let mut batch = Batch::new(&[("pause", "a"), ("lost", "b"), ("recovery", "b")]);
+    batch.jobs.pop();
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"rolling","seconds":1,"limit":1}});
+    pool["groups"]["shared"]["windows"] = json!(["short"]);
+    pool["groups"]["shared"]["limit"] = json!(5);
+    pool["groups"]["other"]["limit"] = json!(3);
+    fs::write(path, pool.to_string()).unwrap();
+    let pause = batch.root().join("queue/pause/m.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&pause).unwrap()).unwrap();
+    m["budget"] = json!(5);
+    fs::write(pause, m.to_string()).unwrap();
+
+    let first = batch.run(&["--jobs", "2"], 1);
+    assert_eq!(first["jobs"][0]["status"], "paused");
+    assert_eq!(first["jobs"][1]["status"], "held");
+
+    fs::write(batch.root().join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+    // Let the one-second rolling window clear so both jobs resume together.
+    thread::sleep(Duration::from_millis(2100));
+
+    let hold = batch.root().join("hold");
+    fs::write(&hold, "").unwrap();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            batch.run(&["--resume", "--jobs", "2", "--wait-seconds", "1"], 1)
+        });
+        let start = Instant::now();
+        while !batch.root().join("holding").exists() {
+            assert!(start.elapsed() < Duration::from_secs(6));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Hold the sibling past the one-second wait budget while the paused
+        // job also pauses again in the same wave.
+        thread::sleep(Duration::from_millis(1500));
+        fs::remove_file(&hold).unwrap();
+        let done = running.join().unwrap();
+        assert_eq!(done["status"], "paused");
+        assert_eq!(done["jobs"][0]["status"], "paused");
+        assert_eq!(done["jobs"][1]["status"], "verified");
+    });
+    let a_calls = batch
+        .calls()
+        .lines()
+        .filter(|&line| line == "a writer")
+        .count();
+    assert_eq!(a_calls, 2);
+}
