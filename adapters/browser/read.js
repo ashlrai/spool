@@ -226,7 +226,7 @@ function readDashboard(source, account, labels, offers) {
     if (sections.length !== 1) return null;
     const section = sections[0];
     if (section.closest(unsafe + ',[aria-busy="true"]') ||
-        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"]')) return null;
+        section.querySelector(unsafe + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
     const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
     if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
         bars[0].getAttribute("aria-valuemin") !== "0" || bars[0].getAttribute("aria-valuemax") !== "100") return null;
