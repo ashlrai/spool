@@ -22,7 +22,7 @@ SHORT = {
     "unit": 3,
     "number": 5,
     "percentage": 12.345,
-    "nextResetTime": (NOW + 600) * 1000,
+    "nextResetTime": (NOW + 600) * 1000 + 999,
 }
 WEEK = {
     "type": "CREDIT_LIMIT",
@@ -118,24 +118,6 @@ class GlmTests(unittest.TestCase):
                 "weekly": {"remaining_bps": 10000, "reset_at": NOW + 4 * 86400},
             },
         )
-
-    def test_reset_time_is_never_before_the_reported_reset(self):
-        row = dict(SHORT, nextResetTime=(NOW + 600) * 1000 + 1)
-        self.invoke(
-            envelope(row),
-            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 601}},
-        )
-        late = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)
-        self.invoke(
-            envelope(late),
-            expected={"5h": {"remaining_bps": 8765, "reset_at": None}},
-        )
-        with patch("glm_usage.time.time", return_value=NOW + 0.5):
-            soon = dict(SHORT, nextResetTime=(NOW + 1) * 1000 - 400)
-            self.invoke(
-                envelope(soon),
-                expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 1}},
-            )
 
     def test_summary_complete_missing_exhausted_and_disabled(self):
         short = {"state": "reported", "remaining_bps": 8765, "reset_at": NOW + 600}

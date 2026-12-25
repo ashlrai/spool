@@ -191,12 +191,12 @@ def limits(raw):
 
 
 def reset_time(milliseconds, now, period):
-    # nextResetTime is optional. Compare the exact instant with this plan
-    # window, and round reset_at up so it is never before the reset.
+    # nextResetTime is optional. Expire at the start of the reported
+    # second and reject timestamps outside this plan window.
     if type(milliseconds) is int:
-        instant = Fraction(milliseconds, 1000)
-        if now < instant <= now + DURATIONS[period]:
-            return (milliseconds + 999) // 1000
+        seconds = milliseconds // 1000
+        if now < seconds <= now + DURATIONS[period]:
+            return seconds
     return None
 
 
@@ -206,10 +206,8 @@ def summary_state(row, used, reset, now, period):
     milliseconds = row.get("nextResetTime")
     if milliseconds is None:
         return "reset_missing"
-    if type(milliseconds) is int:
-        instant = Fraction(milliseconds, 1000)
-        if now - DURATIONS[period] <= instant <= now:
-            return "reset_elapsed"
+    if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
+        return "reset_elapsed"
     return "reset_invalid"
 
 
@@ -328,9 +326,8 @@ def observe(argv):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
-    moment = time.time()
-    now = int(moment)
-    windows = readings(limits(raw), moment, summary=args.summary)
+    now = int(time.time())
+    windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
