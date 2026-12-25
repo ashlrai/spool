@@ -1133,6 +1133,19 @@ let trailingBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescrip
 precondition(rows([week],[trailingBanner]) == [week])
 let trailingView = try View()
 precondition(trailingView.boost.isEmpty && trailingView.deadline.isEmpty)
+// Offer and promo lookup reads each application group's description and title once.
+let sectionReset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
+let titledOffer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],
+                       [sectionReset] + ["Weekly reset","Expires Dec 25, 2:59 AM EST"].map { node("AXStaticText",["AXValue":$0]) })
+let titledBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"2x usage and a free reset"],[
+    node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST."])])
+let extraSections = (0..<12).map { _ in node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Other"]) }
+precondition(rows([week],[titledOffer,titledBanner]+extraSections) == [week])
+nameReads = 0
+let sectionView = try View()
+precondition(sectionView.expiration == "Dec 25, 2:59 AM EST" && sectionView.boost == "Jan 3, 4 PM PT" && sectionView.deadline == "Dec 25, 2:59 AM EST" && sectionView.buttons == [sectionReset])
+precondition(nameReads == 4 + 2 * (extraSections.count + 2))
+precondition(rows([week],[titledOffer,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"])]) == nil)
 // Confirm a free reset only if everything in its confirmation was read.
 let deadline = Int(Date().timeIntervalSince1970) + 86400
 let format = DateFormatter()

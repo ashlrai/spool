@@ -222,7 +222,12 @@ struct View {
         try check(bars.count <= 32)
         rows=try bars.compactMap{try meter($0,panel,grouped)}
         try check(rows.filter{$0[0]=="This week"}.count==1)
-        let groups=sections.filter{named($0,"Weekly reset")}
+        var groups=[AXUIElement](), promo=[AXUIElement]()
+        for section in sections {
+            let description=text(section,"AXDescription"), title=text(section,"AXTitle")
+            if description=="Weekly reset" || title=="Weekly reset" { groups.append(section) }
+            if description=="2x usage and a free reset" || title=="2x usage and a free reset" { promo.append(section) }
+        }
         if !groups.isEmpty {
             let items=try inside(try only(groups),grouped)
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
@@ -236,7 +241,6 @@ struct View {
                 }
             }
         }
-        let promo = sections.filter{named($0,"2x usage and a free reset")}
         if promo.count==1 {
             let texts=try inside(promo[0],grouped).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\.\z"#)
