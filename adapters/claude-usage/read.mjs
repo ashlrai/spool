@@ -226,16 +226,13 @@ export async function collect(query, options, config) {
     let usage;
     for (const item of commands) {
       const name = item.name;
-      const exact = name === "usage";
-      if (!exact && !namesUsage(name)) {
-        const list = item.aliases;
-        if (list != null) {
-          check(Array.isArray(list));
-          for (const alias of list) check(!namesUsage(alias));
-        }
+      if (!namesUsage(name)) {
+        const list = item.aliases ?? [];
+        check(Array.isArray(list));
+        for (const alias of list) check(!namesUsage(alias));
         continue;
       }
-      check(!usage && exact && item.builtin === true);
+      check(!usage && name === "usage" && item.builtin === true);
       usage = true;
     }
     if (!usage) throw told(NO_PLAN);
