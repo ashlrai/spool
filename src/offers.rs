@@ -525,12 +525,12 @@ fn capture(input: impl Read) -> Result<Panel> {
         .read_to_end(&mut bytes)
         .context("browser reader output could not be read; run it again")?;
     ensure!(
-        !bytes.trim_ascii().is_empty(),
-        "browser reader closed without a reading; run it again"
-    );
-    ensure!(
         bytes.len() <= 8192,
         "browser reader output exceeds 8192 bytes"
+    );
+    ensure!(
+        !bytes.trim_ascii().is_empty(),
+        "browser reader closed without a reading; run it again"
     );
     transport::object(&bytes).context("invalid offer reading")
 }
