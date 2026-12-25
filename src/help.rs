@@ -492,6 +492,7 @@ spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revisi
 spool teammates
 spool teammates --refresh
 spool teammates --hand dot --issue 12
+spool teammates --resume dot
 spool outside
 spool outside --brief ID
 spool outside --off
