@@ -333,6 +333,10 @@ class ChatTests(unittest.TestCase):
                      self.letter(box))
         self.assertIsNone(box.parse(raw))
 
+    def test_a_mail_secret_cannot_carry_imap_commands(self):
+        for secret in ("pass\r\nNOOP\r\n", "pass\nlogin x y", "pass\t"):
+            self.trouble("bad_secret", lambda: chat.Email(dict(EMAIL, secret=secret)))
+
     def test_a_mail_tag_cannot_change_the_search_command(self):
         for tag in ('injected" OR 1:', "injected\r\nNOOP", "injectedtag\\"):
             self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, tag=tag)))
