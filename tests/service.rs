@@ -1319,6 +1319,9 @@ fn upkeep_does_not_take_flags_from_another_pool() {
     place.update();
     place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
     let args = &place.calls(" upkeep ")[0][4];
-    assert!(!args.contains("--all-in") && !args.contains("--live"), "{args}");
+    assert!(
+        !args.contains("--all-in") && !args.contains("--live"),
+        "{args}"
+    );
     place.end();
 }
