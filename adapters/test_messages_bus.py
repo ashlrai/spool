@@ -142,6 +142,23 @@ class PacketTests(unittest.TestCase):
                     bus.packet(self.args, "preview")
         self.assertEqual(counted.call_count, 0)
 
+    def test_short_non_ascii_body_is_not_encoded_to_count_utf8_bytes(self):
+        class Counted(str):
+            calls = []
+
+            def encode(self, *args):
+                self.calls.append(args)
+                return super().encode(*args)
+
+        text = Counted("é" * 1024)
+        row = dict(self.row, text=text)
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        Counted.calls = []
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus.json, "loads", return_value=row):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(Counted.calls, [])
+
     def test_unreadable_engine_output_is_held_before_any_claim(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
