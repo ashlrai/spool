@@ -332,6 +332,10 @@ impl<'a> See<'a> {
                     false => "Its job goes on until you answer.",
                 }
             }
+        } else if let Some(mate) = &q.mate {
+            field.run = words(&["teammates", "--write", mate, "--answer"]);
+            case = "question.mate";
+            "It waits for this on its own computer. Spool sends it your answer in Messages."
         } else {
             ELSEWHERE
         };
@@ -1227,6 +1231,11 @@ impl<'a> See<'a> {
             let ("waits", Some(at)) = (said(row, "state"), row["seen_at"].as_u64()) else {
                 continue;
             };
+            // With all-in the leader hears it first.
+            let key = format!("{name}-{at}");
+            if self.book.questions.contains_key(&format!("mate-{key}")) {
+                continue;
+            }
             let open = url.map(|url| Answer::open("Answer it on GitHub", url, &["teammates"]));
             let went = Answer::go("I answered it");
             out.push(Entry {
@@ -1240,7 +1249,7 @@ impl<'a> See<'a> {
                 answers: open.into_iter().chain([went]).collect(),
                 ..Entry::new(
                     "mate",
-                    &format!("{name}-{at}"),
+                    &key,
                     format!("Answer {}.", title(name)),
                     said(row, "asks"),
                 )

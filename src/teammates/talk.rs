@@ -17,6 +17,8 @@ use std::{collections::BTreeMap, io, path::Path};
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
 const HOUR: u64 = 3600;
+/// So long can a message of a person be.
+const LONG: usize = 4000;
 /// How long nothing happens before Spool asks, asks once more, and gives up.
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
 /// It reads the database of Messages, and only the talks that it is told.
@@ -259,7 +261,7 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     let text = line.text.clone();
     let lines = all.entry(name.into()).or_default();
     // What never went out makes room for the next try.
-    lines.pop_if(|last| last.sent == Some(false));
+    lines.pop_if(|last| last.sent == Some(false) && last.issue.is_some() == line.issue.is_some());
     lines.push(line);
     let old = lines.len().saturating_sub(KEPT);
     lines.drain(..old);
@@ -429,6 +431,47 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Send these words once, as they are. They are about no issue, so nothing that Spool
+/// hands over depends on them.
+pub(super) fn write(
+    pool: &Pool,
+    state: &Path,
+    name: &String,
+    text: String,
+    by: &str,
+) -> Result<Value> {
+    let of = pool.teammates.get(name);
+    let of = of.with_context(|| format!("the pool has no teammate {name}"))?;
+    let to = of.messages.as_ref();
+    let to = to.with_context(|| {
+        format!("the pool has no address of {name}. Put it there as `messages`")
+    })?;
+    let text = text.trim().to_owned();
+    ensure!(
+        !text.is_empty() && text.len() <= LONG,
+        "a message has 1 to {LONG} bytes"
+    );
+    std::fs::create_dir_all(state)?;
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    // Also one of which nobody knows whether it went out.
+    let same = |l: &Line| l.text == text && l.sent != Some(false) && l.at + DAY > now();
+    ensure!(
+        !lines.iter().any(same),
+        "{name} was sent just that within the last day"
+    );
+    let line = Line {
+        by: by.into(),
+        issue: None,
+        project: None,
+        ..Line::new(text, "", 0, Step::Done)
+    };
+    let told = json!({"to":name,"text":line.text,"sent":true});
+    post(state, &mut all, name, to, line)?;
+    Ok(told)
+}
+
 /// Whatever kept a line from going out is hardly over after five minutes.
 fn rests(lines: Option<&Vec<Line>>) -> bool {
     let last = lines.and_then(|lines| lines.last());
@@ -451,6 +494,8 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
     let mut all = talks(state).unwrap_or_default();
     let stop = |(name, of): (&String, &Teammate)| {
         let last = all.get_mut(name)?.pop()?;
+        // Whoever wrote it heard that it did not go out.
+        last.issue?;
         // Another computer can do nothing about Messages on a Mac.
         let refused = last.sent == Some(false) && last.why.as_deref() != Some(NO_MAC);
         let silent = last.step == Step::Back && of.work().is_some();
@@ -551,10 +596,17 @@ fn supply(
     let mut line = None;
     match own {
         Some((issue, last, asked)) if is_open(issue) => {
-            let quiet = at.saturating_sub(last.at.max(sign));
+            // Since then it is its turn again.
+            let told = |l: &&Line| l.issue.is_none() && l.guid.is_none() && l.sent == Some(true);
+            let told = lines.iter().rfind(told).map_or(0, |l| l.at);
+            let quiet = at.saturating_sub(last.at.max(sign).max(told));
+            let does = match seen.state(at) {
+                "waits" if told > sign => "idle",
+                does => does,
+            };
             // It is at work, or somebody else has to answer or to merge.
             let others = !of.merges && seen.open.iter().any(|work| work["green"] == true);
-            let busy = matches!(seen.state(at), "waits" | "working") || others;
+            let busy = matches!(does, "waits" | "working") || others;
             if busy || quiet < PATIENCE[asked.min(2)] {
                 return Ok(());
             }
