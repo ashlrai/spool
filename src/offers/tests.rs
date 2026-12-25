@@ -395,6 +395,15 @@ fn a_reader_that_closes_early_is_not_called_malformed() {
 }
 
 #[test]
+fn an_oversized_browser_reading_says_it_exceeded_the_size_limit() {
+    let oversized = vec![b'x'; 8193];
+    assert_eq!(
+        capture(&oversized[..]).unwrap_err().to_string(),
+        "browser reader output exceeds 8192 bytes"
+    );
+}
+
+#[test]
 fn expired_weekly_does_not_hide_an_active_boost() {
     let (p, mut l, mut view) = fixture();
     view.weekly_expires_at = Some(500);
