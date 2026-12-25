@@ -412,6 +412,22 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(mac.identity(), {"model": None, "processor": None})
         self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
 
+    def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
+        calls = []
+
+        def sysctl(name):
+            calls.append(name)
+            return {"machdep.cpu.brand_string": "Apple M5 Max", "hw.model": "Mac16,5"}.get(name)
+
+        profile = "Hardware:\n\n    Model Name: MacBook Pro\n    Chip: Apple M5 Max\n"
+        said = m.mac_identity(sysctl, profile)
+        self.assertEqual(said, {"model": "MacBook Pro, M5 Max", "processor": "M5 Max"})
+        self.assertEqual(calls, [])
+
+        fallback = m.mac_identity(sysctl, "")
+        self.assertEqual(fallback, {"model": "Mac16,5, M5 Max", "processor": "M5 Max"})
+        self.assertEqual(calls, ["machdep.cpu.brand_string", "hw.model"])
+
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)

@@ -247,10 +247,11 @@ def mac_profile(text):
 
 
 def mac_identity(sysctl=None, profile=None):
-    chip = label(sysctl("machdep.cpu.brand_string") if sysctl else None)
     said = mac_profile(profile) if profile is not None else {}
     model = said.get("Model Name")
-    chip = said.get("Chip") or said.get("Processor Name") or chip
+    chip = said.get("Chip") or said.get("Processor Name")
+    if not chip:
+        chip = label(sysctl("machdep.cpu.brand_string") if sysctl else None)
     if chip and chip.lower().startswith("apple "):
         chip = chip[6:].strip() or chip
     if not model:
