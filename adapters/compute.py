@@ -636,17 +636,11 @@ class Windows:
 
     def identity(self):
         def read(path, name):
-            if winreg is None:
+            key = optional(lambda: winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path))
+            if key is None:
                 return None
             try:
-                key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
-            except OSError:
-                return None
-            try:
-                value, _ = winreg.QueryValueEx(key, name)
-                return value
-            except OSError:
-                return None
+                return optional(lambda: winreg.QueryValueEx(key, name)[0])
             finally:
                 winreg.CloseKey(key)
 
