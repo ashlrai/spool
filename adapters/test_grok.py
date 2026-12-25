@@ -431,6 +431,19 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(scan.end())
         self.assertLess(step.call_count * 10, len(description))
 
+    def test_help_short_words_without_newline_are_not_walked_byte_by_byte(self):
+        description = (b"p " * 1024) + b"plan"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(b"  usage    " + description)
+        self.assertFalse(scan.done())
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+        split = grok.UsageScan()
+        split.feed(b"  usage    " + (b"p " * 1024) + b"pla")
+        split.feed(b"n\n")
+        self.assertTrue(split.done())
+
     def test_help_fast_path_resets_at_newline_without_extra_token_scan(self):
         scan = grok.UsageScan()
         with patch("grok.TOKEN_START", wraps=grok.TOKEN_START) as start:

@@ -101,16 +101,20 @@ class UsageScan:
                     return
             if fast and self.state == 4 and self.plan in (0, 6):
                 newline = chunk.find(10, pos)
-                if newline >= 0:
+                limit = newline if newline >= 0 else len(chunk)
+                if newline >= 0 or limit - pos > 5:
                     at = pos
                     while True:
-                        match = PLAN_WORD(chunk, at, newline)
+                        match = PLAN_WORD(chunk, at, limit)
                         if match is None:
                             self.plan = 0
-                            pos = newline
+                            pos = newline if newline >= 0 else limit - 5
                             break
                         if match.start() != 0 or self.plan == 0:
-                            self.found = True
+                            if match.end() < len(chunk):
+                                self.found = True
+                                return
+                            self.plan = 4
                             return
                         at = match.end()
                 if self.plan == 6:
