@@ -438,6 +438,22 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(len(said.getvalue().splitlines()), 100)
         clock.assert_not_called()
 
+    def test_finishing_all_calls_clears_deadlines_without_popping_each_one(self):
+        running = [
+            Mock(request=number, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+            for number in range(100)
+        ]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        ready = [([0], [], []), (running, [], []), ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), patch("fence.heapq.heappop", wraps=fence.heapq.heappop) as pop, \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        pop.assert_not_called()
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):

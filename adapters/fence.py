@@ -312,6 +312,8 @@ def serve(folders, room):
 
     with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
         while True:
+            if not calls:
+                deadlines.clear()
             now = time.monotonic() if deadlines else None  # Only a call that waits on time needs the clock.
             while deadlines:
                 ends, _, reference = deadlines[0]
