@@ -350,8 +350,14 @@ fn empty_examples_error_says_what_happened_and_what_to_do() {
         .copied()
         .or_else(|| error.downcast_ref::<String>().map(String::as_str))
         .unwrap();
-    assert!(message.contains("no valid examples were given"), "{message}");
-    assert!(message.contains("pass at least one valid example"), "{message}");
+    assert!(
+        message.contains("no valid examples were given"),
+        "{message}"
+    );
+    assert!(
+        message.contains("pass at least one valid example"),
+        "{message}"
+    );
 }
 
 #[test]

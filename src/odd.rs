@@ -155,7 +155,10 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     valid: Vec<S>,
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
 ) {
-    assert!(!valid.is_empty(), "no valid examples were given; pass at least one valid example");
+    assert!(
+        !valid.is_empty(),
+        "no valid examples were given; pass at least one valid example"
+    );
     let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
     let given = Arc::new(Mutex::new((0usize, 0usize)));
     let (done, end) = mpsc::channel();
