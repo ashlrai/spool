@@ -1355,6 +1355,18 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
             u.validate_zip(archive, "Claude.app")
 
+    def test_archive_link_targets_must_be_nonempty_and_bounded(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        for target in ("", "a" * 4096):
+            link = zipfile.ZipInfo("Claude.app/link")
+            link.external_attr = 0o120777 << 16
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(link, target)
+            with self.subTest(size=len(target)), self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+                u.validate_zip(archive, "Claude.app")
+
     def test_archive_links_cannot_climb_out_through_another_link(self):
         import zipfile
 
