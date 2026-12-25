@@ -167,7 +167,8 @@ def run(exe, tool, args, folder, deadline):
                         received += len(piece)
                         delay = 0.1
                     elif child.poll() is not None:
-                        break
+                        if not selector.select(0):
+                            break
                     else:
                         delay *= 3
                 body = b"".join(pieces)
