@@ -339,14 +339,19 @@ pub(crate) fn alive(state: &Path) -> bool {
 
 /// The book of a live supervisor, or an empty one.
 fn live(state: &Path) -> Book {
-    alive(state).then(|| load(state).ok()).flatten().unwrap_or_default()
+    alive(state)
+        .then(|| load(state).ok())
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
     let book = live(state);
-    let (_, kept) = book.wanted().find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
+    let (_, kept) = book
+        .wanted()
+        .find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
 }
 
@@ -357,7 +362,10 @@ pub(crate) fn knows(state: &Path, name: &str) -> bool {
 
 /// Whether this is started again and again until somebody stops it.
 pub(crate) fn keeps(state: &Path, name: &str) -> bool {
-    live(state).commands.get(name).is_some_and(|kept| !kept.stopped)
+    live(state)
+        .commands
+        .get(name)
+        .is_some_and(|kept| !kept.stopped)
 }
 
 /// What is started again and again without success: its name, why it failed,
