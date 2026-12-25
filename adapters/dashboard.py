@@ -399,6 +399,8 @@ def main():
         normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
     )
     try:
+        # print() silently does nothing when standard output was closed at startup.
+        require(sys.stdout is not None)
         print(observation, flush=True)
     except (OSError, ValueError):
         raise ObservationUnwritten()
