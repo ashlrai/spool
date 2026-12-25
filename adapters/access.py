@@ -69,6 +69,29 @@ def path_listings():
     return entries
 
 
+def posix_user():
+    # An env-cleared Claude process can report a false sign-out when
+    # USER is missing. Recover the OS identity, never a provider account.
+    import pwd
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        # A UID that no passwd entry names, as in a container, keeps its number.
+        return str(os.geteuid())
+
+
+def cached_user():
+    cache, lock = [], Lock()
+
+    def lookup():
+        with lock:
+            if not cache:
+                cache.append(posix_user())
+            return cache[0]
+
+    return lookup
+
+
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
@@ -121,14 +144,7 @@ def environment(folder, status):
             elif key in os.environ:
                 env[key] = os.environ[key]
     elif status:
-        # An env-cleared Claude process can report a false sign-out when
-        # USER is missing. Recover the OS identity, never a provider account.
-        import pwd
-        try:
-            user = pwd.getpwuid(os.geteuid()).pw_name
-        except KeyError:
-            # A UID that no passwd entry names, as in a container, keeps its number.
-            user = str(os.geteuid())
+        user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
     return env
 
@@ -340,13 +356,16 @@ def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
     entries = path_listings()
+    user = cached_user()
 
     def probe(name):
         PATH_LISTINGS.current = entries
+        PATH_LISTINGS.user = user
         try:
             return inspect(name, end)
         finally:
             del PATH_LISTINGS.current
+            del PATH_LISTINGS.user
 
     probes = {name: background(probe, name) for name in names}
     providers = {}

@@ -967,6 +967,51 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_missions_sharing_verify_files_resolve_them_once(self):
+        checks = []
+        for i in range(10):
+            name = f"v{i}.py"
+            (self.root / name).write_text("ok")
+            checks.append(name)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=checks)))
+        extra = []
+        for i in range(49):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        hashes = dict(zip(watch.FIELDS, ("0" * 64, "1" * 64, "2" * 64)))
+
+        def run(argv, **kwargs):
+            reply = dict(version=1, **hashes)
+            if argv[2] == "add":
+                reply.update(
+                    id=argv[argv.index("--id") + 1], accepted=True, duplicate=False
+                )
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(reply).encode()
+            )
+
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once", *extra)), contextlib.redirect_stdout(
+            output
+        ):
+            with patch.object(subprocess, "run", run), patch.object(Path, "resolve", count):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(resolves, 84)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["queued"] * 50,
+        )
+
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
         real_os = watch.os

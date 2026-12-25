@@ -50,12 +50,17 @@ def locate(path, kind):
         raise Refused("missing", kind) from None
 
 
-def contained(parent, name, kind):
+def contained(parent, name, kind, cache=None):
     candidate = parent / name
+    key = (parent, candidate)
+    if cache is not None and key in cache:
+        return cache[key]
     require(candidate.resolve().is_relative_to(parent))
     require((found := locate(candidate, kind)).is_relative_to(parent))
     if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
         raise Refused("invalid", "mission")
+    if cache is not None:
+        cache[key] = candidate, found
     return candidate, found
 
 
@@ -143,6 +148,7 @@ class Pins:
         self.pool_hash = None
         # Missions often list the same sources. Share their fingerprints to read each edit once.
         self.cache = {}
+        self.contained = {}
 
     def pin(self, path, kind="input"):
         if kind in ("spool", "pool"):
@@ -214,7 +220,7 @@ class Mission:
             require(all(isinstance(p, str) and "\x00" not in p for p in files + checks))
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
-        root, self.root = contained(self.path.parent, spec["root"], "source_root")
+        root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)
         self.pin_keys = {path, *pins.roles.values()}
         self.root_keys = {root}
         if (inode := directory(self.root)) is None:
@@ -222,7 +228,7 @@ class Mission:
         pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
-            check_path = contained(self.path.parent, check, "verify_file")[0]
+            check_path = contained(self.path.parent, check, "verify_file", pins.contained)[0]
             pins.pin(check_path, "verify_file")
             self.pin_keys.add(check_path)
         self.sources = []

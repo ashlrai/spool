@@ -505,6 +505,26 @@ class Readiness(unittest.TestCase):
                              (0, '{"loggedIn":true}'))
         self.assertEqual([start.call_args.kwargs["env"][key] for key in ("USER", "LOGNAME")], [str(os.geteuid())] * 2)
 
+    @unittest.skipIf(access.WINDOWS, "POSIX identity")
+    def test_observe_looks_up_the_posix_user_once_for_all_providers(self):
+        import pwd
+        lookups = []
+        real = pwd.getpwuid
+
+        def getpwuid(uid):
+            lookups.append(uid)
+            return real(uid)
+
+        def fake_inspect(tool, deadline):
+            access.environment(self.root, True)
+            return IN
+
+        with patch.object(pwd, "getpwuid", side_effect=getpwuid), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.COMMANDS, IN))
+        self.assertEqual(len(lookups), 1)
+
     def test_executable_rejects_paths_outside_search_directories(self):
         outside = self.root.parent / "outside-probe"
         with patch.object(os.path, "isfile", return_value=True) as is_file:

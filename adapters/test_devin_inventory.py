@@ -1039,6 +1039,35 @@ class DevinCommandTests(unittest.TestCase):
                 f"`devin {failing}` failed with exit status 1; check the sign-in and connection and try again",
             )
 
+    def test_empty_or_oversize_help_or_status_is_reported_apart_from_other_failures(self):
+        real = self.command
+        for target in ("--help", "auth status"):
+
+            def cli(argv, **options):
+                if " ".join(argv[1:3]) == target:
+                    return subprocess.CompletedProcess(argv, 0)
+                return real(argv, **options)
+
+            with (
+                patch.object(sys, "argv", [devin.__file__]),
+                patch("subprocess.run", side_effect=cli),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(
+                stopped.exception.code,
+                f"`devin {target}` produced no output; check the Devin CLI installation and try again",
+            )
+        with (
+            patch("devin_inventory.LIMIT", 8),
+            self.assertRaises(devin.FailedCommand) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            "`devin --help` produced too much output; check the Devin CLI installation and try again",
+        )
+
     def test_missing_cli_is_reported_apart_from_other_failures(self):
         message = "Devin CLI not found; install it or add it to PATH and try again"
         with (

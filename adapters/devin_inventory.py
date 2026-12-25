@@ -263,7 +263,14 @@ def inventory(included_only=False):
                     )
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
-                require(0 < len(raw) <= LIMIT)
+                if not (0 < len(raw) <= LIMIT):
+                    if stderr:
+                        reason = "produced no output" if not raw else "produced too much output"
+                        raise FailedCommand(
+                            f"`devin {' '.join(args[:2])}` {reason}; "
+                            "check the Devin CLI installation and try again"
+                        )
+                    require(False)
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
         modern = "--process-model" in call("--help", stderr=True)
