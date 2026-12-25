@@ -148,7 +148,7 @@ precondition(recovered == fresh.data)
 let readErrors: [(PanelError, Int32)] = [
     (.accessibility,41), (.automation,42), (.chromeNotRunning,43),
     (.chromeActive,44), (.pageMissing,45), (.unavailable,46),
-    (.arguments,1), (.accountInput,1), (.accountMismatch,1)
+    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
 ]
 for flags in [["--reload"],["--open","--reload"],["--behind","--reload"]] {
     for (error, code) in readErrors {
@@ -904,6 +904,49 @@ for bad in [[headers], [headers,active,active], [headers,active,row(Array(prior.
     table.items = bad
     precondition(capture() == nil)
 }
+table.items = complete
+precondition(capture() == expected)
+func grantError(_ name: String = label) -> PanelError? {
+    do {
+        _ = try grantRows(area,site:site,account:name,field:{ $0.field($1) },list:{ $0.nodes($1) })
+        return nil
+    } catch let error as PanelError {
+        return error
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+}
+main.items.append(Node("AXPopUpButton",[],"Filters"))
+precondition(grantError() == .partialGrants)
+precondition(grantError("Other") == .accountMismatch)
+do {
+    _ = try opened(target:tab, lookup:{ tab }, read:{ (_: String) throws -> RenderedUsage<Int>? in
+        _ = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) })
+        return RenderedUsage(area:1,panel:2)
+    }, pause:{})
+    preconditionFailure("Expected partial grants error")
+} catch let error as PanelError {
+    precondition(error == .partialGrants)
+    let message = panelFailure(flags+["--open","--reload"], error)
+    precondition(message.contains(url) && message.contains("filtered") && message.contains("32") && !message.contains(label))
+} catch {
+    preconditionFailure("Unexpected error")
+}
+main.items.removeLast()
+table.visible = [headers,active]
+precondition(grantError() == .partialGrants)
+table.visible = [headers,active,Node("AXRow")]
+precondition(grantError() == .unavailable)
+table.visible = nil
+table.fields["AXRowCount"] = "14"
+precondition(grantError() == .partialGrants)
+table.fields["AXRowCount"] = "2"
+precondition(grantError() == .unavailable)
+table.fields["AXRowCount"] = nil
+table.items = [headers]+Array(repeating:active,count:33)
+precondition(grantError() == .partialGrants)
+table.items = [headers]
+precondition(grantError() == .unavailable)
 table.items = complete
 precondition(capture() == expected)
 let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"] :

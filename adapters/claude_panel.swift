@@ -7,7 +7,7 @@ import Carbon
 import Foundation
 
 enum PanelError: Error, Equatable {
-    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
 }
 func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
     if !value { throw error }
@@ -391,7 +391,7 @@ func grantRows<Element: Equatable>(
         try count(cell,"AXColumnIndexRange",column)
         try count(cell,"AXARIAColumnIndex",column+1)
     }
-    var accounts = 0, tables = [Element]()
+    var accounts = 0, partial = false, tables = [Element]()
     var pending = try items(area)
     while let node = pending.popLast() {
         let role = try field(node,"AXRole").unwrap()
@@ -417,8 +417,10 @@ func grantRows<Element: Equatable>(
                 for name in [title,description] where !name.isEmpty {
                     try check(name.utf8.count <= 1024)
                     let normalized = text(name).lowercased()
-                    try check(!matches(normalized,
-                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#))
+                    if matches(normalized,
+                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#) {
+                        partial = true
+                    }
                 }
             }
             if control { continue }
@@ -429,6 +431,7 @@ func grantRows<Element: Equatable>(
         }
     }
     try check(accounts == 1, .accountMismatch)
+    try check(!partial, .partialGrants)
 
     func value(_ node: Element) throws -> String {
         try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
@@ -458,9 +461,19 @@ func grantRows<Element: Equatable>(
         candidates.append((table,rows))
     }
     let (table,rows) = try only(candidates)
-    try check((2...33).contains(rows.count))
-    if let visible = try list(table,"AXVisibleRows") { try check(visible == rows) }
-    for attr in ["AXRowCount","AXARIARowCount"] { try count(table,attr,rows.count) }
+    try check(rows.count >= 2)
+    try check(rows.count <= 33, .partialGrants)
+    if let visible = try list(table,"AXVisibleRows"), visible != rows {
+        throw visible.count < rows.count && visible.allSatisfy { rows.contains($0) }
+            ? PanelError.partialGrants : PanelError.unavailable
+    }
+    for attr in ["AXRowCount","AXARIARowCount"] {
+        if let value = field(table,attr), let reported = Int(value),
+           String(reported) == value, reported > rows.count {
+            throw PanelError.partialGrants
+        }
+        try count(table,attr,rows.count)
+    }
     for attr in ["AXColumnCount","AXARIAColumnCount"] { try count(table,attr,headings.count) }
     let date = #"\A(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4}(?:, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?\z"#
     func cents(_ amount: String) throws -> Int64 {
@@ -1089,6 +1102,8 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
         return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`.\n"
     case .accountMismatch:
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
+    case .partialGrants:
+        return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
@@ -1109,7 +1124,7 @@ func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
     case .chromeActive: return 44
     case .pageMissing: return 45
     case .unavailable: return 46
-    case .arguments, .accountInput, .accountMismatch: return 1
+    case .arguments, .accountInput, .accountMismatch, .partialGrants: return 1
     }
 }
 
