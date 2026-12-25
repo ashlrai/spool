@@ -30,6 +30,8 @@ INVENTORY = ("agy", "--inventory")
 LATE = "The CLI did not answer before the deadline. Check that it is online and signed in."
 NO_READING = ("The CLI stopped or sent no usable reading. Check that it is signed in and up "
               "to date.")
+NO_GROUP = ("The configured agy group is not in the usage report. List the exact group "
+            "names with --inventory.")
 TWO_LIMITS = ("Your plan has a second limit. Start over in a new folder with codex-dual in "
               "place of codex.")
 ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with codex in place "
@@ -1033,13 +1035,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data = agy()
         self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
         self.reject(data, "agy", "--map", "5h=short")
-        self.reject(data, "agy", "--group", "Gemini", "--map", "5h=short")
+        self.reject(data, "agy", "--group", "Gemini", "--map", "5h=short", why=NO_GROUP)
         self.reject(data, *AGY, "--map", "unknown=second")
         self.reject(dict(data, status="ERROR"), *AGY)
         self.reject(dict(data, num_turns=1), *AGY)
         self.reject(dict(data, num_turns=False), *AGY)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
+
+    def test_an_absent_agy_group_says_how_to_list_exact_names(self):
+        self.reject(
+            agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
+        )
 
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
@@ -1057,7 +1064,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         groups[-1]["name"] = "Gemini Models Preview"
         self.check(collision, *AGY, short=9876)
         self.assertEqual(self.inventory(collision)[-1]["5h"], {"state": "disabled"})
-        self.reject(collision, "agy", "--group", "gemini models", "--map", "5h=short")
+        self.reject(collision, "agy", "--group", "gemini models", "--map", "5h=short", why=NO_GROUP)
 
     def test_agy_group_names_are_folded_once_each(self):
         folds = []
