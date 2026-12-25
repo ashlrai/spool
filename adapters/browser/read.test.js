@@ -262,6 +262,23 @@ test("offer capture scans usage dialog nodes once for both group titles", () => 
   assert.equal(scans, extra.length + 1);
 });
 
+test("offer capture takes reset buttons from the single dialog pass", () => {
+  const p = panel([week]);
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [button("Reset for free")], "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  reset.parentElement = p;
+  p.children.push(reset);
+  let scans = 0;
+  const query = reset.querySelectorAll;
+  reset.querySelectorAll = function (selector) {
+    if (selector === "button") scans++;
+    return query.call(this, selector);
+  };
+  const result = run("claude", [p], { offers: true });
+  assert.equal(result.offer.weekly_reset, "Dec 25, 2:59 AM EST");
+  assert.equal(scans, 0);
+});
+
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";
