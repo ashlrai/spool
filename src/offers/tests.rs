@@ -45,6 +45,18 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
     }
 }
 
+#[test]
+fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
+    assert_eq!(
+        swift_failure(&["--redeem-free", "1200", "2000"], Some(41), None),
+        "Open the Claude Usage dialog in Chrome and check Accessibility access"
+    );
+    assert_eq!(
+        swift_failure(&["--reload"], Some(41), None),
+        "Claude reader reported missing Accessibility for its launcher."
+    );
+}
+
 fn fixture() -> (Pool, Ledger, Panel) {
     let p:Pool=serde_json::from_value(json!({
         "version":1,"default":"solo",

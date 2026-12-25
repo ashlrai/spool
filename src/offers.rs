@@ -381,6 +381,16 @@ fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
     }
 }
 
+fn swift_failure(args: &[&str], code: Option<i32>, signal: Option<i32>) -> &'static str {
+    let read_only =
+        args == ["--reload"] || args == ["--open", "--reload"] || args == ["--behind", "--reload"];
+    if read_only {
+        claude_read_failure(code, signal)
+    } else {
+        "Open the Claude Usage dialog in Chrome and check Accessibility access"
+    }
+}
+
 fn swift(args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         cfg!(target_os = "macos"),
@@ -392,7 +402,7 @@ fn swift(args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         result.success,
         "{}",
-        claude_read_failure(result.code, result.signal)
+        swift_failure(&args[1..], result.code, result.signal)
     );
     Ok(result.stdout)
 }
