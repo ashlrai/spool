@@ -384,6 +384,16 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
+    def test_printable_ascii_skips_unicode_normalization(self):
+        normalize = converter.unicodedata.normalize
+        note = "Keep\t" + ANS
+        with mock.patch.object(converter.unicodedata, "normalize", wraps=normalize) as scan:
+            converter.safe_text(note)
+        self.assertEqual(scan.call_count, 0)
+        with mock.patch.object(converter.unicodedata, "normalize", wraps=normalize) as scan:
+            converter.safe_text(note + "é")
+        self.assertEqual(scan.call_count, 1)
+
     def test_repeated_characters_lookup_their_category_once(self):
         category = converter.unicodedata.category
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
