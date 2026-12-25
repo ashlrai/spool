@@ -692,7 +692,11 @@ class UpkeepTests(unittest.TestCase):
             # Its updater did nothing. The app comes back as it was.
             stays, brings = False, "1.14.0"
             self.assertEqual(go(), ("failed", "restart_brought_nothing"))
-            self.assertEqual(calls, [words, "open"])
+            self.assertEqual(calls, [words, "codesign", "open"])
+            maker = False
+            self.assertEqual(go(), ("failed", "signature_mismatch"))
+            self.assertEqual(calls, [words, "codesign"], "an unchanged version is checked too")
+            maker = True
             brings, maker = "1.15.0", False
             self.assertEqual(go(), ("failed", "signature_mismatch"))
             self.assertEqual(calls, [words, "codesign"], "nobody opens what somebody else signed")

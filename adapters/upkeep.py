@@ -419,9 +419,9 @@ def restart(install, target, now):
                 if time.monotonic() > deadline:
                     break
                 time.sleep(0.5)
-            if observed != install:
-                # The new one has to be by the same maker. If not, it stays closed.
-                verify(observed, cwd)
+            # What is there now has to be by the same maker, even if it reads as before.
+            # If not, it stays closed.
+            verify(observed, cwd)
             require(observed == install or observed.current == target, "update_unconfirmed")
             command(["/usr/bin/open", "-g", install.path], cwd)
             require(observed != install, "restart_brought_nothing")
