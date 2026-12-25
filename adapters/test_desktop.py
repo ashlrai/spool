@@ -611,6 +611,20 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_unwritable_stdout_on_help_is_named(self):
+        class BlockedOutput:
+            def write(self, _text):
+                raise BrokenPipeError()
+
+        err = io.StringIO()
+        with patch("desktop.sys.stdout", BlockedOutput()), redirect_stderr(err):
+            self.assertEqual(desktop.main(["--help"]), 1)
+        self.assertEqual(
+            err.getvalue(),
+            "No output. The report could not be written to standard output. "
+            "Run again with it open and writable.\n",
+        )
+
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()

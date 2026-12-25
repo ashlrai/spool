@@ -229,17 +229,18 @@ def demo(plan):
 
 
 def main(argv):
-    if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
-        print(__doc__)
-        return 0
     message = "No display reading. The command is not one listed in --help."
     try:
         plan = None
         output = None
-        if argv != ["devin"]:
+        if argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
+            output = __doc__
+        elif argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             plan = argv[2]
-        if len(argv) == 4:
+        if output is not None:
+            pass
+        elif len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
                 output = DEMO_JSON.get(plan)
