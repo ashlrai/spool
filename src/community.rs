@@ -232,6 +232,13 @@ impl Packet {
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
         // Some editors start a UTF-8 file with a byte order mark.
         let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        let claims: Value = object(body).context("expected a community case object")?;
+        ensure!(
+            ["case_sha256", "evidence"]
+                .iter()
+                .all(|key| !claims.get(*key).is_some_and(Value::is_null)),
+            "case digest or evidence disagrees with replay"
+        );
         let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
         let c = challenge(&submitted.challenge)?;

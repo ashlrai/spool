@@ -201,6 +201,7 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
         invoke(root, &check, 2);
     }
     for data in [
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"case_sha256":null,"evidence":null}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,3]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"values":[1,2,1,4]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1.0,2,1,4]}"#,
