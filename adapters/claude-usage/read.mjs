@@ -412,7 +412,13 @@ async function main() {
   }
   const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
   const binary = executable(directories, windows);
-  if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
+  if (!binary) {
+    throw told(
+      "Could not start claude. Check that it is installed and that a full path to its folder is in " +
+        "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
+        "pool.json.",
+    );
+  }
   const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
