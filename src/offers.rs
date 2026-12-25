@@ -122,9 +122,7 @@ impl Panel {
 fn marker_age(state: &Path) -> Option<u64> {
     let marker = fs::symlink_metadata(state.join(OWN)).ok()?;
     // The clock can have been set back since.
-    if !marker.file_type().is_file() {
-        return None;
-    }
+    marker.file_type().is_file().then_some(())?;
     Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
 }
 
@@ -373,7 +371,7 @@ fn decide(
     let week = current_week(pool, l, at);
     let coupled = week
         .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps));
-    let mut claim = l.claude_offer.as_ref().and_then(|e| e.claim.clone());
+    let mut claim = saved.and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
     if old.is_none()
