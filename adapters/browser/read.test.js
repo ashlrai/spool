@@ -553,3 +553,34 @@ test("billing checks shared table ancestry once however many row buttons it has"
   assert.deepEqual(run("anthropic", [button(), wrap], { labels: [] }), rows);
   assert.equal(formChecks, 1);
 });
+
+test("Claude usage ignores headings, meters and offers inside unsafe containers", () => {
+  const meter = () => element("div", { role: "meter", "aria-valuetext": week[1] });
+  const card = (tag = "div") => element(tag, {}, [meter()], [week[0], week[2]].join("\n"));
+  for (const tag of ["form", "table"]) {
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element("h2", {}, [], "Usage"), card(tag),
+    ])]), null);
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element("h2", {}, [], "Usage"), element(tag, {}, [card()]),
+    ])]), null);
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element(tag, {}, [element("h2", {}, [], "Usage")]), card(),
+    ])]), null);
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element(tag, { role: "heading" }, [], "Usage"), card(),
+    ])]), null);
+    assert.equal(run("claude", [element(tag, {}, [panel([week])])]), null);
+
+    const p = panel([week]);
+    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+      [button("Reset for free")], "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+    const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+      [], "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.");
+    const wrapped = element(tag, {}, [reset, gift]);
+    wrapped.parentElement = p;
+    p.children.push(wrapped);
+    assert.deepEqual(run("claude", [p], { offers: true }),
+      { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  }
+});

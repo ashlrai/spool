@@ -60,7 +60,7 @@ function readDashboard(source, account, labels, offers) {
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && g.closest(dialog) === panel && rendered(g) && !under.has(g)) target.push(g);
+      if (target && g.closest(dialog) === panel && rendered(g) && !under.has(g) && (!under.size || !g.closest(unsafe))) target.push(g);
     }
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
@@ -89,16 +89,17 @@ function readDashboard(source, account, labels, offers) {
     // One pass per dialog finds every node the read may look at. The ancestors
     // of an unsafe control are kept, so no meter climbs with a search of its own.
     const pass = [heading, busy, meter, unsafe, group].join(",");
-    const looks = [...document.querySelectorAll(dialog)].filter(rendered).map(d => {
+    const looks = [...document.querySelectorAll(dialog)].filter(d => rendered(d) && !d.closest(unsafe)).map(d => {
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
       for (const u of nodes) {
-        if (u.matches(unsafe)) for (let p = u.parentElement; p && p !== d; p = p.parentElement) under.add(p);
+        if (u.matches(unsafe)) for (let p = u; p && p !== d; p = p.parentElement) under.add(p);
       }
       return { d, nodes, under };
     });
     const matches = looks.filter(({ d, nodes, under }) => nodes.some(h =>
-      h.matches(heading) && rendered(h) && h.closest(dialog) === d && !under.has(h) && text(h) === "Usage"));
+      h.matches(heading) && rendered(h) && h.closest(dialog) === d &&
+      !under.has(h) && (!under.size || !h.closest(unsafe)) && text(h) === "Usage"));
     if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
     const { d: panel, nodes, under } = matches[0];
     const meters = nodes.filter(n => n.matches(meter));
@@ -114,7 +115,7 @@ function readDashboard(source, account, labels, offers) {
     }
     const found = new Map();
     for (const bar of meters) {
-      if (!rendered(bar) || bar.closest(dialog) !== panel) continue;
+      if (!rendered(bar) || bar.closest(dialog) !== panel || (under.size && bar.closest(unsafe))) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
