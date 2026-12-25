@@ -455,6 +455,28 @@ class SlackTests(unittest.TestCase):
                     with self.assertRaisesRegex(bus.Hold, "local_hold"):
                         local.call("preview", "issue")
 
+    def test_malformed_local_route_fields_hold_as_invalid_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pool = root / "pool.json"
+            spool = root / "spool"
+            pool.write_text("{}")
+            spool.write_text("")
+            local = bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
+            base = dict(ROUTE, version=1, pool_sha256="0" * 64, id="issue", expect="2" * 64)
+            for key in ("workspace", "target", "expect"):
+                for bad in (None, 123, "missing"):
+                    item = dict(base)
+                    if bad == "missing":
+                        del item[key]
+                    else:
+                        item[key] = bad
+                    completed = SimpleNamespace(returncode=0, stdout=json.dumps(item).encode("utf8"))
+                    with self.subTest(key=key, bad=bad), \
+                            patch.object(bus.subprocess, "run", return_value=completed):
+                        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                            local.call("preview", "issue")
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):

@@ -248,8 +248,11 @@ class Local:
         check(item.get("version") == 1 and item.get("pool_sha256") == self.scope, "pool_changed")
         if action in ("preview", "claim", "thread", "pending"):
             check(item.get("id") == msg and item.get("transport") == "slack"
+                  and isinstance(item.get("workspace"), str)
                   and re.fullmatch(r"T[A-Z0-9]{7,23}", item["workspace"])
+                  and isinstance(item.get("target"), str)
                   and re.fullmatch(r"[CG][A-Z0-9]{7,23}", item["target"])
+                  and isinstance(item.get("expect"), str)
                   and re.fullmatch(SCOPE, item["expect"]))
         return item
 
