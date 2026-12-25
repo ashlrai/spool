@@ -125,7 +125,11 @@ mod spec {
         pub provider: String,
     }
 
+    pub static HASH_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
+        HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(String::new())
     }
 
@@ -163,16 +167,31 @@ mod fleet {
         }
     }
 
+    pub fn allowed(_: &Pool, _: &str) -> Result<()> {
+        Ok(())
+    }
+
     pub trait Snapshot: Sized {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
-        fn path(state: &Path, _: &Pool, host: &str) -> Result<PathBuf> {
+        fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
+            crate::spec::hash(pool)?;
             Ok(state.join(host))
         }
-        fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
+        fn place(state: &Path, _: &str, host: &str) -> PathBuf {
+            state.join(host)
+        }
+        fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+            let path = Self::path(state, pool, host)?;
+            Self::open(&path)
+        }
+        fn open(_: &Path) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
             bail!("unreadable")
+        }
+        fn store_at(&self, _: &Path) -> Result<()> {
+            Ok(())
         }
         fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
             Ok(())
@@ -865,6 +884,20 @@ fn sign_in_scan_classifies_each_selected_worker_once() {
     assert_eq!(
         view["peer2.invalid"]["providers"]["devin"]["workers"],
         json!(["c"])
+    );
+}
+
+#[test]
+fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
     );
 }
 
