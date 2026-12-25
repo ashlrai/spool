@@ -624,6 +624,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
 
+    def test_plain_help_output_skips_ansi_stripping(self):
+        calls = []
+        real_sub = cloud.re.sub
+
+        def sub(pattern, repl, text, *args, **kw):
+            calls.append(pattern)
+            return real_sub(pattern, repl, text, *args, **kw)
+
+        text = "Usage: codex [OPTIONS]\nCommands:\n  exec   Run\nOptions:\n  --json\n"
+        with patch.object(cloud.re, "sub", sub):
+            for _ in range(16):
+                flags, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(flags, {"json"})
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(calls, [])
+
     def test_macos_sandbox_resolves_symlinked_profile_path(self):
         real_home = self.root / "real"
         (real_home / ".claude").mkdir(parents=True)
