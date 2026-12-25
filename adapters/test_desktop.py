@@ -107,7 +107,8 @@ class DesktopTests(unittest.TestCase):
         return ctx.start()
 
     def display(self, rows, expected=None, argv=None):
-        self.read.return_value = rows if isinstance(rows, bytes) else json.dumps(rows).encode()
+        payload = rows if isinstance(rows, bytes) else json.dumps(rows).encode()
+        self.read.side_effect = [payload, b""]
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             result = desktop.main(["devin"] if argv is None else argv)
@@ -206,7 +207,7 @@ class DesktopTests(unittest.TestCase):
             "Check --plan or run without it.\n"
         )
         for rows, plan in (([WEEK], "pro"), ([DAY, WEEK], "max")):
-            self.read.return_value = json.dumps(rows).encode()
+            self.read.side_effect = [json.dumps(rows).encode(), b""]
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
@@ -216,7 +217,7 @@ class DesktopTests(unittest.TestCase):
     def test_missing_weekly_row_with_plan_is_not_plan_mismatch(self):
         expected = "No display reading. Check Devin's focused Usage & limits panel and --help.\n"
         for plan in ("pro", "max"):
-            self.read.return_value = json.dumps([DAY]).encode()
+            self.read.side_effect = [json.dumps([DAY]).encode(), b""]
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
@@ -255,7 +256,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_malformed_helper_output_is_named(self):
         for payload in (b"\xff", b"{"):
-            self.read.return_value = payload
+            self.read.side_effect = [payload, b""]
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin"]), 1)
@@ -275,6 +276,17 @@ class DesktopTests(unittest.TestCase):
             err.getvalue(),
             "No display reading. desktop.swift printed more than 512 bytes.\n",
         )
+
+    def test_fragmented_helper_output_is_read_to_end(self):
+        payload = json.dumps([WEEK]).encode()
+        self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"weekly": weekly})
+        self.assertEqual(self.read.call_count, 4)
 
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (

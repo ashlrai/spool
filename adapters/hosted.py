@@ -57,6 +57,19 @@ def codex_mark(path):
     return path.with_name(path.name + ".seen")
 
 
+def codex_thread(path):
+    return path.with_name(path.name + ".thread")
+
+
+def codex_note_thread(path, event):
+    thread = identity(event["thread_id"])
+    try:
+        codex_thread(path).write_text(json.dumps(thread))
+    except OSError:
+        pass
+    return thread
+
+
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
     for line in lines:
@@ -81,9 +94,13 @@ def codex_start(args, job):
     try:
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
+        try:
+            return started("codex", json.loads(codex_thread(path).read_text()))
+        except (OSError, ValueError, TypeError):
+            pass
         with path.open("rb") as old:
             for event in codex_events(old, "thread.started"):
-                return started("codex", event["thread_id"])
+                return started("codex", codex_note_thread(path, event))
         raise
     with log:
         try:
@@ -122,7 +139,7 @@ def codex_start(args, job):
                         last = "".join(ch for ch in last if ch.isprintable())
                         break
                 for event in codex_events(lines, "thread.started"):
-                    return started("codex", event["thread_id"])
+                    return started("codex", codex_note_thread(path, event))
                 if not chunk:
                     break
                 over = run.poll() is not None

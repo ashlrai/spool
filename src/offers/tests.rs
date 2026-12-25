@@ -982,3 +982,64 @@ fn repeated_missed_duet_reads_reuse_the_saved_reason_until_it_ages() {
     let saved = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
     assert_eq!(saved.at, 1_500);
 }
+
+#[test]
+fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.get_mut("duet-day").unwrap().reset_at = at + 9_000;
+    view.duet.get_mut("duet-week").unwrap().reset_at = at + 14_000;
+
+    let capture_view = |panel: &Panel| {
+        let payload = serde_json::to_vec(panel).unwrap();
+        run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap();
+        Ledger::load(dir.path()).unwrap().claude_page
+    };
+
+    let missed = capture_view(&view).unwrap();
+    assert!(
+        missed.why.contains("Claude Code did not say"),
+        "{}",
+        missed.why
+    );
+
+    store::change(dir.path(), |ledger| {
+        ledger
+            .usage
+            .observe(&p, WEEK, 2000, view.reset_at, at, at)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let mut mismatch = view.clone();
+    mismatch.remaining_bps = 1000;
+    let missed = capture_view(&mismatch).unwrap();
+    assert!(missed.why.contains("different numbers"), "{}", missed.why);
+
+    let mut without_duet = view.clone();
+    without_duet.duet.clear();
+    let missed = capture_view(&without_duet).unwrap();
+    assert!(missed.why.contains("shows no numbers"), "{}", missed.why);
+
+    assert!(capture_view(&view).is_none());
+}

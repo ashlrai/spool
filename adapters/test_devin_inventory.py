@@ -1005,6 +1005,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(stopped.exception.code, message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_ignores_userprofile_on_posix(self):
+        message = "HOME must be set to an absolute path; set HOME and try again"
+        for bad in ({}, {"HOME": ""}, {"HOME": "relative"}):
+            env = {k: v for k, v in self.ambient.items() if k != "HOME"}
+            env.update(bad, USERPROFILE=str(self.home))
+            with (
+                patch.object(devin.os, "name", "posix"),
+                patch.dict(os.environ, env, clear=True),
+                self.assertRaises(devin.MissingEnvironment) as stopped,
+            ):
+                devin.inventory()
+            self.assertEqual(str(stopped.exception), message)
+        self.assertEqual(self.args, [])
+
     def test_inventory_uses_absolute_userprofile_when_home_is_relative(self):
         seen = []
         original = self.command

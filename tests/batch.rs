@@ -1783,3 +1783,84 @@ fn retry_now_wave_subtracts_its_elapsed_time_from_the_wait_budget() {
         .count();
     assert_eq!(a_calls, 2);
 }
+
+#[test]
+fn resumed_wave_saves_successful_siblings_before_returning_a_join_error() {
+    let mut batch = Batch::new(&[("first", "a"), ("second", "b"), ("recovery", "b")]);
+    batch.jobs.pop();
+    let root = batch.root();
+    let worker = r#"
+from pathlib import Path
+import json, sys, time
+root = Path(__file__).parent
+name, group = sys.argv[1:3]
+req = json.load(sys.stdin)
+with (root / "calls").open("a") as out:
+    print(name, req["role"], file=out)
+if not (root / "found").exists():
+    print('{"version":1,"status":"worker_stopped","stage":"deadline"}')
+    sys.exit(68)
+if (root / "barrier").exists():
+    (root / f"{group}.ready").touch()
+    deadline = time.monotonic() + 6
+    while not all((root / f"{g}.ready").exists() for g in ("shared", "other")):
+        if time.monotonic() >= deadline:
+            sys.exit(3)
+        time.sleep(0.01)
+    if name == "a":
+        record = root / ".spool/runs/tasks-first/record.json"
+        record.unlink()
+        record.mkdir()
+print(json.dumps(dict(brief="reviewed", edits=dict(code="fixed"))))
+"#;
+    fs::write(root.join("worker.py"), worker).unwrap();
+    let path = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["other"]["limit"] = json!(3);
+    fs::write(path, pool.to_string()).unwrap();
+
+    let first = batch.run(&["--jobs", "2"], 1);
+    assert_eq!(first["status"], "held");
+    assert_eq!(first["units"], 2);
+
+    fs::write(root.join("found"), "").unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "run",
+            "queue/recovery/m.json",
+            "--id",
+            "recovery",
+            "--action",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+
+    fs::write(root.join("barrier"), "").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "batch",
+            "queue/jobs.json",
+            "--id",
+            "tasks",
+            "--resume",
+            "--jobs",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("tasks-first"), "{stderr}");
+
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join(".spool/batches/tasks/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["jobs"][0]["status"], "held");
+    assert_eq!(report["jobs"][1]["status"], "verified");
+    assert_eq!(report["jobs"][1]["units"], 2);
+    assert_eq!(report["units"], 3);
+}

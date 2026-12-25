@@ -129,7 +129,12 @@ def read_rows():
             )
             TOOLS_READY = True
         require(code == 0)
-        raw = os.read(child.stdout.fileno(), 513)
+        raw = b""
+        while len(raw) <= 512:
+            chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
     if len(raw) > 512:
         # Oversized helper output is a desktop.swift problem, not a panel problem.
         raise Failure("No display reading. desktop.swift printed more than 512 bytes.")

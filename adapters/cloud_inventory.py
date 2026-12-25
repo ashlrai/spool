@@ -417,7 +417,8 @@ def write_report(data):
         sys.stdout.flush()
     except OSError as error:
         # Windows can report a closed pipe as an invalid argument on flush.
-        if not isinstance(error, BrokenPipeError) and not (WINDOWS and error.errno == errno.EINVAL):
+        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+                and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())

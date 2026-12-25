@@ -520,7 +520,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                     resuming.remove(&i);
                 }
                 let mut finished = false;
-                thread::scope(|scope| -> Result<()> {
+                let mut updated = false;
+                let wave_err = thread::scope(|scope| {
                     let bound = &manifest;
                     let handles: Vec<_> = ready
                         .into_iter()
@@ -529,18 +530,36 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                             (i, scope.spawn(move || task.execute(None, bound)))
                         })
                         .collect();
+                    let mut first_err = None;
                     for (i, h) in handles {
-                        results[i] = h
-                            .join()
-                            .map_err(|_| anyhow::anyhow!("batch worker panicked"))??;
-                        if results[i]["status"] == "paused" {
-                            paused.insert(i);
-                        } else {
-                            finished = true;
+                        let outcome = match h.join() {
+                            Ok(r) => r,
+                            Err(_) => Err(anyhow::anyhow!("batch worker panicked")),
+                        };
+                        match outcome {
+                            Ok(result) => {
+                                results[i] = result;
+                                updated = true;
+                                if results[i]["status"] == "paused" {
+                                    paused.insert(i);
+                                } else {
+                                    finished = true;
+                                }
+                            }
+                            Err(err) => {
+                                first_err.get_or_insert(err);
+                            }
                         }
                     }
-                    Ok(())
-                })?;
+                    first_err
+                });
+                if let Some(err) = wave_err {
+                    if updated {
+                        let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+                        let _ = save_report(&dir.join("report.json"), &snapshot);
+                    }
+                    return Err(err);
+                }
                 if finished && !paused.is_empty() {
                     siblings_finished = true;
                 }
@@ -712,7 +731,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             save(&path, &manifest)?;
             attempted_at = now();
             siblings_finished = chosen.len() > 1 || !paused.is_empty();
-            thread::scope(|scope| -> Result<()> {
+            let mut updated = false;
+            let wave_err = thread::scope(|scope| {
                 let bound = &manifest;
                 let handles: Vec<_> = chosen
                     .into_iter()
@@ -721,16 +741,34 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         (i, scope.spawn(move || task.execute(Some(c), bound)))
                     })
                     .collect();
+                let mut first_err = None;
                 for (i, h) in handles {
-                    results[i] = h
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("batch worker panicked"))??;
-                    if results[i]["status"] == "paused" {
-                        paused.insert(i);
+                    let outcome = match h.join() {
+                        Ok(r) => r,
+                        Err(_) => Err(anyhow::anyhow!("batch worker panicked")),
+                    };
+                    match outcome {
+                        Ok(result) => {
+                            results[i] = result;
+                            updated = true;
+                            if results[i]["status"] == "paused" {
+                                paused.insert(i);
+                            }
+                        }
+                        Err(err) => {
+                            first_err.get_or_insert(err);
+                        }
                     }
                 }
-                Ok(())
-            })?;
+                first_err
+            });
+            if let Some(err) = wave_err {
+                if updated {
+                    let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+                    let _ = save_report(&dir.join("report.json"), &snapshot);
+                }
+                return Err(err);
+            }
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);

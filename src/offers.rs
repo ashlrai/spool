@@ -277,18 +277,27 @@ fn pool_hash(pool: &Pool) -> Result<String> {
 fn same_pool(pool: &Pool, sha256: &str) -> bool {
     pool_hash(pool).ok().as_deref() == Some(sha256)
 }
-fn matched(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> bool {
+fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64)> {
     if !account(pool) || l.unavailable.contains(WEEK) {
-        return false;
+        return None;
     }
     let data = l.usage.report(pool, at);
     let row = &data[WEEK];
-    row["error"].is_null()
-        && row["reset_at"] == p.reset_at
-        && row["observed_remaining_bps"] == p.remaining_bps
-        && row["observed_at"]
+    if !row["error"].is_null()
+        || !row["observed_at"]
             .as_u64()
             .is_some_and(|t| at.saturating_sub(t) <= 90 && t <= at)
+    {
+        return None;
+    }
+    Some((
+        row["reset_at"].as_u64()?,
+        row["observed_remaining_bps"].as_u64()?,
+    ))
+}
+fn matched(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> bool {
+    current_week(pool, l, at)
+        .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps))
 }
 fn idle(l: &Ledger) -> bool {
     !l.pending
@@ -628,8 +637,10 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             let mut observed = decide(pool, &key, ledger, &p, at, options.refresh)?;
             if observed.duet {
                 ledger.claude_page = None;
-            } else if options.refresh && tracks_duet(pool) {
-                let why = unread(&p, &observed, updated).into();
+            } else if tracks_duet(pool) {
+                let current =
+                    updated || (!observed.matched && current_week(pool, ledger, at).is_some());
+                let why = unread(&p, &observed, current).into();
                 ledger.claude_page = Some(Missed { at, why });
             }
             if redeem {

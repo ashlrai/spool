@@ -26,12 +26,12 @@ NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
-    "codex": (("login", "status"), rf"codex-cli {VERSION}"),
-    "claude": (("auth", "status"), rf"{VERSION} \(Claude Code\)"),
-    "devin": (("auth", "status"), rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?"),
-    "agy": (("login", "--status"), VERSION),
+    "codex": (("login", "status"), rf"codex-cli ({VERSION})"),
+    "claude": (("auth", "status"), rf"({VERSION}) \(Claude Code\)"),
+    "devin": (("auth", "status"), rf"devin ({VERSION})(?: \([0-9a-f]{{5,40}}\))?"),
+    "agy": (("login", "--status"), rf"({VERSION})"),
     # The first line of its list of models tells it, and asks no model.
-    "grok": (("models",), rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
+    "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
 # Nested shells often repeat PATH entries. Every provider would search them again.
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
@@ -302,12 +302,13 @@ def inspect(tool, deadline):
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
 
         said = command("--version")[1]
-        require(re.fullmatch(version, said))
+        matched = re.fullmatch(version, said)
+        require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
         if not (advertised(command("--help")[1], tool, group)
                 and advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:])):
             return result(evidence="unsupported")
-        return {**classify(tool, *command(*args)), "version": re.search(VERSION, said).group()}
+        return {**classify(tool, *command(*args)), "version": matched.group(1)}
 
 
 def observe(names=COMMANDS):
