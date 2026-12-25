@@ -247,15 +247,24 @@ impl Options {
         }
         let mut files = self.write.clone();
         files.extend(self.context);
-        if let Some(exe) = self
-            .verify
-            .first()
-            .and_then(|exe| root.join(exe).canonicalize().ok())
-        {
+        let exe_arg = self.verify[0].as_str();
+        let exe = if exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..") {
+            let exe = root
+                .join(exe_arg)
+                .canonicalize()
+                .with_context(|| format!("invalid repair verifier executable {exe_arg:?}"))?;
+            ensure!(
+                exe.is_file(),
+                "repair verifier executable {exe_arg:?} is not a file"
+            );
+            Some(exe)
+        } else {
+            root.join(exe_arg).canonicalize().ok()
+        };
+        if let Some(exe) = exe {
             ensure!(
                 !files.iter().any(|p| same_file(&root.join(p), &exe)),
-                "repair verifier executable cannot be a worker file: {:?}",
-                self.verify[0]
+                "repair verifier executable cannot be a worker file: {exe_arg:?}"
             );
         }
         let mut pins = BTreeSet::<PathBuf>::new();
