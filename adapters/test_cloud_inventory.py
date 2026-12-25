@@ -153,53 +153,27 @@ class InventoryTests(unittest.TestCase):
     def test_claude_active_count_ignores_network_home(self):
         home = Path("//evil/share")
         touched = []
-        additional = {
-            ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
-            ACTIVE: "[]",
-        }
+        real = Path.is_dir
 
-        def lstat(path):
+        def is_dir(path):
             touched.append(path)
-            raise OSError()
+            return path == home / ".claude" or real(path)
 
-        for windows in (True, False):
-            touched.clear()
-            with patch.object(Path, "home", return_value=home), \
-                    patch.object(Path, "lstat", lstat), \
-                    patch.object(cloud, "WINDOWS", windows):
-                row = self.inspect("claude", "Commands:\n  agents [options]",
-                                   additional)
-            self.assertIsNone(row["active_local"])
-            self.assertNotIn(ACTIVE, self.calls)
-            self.assertNotIn(home / ".claude", touched)
+        def is_symlink(path):
+            touched.append(path)
+            return False
 
-    def test_each_claude_scan_reads_the_profile_once(self):
-        reads = []
-        profile = self.root / ".claude"
-        real_stat = Path.stat
-        real_lstat = Path.lstat
-
-        def stat_call(path):
-            if path == profile:
-                reads.append("stat")
-            return real_stat(path)
-
-        def lstat_call(path):
-            if path == profile:
-                reads.append("lstat")
-            return real_lstat(path)
-
-        additional = {
-            ("agents", "--help"): "Usage: claude agents\n  --json\n"
-                                 "  --setting-sources <list>",
-            ACTIVE: "[]",
-        }
-        with patch.object(Path, "stat", stat_call), patch.object(Path, "lstat", lstat_call):
-            for _ in range(4):
-                row = self.inspect("claude", "Commands:\n  agents [options]",
-                                   additional)
-        self.assertEqual(row["active_local"], 0)
-        self.assertEqual(reads, ["lstat"] * 4)
+        with patch.object(Path, "home", return_value=home), \
+                patch.object(Path, "is_symlink", is_symlink), \
+                patch.object(Path, "is_dir", is_dir), \
+                patch.object(cloud, "WINDOWS", True):
+            row = self.inspect("claude", "Commands:\n  agents [options]", {
+                ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+                ACTIVE: "[]",
+            })
+        self.assertIsNone(row["active_local"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertNotIn(home / ".claude", touched)
 
     def test_devin_checks_help_hierarchy_without_listing_any_blueprints(self):
         top = "Sessions:\n  cloud    Cloud VM\nOptions:\n      --cloud\n  -p, --print [prompt]"

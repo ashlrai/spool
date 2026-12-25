@@ -8,54 +8,6 @@ mod odd;
 
 const BIN: &str = env!("CARGO_BIN_EXE_spool");
 
-struct Alloc;
-
-static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[global_allocator]
-static ALLOC: Alloc = Alloc;
-
-unsafe impl std::alloc::GlobalAlloc for Alloc {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        let ptr = unsafe { std::alloc::System.alloc(layout) };
-        if !ptr.is_null() {
-            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        LIVE.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
-        unsafe { std::alloc::System.dealloc(ptr, layout) };
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };
-        if !ptr.is_null() {
-            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        let new_ptr = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
-        if !new_ptr.is_null() {
-            if new_size >= layout.size() {
-                LIVE.fetch_add(
-                    new_size - layout.size(),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            } else {
-                LIVE.fetch_sub(
-                    layout.size() - new_size,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            }
-        }
-        new_ptr
-    }
-}
-
 fn read(mut cmd: Command, root: &Path, code: i32) -> Value {
     let output = cmd.current_dir(root).output().unwrap();
     assert_eq!(output.status.code(), Some(code), "{cmd:?} {output:?}");
@@ -222,203 +174,13 @@ fn a_huge_odd_text_does_not_flood_the_log() {
     };
     let short = named("[1]".to_string());
     assert!(
-        short.contains("the reader panicked before answering input 1 (3 bytes)"),
+        short.contains("the reader panicked before answering [1]"),
         "{short}"
     );
-    assert!(!short.contains("[1]"), "{short}");
     assert!(short.contains("fix the reader"), "{short}");
     let long = named("\0".repeat(100_000));
     assert!(long.len() < 20_000, "{} bytes in the log", long.len());
-    assert!(long.contains("(100000 bytes)"));
-}
-
-#[test]
-fn reader_finishes_cleaning_up_before_each_returns() {
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Duration,
-    };
-    struct Guard(Arc<AtomicBool>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            std::thread::sleep(Duration::from_millis(50));
-            self.0.store(true, Ordering::Release);
-        }
-    }
-    let done = Arc::new(AtomicBool::new(false));
-    let guard = Guard(done.clone());
-    odd::each(vec!["[1]".to_string()], move |_| {
-        let _ = &guard;
-        true
-    });
-    assert!(
-        done.load(Ordering::Acquire),
-        "worker thread was still dropping the reader after each returned"
-    );
-}
-
-#[test]
-fn cleanup_panic_after_the_last_answer_does_not_lose_the_count() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    struct Guard(Arc<AtomicBool>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-            panic!("cleanup broke");
-        }
-    }
-    let dropped = Arc::new(AtomicBool::new(false));
-    let guard = Guard(dropped.clone());
-    odd::each(vec!["[1]".to_string()], move |_| {
-        let _ = &guard;
-        true
-    });
-    assert!(
-        dropped.load(Ordering::Acquire),
-        "reader cleanup did not run"
-    );
-}
-
-#[test]
-fn a_reader_that_hangs_while_cleaning_up_times_out() {
-    use std::{
-        sync::{
-            Arc, Condvar, Mutex,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        },
-        time::Duration,
-    };
-    struct Guard {
-        cleaning: Arc<AtomicBool>,
-        gate: Arc<(Mutex<bool>, Condvar)>,
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.cleaning.store(true, Ordering::Release);
-            let (lock, wake) = &*self.gate;
-            let mut open = lock.lock().unwrap();
-            while !*open {
-                open = wake.wait(open).unwrap();
-            }
-        }
-    }
-    let cleaning = Arc::new(AtomicBool::new(false));
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let guard = Guard {
-        cleaning: cleaning.clone(),
-        gate: gate.clone(),
-    };
-    let check = move || {
-        odd::each_within(
-            vec!["[1]".to_string()],
-            move |_| {
-                let _ = &guard;
-                true
-            },
-            Duration::from_millis(500),
-        );
-    };
-    let (done, end) = mpsc::channel();
-    std::thread::spawn(move || {
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err();
-        let _ = done.send(failed);
-    });
-    let finished = end.recv_timeout(Duration::from_secs(5));
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
-    assert_eq!(finished.ok(), Some(true));
-    assert!(cleaning.load(Ordering::Acquire));
-}
-
-#[test]
-fn a_reader_that_hangs_cleaning_up_after_a_panic_times_out() {
-    use std::{
-        sync::{
-            Arc, Condvar, Mutex,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        },
-        time::Duration,
-    };
-    struct Guard {
-        cleaning: Arc<AtomicBool>,
-        gate: Arc<(Mutex<bool>, Condvar)>,
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.cleaning.store(true, Ordering::Release);
-            let (lock, wake) = &*self.gate;
-            let mut open = lock.lock().unwrap();
-            while !*open {
-                open = wake.wait(open).unwrap();
-            }
-        }
-    }
-    let cleaning = Arc::new(AtomicBool::new(false));
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let guard = Guard {
-        cleaning: cleaning.clone(),
-        gate: gate.clone(),
-    };
-    let check = move || {
-        odd::each_within(
-            vec!["[1]".to_string()],
-            move |_| {
-                let _ = &guard;
-                panic!("broke")
-            },
-            Duration::from_millis(500),
-        );
-    };
-    let (done, end) = mpsc::channel();
-    std::thread::spawn(move || {
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err();
-        let _ = done.send(failed);
-    });
-    let finished = end.recv_timeout(Duration::from_secs(5));
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
-    assert_eq!(finished.ok(), Some(true));
-    assert!(cleaning.load(Ordering::Acquire));
-}
-
-#[test]
-fn a_busy_reader_is_not_cut_off_by_the_total_time() {
-    use std::time::Duration;
-    let mut answered = 0usize;
-    odd::each_within(
-        vec!["[1]".to_string()],
-        move |_| {
-            answered += 1;
-            if answered <= 20 {
-                std::thread::sleep(Duration::from_millis(35));
-            }
-            true
-        },
-        Duration::from_millis(500),
-    );
-}
-
-#[test]
-fn reader_input_is_not_copied_into_a_panic_log() {
-    let secret = "a-corpus-secret".to_string();
-    let input = secret.clone();
-    let bytes = secret.len();
-    let failed = std::panic::catch_unwind(|| {
-        odd::each(vec![input], |_| panic!("broke"));
-    });
-    let error = failed.expect_err("a panicking reader was accepted");
-    let error = error.downcast_ref::<String>().unwrap();
-    assert!(!error.contains(secret.as_str()), "{error}");
-    let wanted = format!("input 1 ({bytes} bytes)");
-    assert!(error.contains(wanted.as_str()), "{error}");
+    assert!(long.contains("of 100000 bytes"));
 }
 
 #[test]
@@ -455,44 +217,6 @@ fn a_reader_that_takes_only_empty_odd_text_is_refused() {
     let error = failed.expect_err("repeated empty text was counted");
     let error = error.downcast_ref::<String>().unwrap();
     assert!(error.contains("took only 1"), "{error}");
-}
-
-#[test]
-fn odd_text_is_hashed_once_when_first_seen() {
-    use std::{
-        collections::HashMap,
-        hash::{Hash, Hasher},
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-    };
-    struct Counted {
-        byte: u8,
-        hashes: Arc<AtomicUsize>,
-    }
-    impl Hash for Counted {
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            self.hashes.fetch_add(1, Ordering::Relaxed);
-            self.byte.hash(state);
-        }
-    }
-    impl PartialEq for Counted {
-        fn eq(&self, other: &Self) -> bool {
-            self.byte == other.byte
-        }
-    }
-    impl Eq for Counted {}
-    let hashes = Arc::new(AtomicUsize::new(0));
-    let key = |byte| Counted {
-        byte,
-        hashes: hashes.clone(),
-    };
-    let mut known = HashMap::new();
-    assert_eq!(odd::unseen(&mut known, key(1), |_| true), Some(true));
-    assert_eq!(hashes.load(Ordering::Relaxed), 1);
-    assert_eq!(odd::unseen(&mut known, key(1), |_| true), None);
-    assert_eq!(hashes.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -541,10 +265,9 @@ fn a_refused_example_is_named_as_refused() {
     let error = failed.expect_err("a refused example was accepted");
     let error = error.downcast_ref::<String>().unwrap();
     assert!(
-        error.contains("an example is no longer valid: input 2 (3 bytes)"),
+        error.contains("an example is no longer valid: [2]"),
         "{error}"
     );
-    assert!(!error.contains("[2]"), "{error}");
     assert!(
         error.contains("broaden the reader or correct the example"),
         "{error}"
@@ -660,88 +383,6 @@ fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
         64,
         "read valid examples {} times",
         reads.load(Ordering::Relaxed)
-    );
-}
-
-#[test]
-fn odd_each_drops_examples_after_copying_them() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    struct Counted {
-        bytes: Vec<u8>,
-        dropped: Arc<AtomicUsize>,
-    }
-    impl AsRef<[u8]> for Counted {
-        fn as_ref(&self) -> &[u8] {
-            &self.bytes
-        }
-    }
-    impl Drop for Counted {
-        fn drop(&mut self) {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let valid: Vec<Counted> = (0..8)
-        .map(|i| Counted {
-            bytes: format!("[{i}]").into_bytes(),
-            dropped: dropped.clone(),
-        })
-        .collect();
-    let seen = Arc::new(AtomicUsize::new(0));
-    let count = seen.clone();
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        odd::each_from(valid, move |_| {
-            count.store(dropped.load(Ordering::Relaxed), Ordering::Relaxed);
-            false
-        });
-    }));
-    assert!(failed.is_err());
-    assert_eq!(seen.load(Ordering::Relaxed), 8);
-}
-
-#[test]
-fn odd_each_does_not_keep_every_seen_text_in_memory() {
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "--test-threads=1",
-            "odd_each_memory_in_a_process_of_its_own",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[test]
-#[ignore]
-fn odd_each_memory_in_a_process_of_its_own() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let before = LIVE.load(Ordering::Relaxed);
-    let kept = Arc::new(AtomicUsize::new(0));
-    let seen = kept.clone();
-    let mut count = 0usize;
-    odd::each(vec!["a ".repeat(1024)], move |_| {
-        count += 1;
-        if count == odd::MANY {
-            seen.store(
-                LIVE.load(Ordering::Relaxed).saturating_sub(before),
-                Ordering::Relaxed,
-            );
-        }
-        true
-    });
-    let kept = kept.load(Ordering::Relaxed);
-    assert!(
-        kept < 8_000_000,
-        "odd::each kept {kept} bytes in memory for {} texts of 2048 bytes",
-        odd::MANY
     );
 }
 

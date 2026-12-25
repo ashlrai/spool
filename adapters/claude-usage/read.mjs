@@ -132,7 +132,7 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS = ["low", "medium", "high", "max"];
 
 function efforts(row) {
   const levels = row?.supportedEffortLevels;
@@ -219,11 +219,6 @@ function showsOnly({ type, subtype }) {
   return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
 }
 
-const namesUsage = (value) => {
-  check(typeof value === "string");
-  return value.trim().replace(/^\/+/, "").toLowerCase() === "usage";
-};
-
 export async function collect(query, options, config) {
   let approve;
   const gate = new Promise((done) => {
@@ -254,21 +249,12 @@ export async function collect(query, options, config) {
   let timer;
   const run = async () => {
     const commands = await stream.supportedCommands();
-    check(Array.isArray(commands));
-    let usage;
-    for (const item of commands) {
-      const name = item.name;
-      const list = item.aliases ?? [];
-      check(Array.isArray(list));
-      if (!namesUsage(name)) {
-        for (const alias of list) check(!namesUsage(alias));
-        continue;
-      }
-      check(!usage && name === "usage" && item.builtin === true);
-      usage = true;
-    }
-    if (!usage) throw told(NO_PLAN);
-    const names = options.names ? aliases(stream) : undefined;
+    const matches = commands.filter(
+      (item) => item.name === "usage" || item.aliases?.includes("usage"),
+    );
+    if (!matches.length) throw told(NO_PLAN);
+    check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
+    const names = options.names && (await aliases(stream));
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",
@@ -331,8 +317,7 @@ export async function collect(query, options, config) {
       );
       if (!report) throw told(NO_PLAN);
       const sample = observation(report, options, observed);
-      const models = names && (await Promise.race([names, undefined]));
-      return models ? { ...sample, models: { claude: models } } : sample;
+      return names ? { ...sample, models: { claude: names } } : sample;
     }
     throw new Error("Missing result");
   };

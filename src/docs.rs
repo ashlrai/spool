@@ -194,9 +194,7 @@ fn list() -> (Value, String) {
 /// A page, or one part of it with everything below its heading.
 fn open(pages: &[Page], typed: &str) -> Result<(Value, String)> {
     // Links in the pages, files and addresses of the website name the same thing.
-    // Every name is in small letters, so capitals cannot mean another one.
-    let name = typed.rsplit('/').next().unwrap_or_default().to_lowercase();
-    let name = name.as_str();
+    let name = typed.rsplit('/').next().unwrap_or_default();
     let (page, part) = name.split_once('#').unwrap_or((name, ""));
     let page = page.trim_end_matches(".md");
     let mut all = parts(pages);

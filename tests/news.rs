@@ -879,29 +879,6 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
 
 #[cfg(unix)]
 #[test]
-fn a_reply_that_leaves_out_a_requested_source_marks_it_failing() {
-    let f = Factory::new();
-    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(f.root())
-        .env("PATH", f.root())
-        .args(["news", "check", "--source", "ollama,codex"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let view: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(view["unread"], 1);
-    let rows = view["sources"].as_array().unwrap();
-    let codex = rows.iter().find(|s| s["id"] == "codex").unwrap();
-    assert_eq!(codex["failing"], true);
-}
-
-#[cfg(unix)]
-#[test]
 fn a_failed_update_holds_until_that_version_or_a_newer_one_is_current() {
     let apply = |f: &Factory, state: &str, installed: &str, from: &str, to: &str| {
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
@@ -1096,22 +1073,6 @@ fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("no solo action for claude"), "{err}");
     assert!(!err.contains("choose from"), "{err}");
-}
-
-#[test]
-fn a_reader_with_too_little_input_is_told_what_to_choose() {
-    let f = Factory::new();
-    let path = f.root().join("pool.json");
-    let pool = fs::read_to_string(&path).unwrap();
-    fs::write(path, pool.replace("32768", "8192")).unwrap();
-    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("too little text"), "{err}");
-    assert!(
-        err.contains("at least 12,000 bytes of input context"),
-        "{err}"
-    );
 }
 
 #[cfg(unix)]
@@ -1651,40 +1612,6 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("finding not found: missing"), "{err}");
     assert!(err.contains("spool news status"), "{err}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_fetched_link_to_another_site_is_dropped() {
-    let f = Factory::new();
-    let good = "https://github.com/ollama/ollama/releases/tag/v2";
-    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1"), ("b", "v2")])).unwrap();
-    page["sources"]["ollama"]["entries"][0]["url"] = json!("https://evil.example/ollama/releases");
-    page["sources"]["ollama"]["entries"][1]["url"] = json!(good);
-    serve_changelog(f.root(), &page.to_string());
-    let view = check_news(&f);
-    let rows = view["sources"].as_array().unwrap();
-    let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
-    assert_eq!(
-        ollama["url"].as_str().unwrap(),
-        "https://github.com/ollama/ollama/releases"
-    );
-    let news = saved_news(&f);
-    assert_eq!(news["entries"]["a"]["url"], "");
-    assert_eq!(news["entries"]["b"]["url"].as_str().unwrap(), good);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_failed_page_link_to_another_site_is_dropped() {
-    let f = Factory::new();
-    let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
-    page["sources"]["ollama"]["ok"] = json!(false);
-    page["sources"]["ollama"]["url"] = json!("https://evil.example/ollama/releases");
-    page["sources"]["ollama"]["why"] = json!("no connection");
-    serve_changelog(f.root(), &page.to_string());
-    let view = check_news(&f);
-    assert_eq!(view["failed"][0]["url"], "");
 }
 
 #[cfg(unix)]

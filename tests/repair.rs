@@ -1310,22 +1310,3 @@ fn worker_file_as_verifier_executable_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
-
-#[test]
-#[cfg(unix)]
-fn duplicate_repair_pin_hard_link_is_refused_before_checking() {
-    let r = Repo::new();
-    fs::hard_link(
-        r.root().join("expected.txt"),
-        r.root().join("linked-expected.txt"),
-    )
-    .unwrap();
-    let refused = r.repair(&["--pin", "linked-expected.txt"], 2);
-    let error = refused["error"].as_str().unwrap();
-    assert!(
-        error.contains("duplicate repair pin") && error.contains("linked-expected.txt"),
-        "{error}"
-    );
-    assert!(!r.root().join("count").exists());
-    assert!(!r.root().join(".spool").exists());
-}

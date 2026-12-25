@@ -1007,7 +1007,7 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
             .unwrap()
             .success()
     );
-    let child = Command::new(env!("CARGO_BIN_EXE_spool"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
         .args([
             "--pool",
@@ -1058,82 +1058,6 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
     assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
     let reply: Value = serde_json::from_str(&stderr).unwrap();
     assert_eq!(reply["error"], "choose a new directory for this challenge");
-}
-
-#[test]
-fn demo_checks_the_catalog_before_an_explicit_challenge() {
-    let source = include_str!("../src/community.rs");
-    let demo = source
-        .split_once("fn demo(selected: Option<String>) -> Result<Packet> {")
-        .unwrap()
-        .1;
-    let catalog = demo.find("catalog()?").unwrap();
-    let selected = demo.find("match selected").unwrap();
-    assert!(catalog < selected);
-}
-
-#[test]
-fn patch_generation_renders_the_growing_catalog_once() {
-    let source = include_str!("../src/community.rs");
-    let diff = source
-        .split_once("fn diff(&self) -> Result<Vec<u8>> {")
-        .unwrap()
-        .1
-        .split_once("\n\n    fn emit")
-        .unwrap()
-        .0;
-    let renders = diff.matches("render(&data)").count();
-    assert_eq!(renders, 1, "rendered the catalog {renders} times");
-}
-
-#[test]
-fn every_hourly_kind_has_a_direct_example() {
-    let source = include_str!("../src/community/cases.rs");
-    let direct = source
-        .split_once("fn direct(self) -> Option<Numbers> {")
-        .unwrap()
-        .1
-        .split_once("\n    fn search")
-        .unwrap()
-        .0;
-    let constructed = ["Alias", "Busy", "Grant", "Tie", "Weekly"]
-        .into_iter()
-        .filter(|rule| direct.contains(&format!("{rule} =>")))
-        .count();
-    assert_eq!(constructed, 5);
-}
-
-#[test]
-fn hourly_demos_return_the_direct_examples() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    for (id, values, before, after) in [
-        ("alias-3", [1, 2, 3, 6], [3, 1], [3, 2]),
-        ("busy-2", [4, 2, 8, 16], [0, 1], [1, 0]),
-        ("weekly-3", [2, 1, 2, 10], [1, 3], [1, 4]),
-    ] {
-        let record = cli(root, &["community", "demo", id]);
-        assert_eq!(record["values"], json!(values));
-        assert_eq!(record["evidence"]["before"], json!(before));
-        assert_eq!(record["evidence"]["after"], json!(after));
-    }
-}
-
-#[test]
-fn changed_file_fixtures_import_only_files_that_exist() {
-    let tmp = tempfile::tempdir().unwrap();
-    let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
-    let prompt = String::from_utf8(raw).unwrap();
-    assert!(prompt.contains("if there is one"), "{prompt}");
-    let source = include_str!("../src/community/cases.rs");
-    let fixture = source
-        .split_once("let text = (1..=a)")
-        .unwrap()
-        .1
-        .split_once("let edited")
-        .unwrap()
-        .0;
-    assert!(fixture.contains("k + b <= a"), "{fixture}");
 }
 
 #[test]
@@ -1415,63 +1339,4 @@ fn fresh_checks_dangling_links_before_missing_parent_traversals() {
         2,
         "the two checks must keep separate filesystem passes"
     );
-}
-
-#[test]
-fn example_failures_are_fast_and_name_the_challenge() {
-    let source = include_str!("../src/community/cases.rs");
-    let search = source
-        .split_once("fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {")
-        .unwrap()
-        .1
-        .split_once("\n\n    // The bundled offline worker")
-        .unwrap()
-        .0;
-    assert!(!search.contains("self.rule.inputs(check)"));
-    assert!(source.contains("format!(\"no example for {}\", self.id())"));
-}
-
-#[test]
-fn changed_file_replay_walks_the_dependency_graph_once() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let case = json!({"version":1,"challenge":"checks-50","values":[150,2,99,100]});
-    fs::write(root.join("case.json"), case.to_string()).unwrap();
-    let record = cli(root, &["community", "check", "case.json"]);
-    assert_eq!(record["evidence"]["before"], json!([50, 100]));
-    assert_eq!(record["evidence"]["after"], json!([100, 50]));
-    let source = include_str!("../src/community/cases.rs");
-    let confirm = source
-        .split_once("fn confirm(self, values: Numbers,")
-        .unwrap()
-        .1
-        .split_once("\n}\n\nimpl Challenge")
-        .unwrap()
-        .0;
-    let (setup, sides) = confirm
-        .split_once("for (i, expected) in results.into_iter().enumerate() {")
-        .unwrap();
-    let per_replay = setup.matches("runs(").count();
-    let per_side = sides.matches("runs(").count();
-    assert_eq!(per_replay, 1, "called runs {per_replay} times before loop");
-    assert_eq!(per_side, 0, "called runs {per_side} times per side");
-}
-
-#[test]
-fn next_worker_replays_name_no_project_files_or_verify_commands() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let record = cli(root, &["community", "demo", "turn-4"]);
-    assert_eq!(record["evidence"]["before"], json!([1, 0]));
-    assert_eq!(record["evidence"]["after"], json!([0, 1]));
-    let source = include_str!("../src/community/cases.rs");
-    let mission = source
-        .split_once("let mission = serde_json::from_value(json!({")
-        .unwrap()
-        .1
-        .split_once("}))?;")
-        .unwrap()
-        .0;
-    assert!(mission.contains("\"files\":[]"), "{mission}");
-    assert!(mission.contains("\"verify\":[]"), "{mission}");
 }

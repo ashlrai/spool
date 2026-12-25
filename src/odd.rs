@@ -1,20 +1,18 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
-    collections::{
-        HashMap,
-        hash_map::{DefaultHasher, Entry},
-    },
-    hash::Hasher,
+    collections::HashSet,
     ops::Range,
     sync::{Arc, Mutex, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// How much of it each reader gets.
 pub(crate) const MANY: usize = 20_000;
 /// Far longer than the work takes. A busy computer is not a reader that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How many bytes of a text go to the log. The seed gives the rest again.
+const SHOWN: usize = 4096;
 
 /// Ends of lines and strings, broken and unusual characters, and names that
 /// mean something.
@@ -133,32 +131,6 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
     from..to.map_or(text.len(), |i| at + i)
 }
 
-pub(crate) fn unseen<T: Eq + std::hash::Hash>(
-    known: &mut HashMap<T, ()>,
-    text: T,
-    read: impl FnOnce(&T) -> bool,
-) -> Option<bool> {
-    match known.entry(text) {
-        Entry::Occupied(_) => None,
-        Entry::Vacant(entry) => {
-            let took = read(entry.key());
-            entry.insert(());
-            Some(took)
-        }
-    }
-}
-
-fn fingerprint(text: &[u8]) -> [u64; 2] {
-    let mut first = DefaultHasher::new();
-    first.write_usize(text.len());
-    first.write(text);
-    let mut second = DefaultHasher::new();
-    second.write_u64(0x9e37_79b9_7f4a_7c15);
-    second.write_usize(text.len());
-    second.write(text);
-    [first.finish(), second.finish()]
-}
-
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
@@ -168,85 +140,57 @@ pub(crate) fn each(valid: Vec<String>, read: impl FnMut(&[u8]) -> bool + Send + 
 
 pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
     valid: Vec<S>,
-    read: impl FnMut(&[u8]) -> bool + Send + 'static,
-) {
-    each_within(valid, read, PATIENCE);
-}
-
-pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
-    valid: Vec<S>,
     mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
-    patience: Duration,
 ) {
     assert!(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let copied: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
-    drop(valid);
-    let valid = copied;
-    let given = Arc::new(Mutex::new((0usize, 0usize)));
-    let (done, end) = mpsc::channel::<()>();
+    let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let (done, end) = mpsc::channel();
     let now = given.clone();
-    let worker = std::thread::spawn(move || {
-        let _done = done;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut known = HashMap::new();
-            let mut give = |text: &[u8]| {
-                let input = known.len() + 1;
-                unseen(&mut known, fingerprint(text), |_| {
-                    *now.lock().unwrap() = (input, text.len());
-                    read(text)
-                })
-            };
-            if !valid.iter().all(|text| give(text).unwrap_or(true)) {
-                None
-            } else {
-                let mut odd = Odd::new(5);
-                let took = std::iter::repeat_with(|| give(&odd.text(&valid)))
-                    .flatten()
-                    .take(MANY)
-                    .filter(|&took| took)
-                    .count();
-                Some(took)
+    std::thread::spawn(move || {
+        let mut known = HashSet::new();
+        let mut give = |text: Vec<u8>| {
+            if known.contains(&text) {
+                return None;
             }
-        }));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
-        drop(_done);
-        result
+            text.clone_into(&mut now.lock().unwrap());
+            let took = read(&text);
+            known.insert(text);
+            Some(took)
+        };
+        if !valid.iter().all(|text| give(text.clone()).unwrap_or(true)) {
+            return done.send(None);
+        }
+        let mut odd = Odd::new(5);
+        let took = std::iter::repeat_with(|| give(odd.text(&valid)))
+            .flatten()
+            .take(MANY)
+            .filter(|&took| took)
+            .count();
+        done.send(Some(took))
     });
     let last = || {
-        let (input, bytes) = *given.lock().unwrap();
-        format!("input {input} ({bytes} bytes)")
+        let given = given.lock().unwrap().clone();
+        let shown = given.len().min(SHOWN);
+        let start = given[..shown].escape_ascii();
+        format!("{start} ({shown} of {} bytes)", given.len())
     };
-    let mut progress = (0, 0);
-    let mut idle = Instant::now();
-    loop {
-        match end.recv_timeout(Duration::from_millis(10)) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let now = *given.lock().unwrap();
-                if now != progress {
-                    progress = now;
-                    idle = Instant::now();
-                } else if idle.elapsed() >= patience {
-                    panic!(
-                        "no answer within {} seconds to {}; make the reader return for every input",
-                        patience.as_secs(),
-                        last()
-                    );
-                }
-            }
-            _ => break,
-        }
-    }
-    let took = match worker.join() {
-        Ok(Ok(Some(took))) => took,
-        Ok(Ok(None)) => panic!(
+    let took = match end.recv_timeout(PATIENCE) {
+        Ok(Some(took)) => took,
+        Ok(None) => panic!(
             "an example is no longer valid: {}; broaden the reader or correct the example",
             last()
         ),
-        Ok(Err(_)) | Err(_) => panic!(
+        Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
             "the reader panicked before answering {}; fix the reader and run again",
+            last()
+        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "no answer within {} seconds to {}; make the reader return for every input",
+            PATIENCE.as_secs(),
             last()
         ),
     };

@@ -328,8 +328,7 @@ impl News {
             if !page.ok {
                 continue;
             }
-            let site = fixed_host(&id);
-            feed.url = safe_link(page.url, site.as_deref());
+            feed.url = safe_url(page.url);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
                 0 => at.saturating_sub(14 * DAY),
@@ -377,7 +376,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title,
                         at: row.at,
-                        url: safe_link(row.url, site.as_deref()),
+                        url: safe_url(row.url),
                         text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
@@ -526,16 +525,8 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");
-    let mut fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
+    let fetched: Fetched = transport::object(&out.stdout).context("invalid changelog reply")?;
     ensure!(fetched.version == 1, "invalid changelog reply");
-    for id in &ids {
-        fetched.sources.entry(id.clone()).or_insert_with(|| Page {
-            ok: false,
-            url: String::new(),
-            why: None,
-            entries: vec![],
-        });
-    }
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
     let mut news = News::load(state)?;
@@ -543,9 +534,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     let failed: Vec<_> = failed
         .filter_map(|(id, page)| {
             let (name, why) = (known(id)?.name, page.why.as_deref().unwrap_or("no answer"));
-            let site = fixed_host(id);
-            let url = safe_link(page.url.clone(), site.as_deref());
-            Some(json!({"name":name,"why":why,"url":url}))
+            Some(json!({"name":name,"why":why,"url":safe_url(page.url.clone())}))
         })
         .collect();
     news.merge(fetched);
@@ -584,42 +573,6 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
-}
-
-fn host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("https://")?;
-    let end = rest
-        .find(|c| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host = authority.split(':').next()?;
-    (!host.is_empty() && !authority.contains('@')).then_some(host)
-}
-
-fn domain(host: &str) -> &str {
-    let mut labels = host.rsplit('.');
-    let (Some(tld), Some(name)) = (labels.next(), labels.next()) else {
-        return host;
-    };
-    &host[host.len() - tld.len() - name.len() - 1..]
-}
-
-fn fixed_host(id: &str) -> Option<String> {
-    for line in SCRIPT.lines() {
-        let mut parts = line.split('"');
-        if parts.next() == Some("    ") && parts.next() == Some(id) && parts.next() == Some(": ") {
-            return host(parts.next()?).map(|host| host.to_owned());
-        }
-    }
-    None
-}
-
-fn safe_link(url: String, site: Option<&str>) -> String {
-    let url = safe_url(url);
-    let same_site = host(&url)
-        .zip(site)
-        .is_some_and(|(a, b)| domain(a).eq_ignore_ascii_case(domain(b)));
-    if same_site { url } else { String::new() }
 }
 
 fn safe_url(url: String) -> String {
@@ -720,7 +673,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let room = (limit.unwrap_or(0) / 2).saturating_sub(4_000).min(BATCH);
     ensure!(
         room >= 2_000,
-        "these readers accept too little text; choose readers with at least 12,000 bytes of input context"
+        "these workers accept too little text to read changelogs"
     );
     let batch = news.batch(room);
     if batch.is_empty() {

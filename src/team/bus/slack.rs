@@ -443,10 +443,10 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let held = if unclaimed_only {
         match delivery::preview(pool, &state, opts.id.clone()) {
             Ok(preview) => {
-                if let Action::Post(ref review) = opts.action
-                    && preview["expect"] != review.expect
-                {
-                    return Ok(hold("preview_changed"));
+                if let Action::Post(ref review) = opts.action {
+                    if preview["expect"] != review.expect {
+                        return Ok(hold("preview_changed"));
+                    }
                 }
                 false
             }

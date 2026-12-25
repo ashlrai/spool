@@ -186,48 +186,6 @@ fn action(writer: &str, readers: Vec<String>) -> Action {
     }
 }
 
-fn group(billing: &str, limit: u64) -> Group {
-    Group {
-        name: None,
-        windows: vec![],
-        slots: 1,
-        limit,
-        billing: billing.into(),
-        expires_at: None,
-        spare: None,
-        shared: false,
-    }
-}
-
-fn resource(
-    group: &str,
-    host: Option<&str>,
-    entry: [&str; 2],
-    args: &[&str],
-    env: &[&str],
-) -> Resource {
-    Resource {
-        target: None,
-        _follow: (),
-        windows: vec![],
-        group: group.into(),
-        command: [entry[0], "-I", entry[1]]
-            .into_iter()
-            .chain(args.iter().copied())
-            .map(String::from)
-            .collect(),
-        env: env.iter().copied().map(String::from).collect(),
-        units: 1,
-        context_bytes: 32_768,
-        host: host.map(String::from),
-        capabilities: vec!["python".into()],
-        apps: vec![],
-        probe: true,
-        pick: None,
-        disabled: true,
-    }
-}
-
 fn starter_pool(
     worker: &str,
     model: Option<&str>,
@@ -248,7 +206,16 @@ fn starter_pool(
         for name in names {
             groups.insert(
                 (*name).into(),
-                group(billing, if billing == "local" { 100 } else { 5 }),
+                Group {
+                    name: None,
+                    windows: vec![],
+                    slots: 1,
+                    limit: if billing == "local" { 100 } else { 5 },
+                    billing: billing.into(),
+                    expires_at: None,
+                    spare: None,
+                    shared: false,
+                },
             );
         }
     }
@@ -256,12 +223,36 @@ fn starter_pool(
     let mut resources = Map::new();
     let mut actions = Map::new();
     let mut add = |id: &str, group: &str, host: Option<&str>, args: &[&str], env: &[&str]| {
-        let entry = if host.is_some() {
-            ["python3", "spool-home/worker.py"]
+        let path = if host.is_some() {
+            "spool-home/worker.py"
         } else {
-            [PYTHON, worker]
+            worker
         };
-        resources.insert(id.into(), resource(group, host, entry, args, env));
+        let python = if host.is_some() { "python3" } else { PYTHON };
+        let command = [python, "-I", path]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        resources.insert(
+            id.into(),
+            Resource {
+                target: None,
+                _follow: (),
+                windows: vec![],
+                group: group.into(),
+                command,
+                env: env.iter().copied().map(String::from).collect(),
+                units: 1,
+                context_bytes: 32_768,
+                host: host.map(String::from),
+                capabilities: vec!["python".into()],
+                apps: vec![],
+                probe: true,
+                pick: None,
+                disabled: true,
+            },
+        );
         actions.insert(id.into(), action(id, vec![]));
     };
 
@@ -521,10 +512,16 @@ fn console_worker(
         "{CONSOLE} is already in the pool"
     );
     let folder = folder.to_str().context("expected a UTF-8 sign-in folder")?;
-    let group = pool
-        .groups
-        .entry("anthropic".into())
-        .or_insert_with(|| group("credit", 5));
+    let group = pool.groups.entry("anthropic".into()).or_insert(Group {
+        name: None,
+        windows: vec![],
+        slots: 1,
+        limit: if all_in { crate::spec::unlimited() } else { 5 },
+        billing: "credit".into(),
+        expires_at: None,
+        spare: None,
+        shared: false,
+    });
     ensure!(group.billing == "credit", "anthropic needs credit billing");
     if all_in {
         group.limit = crate::spec::unlimited();
@@ -549,23 +546,38 @@ fn console_worker(
         }),
         "anthropic needs a credit window you can enter"
     );
-    let mut r = resource(
-        "anthropic",
-        None,
-        worker,
-        &[
-            "claude",
-            "--console",
-            folder,
-            "--model",
-            model,
-            "--allow-remote",
-        ],
-        &["HOME"],
+    let [python, script] = worker;
+    pool.resources.insert(
+        CONSOLE.into(),
+        Resource {
+            target: None,
+            _follow: (),
+            windows: vec![],
+            group: "anthropic".into(),
+            command: [
+                python,
+                "-I",
+                script,
+                "claude",
+                "--console",
+                folder,
+                "--model",
+                model,
+                "--allow-remote",
+            ]
+            .map(String::from)
+            .to_vec(),
+            env: vec!["HOME".into()],
+            units: 1,
+            context_bytes: 65_536,
+            host: None,
+            capabilities: vec!["python".into()],
+            apps: vec![],
+            probe: true,
+            disabled: false,
+            pick: None,
+        },
     );
-    r.context_bytes = 65_536;
-    r.disabled = false;
-    pool.resources.insert(CONSOLE.into(), r);
     pool.actions.insert(CONSOLE.into(), action(CONSOLE, vec![]));
     Ok(())
 }

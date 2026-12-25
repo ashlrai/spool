@@ -241,7 +241,7 @@ impl Packet {
 
     fn diff(&self) -> Result<Vec<u8>> {
         let mut data = catalog()?;
-        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
+        let before = Map::from([(CASES.into(), render(&data))]);
         let c = challenge(&self.challenge)?;
         require_open(&data, c)?;
         data.insert(c, Some(self.values));
@@ -512,11 +512,10 @@ fn prepare(
 }
 
 fn demo(selected: Option<String>) -> Result<Packet> {
-    let cases = catalog()?;
     let c = match selected {
         Some(id) => challenge(&id)?,
         None => {
-            *cases
+            *catalog()?
                 .iter()
                 .min_by_key(|(_, values)| values.is_some())
                 .context("empty community catalog")?

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -36,14 +35,11 @@ IDENTITIES = {
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
-def local_path(path):
-    return path.is_absolute() and not str(path).startswith(("\\\\", "//"))
-
-
 # Exclude relative, empty and double-slash entries even on Windows, where
 # which() can otherwise resolve a file from the current checkout before PATH.
 SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
-               if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+               if p.is_absolute() and not str(p).startswith(("\\\\", "//"))
+               and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
 @lru_cache(maxsize=1)
@@ -125,7 +121,7 @@ def computer_use():
         roots = [Path("/Applications")]
         try:
             home = Path.home()
-            if local_path(home):
+            if home.is_absolute() and not str(home).startswith(("\\\\", "//")):
                 roots.append(home / "Applications")
         except RuntimeError:
             pass
@@ -137,7 +133,8 @@ def computer_use():
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
-        chatgpt = executable("ChatGPT") is not None or (local_path(local) and any(
+        local_ok = local.is_absolute() and not str(local).startswith(("\\\\", "//"))
+        chatgpt = executable("ChatGPT") is not None or (local_ok and any(
             present(local / name) for name in
             ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
@@ -336,7 +333,9 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = Path.home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                network = WINDOWS and str(profile).startswith(("\\\\", "//"))
+                if (profile.is_absolute() and not network
+                        and not profile.is_symlink() and profile.is_dir()):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)

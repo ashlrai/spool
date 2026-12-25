@@ -68,7 +68,6 @@ class PlanMismatch(ValueError):
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
-TOOLS_READY = False
 
 ERRORS = {
     # The demo clock is historical, so comparing with --demo cannot fix this.
@@ -126,7 +125,6 @@ def regular_file(path):
 
 
 def read_rows():
-    global TOOLS_READY
     options = {
         "stdin": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -134,15 +132,13 @@ def read_rows():
         "cwd": "/",
     }
     # Check that developer tools already exist before invoking the Swift shim.
-    if not TOOLS_READY:
-        subprocess.run(
-            ["/usr/bin/xcode-select", "--print-path"],
-            stdout=subprocess.DEVNULL,
-            timeout=2,
-            check=True,
-            **options,
-        )
-        TOOLS_READY = True
+    subprocess.run(
+        ["/usr/bin/xcode-select", "--print-path"],
+        stdout=subprocess.DEVNULL,
+        timeout=2,
+        check=True,
+        **options,
+    )
     with subprocess.Popen(
         ["/usr/bin/swift", str(HELPER)],
         stdout=subprocess.PIPE,
@@ -214,7 +210,8 @@ def normalize(data, plan, now):
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]
         require(type(remaining) is int and 0 <= remaining <= 10_000)
-        require(type(reset) is int and observed <= reset <= observed + MAX_PERIOD[period])
+        require(type(reset) is int)
+        require(observed <= reset <= observed + MAX_PERIOD[period])
         ended = ended or reset <= now
         windows[name] = {"remaining_bps": remaining, "reset_at": reset}
     if ended:
@@ -223,7 +220,6 @@ def normalize(data, plan, now):
 
 
 DEMOS = {}
-DEMO_JSON = {}
 
 
 def demo(plan):
@@ -252,17 +248,13 @@ def main(argv):
     message = "No display reading. The command is not one listed in --help."
     try:
         plan = None
-        output = None
         if argv != ["devin"]:
             require(len(argv) in (3, 4) and argv[:2] == ["devin", "--plan"] and argv[2] in PLANS)
             plan = argv[2]
         if len(argv) == 4:
             message = "No reading. Check the plan and fresh included limits against --demo."
             if argv[3] == "--demo":
-                output = DEMO_JSON.get(plan)
-                if output is None:
-                    output = json.dumps(demo(plan), separators=(",", ":"))
-                    DEMO_JSON[plan] = output
+                result = demo(plan)
             elif argv[3] == "--stdin":
                 try:
                     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
@@ -321,8 +313,7 @@ def main(argv):
                 message = "No display reading. desktop.swift did not print one UTF-8 JSON document."
                 raise
             result = report(rows, int(time.time()), plan)
-        if output is None:
-            output = json.dumps(result, separators=(",", ":"))
+        output = json.dumps(result, separators=(",", ":"))
         try:
             print(output, flush=True)
         except (OSError, ValueError):

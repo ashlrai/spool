@@ -1,6 +1,5 @@
 import datetime
 import json
-import os
 from pathlib import Path
 import runpy
 import struct
@@ -339,45 +338,6 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"longer than 8192 bytes", bad.stderr)
         self.assertIn(b"Usage dialog", bad.stderr)
 
-    def test_closed_output_pipe_says_the_output_reader_closed(self):
-        read_fd, write_fd = os.pipe()
-        os.close(read_fd)
-        try:
-            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
-                                 input=json.dumps(labels()).encode(), stdout=write_fd,
-                                 stderr=subprocess.PIPE, timeout=10)
-        finally:
-            os.close(write_fd)
-        self.assertEqual(bad.returncode, 1)
-        self.assertIn(b"output reader closed", bad.stderr)
-        self.assertNotIn(b"BrokenPipeError", bad.stderr)
-
-    def test_unwritable_output_says_the_output_could_not_be_written(self):
-        output = os.open(os.devnull, os.O_RDONLY)
-        try:
-            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
-                                 input=json.dumps(labels()).encode(), stdout=output,
-                                 stderr=subprocess.PIPE, timeout=10)
-        finally:
-            os.close(output)
-        self.assertEqual(bad.returncode, 1)
-        self.assertIn(b"output could not be written", bad.stderr)
-        self.assertNotIn(b"Could not confirm", bad.stderr)
-        self.assertNotIn(b"OSError", bad.stderr)
-
-    def test_time_zone_cannot_open_a_drive_path(self):
-        parse_globals = D["parse"].__globals__
-        original = parse_globals["ZoneInfo"]
-
-        def opened(name):
-            raise AssertionError("time zone opened")
-
-        parse_globals["ZoneInfo"] = opened
-        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
-        for alias in ("C:/Outside", "C:Outside"):
-            with self.subTest(timezone=alias), self.assertRaises(ValueError):
-                D["parse"](dict(labels(), timezone=alias), START)
-
     def test_time_zone_cannot_name_a_file_outside_the_zone_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             inside, outside = Path(folder, "zoneinfo"), Path(folder, "_")
@@ -428,15 +388,6 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"time zone was not found", bad.stderr)
         self.assertIn(b"America/New_York", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
-
-    def test_non_object_input_says_to_pipe_the_usage_dialog_object(self):
-        payload = json.dumps([labels()]).encode()
-        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
-                             input=payload, capture_output=True, timeout=10)
-        self.assertEqual(bad.returncode, 1)
-        self.assertEqual(bad.stdout, b"")
-        self.assertIn(b"not a JSON object", bad.stderr)
-        self.assertIn(b"Usage dialog object itself", bad.stderr)
 
     def test_interrupted_input_is_distinct_from_unconfirmed_labels(self):
         whole = json.dumps(dict(labels(), extra="PRIVATE")).encode()

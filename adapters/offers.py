@@ -4,7 +4,6 @@ Input comes from the scoped Usage dialog. This process never changes an
 account or reads a browser profile. Meter arithmetic lives in dashboard.py.
 """
 import json
-import os
 import re
 import runpy
 import sys
@@ -94,8 +93,7 @@ def parse(panel, now):
     require(type(tz) is str and 1 <= len(tz) <= 96 and tz.isprintable())
     # ZoneInfo's own path check lets "../_/name" leave the time zone folder, and
     # "." or empty parts, as in "./America/New_York", open a zone under another name.
-    # Drive syntax such as "C:/name" can leave the folder on Windows.
-    require(all(tz.split("/")) and "." not in tz and "\\" not in tz and ":" not in tz)
+    require(all(tz.split("/")) and "." not in tz and "\\" not in tz)
     zone = _zone(tz)
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)
@@ -155,33 +153,12 @@ if __name__ == "__main__":
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
-        offer = json.loads(raw)
-        if not isinstance(offer, dict):
-            sys.exit("Claude offer labels were not a JSON object. "
-                     "Pipe the Usage dialog object itself to standard input.")
-        output = json.dumps(parse(offer, int(time.time())), separators=(",", ":"))
-        try:
-            print(output)
-            sys.stdout.flush()
-        except BrokenPipeError:
-            raise
-        except OSError:
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-            os.close(devnull)
-            sys.exit("Claude offer output could not be written. "
-                     "Check the output destination and run the command again.")
+        print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
-    except BrokenPipeError:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
-        sys.exit("Claude offer output could not be written because the output reader closed. "
-                 "Run the command again.")
     except Exception as exc:
         if exc.args == ("date not within 100 days",):
             sys.exit("A Claude offer date is not within the next 100 days in this time zone. "

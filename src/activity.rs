@@ -106,10 +106,8 @@ fn last_app(dir: &Path) -> Option<Value> {
 /// Only the process running a job holds its lock. An old open call without one
 /// belongs to a Spool that stopped, and nobody is working on it.
 pub(crate) fn alive(dir: &Path) -> bool {
-    let path = dir.join("lock");
-    path.symlink_metadata().is_ok_and(|m| m.is_file())
-        && fs::File::open(path)
-            .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    fs::File::open(dir.join("lock"))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 pub(crate) fn outcome(kind: &str) -> Option<&'static str> {
@@ -409,7 +407,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             units: record.units,
             calls,
             marks,
-            hands: if live { last_app(dir) } else { None },
+            hands: last_app(dir),
             run: record.id,
         }
     })?;
