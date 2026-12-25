@@ -426,6 +426,18 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_unencodable_post_text_is_an_invalid_receipt_that_must_reconcile(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
+                                data if action == "deliver" else packet)
+        sent = dict(user=USER, ts="1700000000.000001", text="answer" + chr(0xD800))
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)):
+            with patch.object(bus, "api", return_value=response):
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt") as held:
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(held.exception.details, {"next": "reconcile"})
+
     def test_a_failure_after_the_claim_says_to_reconcile(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         sent = dict(user=USER, ts="1700000000.000001", text=BODY)
@@ -449,7 +461,8 @@ class SlackTests(unittest.TestCase):
     def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
         cases = [
             ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
-            ("oversize", "π" * 2049), ("non_string", None),
+            ("oversize", "π" * 2049), ("surrogate", "answer" + chr(0xD800)),
+            ("non_string", None),
         ]
         base = dict(ROUTE, pool_sha256="0" * 64, id="issue", expect="2" * 64)
         for name, text in cases:
