@@ -166,6 +166,25 @@ class Readiness(unittest.TestCase):
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
 
+    def test_inspect_rejects_an_executable_replaced_during_a_probe(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"],
+                      "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status",
+                      "Logged in using ChatGPT"])
+
+        def fake(exe, tool, args, folder, deadline):
+            text = next(steps)
+            if args == ("login", "status"):
+                replacement = self.root / "replacement-codex"
+                replacement.touch()
+                os.replace(replacement, exe)
+            return 0, text
+
+        with patch.object(access, "run", side_effect=fake):
+            with self.assertRaises(access.Unavailable):
+                access.inspect("codex", 100)
+
     def test_probe_checks_both_help_levels_before_the_only_permitted_status_command(self):
         for tool, last in STATUS.items():
             group, exe = last[0], self.stub(tool)
