@@ -186,7 +186,7 @@ _BUTTONS = r"""
         const paging = [name, b.getAttribute('aria-label') || ''].some(v =>
             /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
-        const candidate = name && name.length <= 128 &&
+        const candidate = name && Array.from(name).length <= 128 &&
             !b.closest('table,[role="menu"],[role="listbox"]');
         if (!paging && !candidate) continue;
         if (!visible(b)) continue;

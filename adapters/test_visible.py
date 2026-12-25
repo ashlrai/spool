@@ -586,6 +586,8 @@ for (const role of ["menu", "listbox"]) {
     if (project(button("Selected Org"), ...items) !== '["Selected Org"]') process.exit(2);
     if (project(...items) !== "[]") process.exit(3);
 }
+const astral = String.fromCodePoint(0x1F600).repeat(65);
+if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
 """
         self.node(harness, visible._BUTTONS)
 
