@@ -820,11 +820,12 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let console = connect.iter().any(|id| id == CONSOLE);
     ensure!(
-        !console
-            || (anthropic_model.is_some()
-                && !connect.iter().any(|id| id == "anthropic")
-                && connect.iter().filter(|id| *id == CONSOLE).count() == 1),
+        !console || (anthropic_model.is_some() && !connect.iter().any(|id| id == "anthropic")),
         "use --connect {CONSOLE} and --anthropic-model MODEL for sign-in instead of --connect anthropic"
+    );
+    ensure!(
+        connect.iter().filter(|id| *id == CONSOLE).count() <= 1,
+        "duplicate connected account: {CONSOLE}"
     );
     let grants = [
         ("openai", openai_model),

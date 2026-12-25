@@ -989,3 +989,27 @@ fn a_corrupt_scripts_note_does_not_block_script_renewal() {
     );
     assert!(serde_json::from_slice::<Value>(&fs::read(kit.join(".scripts.json")).unwrap()).is_ok());
 }
+
+#[test]
+fn duplicate_claude_console_reports_the_duplicate_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--connect",
+            "claude-console,claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("duplicate connected account: claude-console"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
