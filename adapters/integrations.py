@@ -266,10 +266,14 @@ def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
     roots = {
-        sysconfig.get_path("purelib"),
-        sysconfig.get_path("platlib"),
-        site.getusersitepackages(),
-        *site.getsitepackages(),
+        os.path.normpath(root)
+        for root in (
+            sysconfig.get_path("purelib"),
+            sysconfig.get_path("platlib"),
+            site.getusersitepackages(),
+            *site.getsitepackages(),
+        )
+        if root and os.path.isabs(root)
     }
 
     def scan(root):
@@ -295,7 +299,7 @@ def python_sdks():
     return sdks(
         label
         for root in roots
-        if root and os.path.isabs(root) and not os.path.islink(os.path.normpath(root))
+        if not os.path.islink(root)
         for label in scan(root)
     )
 
