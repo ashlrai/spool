@@ -1361,4 +1361,21 @@ sys.exit(code)
             starts
         );
     }
+
+    #[test]
+    fn a_delivered_reply_holds_replies_before_slack_authorization() {
+        let f = Fixture::simulated();
+        let digest = f.followup();
+        let post = format!("post --sender {SENDER} --expect {digest}");
+        assert_eq!(f.call_for("next", &post, "ok", 0)["state"], "delivered");
+        assert_eq!(
+            receipt(f.slack_for("next", "replies"), 1),
+            hold("local_hold")
+        );
+        assert_eq!(
+            receipt(f.slack_for("next", "replies --replay"), 1),
+            hold("local_hold")
+        );
+        assert_eq!(receipt(f.slack("replies"), 1), hold("missing_oauth"));
+    }
 }
