@@ -182,6 +182,8 @@ def setup(worker_sha256, expected, payload_hex):
     sha256, older, fence_hex = FENCE or (None, (), "")
     if sha256:
         require(isinstance(sha256, str) and DIGEST.fullmatch(sha256))
+        require(isinstance(older, (list, tuple))
+                and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older))
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
         require(isinstance(payload_hex, str) and 0 < len(payload_hex) <= LIMIT * 2)

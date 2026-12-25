@@ -766,6 +766,16 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
 
+    def test_a_malformed_older_fence_list_is_unsafe_during_check(self):
+        self.prior()
+        fence_data = b"new fence"
+        pin = hashlib.sha256(fence_data).hexdigest()
+        old = hashlib.sha256(b"old fence").hexdigest()
+        (self.folder / "fence.py").write_bytes(b"old fence")
+        for older in (1, old, [old.upper()], ["not-a-digest"], [1]):
+            with patch.object(peer, "FENCE", (pin, older, fence_data.hex())):
+                self.call("unsafe", sha=BEFORE)
+
     def test_malformed_fence_never_creates_directories(self):
         for bad in ((AFTER, (), OLD.hex()), (AFTER, (), "xyz"), (AFTER, (), ""),
                     (AFTER.upper(), (), PAYLOAD), (AFTER, (), PAYLOAD.upper())):
