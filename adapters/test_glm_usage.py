@@ -703,6 +703,18 @@ class GlmTests(unittest.TestCase):
             with patch.object(glm_usage.os, "stat", side_effect=OSError(PRIVATE)):
                 self.invoke(envelope(SHORT, WEEK), reason="saved file")
 
+    def test_non_stream_stdin_is_refused_before_reading(self):
+        class Mode:
+            def __init__(self, st_mode):
+                self.st_mode = st_mode
+
+        for mode in (glm_usage.stat.S_IFBLK, glm_usage.stat.S_IFDIR):
+            with patch.object(glm_usage.os, "fstat", return_value=Mode(mode)):
+                for args in ((), ("--summary",), MAPS):
+                    with self.subTest(mode=mode, args=args):
+                        self.invoke(envelope(SHORT, WEEK), *args, reason="standard input")
+        self.stdin.buffer.read.assert_not_called()
+
     def test_oversize_response_says_it_is_too_large(self):
         oversize = b" " * (glm_usage.MAX_BYTES + 1)
         self.invoke(oversize, reason="too large")
