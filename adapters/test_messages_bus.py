@@ -500,6 +500,32 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
             self.assertEqual(stated.call_count + listed.call_count, 2)
 
+    def test_foreign_owned_trusted_files_are_held_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            pool = Path(root) / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch()
+            real_lstat = os.lstat
+            foreign_uid = os.geteuid() + 1
+            cmd = ["--spool", str(engine), "--pool", str(pool), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            for foreign in (engine, pool):
+                def foreign_owner(path, foreign=foreign):
+                    fields = list(real_lstat(path))
+                    if Path(path) == foreign:
+                        fields[4] = foreign_uid
+                    return os.stat_result(fields)
+
+                stdout = io.StringIO()
+                with patch.object(bus.os, "lstat", side_effect=foreign_owner), \
+                        patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["reason"], "invalid_paths")
+                self.assertIn("owned by the operator or root", result["next"])
+                runner.assert_not_called()
+
     def test_invalid_paths_says_nothing_was_sent_and_how_to_fix_paths(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
