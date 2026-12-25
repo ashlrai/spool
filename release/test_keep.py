@@ -942,6 +942,9 @@ class ProcessTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "no agent comes to Windows from another computer")
     def test_a_worker_for_another_computer_is_found_by_its_name(self):
         self.run_beside(sys.executable, "-c", "import time; time.sleep(60)", "spool-home/worker.py")
+        until = time.monotonic() + 10  # Linux tells its words a moment after it has begun.
+        while not updater.worker_active() and time.monotonic() < until:
+            time.sleep(0.01)
         self.assertTrue(updater.worker_active())
 
 

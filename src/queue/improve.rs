@@ -41,6 +41,9 @@ use std::{
 pub(crate) use trial::Lot;
 use trial::Part;
 
+/// How long the end of a job can go unnoticed.
+const LOOK: Duration = Duration::from_millis(250);
+
 /// What a change can set out to do. All but less code have to prove it with a
 /// test. Each area goes through all of them, and rests once none finds
 /// anything new in the same source.
@@ -1650,6 +1653,48 @@ impl Round<'_> {
         }
     }
 
+    /// The jobs without whose end nothing goes on, each with when its receipt was
+    /// last written.
+    fn awaited(&self) -> BTreeMap<String, Option<SystemTime>> {
+        let log = self.progress.log.iter();
+        let jobs = log.filter_map(|change| match change.state {
+            State::Writing => Some(&change.job),
+            State::Judging => change.judge.as_ref(),
+            _ => change.judge.as_ref().filter(|_| change.unread()),
+        });
+        jobs.map(|job| {
+            let written = self.q.receipt(job).metadata().and_then(|m| m.modified());
+            (job.clone(), written.ok())
+        })
+        .collect()
+    }
+
+    /// Rest until something may have ended: the time, the check of a landing, a job
+    /// that was not over in `known`, or the whole loop, which `stopped` tells.
+    fn wait(
+        &self,
+        time: Duration,
+        mut known: BTreeMap<String, Option<SystemTime>>,
+        stopped: impl Fn() -> bool,
+    ) {
+        let end = Instant::now() + time;
+        while !stopped() {
+            for (job, written) in self.awaited() {
+                let new = known.insert(job.clone(), written) != Some(written);
+                let waits = |entry: Entry| matches!(entry.status, Status::Queued | Status::Running);
+                if new && !self.q.get(&job).is_ok_and(waits) {
+                    return;
+                }
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            let landed = |flight: &Flight| flight.trial.is_finished();
+            if left.is_zero() || self.flight.as_ref().is_some_and(landed) {
+                return;
+            }
+            self.rest(left.min(LOOK));
+        }
+    }
+
     /// With a check that already fails, every change would look like the cause.
     /// Unless GitHub checks them.
     fn sound(&mut self) -> Result<()> {
@@ -2211,6 +2256,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             p.save()?;
             Ok(true)
         })?;
+        let known = p.awaited();
         let mut moved = p.collect()?;
         moved |= look::hear(&mut p)?;
         moved |= p.repeats()?;
@@ -2334,7 +2380,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let wake = next_repair
                 .filter(|_| repair_active)
                 .map_or(end, |due| end.min(due));
-            p.rest(interval.min(wake.saturating_duration_since(now)));
+            let time = interval.min(wake.saturating_duration_since(now));
+            p.wait(time, known, || {
+                queue.stop_generation().is_ok_and(|now| now != generation)
+            });
         }
     };
     if p.flight.is_some() {

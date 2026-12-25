@@ -756,6 +756,12 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
                     socket.create_connection(("127.0.0.1", port), 5)
                 self.assertLess(time.monotonic() - started, 30)
 
+    def test_who_leaves_a_server_waits_for_nobody_that_is_gone(self):
+        gone = LEAVE.replace('os.write(says, b".")', "os._exit(0)")
+        self.assertNotEqual(gone, LEAVE)
+        done = subprocess.run([sys.executable, "-c", gone], capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_it_cannot_type_into_the_terminal_it_was_started_from(self):
         import pty
 
@@ -926,7 +932,7 @@ class ServerTests(unittest.TestCase):
 
     @unittest.skipUnless(LOCAL, "this is what the fence does")
     def test_nothing_that_a_command_started_is_left(self):
-        leave = f"'{sys.executable}' -c 'import os, time; os.setsid(); time.sleep(60)' > "
+        leave = "'{}' -c 'import os, time; os.setsid(); os.mkdir(\"up{}\"); time.sleep(60)' > {} & until [ -d up{} ]; do sleep 0.02; done; {}"
         ends = {"by itself": ("Exit code 0.\n", False), "time": ("Stopped after 1 seconds, with all that it started.\n", True)}
         self.assertEqual(self.run_it("true"), ends["by itself"])  # Or the pipes below would wait forever.
         for number, end in enumerate((*ends, "cancelled", "end of input", "killed")):
@@ -936,8 +942,14 @@ class ServerTests(unittest.TestCase):
                     self.setUp()
                 started, pipe = time.monotonic(), self.room / str(number)
                 os.mkfifo(pipe)
-                self.call(number, command=f"{leave}{number} & {'true' if end == 'by itself' else 'sleep 60'}", seconds=1 if end == "time" else 100)
-                with open(pipe) as left:  # It ends when the last process that has it open is gone.
+                then = "true" if end == "by itself" else "sleep 60"
+                # Nobody waits here for one that was ended before it could open its side.
+                with open(pipe, opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as left:
+                    self.call(number, command=leave.format(sys.executable, number, number, number, then), seconds=1 if end == "time" else 100)
+                    while end not in ends and not (self.room / f"up{number}").exists():
+                        self.assertLess(time.monotonic() - started, 30)
+                        time.sleep(0.02)
+                    os.set_blocking(left.fileno(), True)  # It ends when the last process that has it open is gone.
                     if end == "killed":
                         self.server.kill()
                     elif end == "cancelled":
