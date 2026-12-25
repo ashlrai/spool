@@ -209,8 +209,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                 Some(took)
             }
         };
-        drop(_done);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
+        drop(_done);
         result
     });
     let last = || {

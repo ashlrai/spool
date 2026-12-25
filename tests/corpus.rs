@@ -286,6 +286,59 @@ fn cleanup_panic_after_the_last_answer_does_not_lose_the_count() {
 }
 
 #[test]
+fn a_reader_that_hangs_while_cleaning_up_times_out() {
+    use std::{
+        sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+    struct Guard {
+        cleaning: Arc<AtomicBool>,
+        gate: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.cleaning.store(true, Ordering::Release);
+            let (lock, wake) = &*self.gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        }
+    }
+    let cleaning = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let guard = Guard {
+        cleaning: cleaning.clone(),
+        gate: gate.clone(),
+    };
+    let check = move || {
+        odd::each_within(
+            vec!["[1]".to_string()],
+            move |_| {
+                let _ = &guard;
+                true
+            },
+            Duration::from_millis(500),
+        );
+    };
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || {
+        let failed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err();
+        let _ = done.send(failed);
+    });
+    let finished = end.recv_timeout(Duration::from_secs(5));
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    assert_eq!(finished.ok(), Some(true));
+    assert!(cleaning.load(Ordering::Acquire));
+}
+
+#[test]
 fn a_busy_reader_is_not_cut_off_by_the_total_time() {
     use std::time::Duration;
     let mut answered = 0usize;
