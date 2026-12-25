@@ -318,6 +318,15 @@ class VaultTests(unittest.TestCase):
         ])
         self.assertEqual(scrub.feed(b"sk-123456789", True), b"[SHORT][LONG]")
 
+    def test_a_fallback_prefix_does_not_block_a_longer_key(self):
+        scrub = vault.Scrub([
+            {"name": "A", "secret": "ab"},
+            {"name": "B", "secret": "bcd"},
+            {"name": "C", "secret": "abcdefg"},
+            {"name": "D", "secret": "efghijkl"},
+        ])
+        self.assertEqual(scrub.feed(b"abcdefghijkl", True), b"a[B][D]")
+
     def test_a_key_split_after_a_shorter_key_waits_for_the_rest(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "abc"},
