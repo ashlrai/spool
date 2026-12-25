@@ -270,18 +270,14 @@ fn a_missing_pool_digest_explains_where_to_find_it() {
 #[test]
 fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
-    for action in [
-        "check",
-        "check --pending",
-        &f.post(),
-        "replies",
-        &format!(
-            "reconcile --expect {} --sender {SENDER} --timestamp 1800000000.000100",
-            f.digest
-        ),
-    ] {
+    for action in ["check", "check --pending", &f.post(), "replies"] {
         assert_eq!(receipt(f.slack(action), 1), hold("missing_oauth"));
     }
+    let reconcile = format!(
+        "reconcile --expect {} --sender {SENDER} --timestamp 1800000000.000100",
+        f.digest
+    );
+    assert_eq!(receipt(f.slack(&reconcile), 1), hold("local_hold"));
     for token in ["", " ", "invalid token", "a\nb", &"x".repeat(2048)] {
         let mut cmd = f.slack(&f.post());
         cmd.env(TOKEN, token);
