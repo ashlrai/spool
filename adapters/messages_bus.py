@@ -186,7 +186,11 @@ def main(argv=None):
                               "as --target, then retry."),
             "route_changed": ("The queued message no longer matches the pinned local iMessage route, "
                               "so this run wrote no claim and sent nothing. Verify the message's "
-                              "binding and --expect-pool, --id, and --target, then retry.")
+                              "binding and --expect-pool, --id, and --target, then retry."),
+            "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this "
+                               "run wrote no claim and sent nothing. Confirm that --spool is a "
+                               "compatible spool binary and that the queued message is non-empty text "
+                               "within 4096 UTF-8 bytes without control or invisible characters, then retry.")
         }
         if str(reason) in guidance:
             result["next"] = guidance[str(reason)]

@@ -120,7 +120,33 @@ class PacketTests(unittest.TestCase):
                             returncode=0, stdout=data)) as runner, redirect_stdout(stdout):
                     self.assertEqual(bus.main(cmd), 2)
                 self.assertEqual(json.loads(stdout.getvalue()), {
-                    "state": "held", "reason": "invalid_packet", "check_local_receipt": True})
+                    "state": "held", "reason": "invalid_packet", "check_local_receipt": True,
+                    "next": ("The engine returned a malformed or disallowed message packet, so this "
+                             "run wrote no claim and sent nothing. Confirm that --spool is a "
+                             "compatible spool binary and that the queued message is non-empty text "
+                             "within 4096 UTF-8 bytes without control or invisible characters, then retry.")})
+                self.assertEqual(runner.call_count, 1)
+                self.assertIn("preview", runner.call_args[0][0])
+
+    def test_invalid_packet_says_nothing_was_sent_and_how_to_fix_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            prefix = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                      "--id", "task", "--target", "instinct"]
+            bad = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, text="approve\u200b now")).encode())
+            for action in [["preview"], ["submit", "--expect", "b" * 64, "--confirm", "instinct"]]:
+                stdout = io.StringIO()
+                with patch.object(bus, "available", return_value=True), \
+                        patch.object(bus.subprocess, "run", return_value=bad) as runner, \
+                        redirect_stdout(stdout):
+                    self.assertEqual(bus.main(prefix + action), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["reason"], "invalid_packet")
+                self.assertIn("wrote no claim and sent nothing", result["next"])
+                self.assertIn("--spool", result["next"])
+                self.assertIn("4096 UTF-8 bytes", result["next"])
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
 
