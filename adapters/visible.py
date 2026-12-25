@@ -267,6 +267,7 @@ _MATCH = r"""
     return matches[0][1];
 """
 _ROWS = r"""
+    if (!data || typeof data !== 'object' || !Array.isArray(data.rows)) return '';
     if (argv.length === 3 && (!Array.isArray(data.accounts) ||
         data.accounts.filter(name => name === label).length !== 1)) return '';
     return JSON.stringify(data.rows);
