@@ -76,6 +76,15 @@ def sandbox_exec(is_file):
         return False
 
 
+@lru_cache(maxsize=1)
+def home_dir(home, env_home, userprofile):
+    return home()
+
+
+def user_home():
+    return home_dir(Path.home, os.environ.get("HOME"), os.environ.get("USERPROFILE"))
+
+
 class Invalid(Exception):
     """A command returned something outside the advertised protocol."""
 
@@ -125,7 +134,7 @@ def computer_use():
     if MAC:
         roots = [Path("/Applications")]
         try:
-            home = Path.home()
+            home = user_home()
             if local_path(home):
                 roots.append(home / "Applications")
         except (RuntimeError, KeyError):
@@ -340,7 +349,7 @@ def inspect(tool, exe, folder, deadline):
         agent_flags, _ = optional("agents")
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
-                profile = Path.home() / ".claude"
+                profile = user_home() / ".claude"
                 if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
