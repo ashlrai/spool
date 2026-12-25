@@ -101,7 +101,8 @@ def safe_text(text):
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
-    require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
+    speakers = SPEAKER.finditer(normalized)
+    require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
     for value in re.findall(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         require(not (any(c.isdigit() for c in value) and len(set(value)) >= 16), "sensitive_content")
 
