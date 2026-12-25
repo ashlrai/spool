@@ -1077,3 +1077,18 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["normalize"]("grok", [["weekly", "bad% used", "soon"]], ZONE, NOW, ["weekly=plan"])
         self.assertEqual(meter_calls, [])
+
+    def test_discard_output_handles_closed_standard_descriptors(self):
+        saved = {fd: os.dup(fd) for fd in (1, 2)}
+        try:
+            os.close(1)
+            os.close(2)
+            with D["discard_output"]():
+                pass
+            for fd in (1, 2):
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+        finally:
+            for fd, copy in saved.items():
+                os.dup2(copy, fd)
+                os.close(copy)

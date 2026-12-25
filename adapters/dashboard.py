@@ -159,18 +159,22 @@ def fingerprint(data):
 
 @contextlib.contextmanager
 def discard_output():
-    with open(os.devnull, "wb") as null:
-        copies = {}
-        try:
-            for fd in (1, 2):
+    copies = {}
+    try:
+        for fd in (1, 2):
+            try:
                 copies[fd] = os.dup(fd)
+            except OSError:
+                pass
+        with open(os.devnull, "wb") as null:
+            for fd in copies:
                 os.dup2(null.fileno(), fd)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 yield
-        finally:
-            for fd, copy in copies.items():
-                os.dup2(copy, fd)
-                os.close(copy)
+    finally:
+        for fd, copy in copies.items():
+            os.dup2(copy, fd)
+            os.close(copy)
 
 
 class InvalidCommand(ValueError):
