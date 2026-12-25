@@ -1011,3 +1011,20 @@ test("reject missing, duplicate, malformed, stale and unmapped readings", () => 
     assert.throws(() => observation(report(limits), {}, 1));
   }
 });
+
+test("validate ignored Fable limits even without --fable", () => {
+  const unused = { ...scoped, percent: 0, resets_at: null };
+  assert.deepEqual(Object.keys(observation(report([week, unused]), {}, 1).windows), ["claude-week"]);
+  for (const limits of [
+    [week, scoped, scoped],
+    [week, { ...scoped, percent: 101 }],
+    [week, { ...scoped, resets_at: "1970-01-01T00:00:00Z" }],
+    [short, week, { ...scoped, percent: 101 }],
+    [short, week, scoped, scoped],
+  ]) {
+    assert.throws(
+      () => observation(report(limits), {}, 1),
+      (err) => err.constructor === Error,
+    );
+  }
+});

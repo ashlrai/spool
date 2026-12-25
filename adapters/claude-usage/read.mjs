@@ -99,7 +99,6 @@ export function observation(report, options, now) {
     ) {
       // The default CLI template is pinned to Sonnet. A separate Fable
       // action shares the account window and must also fit its own cap.
-      if (!options.fable) continue;
       id = "fable";
     } else {
       // Refuse unknown limits.
@@ -122,6 +121,7 @@ export function observation(report, options, now) {
   if (options.fable && !windows.fable) {
     throw told(`Your plan has no limit of its own for Fable. ${AGAIN} without fable.`);
   }
+  if (!options.fable) delete windows.fable;
   return { version: 1, observed_at: now, windows };
 }
 
