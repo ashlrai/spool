@@ -1760,9 +1760,8 @@ fn retry_now_wave_subtracts_its_elapsed_time_from_the_wait_budget() {
     let hold = batch.root().join("hold");
     fs::write(&hold, "").unwrap();
     thread::scope(|scope| {
-        let running = scope.spawn(|| {
-            batch.run(&["--resume", "--jobs", "2", "--wait-seconds", "1"], 1)
-        });
+        let running =
+            scope.spawn(|| batch.run(&["--resume", "--jobs", "2", "--wait-seconds", "1"], 1));
         let start = Instant::now();
         while !batch.root().join("holding").exists() {
             assert!(start.elapsed() < Duration::from_secs(6));
