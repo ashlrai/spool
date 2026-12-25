@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -141,7 +142,28 @@ def run(exe, tool, args, folder, deadline):
 
     def read():
         with child.stdout as stream:
-            return stream.read(limit + 1)
+            if WINDOWS:
+                return stream.read(limit + 1)
+            try:
+                stream.fileno()
+            except (AttributeError, OSError):
+                return stream.read(limit + 1)
+            with selectors.DefaultSelector() as selector:
+                selector.register(stream, selectors.EVENT_READ)
+                pieces, received = [], 0
+                while received <= limit:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if selector.select(min(0.1, remaining)):
+                        piece = stream.read1(limit + 1 - received)
+                        if not piece:
+                            break
+                        pieces.append(piece)
+                        received += len(piece)
+                    elif child.poll() is not None:
+                        break
+                return b"".join(pieces)
 
     reader = None
     try:

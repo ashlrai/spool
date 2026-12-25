@@ -544,6 +544,15 @@ class Readiness(unittest.TestCase):
             with patch.object(access, "run", side_effect=steps):
                 self.assertEqual(access.inspect("agy", 100), told("agy", IN))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX shell script")
+    def test_a_grandchild_holding_stdout_open_does_not_hide_a_finished_status(self):
+        exe = self.stub("codex")
+        exe.write_text("#!/bin/sh\necho 'Logged in using PRIVATE'\n/bin/sleep 4 &\nexit 0\n")
+        with patch.object(access, "MAC", False):
+            code, text = access.run(exe, "codex", ("login", "status"), self.root,
+                                    time.monotonic()+2)
+        self.assertEqual(access.classify("codex", code, text), IN)
+
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))
         with patch.object(access.subprocess, "Popen", return_value=fake) as start:
