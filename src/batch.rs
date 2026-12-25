@@ -169,11 +169,6 @@ impl Task<'_> {
 }
 
 fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &str) -> Value {
-    let mut status = if options.plan {
-        "planned"
-    } else {
-        "already_passing"
-    };
     let mut units = 0;
     let mut projected = 0;
     for (job, v) in batch.jobs.iter().zip(results.iter_mut()) {
@@ -181,19 +176,23 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         units += v["units"].as_u64().unwrap_or(0);
         projected += v["projected_units"].as_u64().unwrap_or(0);
     }
-    for verdict in [
-        "verified",
-        "blocked",
-        "paused",
-        "held",
-        "failed",
-        "abandoned",
+    // The most severe verdict of any job names the batch.
+    let status = [
         "uncertain",
-    ] {
-        if results.iter().any(|v| v["status"] == verdict) {
-            status = verdict;
-        }
-    }
+        "abandoned",
+        "failed",
+        "held",
+        "paused",
+        "blocked",
+        "verified",
+    ]
+    .into_iter()
+    .find(|&word| results.iter().any(|v| v["status"] == word))
+    .unwrap_or(if options.plan {
+        "planned"
+    } else {
+        "already_passing"
+    });
     let mut out = json!({"version":1,"batch":options.id,"batch_sha256":binding,"all_in":options.permissions.all_in,
         "status":status,"jobs":results,"units":units});
     if options.plan {
@@ -456,7 +455,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         fs::create_dir(&dir)?;
     }
     let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
-    if new || (options.resume && !path.try_exists()?) {
+    if !options.plan && !path.try_exists()? {
         save(&path, &manifest)?;
     }
     let refresh = !options.plan && (options.refresh || all_in);
