@@ -832,6 +832,19 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
         self.assertFalse(any("relative" in str(file) for file in checked))
 
+    def test_mac_computer_use_ignores_network_home(self):
+        checked = []
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", return_value=Path("//evil/share")), \
+                patch.object(Path, "is_file", is_file):
+            self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
+        self.assertFalse(any("evil" in str(file) for file in checked))
+
     def test_optional_help_runtime_error_does_not_lose_probe_result(self):
         top = "Commands:\n  exec   Run non-interactively"
         row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})

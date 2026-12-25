@@ -105,7 +105,7 @@ def computer_use():
         roots = [Path("/Applications")]
         try:
             home = Path.home()
-            if home.is_absolute():
+            if home.is_absolute() and not str(home).startswith(("\\\\", "//")):
                 roots.append(home / "Applications")
         except RuntimeError:
             pass
