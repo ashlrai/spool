@@ -552,6 +552,25 @@ fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
 }
 
 #[test]
+fn missing_or_file_parent_reports_the_parent_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(root, &["init", "missing/kit"], 2);
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("parent directory missing does not exist or cannot be accessed"),
+        "{text}"
+    );
+    assert!(!root.join("missing").exists());
+
+    fs::write(root.join("taken"), "not a dir").unwrap();
+    let err = invoke(root, &["init", "taken/kit"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("parent taken is not a directory"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("taken")).unwrap(), "not a dir");
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

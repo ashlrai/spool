@@ -890,11 +890,23 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let peers = parse_peers(&peers)?;
     // Resolve only the existing parent so parameter errors leave no partial kit.
+    let name = dir.file_name().context("choose a new directory")?;
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let root = find(parent)?.join(dir.file_name().context("choose a new directory")?);
+    let parent_dir = find(parent).with_context(|| {
+        format!(
+            "parent directory {} does not exist or cannot be accessed",
+            parent.display()
+        )
+    })?;
+    ensure!(
+        parent_dir.is_dir(),
+        "parent {} is not a directory",
+        parent.display()
+    );
+    let root = parent_dir.join(name);
     // A trailing slash or dot would make the symlink check follow the link.
     let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
     let devin_workspace = if let Some(path) = &devin_workspace {
