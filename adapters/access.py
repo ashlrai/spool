@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Lock, Thread, local
 import time
 
 
@@ -38,6 +38,7 @@ SEARCH = tuple(dict.fromkeys(p for p in map(Path, os.environ.get("PATH", "").spl
                              if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive))))
 # /bin is often a link to /usr/bin. One folder needs one search under any name.
 SEARCH = tuple(dict.fromkeys(Path(os.path.realpath(p)) for p in SEARCH))
+PATH_LISTINGS = local()
 
 
 class Unavailable(Exception):
@@ -53,15 +54,35 @@ def result(state="unknown", evidence="unavailable"):
     return {"state": state, "evidence": evidence}
 
 
+def path_listings():
+    cache, lock = {}, Lock()
+
+    def entries(parent):
+        with lock:
+            if parent not in cache:
+                try:
+                    cache[parent] = {os.path.normcase(entry) for entry in os.listdir(parent)}
+                except OSError:
+                    cache[parent] = None
+            return cache[parent]
+
+    return entries
+
+
 def executable(name):
+    entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     for parent in SEARCH:
-        candidate = parent / (name + ".exe" if WINDOWS else name)
+        program = name + (".exe" if WINDOWS else "")
+        candidate = parent / program
+        listed = entries(parent) if entries else None
+        present = listed is None or os.path.normcase(program) in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-        if WINDOWS and any(os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
+        if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
+                           and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
             raise Unavailable()
     return None
 
@@ -316,7 +337,17 @@ def inspect(tool, deadline):
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    probes = {name: background(inspect, name, end) for name in dict.fromkeys(names)}
+    names = tuple(dict.fromkeys(names))
+    entries = path_listings()
+
+    def probe(name):
+        PATH_LISTINGS.current = entries
+        try:
+            return inspect(name, end)
+        finally:
+            del PATH_LISTINGS.current
+
+    probes = {name: background(probe, name) for name in names}
     providers = {}
     for name, probe in probes.items():
         try:
