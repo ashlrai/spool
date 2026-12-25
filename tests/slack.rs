@@ -270,7 +270,7 @@ fn a_missing_pool_digest_explains_where_to_find_it() {
 #[test]
 fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let f = Fixture::setup();
-    for action in ["check", "check --pending", &f.post(), "replies"] {
+    for action in ["check", &f.post()] {
         assert_eq!(receipt(f.slack(action), 1), hold("missing_oauth"));
     }
     let reconcile = format!(
@@ -286,6 +286,19 @@ fn no_dedicated_authorization_never_starts_python_or_claims_a_message() {
     let mut missing_runtime = f.slack(&f.post());
     missing_runtime.env(TOKEN, FAKE);
     assert_eq!(receipt(missing_runtime, 1), hold("unavailable"));
+    f.unclaimed();
+}
+
+#[test]
+fn impossible_slack_reads_report_their_hold_before_slack_authorization() {
+    let f = Fixture::setup();
+    assert_eq!(receipt(f.slack("check --pending"), 1), hold("local_hold"));
+    assert_eq!(receipt(f.slack("replies"), 1), hold("local_hold"));
+    assert_eq!(
+        receipt(f.slack("replies --replay"), 1),
+        hold("local_hold")
+    );
+    assert_eq!(receipt(f.slack("check"), 1), hold("missing_oauth"));
     f.unclaimed();
 }
 

@@ -442,7 +442,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     if token.is_none()
         && valid_paths
         && matches!(opts.action, Action::Check { pending: true, .. })
-        && delivered(pool, &state, scope, &opts.id)
+        && !unresolved_attempt(pool, &state, &opts.id)
+    {
+        return Ok(hold("local_hold"));
+    }
+    if token.is_none()
+        && valid_paths
+        && matches!(opts.action, Action::Replies { .. })
+        && !delivered(pool, &state, scope, &opts.id)
     {
         return Ok(hold("local_hold"));
     }
