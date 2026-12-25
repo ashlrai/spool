@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import newcomer  # noqa: E402
@@ -348,6 +349,38 @@ class IssueTests(unittest.TestCase):
             newcomer.main(["report", room])
         self.assertEqual(comment_reads, [])
         self.assertEqual(sent, ["issues/3/comments", "issues/3", "issues/4/comments", "issues/4"])
+
+    def test_open_issues_from_others_are_filtered_on_github(self):
+        old = newcomer.state({FEDORA: {"demo": ""}})
+        issue = {"number": 3, "body": f"<!-- newcomer {old} -->", "comments": 0}
+        pages, read, sent = 0, 0, []
+
+        def github(route, *options, **more):
+            nonlocal pages, read
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                query = parse_qs(urlsplit(route).query)
+                if query.get("creator") == [newcomer.BOT]:
+                    pages += 1
+                    read += 1
+                else:
+                    pages += 11
+                    read += 1001
+                return json.dumps(issue) + "\n"
+            self.fail(route)
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(pages, 1)
+        self.assertEqual(read, 1)
+        self.assertEqual(sent, ["issues/3/comments", "issues/3"])
 
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []

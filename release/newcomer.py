@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from urllib.parse import quote
 
 REPO = "ashlrai/spool"
 BOT = "github-actions[bot]"
@@ -325,7 +326,7 @@ def report(folder):
     if not Path(folder).is_dir():
         return f"{folder} is not a directory. Pass the directory with the result.json files."
     failing = trouble(received(folder))
-    issues = threads(written("issues?state=open&direction=asc&"), failing)
+    issues = threads(written(f"issues?state=open&direction=asc&creator={quote(BOT, safe='')}&"), failing)
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     for method, route, fields in decide(failing, issues, link):
         print(method, route)
