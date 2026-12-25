@@ -176,6 +176,38 @@ fn console_all_in_spends_the_whole_observed_credit_window() {
 
 #[cfg(unix)]
 #[test]
+fn console_all_in_setup_includes_the_forecast_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(
+        tmp.path(),
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["claude-console"]));
+    let steps = kit["steps"].as_array().unwrap();
+    let forecast = steps
+        .iter()
+        .find(|step| step["id"] == "forecast")
+        .unwrap();
+    assert_eq!(
+        forecast["argv"],
+        json!(["spool", "plan", "mission.json", "--all-in", "--forecast"])
+    );
+    assert_eq!(forecast["contacts"], json!([]));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
     let tmp = tempfile::tempdir().unwrap();
     let pool = starter(tmp.path(), "devin-max-cli,grok-cli", &[]);
