@@ -418,7 +418,9 @@ fn fresh(dir: &Path) -> Result<()> {
         Ok(meta) if meta.is_dir() => Ok(()),
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
-                && !parent.ancestors().any(|p| p.is_symlink() && p.metadata().is_err())
+                && !parent
+                    .ancestors()
+                    .any(|p| p.is_symlink() && p.metadata().is_err())
                 && !parent.ancestors().any(|p| {
                     p.components().next_back() == Some(std::path::Component::ParentDir)
                         && !p.is_dir()

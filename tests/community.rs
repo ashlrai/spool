@@ -1344,7 +1344,9 @@ fn fresh_checks_dangling_links_before_missing_parent_traversals() {
         .split_once("\nfn prepare(")
         .unwrap()
         .0;
-    let dangling = fresh.find("p.is_symlink() && p.metadata().is_err()").unwrap();
+    let dangling = fresh
+        .find("p.is_symlink() && p.metadata().is_err()")
+        .unwrap();
     let traversal = fresh.find("std::path::Component::ParentDir").unwrap();
     assert!(dangling < traversal);
     assert_eq!(
