@@ -1033,12 +1033,23 @@ impl Keeper<'_> {
                 vec![]
             };
             let mut started = vec![];
+            let mut failed = None;
             for (name, order) in start {
-                let (run, note) = self.begin(&name, &order, left, &book.program)?;
-                started.push(note);
-                if let Some(run) = run {
-                    runs.insert(name, run);
+                match self.begin(&name, &order, left, &book.program) {
+                    Ok((run, note)) => {
+                        started.push(note);
+                        if let Some(run) = run {
+                            runs.insert(name, run);
+                        }
+                    }
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
                 }
+            }
+            if failed.is_some() {
+                runs.clear();
             }
             if !started.is_empty() {
                 (book, marked) = edit(self.state, |book| {
@@ -1047,6 +1058,9 @@ impl Keeper<'_> {
                     }
                 })?;
                 *writes += 1;
+            }
+            if let Some(err) = failed {
+                return Err(err);
             }
             if runs.is_empty() && (left == 0 || longest.is_none()) {
                 return Ok(reads);

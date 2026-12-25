@@ -254,6 +254,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     issued = {}
     times = {}
     amounts = {}
+    scope_lists = {}
 
     def when(value):
         instant = times.get(value)
@@ -267,6 +268,14 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             pair = amounts[text] = cents_pair(text, separator)
         return pair
 
+    def grant_scopes(text):
+        parsed = scope_lists.get(text)
+        if parsed is None:
+            parts = [part.strip() for part in text.split(",")]
+            require(all(parts) and len(set(parts)) == len(parts))
+            parsed = scope_lists[text] = sorted(parts)
+        return parsed
+
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
@@ -279,8 +288,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             left, total = cents(balance, " of ")
             if name != grant:
                 continue
-            scopes = [part.strip() for part in scope.split(",")]
-            require(all(scopes) and len(set(scopes)) == len(scopes))
+            scopes = grant_scopes(scope)
             if "API" not in scopes:
                 continue
         else:
@@ -306,7 +314,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         # A zero and a positive row sharing an expiry are ambiguous too.
         # Never turn a small positive sum rounded to 0 bps into zero proof.
         require(end not in issued)
-        issued[end] = (left, start, total, sorted(scopes))
+        issued[end] = (left, start, total, scopes)
         if left:
             active[end] = left * 10000 // total
     require(matched)

@@ -546,7 +546,12 @@ fn reserve(
     let Some(end) = p.weekly_expires_at else {
         return Ok(None);
     };
-    if e.state(at) != "ready" || !p.due(at) || !idle(ledger) || e.source != "macos" {
+    if e.state(at) != "ready"
+        || e.hold("claude", at).is_some()
+        || !p.due(at)
+        || !idle(ledger)
+        || e.source != "macos"
+    {
         return Ok(None);
     }
     let path = receipt(state, end);
