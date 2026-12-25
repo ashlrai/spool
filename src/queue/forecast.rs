@@ -85,6 +85,7 @@ impl Timing {
         let expected = match entry.status {
             Status::Verified => "verified",
             Status::Failed => "failed",
+            Status::Unanswered if !checked => "unanswered",
             _ => return None,
         };
         let first = self.events.first()?;
@@ -223,13 +224,12 @@ pub(crate) fn forecast(
             continue;
         };
         let Some(seconds) = record.duration(e, engine) else {
-            // A failed run may end before its check, which is not damage.
-            // Any other contradictory run under these permissions is damage
-            // and must be reported instead of hiding the lost sample.
+            // A failed or unanswered run may end before its check, which is not
+            // damage. Any other contradictory run under these permissions is
+            // damage and must be reported instead of hiding the lost sample.
             if e.status == Status::Failed && record.ended_before_check(e, engine) {
                 group.inputs.entry(record.input_sha256).or_default();
-            } else if (e.status != Status::Unanswered
-                || record.events.iter().any(|l| l.event == "check"))
+            } else if !(e.status == Status::Unanswered && record.ended_before_check(e, engine))
                 && record.comparable(engine)
             {
                 damaged.push(e.id.as_str());
