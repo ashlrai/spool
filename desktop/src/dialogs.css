@@ -91,6 +91,9 @@ dialog::backdrop{background:#171a3d52}
 /* A mark takes as much room as the icons, so names start at one line. */
 .commands .spoolBrand{margin-inline:-2px}
 
+.jobModels .jobModelIdentity,.jobModels .jobModelWords{display:flex;align-items:center;gap:8px;min-width:0}
+.jobModels .jobModelWords>span{min-width:0;overflow-wrap:anywhere}
+.jobModels .jobModelWords img{flex:none}
 .jobMeta{display:flex;align-items:center;color:var(--soft);font-size:12px;gap:16px;flex-wrap:wrap}
 .body .segmented{width:fit-content}
 .diff,.packet,.events pre{margin-top:16px;background:var(--float);border:1px solid var(--rule);border-radius:12px;overflow:auto}
