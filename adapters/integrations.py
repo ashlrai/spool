@@ -134,7 +134,7 @@ def decode(raw):
 def label(name):
     if not isinstance(name, str) or not name.isascii() or len(name) > 128:
         return None
-    return ALIASES.get(re.sub("[ _]", "-", name.lower()))
+    return ALIASES.get(name) or ALIASES.get(re.sub("[ _]", "-", name.lower()))
 
 
 def item(key, *, enabled=None, reachable=None, callable=None, auth="unknown", tools=None):

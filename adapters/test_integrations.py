@@ -301,6 +301,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["other"], 1)
         self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
 
+    def test_canonical_labels_do_not_scan_every_row_with_a_regex(self):
+        rows = [dict(SERVER, name="slack") for _ in range(32)]
+        with patch("integrations.re.sub", wraps=scan.re.sub) as substitute:
+            for row in rows:
+                scan.mcp(row)
+        self.assertEqual(substitute.call_count, 0)
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
