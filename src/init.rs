@@ -173,6 +173,14 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     Ok(peers)
 }
 
+fn action(writer: &str, readers: Vec<String>) -> Action {
+    Action {
+        max_attempts: None,
+        readers,
+        writer: writer.into(),
+    }
+}
+
 fn starter_pool(
     worker: &str,
     model: Option<&str>,
@@ -240,14 +248,7 @@ fn starter_pool(
                 disabled: true,
             },
         );
-        actions.insert(
-            id.into(),
-            Action {
-                max_attempts: None,
-                readers: vec![],
-                writer: id.into(),
-            },
-        );
+        actions.insert(id.into(), action(id, vec![]));
     };
 
     let writer = if port.is_some() { "local" } else { "ollama" };
@@ -371,28 +372,14 @@ fn starter_pool(
         for id in &readers {
             resources.get_mut(id).unwrap().disabled = false;
         }
-        actions.insert(
-            "team".into(),
-            Action {
-                max_attempts: None,
-                readers,
-                writer: writer.into(),
-            },
-        );
+        actions.insert("team".into(), action(writer, readers));
     }
 
     for (name, a, b) in [
         ("three-macs", "mini-ollama", "studio-ollama"),
         ("peer-review", "mini-codex", "studio-claude"),
     ] {
-        actions.insert(
-            name.into(),
-            Action {
-                max_attempts: None,
-                readers: vec![a.into(), b.into()],
-                writer: "ollama".into(),
-            },
-        );
+        actions.insert(name.into(), action("ollama", vec![a.into(), b.into()]));
     }
     Pool {
         version: 1,
@@ -587,14 +574,8 @@ fn console_worker(
             pick: None,
         },
     );
-    pool.actions.insert(
-        CONSOLE.into(),
-        Action {
-            max_attempts: None,
-            readers: vec![],
-            writer: CONSOLE.into(),
-        },
-    );
+    pool.actions
+        .insert(CONSOLE.into(), action(CONSOLE, vec![]));
     Ok(())
 }
 
@@ -949,8 +930,9 @@ pub fn init(options: Options) -> Result<Value> {
         None
     };
     let script = root.join("worker.py");
+    let script_text = script.to_str().context("expected a UTF-8 path")?;
     let mut pool = starter_pool(
-        script.to_str().context("expected a UTF-8 path")?,
+        script_text,
         model.as_deref(),
         port,
         &peers,
@@ -1016,10 +998,9 @@ pub fn init(options: Options) -> Result<Value> {
             !described.is_empty(),
             "--project is for agents without --track"
         );
-        let script = script.to_str().context("expected a UTF-8 path")?;
         told = agents::connect(
             &mut pool,
-            [PYTHON, script],
+            [PYTHON, script_text],
             project,
             &described,
             may_cost_money,
@@ -1090,7 +1071,7 @@ pub fn init(options: Options) -> Result<Value> {
     if console {
         console_worker(
             &mut pool,
-            [PYTHON, script.to_str().context("expected a UTF-8 path")?],
+            [PYTHON, script_text],
             &root.join(".spool").join(CONSOLE),
             anthropic_model.as_deref().unwrap(),
             all_in,
@@ -1133,10 +1114,7 @@ pub fn init(options: Options) -> Result<Value> {
         }
     }
     let mut scripts = kit::SCRIPTS.to_vec();
-    scripts.retain(|(name, _)| match *name {
-        kit::CLAUDE => claude_cli,
-        _ => true,
-    });
+    scripts.retain(|(name, _)| claude_cli || *name != kit::CLAUDE);
     kit::put(&root, &scripts, Map::new())?;
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
