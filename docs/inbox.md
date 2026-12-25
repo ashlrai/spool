@@ -89,7 +89,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
-| A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, or that Messages on this Mac may not write to | Answer it on GitHub, give it work again, or send what did not go out |
+| A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Messages on this Mac may not write to, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |
@@ -112,7 +112,7 @@ kind asks you until you select **From now on** below its answers.
 spool inbox always held
 ```
 
-**Spool does 7 things by itself** below the list shows them, each with its switch. Turn
+**Spool does 8 things by itself** below the list shows them, each with its switch. Turn
 one off there to be asked about it, with all-in too. In a terminal `spool inbox always`
 lists them and those that you turned off, and `--off` turns one off.
 
@@ -120,6 +120,7 @@ lists them and those that you turned off, and `--off` turns one off.
 | --- | --- |
 | `held` | It tries a job that broke off again |
 | `question` | With all-in, the leader answers. After three tries that fail, it tells agents to decide their questions themselves. Without all-in, it tells them that at once |
+| `still` | With all-in, the leader [acts when something stands still](lead.md#it-speaks-first) |
 | `failed` | It lets failed jobs go |
 | `review` | It lets a change go that came back as you asked |
 | `closed` | It lets a closed pull request go |

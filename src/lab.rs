@@ -158,6 +158,7 @@ fn engine<'a>(
         mission: &task.mission,
         files: task.files.clone(),
         verifier: task.verifier.clone(),
+        plans: Default::default(),
     }
 }
 

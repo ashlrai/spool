@@ -327,7 +327,8 @@ A loop that usually lands less often gets three times as long as usual. Nothing 
 while this computer sleeps, or from before the shift began. When all goes on, you see
 nothing.
 
-If Spool's own repair has failed, a loop that improves Spool itself gets the cause as its
+If Spool's own repair has failed, the leader [takes over](lead.md#it-speaks-first) in an
+all-in shift. A loop that improves Spool itself gets the cause as its
 next idea, at most once a day for each kind. With `--json`, each entry of `still` has an
 `id` that stays while this one lasts, how many agents wait (`places`), the cause (`why`),
 what a check or GitHub said (`said`), what Spool does about it (`does`), what else can
