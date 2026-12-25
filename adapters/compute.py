@@ -322,7 +322,8 @@ def linux_cpu(raw, selected=None):
 def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
-    for line in raw.splitlines():
+    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
+    for line in lines:
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
             values[parts[0]] = int(parts[1])

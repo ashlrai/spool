@@ -552,10 +552,13 @@ class ComputeTests(unittest.TestCase):
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 
-        class Lines(str):
-            def splitlines(self):
-                for line in str.splitlines(self):
-                    visited.append(line)
+        class Lines:
+            def __init__(self, text):
+                self.text = text
+
+            def __iter__(self):
+                for line in io.StringIO(self.text):
+                    visited.append(line.rstrip("\n"))
                     yield line
 
         files = {"stat": "cpu 1 2 3 4\n",
@@ -570,10 +573,13 @@ class ComputeTests(unittest.TestCase):
     def test_linux_memory_stops_reading_meminfo_after_the_four_values_it_needs(self):
         visited = []
 
-        class Lines(str):
-            def splitlines(self):
-                for line in str.splitlines(self):
-                    visited.append(line)
+        class Lines:
+            def __init__(self, text):
+                self.text = text
+
+            def __iter__(self):
+                for line in io.StringIO(self.text):
+                    visited.append(line.rstrip("\n"))
                     yield line
 
         needed = ["MemTotal: 10 kB", "MemFree: 1 kB", "MemAvailable: 6 kB", "SwapTotal: 4 kB", "SwapFree: 1 kB"]
@@ -582,6 +588,22 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_memory(raw), dict(ram_total_bytes=10240, ram_available_bytes=6144,
                                                        swap_total_bytes=4096, swap_used_bytes=3072))
         self.assertEqual(visited, needed * 2)
+
+    def test_linux_counter_tables_are_not_scanned_past_the_values_needed(self):
+        scanned = []
+        real = io.StringIO
+
+        def counted(text):
+            for line in real(text):
+                scanned.append(line)
+                yield line
+
+        needed = ["MemTotal: 10 kB\n", "MemFree: 1 kB\n", "MemAvailable: 6 kB\n",
+                  "SwapTotal: 4 kB\n", "SwapFree: 1 kB\n"]
+        raw = "".join(needed + ["Slab: 3 kB\n"] * 100)
+        with patch.object(m.io, "StringIO", counted):
+            self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
+        self.assertEqual(scanned, needed)
 
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
