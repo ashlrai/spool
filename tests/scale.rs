@@ -302,6 +302,40 @@ fn dispatch_with_results_and_pool_at_scale() {
 
 #[cfg(unix)]
 #[test]
+fn handing_out_a_job_walks_the_pool_no_more_often_with_more_agents() {
+    for total in [20, 200] {
+        let factory = Factory::new();
+        // Each has an account of its own, no plan is there, and any of them may do it.
+        let change = |name: &str, edit: &dyn Fn(&mut Value)| {
+            let path = factory.root().join(name);
+            let mut value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            edit(&mut value);
+            fs::write(path, value.to_string()).unwrap();
+        };
+        change("mission.json", &|mission| {
+            mission.as_object_mut().unwrap().remove("allow_resources");
+        });
+        change("fleet.json", &|pool| {
+            for n in 1..total {
+                let id = format!("own-{n:03}");
+                pool["groups"][&id] = pool["groups"]["local"].clone();
+                pool["resources"][&id] = pool["resources"]["a"].clone();
+                pool["resources"][&id]["group"] = json!(id);
+                pool["actions"][&id] = json!({"writer":id});
+            }
+        });
+        for n in 0..5 {
+            factory.add(&format!("fresh-{n}"));
+        }
+        let (report, counts) = factory.measured_work();
+        println!("{total} agents: {counts}");
+        assert_eq!(report["counts"]["verified"], 5, "{report}");
+        let walked = counts["agents_walked"].as_u64().unwrap();
+        assert!(walked <= 5 * 20 * total, "{total}: {counts}");
+    }
+}
+
+#[test]
 fn a_job_that_ends_costs_no_look_at_all_that_wait() {
     let [few, many] = [5, 50].map(|total| {
         let factory = Factory::new();

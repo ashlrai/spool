@@ -595,6 +595,7 @@ impl Scanner<'_> {
             files: Map::new(),
             verifier: s.mission.verifier(Path::new("."))?,
             mission: &s.mission,
+            plans: Default::default(),
         };
         if hash(&(&s.mission, &s.files, &engine.verifier))? != s.identity.input_sha256 {
             return Ok(Detection::Interrupted("unstable"));
