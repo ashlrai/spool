@@ -191,7 +191,7 @@ def eligible(report, uid, preview):
 
 
 def inventory(included_only=False):
-    names = ("USERPROFILE", "HOME") if os.name == "nt" else ("HOME", "USERPROFILE")
+    names = ("USERPROFILE", "HOME") if os.name == "nt" else ("HOME",)
     home = next(
         (v for v in (os.getenv(name) for name in names) if v and Path(v).is_absolute()),
         None,
