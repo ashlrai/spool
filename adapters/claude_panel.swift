@@ -758,20 +758,30 @@ struct RenderedUsage<Element: Equatable>: Equatable {
 
 // A fresh document can still be hydrating. Both loops wait for the same complete
 // reading twice in a row, from one document, panel, account and browser tab.
-func opened<Element: Equatable>(
-    target: UsageTab, lookup: () throws -> UsageTab?,
-    read: (String) throws -> RenderedUsage<Element>?, pause: () -> Void
+private func stableUsage<Element: Equatable>(
+    attempts: Int, waitFirst: Bool,
+    replacing previous: RenderedUsage<Element>? = nil,
+    lookup: () throws -> UsageTab?,
+    sameTab: (UsageTab) -> Bool,
+    read: (String) throws -> RenderedUsage<Element>?,
+    pause: () -> Bool
 ) throws -> Data {
+    func peek() throws -> UsageTab? {
+        do { return try lookup() }
+        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+        catch { return nil }
+    }
     var last: RenderedUsage<Element>?
     var failure: PanelError?
-    for _ in 0..<40 {
-        pause()
-        let found: UsageTab?
-        do { found = try lookup() }
-        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
-        catch { last = nil; failure = nil; continue }
-        guard let current = found else { last = nil; failure = nil; continue }
-        try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
+    for _ in 0..<attempts {
+        if waitFirst && !pause() { break }
+        guard let current = try peek() else {
+            last = nil
+            failure = nil
+            if !waitFirst && !pause() { break }
+            continue
+        }
+        try check(sameTab(current))
         var next: RenderedUsage<Element>?
         failure = nil
         if !current.loading {
@@ -781,12 +791,8 @@ func opened<Element: Equatable>(
             catch {}
         }
         var verified = true
-        if let usage = next {
-            let confirmation: UsageTab?
-            do { confirmation = try lookup() }
-            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
-            catch { confirmation = nil }
-            if let confirmation {
+        if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
+            if let confirmation = try peek() {
                 try check(confirmation == current)
                 if usage == last { return usage.data }
             } else {
@@ -794,8 +800,20 @@ func opened<Element: Equatable>(
             }
         }
         last = verified ? next : nil
+        if !waitFirst && !pause() { break }
     }
     throw failure ?? PanelError.unavailable
+}
+
+func opened<Element: Equatable>(
+    target: UsageTab, lookup: () throws -> UsageTab?,
+    read: (String) throws -> RenderedUsage<Element>?, pause: () -> Void
+) throws -> Data {
+    try stableUsage(
+        attempts: 40, waitFirst: true, lookup: lookup,
+        sameTab: { $0.window == target.window && $0.tab == target.tab && $0.site == target.site },
+        read: read, pause: { pause(); return true }
+    )
 }
 
 func refreshed<Element: Equatable>(
@@ -810,44 +828,10 @@ func refreshed<Element: Equatable>(
     let previous = try prior(tab.url)
     try check(try selected() == tab)
     try check(try reload(tab))
-    var last: RenderedUsage<Element>?
-    var failure: PanelError?
-    for _ in 0..<64 {
-        let current: UsageTab
-        do { current = try selected() }
-        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
-        catch {
-            last = nil
-            failure = nil
-            if !pause() { break }
-            continue
-        }
-        try check(tab.matches(current))
-        var next: RenderedUsage<Element>?
-        failure = nil
-        if !current.loading {
-            do { next = try read(tab.url) }
-            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
-            catch let error as PanelError { failure = error }
-            catch {}
-        }
-        var verified = true
-        if let usage = next, usage.replaces(previous) {
-            let confirmation: UsageTab?
-            do { confirmation = try selected() }
-            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
-            catch { confirmation = nil }
-            if let confirmation {
-                try check(confirmation == tab)
-                if usage == last { return usage.data }
-            } else {
-                verified = false
-            }
-        }
-        last = verified ? next : nil
-        if !pause() { break }
-    }
-    throw failure ?? PanelError.unavailable
+    return try stableUsage(
+        attempts: 64, waitFirst: false, replacing: previous, lookup: { try selected() },
+        sameTab: tab.matches, read: read, pause: pause
+    )
 }
 
 typealias Render = RenderedUsage<AXUIElement>
