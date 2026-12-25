@@ -98,7 +98,7 @@ def available(name):
         return False
     if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
         return False
-    exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
+    exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
     first = re.search(exact, listed.stdout)
     return bool(first) and exact.search(listed.stdout, first.end()) is None
 
@@ -120,8 +120,7 @@ def bridge(args):
     if args.action == "preview":
         return 0, dict(packet(args, "preview"), state="preview", shortcut=name)
 
-    check(args.action == "submit" and args.confirm == args.target
-          and re.fullmatch(DIGEST, args.expect), "review_required")
+    check(args.confirm == args.target and re.fullmatch(DIGEST, args.expect), "review_required")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
     # List Shortcuts only for a message that can still be claimed.
