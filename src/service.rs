@@ -863,7 +863,10 @@ impl Keeper<'_> {
                 reads += 1;
                 marked = mark;
             }
-            let stops = if book.wanted().any(|(_, kept)| kept.order.stops.is_some()) {
+            let stops = if book
+                .wanted()
+                .any(|(_, kept)| kept.order.stops.is_some() && kept.due())
+            {
                 *stop_checks += 1;
                 queue.stop_generation()?
             } else {

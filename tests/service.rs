@@ -954,6 +954,31 @@ fn a_quiet_round_is_not_read_again_and_again() {
 }
 
 #[test]
+fn a_paused_command_is_not_checked_for_queue_stops() {
+    let place = Place::new();
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    let next_at = book["commands"]["improve"]["next_at"].as_u64().unwrap();
+    book["commands"]["improve"]["next_at"] = json!(next_at + 60);
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    place.system("sign-in");
+    place.until("next supervisor", || place.events("began").len() == 2);
+    thread::sleep(Duration::from_secs(2));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    assert_eq!(finished["stop_checks"], json!(0), "{finished}");
+    place.end();
+}
+
+#[test]
 fn stop_does_not_list_a_stopping_command_as_kept_going() {
     let place = Place::new();
     place.hold();
