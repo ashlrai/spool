@@ -319,11 +319,15 @@ def publish(local, token, msg, digest, sender):
     }
     if thread is not None:
         body.update(thread_ts=thread, reply_broadcast=False)
-    response = api(token, "chat.postMessage", body)
-    sent = response.get("message")
-    check(response.get("channel") == packet["target"] and isinstance(sent, dict)
-          and sent.get("ts") == response.get("ts") and sent.get("user") == user)
-    return local.call("deliver", msg, digest, proof(packet, sent))
+    try:
+        response = api(token, "chat.postMessage", body)
+        sent = response.get("message")
+        check(response.get("channel") == packet["target"] and isinstance(sent, dict)
+              and sent.get("ts") == response.get("ts") and sent.get("user") == user)
+        return local.call("deliver", msg, digest, proof(packet, sent))
+    except Hold as err:
+        err.details["next"] = "reconcile"
+        raise
 
 
 def reconcile(local, token, msg, digest, stamp, sender):

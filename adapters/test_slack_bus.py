@@ -407,6 +407,26 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_a_failure_after_the_claim_says_to_reconcile(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        sent = dict(user=USER, ts="1700000000.000001", text=BODY)
+        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+
+        def call(action, msg, digest=None, data=None, **kw):
+            if action == "deliver":
+                raise bus.Hold("local_hold")
+            return packet
+
+        for outcome, details in [(bus.Hold("rate_limited", retry_after_seconds=17),
+                                  {"retry_after_seconds": 17, "next": "reconcile"}),
+                                 (response, {"next": "reconcile"})]:
+            with self.subTest(details=details), \
+                    patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", side_effect=[outcome]):
+                with self.assertRaises(bus.Hold) as held:
+                    bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(held.exception.details, details)
+
     def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
         cases = [
             ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
