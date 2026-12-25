@@ -404,6 +404,7 @@ spool queue patch first > change.patch
 spool queue land first urgent --plan
 spool queue land first urgent
 spool queue add mission.json --id urgent --priority 20
+spool queue first fix-1
 spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
 spool queue advance plan.json --id bounds --enqueue

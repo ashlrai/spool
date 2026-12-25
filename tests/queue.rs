@@ -1095,6 +1095,27 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
 }
 
 #[test]
+fn a_job_that_waits_can_be_put_before_all_others_and_back() {
+    let q = Queue::new();
+    q.add("urgent", &["a"], 255);
+    q.add("old", &["a"], 0);
+    q.add("new", &["a"], 0);
+    q.add("newest", &["a"], 0);
+    q.invoke(&["first", "new", "--back"], 2);
+    q.invoke(&["first", "newest"], 0);
+    q.invoke(&["first", "new"], 0);
+    // It is the same submission as before.
+    let same = ["add", "new/m.json", "--id", "new", "--priority", "0"];
+    q.invoke(&same, 0);
+    q.invoke(&["first", "newest", "--back"], 0);
+    q.json(&["work", "--jobs", "1"]);
+    assert_eq!(q.calls(), "new a\nurgent a\nold a\nnewest a\n");
+    let refused = q.command(&["first", "new"]).output().unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("only a job that waits"), "{said}");
+}
+
+#[test]
 fn unrelated_completions_do_not_repeat_offline_probes() {
     let q = Queue::new();
     fs::write(q.root().join("b.offline"), "").unwrap();
