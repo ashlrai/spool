@@ -327,8 +327,7 @@ fn a_reader_that_hangs_while_cleaning_up_times_out() {
     };
     let (done, end) = mpsc::channel();
     std::thread::spawn(move || {
-        let failed =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err();
         let _ = done.send(failed);
     });
     let finished = end.recv_timeout(Duration::from_secs(5));
