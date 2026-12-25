@@ -1088,7 +1088,7 @@ pub fn init(options: Options) -> Result<Value> {
         "version": 1, "family": "capacity", "root": ".",
         "goal": "Fix free_slots in slots.py. Change total + busy to total - busy. Preserve all other text.",
         "files": ["slots.py"], "writable": ["slots.py"], "budget": budget,
-        "timeout_ms": 1_200_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
+        "timeout_ms": 120_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
     // Adding one account to an existing pool.json cannot just insert missing

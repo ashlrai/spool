@@ -352,10 +352,21 @@ def observe(argv):
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
+def show(line):
+    try:
+        print(line, flush=True)
+    except OSError:
+        try:
+            print("Could not write the quota result to standard output.", file=sys.stderr)
+        except OSError:
+            pass
+        return False
+    return True
+
+
 def main(argv):
     try:
-        print(ENCODER.encode(observe(argv)))
-        return 0
+        output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
     except (TimeoutError, FutureTimeout, socket.timeout):
@@ -366,8 +377,10 @@ def main(argv):
         reason = "The quota response is not valid JSON."
     except Exception:
         reason = "Check the fresh quota response and selected windows."
+    else:
+        return 0 if show(output) else 1
     # Spool shows this to the person.
-    print(ENCODER.encode({"version": 1, "reason": reason}))
+    show(ENCODER.encode({"version": 1, "reason": reason}))
     return 1
 
 

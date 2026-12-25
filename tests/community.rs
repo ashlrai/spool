@@ -1475,3 +1475,27 @@ fn next_worker_replays_name_no_project_files_or_verify_commands() {
     assert!(mission.contains("\"files\":[]"), "{mission}");
     assert!(mission.contains("\"verify\":[]"), "{mission}");
 }
+
+#[test]
+fn next_worker_replay_builds_the_engine_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    let per_replay = setup.matches("job(").count();
+    let per_side = sides.matches("job(").count();
+    assert_eq!(per_replay, 1, "called job {per_replay} times before loop");
+    assert_eq!(per_side, 0, "called job {per_side} times per side");
+}

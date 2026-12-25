@@ -69,8 +69,8 @@ TOOLS = {
                             ("id", "text"), ("expect",)),
     "spool_team_ack": ("ack", "Acknowledge a handoff addressed to this agent. It leaves the pending inbox.",
                        ("id",), ()),
-    "spool_docs": ("docs", "Read how to use Spool. `find` returns the places that answer best and the commands for it, "
-                   "`page` a page or a part of one, like queue#your-first-job, and neither the list of pages.",
+    "spool_docs": ("docs", "Read how to use Spool. Pass `find`, `page`, or neither, not both: "
+                   "`find` searches, `page` reads one like queue#your-first-job, neither lists pages.",
                    (), ("find", "page")),
     "spool_changelog": ("changelog", "Read what is new in Spool, or in one version of it.", (), ("version",)),
 }

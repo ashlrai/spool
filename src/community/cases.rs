@@ -456,13 +456,14 @@ impl Rule {
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
         let checks = (self == Checks).then(|| runs(values));
+        let turns = (self == Turn).then(|| job(values)).transpose()?;
         let mut units = [None; 2];
         for (i, expected) in results.into_iter().enumerate() {
             let changed = i == 1;
             let (actual, planned) = match self {
                 Checks => (checks.unwrap()[i], None),
                 Pause => (starts(values, changed)?, None),
-                Turn => (job(values, changed)?, None),
+                Turn => (turns.unwrap()[i], None),
                 _ => mix(self, values, changed)?,
             };
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
@@ -644,8 +645,8 @@ fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
     Ok([start("a")?, start("b")?])
 }
 
-/// Who gets the next job of a kind that both did before, as one job for A or B.
-fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
+/// Who gets the next job of a kind that both did before, before and after the change.
+fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
     let account = |end| json!({"billing":"subscription","limit":1,"slots":1,"expires_at":end});
     let pool = pool(json!({
         "default":"b",
@@ -669,25 +670,29 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         plans: Default::default(),
     };
     let minutes = |m: u64| m * 60_000;
-    let tries = [
-        ("a", minutes(u64::from(a) + u64::from(changed)), c),
-        ("b", minutes(b.into()), d),
-    ];
     let ledger = Ledger::default();
     let ways = outcomes::ways(&pool, &ledger);
-    let history = History::passed(&ways, "job", 0, tries);
-    let costs = history.costs(&ways, "job", 0).context("no recent try")?;
-    let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
-    ensure!(
-        choice.action == "a",
-        "the plan that ends first is not used first"
-    );
-    engine.rank_queue_choice(&mut choice, &costs, false, &ledger, 0)?;
-    match choice.action.as_str() {
-        "a" => Ok([1, 0]),
-        "b" => Ok([0, 1]),
-        other => bail!("unknown worker {other}"),
+    let mut both = [[0; 2]; 2];
+    for (changed, slot) in both.iter_mut().enumerate() {
+        let tries = [
+            ("a", minutes(u64::from(a) + changed as u64), c),
+            ("b", minutes(b.into()), d),
+        ];
+        let history = History::passed(&ways, "job", 0, tries);
+        let costs = history.costs(&ways, "job", 0).context("no recent try")?;
+        let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
+        ensure!(
+            choice.action == "a",
+            "the plan that ends first is not used first"
+        );
+        engine.rank_queue_choice(&mut choice, &costs, false, &ledger, 0)?;
+        *slot = match choice.action.as_str() {
+            "a" => [1, 0],
+            "b" => [0, 1],
+            other => bail!("unknown worker {other}"),
+        };
     }
+    Ok(both)
 }
 
 /// Calls of A and B in the next hour, and the shared units they spend.

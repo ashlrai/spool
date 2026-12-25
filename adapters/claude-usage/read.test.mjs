@@ -877,6 +877,19 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   assert.deepEqual(state, { closed: true });
 });
 
+test("a client that closes before answering is late, which is no bad report", async () => {
+  const state = {};
+  const [init] = events();
+  const reading = collect(mock([builtin], [init], state), {}, {});
+  const end = await reading.catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.match(
+    end.message,
+    /^Claude Code closed the connection before it answered \/usage\./,
+  );
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("a client that fails as it closes still returns the reading", async () => {
   const state = {};
   const query = mock([builtin], events(), state);

@@ -356,6 +356,12 @@ def merged(since):
     return sent, own
 
 
+def heading(path):
+    """The title of a docs page, without the rest of it."""
+    with path.open(encoding="utf-8") as text:
+        return text.readline().splitlines()[0][2:]
+
+
 def written(before, changes):
     """An entry by an agent of the factory at work on this computer, or None."""
     def spool(*argv):
@@ -373,7 +379,7 @@ def written(before, changes):
             most //= 2
             changes = [{**change, "text": change["text"][:most]} for change in changes]
         older = (ROOT / CHANGELOG).read_text(encoding="utf-8").split("\n## v")[1:3]
-        pages = {path.stem: path.read_text(encoding="utf-8").splitlines()[0][2:]
+        pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md")) if path.stem != "README"}
         files = dict(zip(changelog.FILES, ("", json.dumps(changes, indent=0, ensure_ascii=False),
                                            "\n## v".join(["", *older]), json.dumps(pages, indent=0))))

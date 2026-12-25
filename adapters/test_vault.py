@@ -255,6 +255,12 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk\u00e9"}])
         self.assertEqual(scrub.feed(b"url=sk%C3%A9", True), b"url=[KEY]")
 
+    def test_a_urlsafe_base64_key_in_an_answer_is_scrubbed(self):
+        secret = "sk-real?>?"
+        scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
+        encoded = base64.urlsafe_b64encode(secret.encode()).rstrip(b"=")
+        self.assertEqual(scrub.feed(b"tok=" + encoded, True), b"tok=[KEY]")
+
     def test_a_short_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "short"}])
         self.assertEqual(scrub.feed(b"short", True), b"[KEY]")

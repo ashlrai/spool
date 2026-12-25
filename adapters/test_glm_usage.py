@@ -599,6 +599,22 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_closed_stdout_is_reported_on_stderr_without_a_traceback(self):
+        class Closed:
+            def write(self, _):
+                pass
+
+            def flush(self):
+                raise BrokenPipeError(PRIVATE)
+
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        err = io.StringIO()
+        with redirect_stdout(Closed()), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):

@@ -1068,3 +1068,13 @@ fn starter_check_does_not_follow_a_symlinked_slots_file() {
         .unwrap();
     assert_eq!(status.code(), Some(1));
 }
+
+#[test]
+fn the_starter_mission_bounds_a_silent_worker_to_two_minutes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let mission: Value =
+        serde_json::from_slice(&fs::read(root.join("kit/mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], json!(120_000));
+}

@@ -707,6 +707,14 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertTrue(old_backup.exists())
 
+    def test_prune_scan_failure_does_not_fail_a_completed_upgrade(self):
+        self.prior()
+        with patch.object(os, "scandir", side_effect=OSError("private diagnostic")):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_a_failed_upgrade_keeps_an_older_backup(self):
         self.prior()
         older_backup = self.folder / f".worker-{'0' * 64}.bak"
