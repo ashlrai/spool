@@ -191,7 +191,8 @@ def eligible(report, uid, preview):
             (family["id"], tier)
             for family in report["families"]
             for tier, names in family["tiers"].items()
-            if uid in names
+            for name in names
+            if name == uid
         ]
         if len(matches) != 1 or matches[0][1] != "free":
             return False
