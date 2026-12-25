@@ -574,7 +574,10 @@ class Storage:
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
             if marker not in unseen:
                 continue
-            disk, stack = os.lstat(root).st_dev, [root]
+            try:
+                disk, stack = os.lstat(root).st_dev, [root]
+            except OSError:
+                continue
             while stack:
                 if time.monotonic() >= self.end:
                     self.complete = False

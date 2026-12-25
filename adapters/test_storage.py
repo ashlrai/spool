@@ -448,6 +448,22 @@ class StorageTests(unittest.TestCase):
             list(storage.Storage(60).caches(models))
         self.assertEqual(scanned.count(str(folder)), 1)
 
+    def test_a_cache_root_that_vanishes_as_the_scan_starts_is_skipped(self):
+        root = self.work / "gone"
+        root.mkdir()
+        self.given["CACHES"] = [str(root)]
+        realpath = os.path.realpath
+
+        def meanwhile(path):
+            if path == str(root) and root.exists():
+                root.rmdir()
+            return realpath(path)
+
+        models = storage.argparse.Namespace(found={})
+        told = storage.Storage(60)
+        with patch.object(storage.os.path, "realpath", meanwhile):
+            self.assertEqual(list(told.caches(models)), [])
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat
