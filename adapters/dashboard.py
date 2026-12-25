@@ -456,8 +456,8 @@ def main():
                 "capture_dashboard"
             ]
         require(callable(capture))
-    except Exception:
-        raise ReaderUnavailable()
+    except (Exception, SystemExit):
+        raise ReaderUnavailable() from None
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
     with discard_output():

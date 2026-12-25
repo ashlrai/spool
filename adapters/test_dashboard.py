@@ -771,13 +771,21 @@ class Dashboard(unittest.TestCase):
             "dashboard.py", "claude", "--browser", "safari",
             "--timezone", "America/New_York", "--map", "This week=main",
         ]
-        for broken in (FileNotFoundError(), SyntaxError(), {}, {"capture_dashboard": None}):
+        for broken in (
+            FileNotFoundError(),
+            SyntaxError(),
+            SystemExit(0),
+            SystemExit("loader secret"),
+            {},
+            {"capture_dashboard": None},
+        ):
             with self.subTest(broken=broken):
                 with mock.patch.object(D["runpy"], "run_path", side_effect=[broken]), \
                         mock.patch.object(D["sys"], "argv", argv), \
                         self.assertRaises(SystemExit) as raised:
                     run(path, run_name="__main__")
                 self.assertIn("visible.py could not be loaded", raised.exception.code)
+                self.assertNotIn("loader secret", raised.exception.code)
                 self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_malformed_account_or_grant_never_reaches_page_capture(self):
