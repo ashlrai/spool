@@ -196,7 +196,19 @@ pub fn deliver<T: DeserializeOwned>(
         512 * 1024,
         &env,
     )?;
-    ensure!(out.success, "machine inventory unavailable");
+    ensure!(
+        out.success,
+        "{}",
+        if host == LOCAL {
+            format!(
+                "machine inventory unavailable: {PYTHON} failed on local; check {PYTHON} --version"
+            )
+        } else {
+            format!(
+                "machine inventory unavailable: SSH or python3 failed on {host}; check ssh -oBatchMode=yes {host} python3 --version"
+            )
+        }
+    );
     object(&out.stdout).context("invalid inventory response")
 }
 
