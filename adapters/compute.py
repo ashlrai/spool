@@ -471,7 +471,7 @@ class Mac:
         return label(buf.value.decode("utf-8", "replace").rstrip("\x00"))
 
     def identity(self):
-        said = optional(lambda: ask(["system_profiler", "SPHardwareDataType"]).decode("utf-8", "replace"))
+        said = optional(lambda: ask(["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]).decode("utf-8", "replace"))
         return mac_identity(self.sysctl_text, said)
 
     def statistics(self, fn, flavor, record, minimum):
