@@ -45,23 +45,7 @@ USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
 RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)")
 
 
-class Stale(ValueError):
-    pass
-
-
-class Reset(ValueError):
-    pass
-
-
-class DuplicateKey(ValueError):
-    pass
-
-
-class HelperOutput(ValueError):
-    pass
-
-
-class PlanMismatch(ValueError):
+class Failure(ValueError):
     pass
 
 
@@ -71,29 +55,11 @@ TOOLS_ERROR = (
 TOOLS_READY = False
 
 ERRORS = {
-    # The demo clock is historical, so comparing with --demo cannot fix this.
-    Stale: (
-        "No reading. observed_at is not within the last 30 seconds. "
-        "Read the balance again and send that time in Unix seconds."
-    ),
-    # The input was well formed, but its balance belongs to a period that has ended.
-    Reset: "No reading. A limit reset after it was read. Read the balance again.",
-    DuplicateKey: (
-        "No reading. The input contains a duplicate key. "
-        "Remove it and send the included balance shown in --demo."
-    ),
     # Missing or unconfigured Apple developer tools fail before the panel is read.
     subprocess.CalledProcessError: TOOLS_ERROR,
     FileNotFoundError: TOOLS_ERROR,
     # The tools check or Swift helper never finished, so the panel may be fine.
     subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
-    # Oversized helper output is a desktop.swift problem, not a panel problem.
-    HelperOutput: "No display reading. desktop.swift printed more than 512 bytes.",
-    # Valid panel rows that do not match --plan point to the wrong plan, not a broken panel.
-    PlanMismatch: (
-        "No display reading. The visible quota rows do not match the selected --plan. "
-        "Check --plan or run without it."
-    ),
 }
 
 
@@ -161,7 +127,8 @@ def read_rows():
         require(code == 0)
         raw = os.read(child.stdout.fileno(), 513)
     if len(raw) > 512:
-        raise HelperOutput()
+        # Oversized helper output is a desktop.swift problem, not a panel problem.
+        raise Failure("No display reading. desktop.swift printed more than 512 bytes.")
     return json.loads(raw.decode("utf-8"))
 
 
@@ -183,7 +150,11 @@ def report(rows, now, plan=None):
         windows[key] = {"remaining_bps": (100_000_000 - used) // 10_000, "reset_hint": hint}
     require("weekly" in windows)
     if plan is not None and windows.keys() != PLANS[plan].keys():
-        raise PlanMismatch()
+        # Valid panel rows that do not match --plan point to the wrong plan, not a broken panel.
+        raise Failure(
+            "No display reading. The visible quota rows do not match the selected --plan. "
+            "Check --plan or run without it."
+        )
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
@@ -191,7 +162,10 @@ def unique(pairs):
     obj = {}
     for key, value in pairs:
         if key in obj:
-            raise DuplicateKey()
+            raise Failure(
+                "No reading. The input contains a duplicate key. "
+                "Remove it and send the included balance shown in --demo."
+            )
         obj[key] = value
     return obj
 
@@ -206,7 +180,11 @@ def normalize(data, plan, now):
     included = data["included"]
     require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
     if not (0 < observed <= now and now - observed <= 30):
-        raise Stale()
+        # The demo clock is historical, so comparing with --demo cannot fix this.
+        raise Failure(
+            "No reading. observed_at is not within the last 30 seconds. "
+            "Read the balance again and send that time in Unix seconds."
+        )
     windows = {}
     ended = False
     for period, name in PLANS[plan].items():
@@ -218,7 +196,8 @@ def normalize(data, plan, now):
         ended = ended or reset <= now
         windows[name] = {"remaining_bps": remaining, "reset_at": reset}
     if ended:
-        raise Reset()
+        # The input was well formed, but its balance belongs to a period that has ended.
+        raise Failure("No reading. A limit reset after it was read. Read the balance again.")
     return {"version": 1, "observed_at": observed, "windows": windows}
 
 
@@ -267,22 +246,21 @@ def main(argv):
                 try:
                     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
                 except (OSError, ValueError):
-                    message = (
+                    raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
                     )
-                    raise ValueError()
                 if len(raw) > MAX_BYTES:
-                    message = (
+                    raise Failure(
                         f"No reading. The input is larger than {MAX_BYTES} bytes. "
                         "Send only the included balance shown in --demo."
                     )
-                    raise ValueError()
                 try:
                     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
                 except (UnicodeDecodeError, json.JSONDecodeError):
-                    message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
-                    raise
+                    raise Failure(
+                        "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
+                    )
                 result = normalize(data, plan, time.time())
             elif argv[3] == "--unavailable":
                 result = {
@@ -291,8 +269,7 @@ def main(argv):
                     "windows": list(PLANS[plan].values()),
                 }
             else:
-                message = "No reading. The mode is not one listed in --help."
-                raise ValueError()
+                raise Failure("No reading. The mode is not one listed in --help.")
         else:
             message = (
                 "No display reading. This computer is not macOS. "
@@ -302,38 +279,34 @@ def main(argv):
             status = regular_file(HELPER)
             if not status:
                 # Tell a missing helper from one refused for what it is.
-                if status is None:
-                    message = (
-                        "No display reading. desktop.swift is missing beside this adapter. "
-                        "Restore the original file there or use an offline mode listed in --help."
-                    )
-                else:
-                    message = (
-                        "No display reading. desktop.swift beside this adapter is a link, is not "
-                        "readable, or others can write or replace it. Restore the original file "
-                        "and run chmod u+r,go-w on it and chmod go-w on its folder."
-                    )
-                raise ValueError()
+                raise Failure(
+                    "No display reading. desktop.swift is missing beside this adapter. "
+                    "Restore the original file there or use an offline mode listed in --help."
+                    if status is None
+                    else "No display reading. desktop.swift beside this adapter is a link, is not "
+                    "readable, or others can write or replace it. Restore the original file "
+                    "and run chmod u+r,go-w on it and chmod go-w on its folder."
+                )
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             try:
                 rows = read_rows()
             except (UnicodeDecodeError, json.JSONDecodeError):
-                message = "No display reading. desktop.swift did not print one UTF-8 JSON document."
-                raise
+                raise Failure(
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document."
+                )
             result = report(rows, int(time.time()), plan)
         if output is None:
             output = json.dumps(result, separators=(",", ":"))
         try:
             print(output, flush=True)
         except (OSError, ValueError):
-            message = (
+            raise Failure(
                 "No output. The report could not be written to standard output. "
                 "Run again with it open and writable."
             )
-            raise ValueError()
         return 0
     except Exception as exc:
-        print(ERRORS.get(type(exc), message), file=sys.stderr)
+        print(exc if isinstance(exc, Failure) else ERRORS.get(type(exc), message), file=sys.stderr)
         return 1
 
 
