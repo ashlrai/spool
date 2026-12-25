@@ -1096,6 +1096,20 @@ class UpkeepTests(unittest.TestCase):
             u.quiet(bot, self.root, False)
         self.assertEqual(calls, [str(bot.path), main, "/usr/bin/python3"])
 
+    def test_quiet_refuses_a_process_table_with_reused_process_ids(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [
+            f"10 1 02-01:00:00 {main}",
+            "10 1 02-01:00:00 /usr/bin/python3",
+        ]
+        raw = "\n".join(lines).encode()
+        with (
+            patch.object(u, "command", return_value=raw),
+            self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+        ):
+            u.quiet(bot, self.root, False)
+
     @unittest.skipIf(os.name == "nt", "only a Mac asks this")
     def test_a_program_that_ended_is_not_alive(self):
         child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)

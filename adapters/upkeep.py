@@ -397,6 +397,7 @@ def quiet(install, cwd, now):
             own = norm == root or norm.startswith(prefix)
             seen[image] = own
         pid_num, parent_num = int(pid), int(parent)
+        require(pid_num not in rows, "process_state_unavailable")
         rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)
     inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
