@@ -617,7 +617,9 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     if text.is_empty() {
         text = "Nothing is kept going.".into();
     }
-    Ok(json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}))
+    Ok(
+        json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}),
+    )
 }
 
 /// Whether the pool is there. A disk can come later than the sign-in, but what
