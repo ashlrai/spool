@@ -1,6 +1,7 @@
 """Synthetic Grok Build command and model list. No live requests."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import concurrent.futures
 import io
 import json
 import os
@@ -730,6 +731,13 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["state"], result["models"]), ("ok", []))
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
+
+    def test_a_stalled_cloud_connection_is_reported_as_timeout(self):
+        for error in (TimeoutError(), concurrent.futures.TimeoutError()):
+            future = Mock()
+            future.result.side_effect = error
+            with patch("grok.background", return_value=future):
+                self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
 
     def test_a_closed_cloud_connection_is_reported_as_offline(self):
         client = self.reply(200, [{"id": MODEL}])
