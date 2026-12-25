@@ -91,6 +91,12 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/key-name":
+            self.send_response(200)
+            self.send_header(SECRET, "1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/part":
             data = SECRET[4:].encode()
             self.send_response(206)
@@ -532,6 +538,12 @@ class VaultTests(unittest.TestCase):
         # Without a body there is nothing to hide a key in.
         self.assertEqual(self.ask(f"/{self.host}/packed", "HEAD", Authorization=TICKET).status, 200)
 
+    def test_a_key_used_as_an_answer_header_name_is_scrubbed(self):
+        reply = self.ask(f"/{self.host}/key-name", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        self.assertIsNone(reply.headers[SECRET])
+        self.assertEqual(reply.headers["[KEY]"], "1")
+
     def test_a_part_of_an_answer_that_could_hide_a_key_is_refused(self):
         reply = self.ask(f"/{self.host}/part", Authorization=TICKET)
         self.assertEqual((reply.status, b"part" in reply.read()), (502, True))
@@ -787,18 +799,64 @@ class VaultTests(unittest.TestCase):
     def test_upstream_connections_are_reused_for_the_same_host(self):
         n = 0
         real = vault.connect
+        real_return = self.door.give_back
+        returned = threading.Event()
 
         def wrap(host):
             nonlocal n
             n += 1
             return real(host)
 
-        with patch.object(vault, "connect", wrap):
+        def give_back(host, conn):
+            real_return(host, conn)
+            returned.set()
+
+        with patch.object(vault, "connect", wrap), patch.object(self.door, "give_back", give_back):
             for _ in range(20):
+                returned.clear()
                 reply = self.ask(Authorization=TICKET)
                 self.assertEqual(reply.status, 200)
                 reply.read()
+                # Reading the last chunk can finish before the handler returns
+                # the connection to the pool. Wait for that actual return.
+                self.assertTrue(returned.wait(5))
         self.assertEqual(n, 1)
+
+    def test_a_connection_not_yet_returned_is_not_reused(self):
+        blocked = threading.Event()
+        release = threading.Event()
+        first_returned = threading.Event()
+        second_returned = threading.Event()
+        real_return = self.door.give_back
+
+        def give_back(host, conn):
+            if not blocked.is_set():
+                blocked.set()
+                release.wait(5)
+                real_return(host, conn)
+                first_returned.set()
+            else:
+                real_return(host, conn)
+                second_returned.set()
+
+        with patch.object(vault, "connect", wraps=vault.connect) as connect, patch.object(self.door, "give_back", give_back):
+            try:
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+                self.assertTrue(blocked.wait(5))
+                self.assertFalse(first_returned.is_set())
+                reply = self.ask(Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                reply.read()
+                self.assertTrue(second_returned.wait(5))
+                self.assertFalse(first_returned.is_set())
+                self.assertEqual(connect.call_count, 2)
+            finally:
+                release.set()
+                if blocked.is_set():
+                    first_returned.wait(5)
+        self.assertTrue(first_returned.is_set())
 
     def test_bytes_already_inside_tls_do_not_leak_into_the_next_job(self):
         left, right = socket.socketpair()

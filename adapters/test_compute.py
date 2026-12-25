@@ -398,6 +398,19 @@ class ComputeTests(unittest.TestCase):
         clean = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
         self.assertEqual(seen, [("ps", clean), ("ioreg", clean)])
 
+    def test_the_mac_hardware_profile_is_only_the_short_overview(self):
+        calls = []
+
+        def run(argv, **_kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess([], 0, b"")
+
+        mac = m.Mac.__new__(m.Mac)
+        mac.sysctl_text = lambda _name: None
+        with patch.object(m.subprocess, "run", side_effect=run):
+            self.assertEqual(mac.identity(), {"model": None, "processor": None})
+        self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
+
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)
