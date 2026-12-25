@@ -207,6 +207,14 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     matched = False
     active = {}
     issued = {}
+    times = {}
+
+    def when(value):
+        instant = times.get(value)
+        if instant is None:
+            instant = times[value] = date_time(value, zone)
+        return instant
+
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
@@ -229,18 +237,18 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             left, total = cents_pair(balance, " / ")
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
-                start = date_time(received, zone)
+                start = when(received)
                 require(start <= now)
                 if expires != "-":
-                    end = date_time(expires, zone)
+                    end = when(expires)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True
                 continue
             require(state == "Active")
             matched = True
             scopes = ["API"]
-        start = date_time(received, zone)
-        end = date_time(expires, zone)
+        start = when(received)
+        end = when(expires)
         require(start <= now and start < end)
         if end <= now:
             continue

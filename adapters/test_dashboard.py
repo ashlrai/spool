@@ -930,3 +930,38 @@ class Dashboard(unittest.TestCase):
             int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp()),
         )
         self.assertLessEqual(zone.offsets, 22)
+
+    def test_grants_resolves_shared_timestamps_once(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.conversions = 0
+
+            def utcoffset(self, dt):
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                self.conversions += 1
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        zone = CountedZone(ZONE)
+        rows = [
+            ["Dec 1, 2029, 12:00 PM EST", "Inactive", f"${i} / $100", "Jan 5, 2030, 2:23 PM EST"]
+            for i in range(1, 20)
+        ] + [
+            ["Dec 1, 2029, 12:00 PM EST", "Active", "$40 / $100", "Jan 5, 2030, 2:23 PM EST"]
+        ]
+        result = D["grants"]("openai", rows, zone, NOW, None)
+        self.assertEqual(
+            result,
+            (4000, int(datetime.datetime(2030, 1, 5, 14, 23, tzinfo=ZONE).timestamp())),
+        )
+        self.assertEqual(zone.conversions, 2)
