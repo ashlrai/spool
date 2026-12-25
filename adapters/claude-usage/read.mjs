@@ -82,7 +82,12 @@ export function observation(report, options, now) {
   }
   check(rates.extra_usage == null || rates.extra_usage.is_enabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
-  if (rates.limits === null) throw late("Claude Code could not fetch your limits just now.");
+  if (rates.limits === null) {
+    throw late(
+      "Claude Code could not fetch your limits just now. Run spool usage --refresh again in a few " +
+        "minutes. Until then the last reading counts while it is fresh.",
+    );
+  }
   check(Array.isArray(rates.limits) && rates.limits.length <= 32);
   const windows = {};
   for (const row of rates.limits) {

@@ -857,6 +857,18 @@ test("limits that could not be fetched are late too, a paid or missing plan is n
   }), undefined);
 });
 
+test("when Claude cannot fetch limits, say when to read them again", async () => {
+  const data = events();
+  data[1].usage_report.rate_limits.limits = null;
+  const end = await collect(mock([builtin], data, {}), {}, {}).catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "Claude Code could not fetch your limits just now. Run spool usage --refresh again in a few " +
+      "minutes. Until then the last reading counts while it is fresh.",
+  );
+});
+
 test("a report without rate limits is no evidence of a missing plan", async () => {
   const data = events();
   delete data[1].usage_report.rate_limits;
