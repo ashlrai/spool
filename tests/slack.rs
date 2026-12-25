@@ -294,10 +294,7 @@ fn impossible_slack_reads_report_their_hold_before_slack_authorization() {
     let f = Fixture::setup();
     assert_eq!(receipt(f.slack("check --pending"), 1), hold("local_hold"));
     assert_eq!(receipt(f.slack("replies"), 1), hold("local_hold"));
-    assert_eq!(
-        receipt(f.slack("replies --replay"), 1),
-        hold("local_hold")
-    );
+    assert_eq!(receipt(f.slack("replies --replay"), 1), hold("local_hold"));
     assert_eq!(receipt(f.slack("check"), 1), hold("missing_oauth"));
     f.unclaimed();
 }
