@@ -41,7 +41,7 @@ class Refused(Exception):
 
 def repository(remote):
     found = re.fullmatch(
-        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
         remote,
     )
     if not found or any(part in (".", "..") for part in found[1].split("/")):
