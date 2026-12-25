@@ -1787,3 +1787,36 @@ exec "$here/real" "$@"
     assert!(says(&last, "error", "disk full"), "{last}");
     place.end();
 }
+
+#[test]
+fn a_paused_command_does_not_run_empty_rounds_and_upkeep() {
+    let place = Place::new();
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "1",
+        "missing.json",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    let next_at = book["commands"]["improve"]["next_at"].as_u64().unwrap();
+    book["commands"]["improve"]["next_at"] = json!(next_at + 60);
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    let before = place.events("upkeep").len();
+    place.system("sign-in");
+    place.until("next supervisor", || place.events("began").len() == 2);
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    assert_eq!(place.events("upkeep").len(), before);
+    place.end();
+}
