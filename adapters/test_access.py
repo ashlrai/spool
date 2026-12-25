@@ -290,6 +290,10 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
         self.assertEqual(len(fullmatches), 0)
 
+    def test_devin_status_strips_crlf_log_warnings(self):
+        warning = "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)."
+        self.assertEqual(access.classify("devin", 0, f"{warning}\r\nLogged in (via Devin).\r\n"), IN)
+
     def test_codex_status_checks_warnings_in_one_pass(self):
         lines = [*[f"WARNING: {i} could not create PATH PRIVATE" for i in range(40)],
                  "Logged in using ChatGPT"]
