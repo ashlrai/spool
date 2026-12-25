@@ -79,14 +79,24 @@ fn takes(r: &Resource, id: &str, offer: &Offer) -> bool {
         return false;
     }
     let one = r.argument(|a| a == "--devin-preview");
-    let mut parts = id.split(['-', '_', '.']);
-    if parts.next() != Some("swe") {
+    if id.split(['-', '_', '.']).next() != Some("swe") {
         return one.map_or_else(|| told("--devin-free"), |one| one == id);
     }
-    // Some of them have a word more, such as `priority`, and are something else.
-    let number = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    let plain = |part: &str| number(part) || part == "flash" || EFFORTS.contains(&part);
-    one.is_none() && parts.all(plain)
+    one.is_none() && plain_swe(id)
+}
+
+/// Whether it is SWE of a version and an effort and nothing more, which is what
+/// `SWE` in `adapters/devin_inventory.py` lets through. One with another word, such as
+/// `priority`, is something else.
+fn plain_swe(id: &str) -> bool {
+    let number =
+        |part: &&str| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = id.split('-').skip(1).peekable();
+    let version = parts.next_if(number).is_some();
+    parts.next_if(number);
+    parts.next_if_eq(&"flash");
+    parts.next_if(|part| ["low", "medium", "high", "xhigh", "max"].contains(part));
+    version && parts.next().is_none()
 }
 
 /// Whether somebody of this pool may be asked for it without using the plan.
@@ -283,7 +293,19 @@ impl Way<'_> {
         let same = same.filter(|way| way.worker == self.worker && way.name == self.name);
         let effort = now["effort"].as_str();
         if now["name"] != *self.name {
-            return self.effort.as_deref() == effort && !same.clone().any(|way| way.usual);
+            // One that costs nothing may have no such effort. Then the next one below it
+            // is as good, or else the next one above.
+            let far = |way: &Self| {
+                let at = |effort| EFFORTS.iter().position(|step| Some(*step) == effort);
+                let (to, from) = (at(way.effort.as_deref())?, at(effort)?);
+                Some((to > from, to.abs_diff(from)))
+            };
+            let next = || {
+                let own = far(self);
+                own.is_some() && same.clone().filter_map(far).min() == own
+            };
+            let fits = self.effort.as_deref() == effort || self.price.is_some() && next();
+            return fits && !same.clone().any(|way| way.usual);
         }
         let offered = |step: &&&str| {
             same.clone()
@@ -362,7 +384,8 @@ pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
         let mut list: Vec<_> = list.flat_map(|list| &list.models).collect();
         list.sort_by_key(|(_, offer)| offer.place);
         for (id, offer) in list {
-            let mut team = pool.resources.values().filter(|r| r.group == *account);
+            let team = pool.resources.values();
+            let mut team = team.filter(|r| !r.disabled && r.group == *account);
             let priced = price(&offer.price, false);
             if priced.is_none() || team.any(|r| name::tool(r) == Some(tool) && takes(r, id, offer))
             {
@@ -605,6 +628,7 @@ mod tests {
         let listed = json!({"devin":{
             "swe-2-1-high":model("swe-2-1-high", "free"),"swe-2-1-max":model("swe-2-1-max", "free"),
             "swe-2-2-high":model("swe-2-2-high", "low"),"swe-2-3-priority-high":model("swe-2-3-priority-high", "free"),
+            "swe-2-none":model("swe-2-none", "free"),"swe_2_high":model("swe_2_high", "free"),"swe-1-2-3-high":model("swe-1-2-3-high", "free"),
             "glm-5.3":model("glm-5.3", "free"),"glm-5.4":model("glm-5.4", "free"),
             "gpt-6.2-sol-high":model("gpt-6.2-sol-high", "unknown"),"grok-4.7":model("grok-4.7", "high")}});
         let ids = |options: &str| -> Vec<String> {
@@ -625,7 +649,7 @@ mod tests {
         let one = "--model glm-5.3 --devin-included --devin-preview glm-5.3";
         assert_eq!(ids(one), ["glm-5.3"]);
         // One that uses the plan has a reading of it, and all of them count there.
-        assert_eq!(ids("--model grok-4.7").len(), 8);
+        assert_eq!(ids("--model grok-4.7").len(), 11);
         // Jobs try what is free by themselves, and what costs something only if asked.
         let new = |options: &str| new_for(&format!("worker.py devin {options}"), &listed, None);
         assert_eq!(
@@ -641,6 +665,32 @@ mod tests {
             [""; 0]
         );
         assert_eq!(new("--model grok-4.7"), [""; 0]);
+        // Of a model that has no such effort, the next one below is tried, or else above.
+        let sol = |efforts: &[&str]| {
+            let ids = efforts.iter().map(|effort| format!("gpt-6.2-sol-{effort}"));
+            let mut all: BTreeMap<String, Value> =
+                ids.map(|id| (id.clone(), model(&id, "free"))).collect();
+            all.insert("swe-2-1-high".into(), model("swe-2-1-high", "free"));
+            let command = "worker.py devin --model swe-high --devin-included --devin-free";
+            let mut new = new_for(command, &json!({"devin":all}), None);
+            new.retain(|id| id.starts_with("gpt-"));
+            new
+        };
+        assert_eq!(
+            sol(&["low", "medium", "max"]),
+            ["gpt-6.2-sol-medium medium"]
+        );
+        assert_eq!(sol(&["xhigh", "max"]), ["gpt-6.2-sol-xhigh xhigh"]);
+        assert_eq!(sol(&["low", "high", "max"]), ["gpt-6.2-sol-high high"]);
+        // One that is off hides nothing: what costs something is there, and nobody may use it.
+        let two = json!({"w":"worker.py devin --model swe-high --devin-included","x":"worker.py devin --model grok-4.7"});
+        let (mut pool, ledger) = given(two, listed);
+        let group = pool.resources["w"].group.clone();
+        let off = pool.resources.get_mut("x").unwrap();
+        (off.disabled, off.group) = (true, group);
+        let rows = super::offered(&pool, &ledger);
+        let grok = rows.iter().find(|row| row["model"] == "Grok 4.7");
+        assert_eq!(grok.unwrap()["allowed"], false, "{rows:?}");
     }
 
     /// What a job may try of a worker with this command. With a pick it works that way.

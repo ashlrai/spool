@@ -121,7 +121,10 @@ impl Devin {
             return Ok(());
         }
         change(state, |ledger| {
-            ledger.listed.insert("devin".into(), Listed { at, models });
+            // Two can look at once, and the one that looked first can end last.
+            if ledger.listed.get("devin").is_none_or(|old| old.at <= at) {
+                ledger.listed.insert("devin".into(), Listed { at, models });
+            }
             Ok(())
         })
     }
@@ -398,4 +401,35 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     Ok(
         json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"machines":machines,"accounts":accounts,"settings":settings}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_was_read_earlier_never_replaces_a_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let group = json!({"name":"a","billing":"subscription","windows":[],"slots":1});
+        let worker = json!({"group":"a","windows":[],"units":1,"context_bytes":9,"command":["python3","worker.py","devin"]});
+        let pool = json!({"version":1,"default":"none","actions":{},"groups":{"a":group},"resources":{"w":worker}});
+        let pool: Pool = serde_json::from_value(pool).unwrap();
+        let read = |at: u64, id: &str| -> Devin {
+            serde_json::from_value(json!({"version":1,"observed_at":at,"plan":"max","other":0,
+                "families":[{"id":"glm","tiers":{"free":[id]}}]}))
+            .unwrap()
+        };
+        let known = || {
+            let listed = Ledger::load(tmp.path()).unwrap().listed;
+            listed["devin"].models.keys().cloned().collect::<Vec<_>>()
+        };
+        for (at, id, want) in [
+            (5, "glm-5.3", "glm-5.3"),
+            (7, "glm-5.4", "glm-5.4"),
+            (6, "glm-5.3", "glm-5.4"),
+        ] {
+            read(at, id).keep(&pool, tmp.path()).unwrap();
+            assert_eq!(known(), [want], "{at}");
+        }
+    }
 }
