@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 PAGES = (
@@ -349,19 +350,33 @@ def _read(browser, script, url, limit, *extra):
     try:
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
-            # A legitimate result fits in a single tiny pipe write. A producer
-            # filling the pipe is terminated by the same deadline as a hung one.
+            # Drain the pipe while waiting: a valid result can exceed its capacity.
+            # A producer past the bound is terminated by the same deadline as a hung one.
+            data = b""
+            errors = []
+            stream = process.stdout.fileno()
+            utf8_limit = limit * 3 + 1
+
+            def drain():
+                nonlocal data
+                try:
+                    while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
+                        data += chunk
+                except OSError as error:
+                    errors.append(error)
+
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
             try:
-                if process.wait(timeout=5) != 0:
-                    raise _ReadFailed()
+                status = process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
                 raise
-            data = b""
-            stream = process.stdout.fileno()
-            utf8_limit = limit * 3 + 1
-            while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
-                data += chunk
+            reader.join()
+            if errors:
+                raise errors[0]
+            if status != 0:
+                raise _ReadFailed()
     except OSError:
         raise _ReadFailed() from None
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)

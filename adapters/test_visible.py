@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -1303,7 +1304,6 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.side_effect = None
         self.child.wait.return_value = 1
         self.observe(error=READ_FAILED)
-        self.read.assert_not_called()
         self.child.wait.return_value = 0
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
@@ -1343,6 +1343,27 @@ class VisibleTests(unittest.TestCase):
         self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 8192)
         self.assertGreater(len(text.encode()), 8192)
         self.read.return_value = (text + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+
+    def test_dashboard_pipe_is_drained_before_osascript_exits(self):
+        rows = [["😀" * 138 + str(i), "Active", "$4 / $10", "Feb 1, 2031"]
+                for i in range(20)]
+        text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+        stream = [(text + "\n").encode()]
+        started = threading.Event()
+
+        def read(fd, count):
+            started.set()
+            data, stream[0] = stream[0][:count], stream[0][count:]
+            return data
+
+        def wait(timeout):
+            if not started.wait(0.2):
+                raise subprocess.TimeoutExpired("osascript", timeout)
+            return 0
+
+        self.read.side_effect = read
+        self.child.wait.side_effect = wait
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
 
     def test_dashboard_shapes_and_scoped_programs(self):
