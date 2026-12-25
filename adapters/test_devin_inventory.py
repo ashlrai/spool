@@ -534,6 +534,21 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertTrue(devin.eligible(report, HIGH, None))
         self.assertEqual(report["families"].reads, 0)
 
+    def test_eligible_rejects_duplicate_uids_in_plain_dict_reports(self):
+        mixed = {
+            "plan": "max",
+            "families": [{"id": "swe", "tiers": {"free": [HIGH], "low": [HIGH]}}],
+        }
+        duplicated = {
+            "plan": "max",
+            "families": [
+                {"id": "swe-a", "tiers": {"free": [HIGH]}},
+                {"id": "swe-b", "tiers": {"free": [HIGH]}},
+            ],
+        }
+        self.assertFalse(devin.eligible(mixed, HIGH, None))
+        self.assertFalse(devin.eligible(duplicated, HIGH, None))
+
     def test_permit_skips_inventory_for_ineligible_model_or_preview(self):
         with patch("devin_inventory.inventory") as load:
             for uid, preview in (

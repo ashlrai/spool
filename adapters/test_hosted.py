@@ -536,6 +536,27 @@ class CodexTests(unittest.TestCase):
             said = hosted.codex_start(args, self.job)
         self.assertEqual(said["id"], "0199-synthetic")
 
+    def test_codex_start_backs_off_while_waiting_for_a_session(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=120)
+        now, sleeps = [0.0], []
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            return FakeRun()
+
+        def wait(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]), \
+                self.assertRaises(TimeoutError):
+            hosted.codex_start(args, self.job)
+        self.assertLessEqual(len(sleeps), 30)
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

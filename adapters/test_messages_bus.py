@@ -409,6 +409,18 @@ class PacketTests(unittest.TestCase):
                 patch.object(bus.subprocess, "run", return_value=listed):
             self.assertFalse(bus.available(name))
 
+    def test_unusable_shortcut_list_skips_pattern_compilation(self):
+        name = "Spool iMessage - instinct"
+        oversized = b"x" * (1024 * 1024 + 1)
+        for listed in [SimpleNamespace(returncode=1, stdout=name.encode("utf-8") + b"\n"),
+                       SimpleNamespace(returncode=0, stdout=oversized)]:
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.os, "access", return_value=True), \
+                    patch.object(bus.subprocess, "run", return_value=listed), \
+                    patch.object(bus.re, "compile", wraps=bus.re.compile) as compiled:
+                self.assertFalse(bus.available(name))
+            self.assertEqual(compiled.call_count, 0)
+
     def test_available_scans_large_shortcut_list_without_splitting_every_line(self):
         name = "Spool iMessage - instinct"
         needle = name.encode("utf-8")

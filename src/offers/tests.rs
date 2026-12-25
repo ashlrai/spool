@@ -1528,3 +1528,45 @@ fn checking_offers_without_a_claude_subscription_does_not_load_the_ledger() {
     assert_eq!(report["offer"]["observed_at"], at);
     assert_eq!(LEDGER_LOADS.with(|count| count.get()), 1);
 }
+
+#[test]
+fn free_weekly_reset_requires_a_claude_week_collector() {
+    let without_collector: Pool = serde_json::from_value(json!({
+        "version": 1,
+        "default": "solo",
+        "windows": {
+            "claude-week": {"kind": "observed", "limit": 100, "max_age_seconds": 600},
+            "claude-short": {"kind": "observed", "limit": 100, "max_age_seconds": 600},
+            "fable": {"kind": "observed", "limit": 100, "max_age_seconds": 600}
+        },
+        "groups": {"claude": {"windows": [WEEK, "claude-short"], "billing": "subscription", "limit": 500, "slots": 2}},
+        "resources": {"writer": {"group": "claude", "command": ["writer"], "context_bytes": 5000, "units": 3, "windows": ["fable"]}},
+        "actions": {"solo": {"writer": "writer"}},
+        "collectors": {"claude": {"command": ["read"], "windows": ["claude-short", "fable"]}}
+    }))
+    .unwrap();
+    without_collector.validate().unwrap();
+    assert!(!meter::collected_by(&without_collector, "claude", WEEK));
+
+    let dir = tempfile::tempdir().unwrap();
+    let error = run(
+        &without_collector,
+        dir.path(),
+        Options {
+            refresh: true,
+            redeem_free: true,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: true,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
+    );
+    assert!(!dir.path().join("offers.lock").exists());
+    assert!(!by_itself(dir.path()));
+}

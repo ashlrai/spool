@@ -469,6 +469,7 @@ def read_codex(child, *, want_models=True):
                 if row.get("isDefault") is True:
                     require("default" not in found)
                     found["default"] = uses
+            require("default" in found)
             models = found
     return limits, models
 

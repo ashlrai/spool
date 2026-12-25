@@ -247,6 +247,19 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scandir.call_count, 1)
             self.assertEqual(stat.call_count, 0)
 
+    def test_python_sdks_deduplicate_site_paths_with_trailing_separators(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "anthropic-0.8.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp + os.sep),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[temp, temp + os.sep]),
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
+            self.assertEqual(scandir.call_count, 1)
+
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

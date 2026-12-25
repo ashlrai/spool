@@ -1654,6 +1654,23 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
 
+    def test_read_codex_drops_a_model_list_without_a_default(self):
+        row = {
+            "model": "gpt-6.3-astra",
+            "isDefault": False,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+
+        def ask(method, request_id, params):
+            return {"data": [row]} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(models, {})
+
     def test_read_codex_rejects_a_model_named_default(self):
         valid = {
             "model": "gpt-6.3-astra",
