@@ -1080,39 +1080,43 @@ class Dashboard(unittest.TestCase):
         self.assertLessEqual(zone.offsets, 22)
 
     def test_grants_resolves_shared_timestamps_once(self):
-        class CountedZone(datetime.tzinfo):
-            def __init__(self, inner):
-                self.inner = inner
-                self.conversions = 0
+        calls = []
+        real_date_time = D["date_time"]
 
-            def utcoffset(self, dt):
-                return self.inner.utcoffset(dt)
+        def counted(value, zone):
+            calls.append(value)
+            return real_date_time(value, zone)
 
-            def dst(self, dt):
-                return self.inner.dst(dt)
-
-            def tzname(self, dt):
-                return self.inner.tzname(dt)
-
-            def fromutc(self, dt):
-                self.conversions += 1
-                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
-                    tzinfo=self
-                )
-
-        zone = CountedZone(ZONE)
         rows = [
             ["Dec 1, 2029, 12:00 PM EST", "Inactive", f"${i} / $100", "Jan 5, 2030, 2:23 PM EST"]
             for i in range(1, 20)
         ] + [
             ["Dec 1, 2029, 12:00 PM EST", "Active", "$40 / $100", "Jan 5, 2030, 2:23 PM EST"]
         ]
-        result = D["grants"]("openai", rows, zone, NOW, None)
+        with mock.patch.dict(D["grants"].__globals__, {"date_time": counted}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
         self.assertEqual(
             result,
             (4000, int(datetime.datetime(2030, 1, 5, 14, 23, tzinfo=ZONE).timestamp())),
         )
-        self.assertEqual(zone.conversions, 2)
+        self.assertEqual(
+            calls,
+            ["Dec 1, 2029, 12:00 PM EST", "Jan 5, 2030, 2:23 PM EST"],
+        )
+
+    def test_unambiguous_timestamps_do_not_round_trip(self):
+        calls = []
+
+        class CountedDatetime:
+            @staticmethod
+            def fromtimestamp(*args):
+                calls.append(args)
+                return datetime.datetime.fromtimestamp(*args)
+
+        local = datetime.datetime(2030, 1, 1, 12)
+        with mock.patch.dict(D["timestamp"].__globals__, {"datetime": CountedDatetime}):
+            self.assertEqual(D["timestamp"](local, ZONE), NOW)
+        self.assertEqual(calls, [])
 
     def test_map_error_and_help_explain_weekly_mapping_for_grok(self):
         run = runpy.run_path

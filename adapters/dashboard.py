@@ -54,9 +54,7 @@ def timestamp(local, zone):
     # Reject missing or doubled wall-clock instants at DST boundaries.
     first = local.replace(tzinfo=zone, fold=0)
     require(first.utcoffset() == first.replace(fold=1).utcoffset())
-    epoch = int(first.timestamp())
-    require(datetime.fromtimestamp(epoch, zone).replace(tzinfo=None) == local)
-    return epoch
+    return int(first.timestamp())
 
 
 def zone_names(local, zone):
