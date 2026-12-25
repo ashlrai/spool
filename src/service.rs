@@ -276,7 +276,10 @@ impl Kept {
             };
             let pool = pool.map_or_else(String::new, |path| {
                 let text = path.to_string_lossy();
-                let text = if text.chars().all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c)) {
+                let text = if text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
+                {
                     text.into_owned()
                 } else {
                     format!("'{}'", text.replace('\'', "'\\''"))

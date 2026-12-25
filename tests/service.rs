@@ -1727,7 +1727,13 @@ fn a_failed_command_quotes_its_pool_in_the_retry_hint() {
     let pool = "other ' $HOME.json";
     fs::copy(place.at("pool.json"), place.at(pool)).unwrap();
     let out = place.run(&[
-        "--pool", pool, "service", "start", "improve", "run", "missing.json",
+        "--pool",
+        pool,
+        "service",
+        "start",
+        "improve",
+        "run",
+        "missing.json",
     ]);
     assert_eq!(out.status.code(), Some(1));
     let row: Value = serde_json::from_slice(&out.stdout).unwrap();
