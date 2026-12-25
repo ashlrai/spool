@@ -500,6 +500,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         fetched.sources.entry(id.clone()).or_insert_with(|| Page {
             ok: false,
             url: String::new(),
+            why: None,
             entries: vec![],
         });
     }
@@ -685,7 +686,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     let room = (limit.unwrap_or(0) / 2).saturating_sub(4_000).min(BATCH);
     ensure!(
         room >= 2_000,
-        "these workers accept too little text to read changelogs"
+        "these readers accept too little text; choose readers with at least 12,000 bytes of input context"
     );
     let batch = news.batch(room);
     if batch.is_empty() {

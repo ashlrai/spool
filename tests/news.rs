@@ -1097,6 +1097,19 @@ fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
     assert!(!err.contains("choose from"), "{err}");
 }
 
+#[test]
+fn a_reader_with_too_little_input_is_told_what_to_choose() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "8192")).unwrap();
+    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("too little text"), "{err}");
+    assert!(err.contains("at least 12,000 bytes of input context"), "{err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_maintenance_receipt_is_replaced_by_the_next_pass() {
