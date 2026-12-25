@@ -1007,6 +1007,7 @@ class UpkeepTests(unittest.TestCase):
             (True, {}),
             (False, {"installed": "3000.10.21"}),
             (False, {"pinned": True}),
+            (False, {"artifacts": [dict(info["artifacts"][0], generate_completions_from_executable=True)]}),
             (False, {"artifacts": [{"binary": ["bin/devin"], "target": "other/devin"}]}),
         ]:
             listing = json.dumps({"casks": [dict(info, **overlay)], "formulae": []}).encode()

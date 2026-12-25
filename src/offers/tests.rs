@@ -1043,3 +1043,20 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
 
     assert!(capture_view(&view).is_none());
 }
+
+#[test]
+fn an_unsupported_reading_version_says_so_instead_of_blaming_values_or_clock() {
+    let (p, mut l, mut view) = fixture();
+    view.version = 2;
+    let error = decide(&p, &mut l, &view, 100, false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading version 2 is not supported; update Spool or the browser reader"
+    );
+    view.observed_at = 200;
+    let error = decide(&p, &mut l, &view, 100, false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading version 2 is not supported; update Spool or the browser reader"
+    );
+}

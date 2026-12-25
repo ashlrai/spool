@@ -281,8 +281,8 @@ function configure(toggle) {
   }).catch(async () => {
     // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
     await display(ticket, null);
-    return false;
-  }).catch(() => false);
+    return toggle ? false : null;
+  }).catch(() => toggle ? false : null);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});
 }
 
@@ -291,5 +291,5 @@ chrome.runtime.onStartup.addListener(() => configure(false));
 chrome.action.onClicked.addListener(() => configure(true));
 chrome.alarms.onAlarm.addListener(alarm => {
   const ticket = generation;
-  if (alarm.name === alarmName) return settings.then(on => on && poll(ticket)).catch(() => {});
+  if (alarm.name === alarmName) return settings.then(on => on !== false && poll(ticket)).catch(() => {});
 });

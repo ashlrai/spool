@@ -176,18 +176,22 @@ class Readiness(unittest.TestCase):
                       "devin": "Logged in as PRIVATE", "agy": "Signed in as PRIVATE",
                       "grok": "You are logged in with PRIVATE."}[tool]
             results = [(0, value) for value in (VERSIONS[tool], help_text, sub_help, status)]
-            for stop in range(4):
+            calls = [("--version",), ("--help",), (group, "--help"), last]
+            if tool == "grok":
+                results.pop(2)
+                calls.pop(2)
+            for stop in range(len(results)):
                 responses = results.copy()
-                if stop < 3:
+                if stop < len(results) - 1:
                     responses[stop] = (0, "Usage: unknown\nExamples:\n  status  Private")
                 with patch.object(access, "run", side_effect=responses) as run:
                     if stop == 0:
                         with self.assertRaises(access.Unavailable):
                             access.inspect(tool, 100)
                     else:
-                        self.assertEqual(access.inspect(tool, 100), told(tool, IN) if stop == 3 else UNSUPPORTED)
+                        self.assertEqual(access.inspect(tool, 100), told(tool, IN) if stop == len(results) - 1 else UNSUPPORTED)
                     self.assertEqual([call.args[2] for call in run.call_args_list],
-                                     [("--version",), ("--help",), (group, "--help"), last][:stop+1])
+                                     calls[:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
 
     def test_inspect_scans_a_version_line_once(self):
@@ -389,6 +393,16 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.inspect("codex", 100), told("codex", IN))
         self.assertEqual(len(seen), 4)
         self.assertTrue(all(folder.is_absolute() for folder in seen))
+
+    def test_grok_status_skips_a_help_probe_with_no_extra_argument(self):
+        self.stub("grok")
+        steps = [(0, VERSIONS["grok"]),
+                 (0, "Usage: grok\nCommands:\n  models  List models"),
+                 (0, "You are logged in with PRIVATE.")]
+        with patch.object(access, "run", side_effect=steps) as run:
+            self.assertEqual(access.inspect("grok", 100), told("grok", IN))
+        self.assertEqual([call.args[2] for call in run.call_args_list],
+                         [("--version",), ("--help",), ("models",)])
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:

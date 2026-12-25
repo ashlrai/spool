@@ -172,6 +172,19 @@ fn hold(name: &str) -> Value {
     json!({"state": name, "check_local_receipt": true})
 }
 
+fn post_hold(preview: &Value, review: &Review) -> Option<Value> {
+    if preview["expect"] != review.expect {
+        Some(hold("preview_changed"))
+    } else if preview["text"]
+        .as_str()
+        .is_some_and(|text| text.chars().count() > 4000)
+    {
+        Some(hold("message_too_long"))
+    } else {
+        None
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hold {
@@ -394,9 +407,9 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         }
         if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
             && let Action::Post(ref review) = opts.action
-            && preview["expect"] != review.expect
+            && let Some(held) = post_hold(&preview, review)
         {
-            return Ok(hold("preview_changed"));
+            return Ok(held);
         }
     }
     if token.is_none()
@@ -453,9 +466,9 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         match delivery::preview(pool, &state, opts.id.clone()) {
             Ok(preview) => {
                 if let Action::Post(ref review) = opts.action
-                    && preview["expect"] != review.expect
+                    && let Some(held) = post_hold(&preview, review)
                 {
-                    return Ok(hold("preview_changed"));
+                    return Ok(held);
                 }
                 false
             }

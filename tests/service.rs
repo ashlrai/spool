@@ -1482,3 +1482,22 @@ fn a_stopped_supervisor_does_not_say_a_failure_was_before_a_running_one() {
         "{status}"
     );
 }
+
+#[test]
+fn a_supervisor_does_not_reread_its_own_record_writes() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    place.until("three rounds", || place.events("upkeep").len() >= 3);
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let rounds = place.events("upkeep").len() as u64 + 1;
+    let finished = &place.events("finished")[0];
+    let reads = finished["record_reads"].as_u64().unwrap();
+    assert!(
+        reads <= rounds + 1,
+        "reads={reads} rounds={rounds}: {finished}"
+    );
+    place.end();
+}

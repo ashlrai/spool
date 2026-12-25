@@ -200,10 +200,12 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let valid: Vec<Vec<u8>> = valid
-        .into_iter()
-        .map(|text| text.as_ref().to_vec())
-        .collect();
+    let mut bytes = Vec::new();
+    let mut ends = Vec::with_capacity(valid.len());
+    for text in valid {
+        bytes.extend_from_slice(text.as_ref());
+        ends.push(bytes.len());
+    }
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
@@ -211,6 +213,15 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let stopped = stop.clone();
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut start = 0;
+            let valid: Vec<&[u8]> = ends
+                .iter()
+                .map(|&end| {
+                    let slice = &bytes[start..end];
+                    start = end;
+                    slice
+                })
+                .collect();
             let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
@@ -221,7 +232,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             };
             if !valid
                 .iter()
-                .all(|text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
+                .all(|&text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
             {
                 return None;
             }

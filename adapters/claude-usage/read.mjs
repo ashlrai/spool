@@ -22,6 +22,8 @@ const NO_PLAN =
   "does not help, set a limit of your own: " +
   "https://github.com/ashlrai/spool/blob/main/docs/usage.md#limits-of-your-own";
 const AGAIN = "Start over in a new folder";
+const RETRY =
+  "Run spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
 
 function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
@@ -83,10 +85,7 @@ export function observation(report, options, now) {
   check(rates.extra_usage?.is_enabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
   if (rates.limits === null) {
-    throw late(
-      "Claude Code could not fetch your limits just now. Run spool usage --refresh again in a few " +
-        "minutes. Until then the last reading counts while it is fresh.",
-    );
+    throw late("Claude Code could not fetch your limits just now. " + RETRY);
   }
   check(Array.isArray(rates.limits) && rates.limits.length <= 32);
   const windows = {};
@@ -297,7 +296,8 @@ export async function collect(query, options, config) {
             event.subtype === "init" &&
             none(event.tools) &&
             none(event.mcp_servers) &&
-            (event.plugins ?? []).every(
+            Array.isArray(event.plugins) &&
+            event.plugins.every(
               (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
             ),
         );
@@ -335,18 +335,14 @@ export async function collect(query, options, config) {
       return models ? { ...sample, models: { claude: models } } : sample;
     }
     if (!answered) {
-      throw late(
-        "Claude Code closed the connection before it answered /usage. Run spool usage --refresh " +
-          "again in a few minutes. Until then the last reading counts while it is fresh.",
-      );
+      throw late("Claude Code closed the connection before it answered /usage. " + RETRY);
     }
     throw new Error("Missing result");
   };
   try {
     const timeout = new Promise((_, reject) => {
       const why =
-        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. Run " +
-        "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.";
+        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. " + RETRY;
       timer = setTimeout(() => reject(late(why)), 30000);
     });
     return await Promise.race([run(), timeout]);

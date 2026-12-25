@@ -863,7 +863,7 @@ def validate_cask(install, cask, target):
         require(
             set(item) <= {
                 "app", "binary", "command_wrapper", "target", "zap",
-                "uninstall", "generate_completions_from_executable",
+                "uninstall",
             },
             "unsupported_plan",
         )

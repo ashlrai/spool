@@ -93,8 +93,8 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.mock("desktop.sys.platform", "darwin")
         self.mock("desktop.time.time", return_value=NOW)
-        self.tools = self.mock("desktop.subprocess.run")
-        self.launch = self.mock("desktop.subprocess.Popen")
+        self.tools = self.mock("subprocess.run")
+        self.launch = self.mock("subprocess.Popen")
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
@@ -879,7 +879,7 @@ class IncludedTests(unittest.TestCase):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
             "code = desktop.main(sys.argv[2:]); "
-            "print(*({'fractions', 'decimal'} & set(sys.modules)), file=sys.stderr); "
+            "print(len({'fractions', 'decimal', 'subprocess'} & set(sys.modules)), file=sys.stderr); "
             "sys.exit(code)"
         )
         now = int(time.time())
@@ -895,7 +895,7 @@ class IncludedTests(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr.split(), [])
+                self.assertEqual(result.stderr, b"0\n")
 
     def test_panel_report_loads_no_extra_modules(self):
         script = (

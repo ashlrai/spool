@@ -5,7 +5,7 @@ use self::cases::{Challenge, Evidence, Numbers, challenges, offered};
 use crate::{
     Permissions,
     engine::Engine,
-    patch, queue, show,
+    patch, queue,
     spec::{Map, Mission, Pool, hash, read},
     store::save,
     transport::object,
@@ -168,12 +168,18 @@ fn list(table: bool, all: bool) -> Result<Value> {
         }
         return Ok(Value::Null);
     }
-    let mut rows: Vec<_> = data.iter().map(|(c, v)| c.summary(v.is_some())).collect();
+    let rows: Vec<_> = if all {
+        data.iter().map(|(c, v)| c.summary(v.is_some())).collect()
+    } else {
+        data.iter()
+            .map(|(c, v)| {
+                let status = if v.is_some() { "covered" } else { "open" };
+                json!({"id": c.id(), "status": status, "title": c.title()})
+            })
+            .collect()
+    };
     let mut report = json!({"version":1,"open":open,"covered":data.len()-open});
     if !all {
-        for row in &mut rows {
-            *row = show::pick(row, &["id", "status", "title"]);
-        }
         report["more"] = json!("spool community prompt ID");
     }
     report["challenges"] = json!(rows);

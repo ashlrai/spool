@@ -352,7 +352,7 @@ class Import(unittest.TestCase):
             self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
             converter.safe_text("é" * (converter.NOTE_LIMIT // 2))
-        self.assertEqual(scan.call_count, converter.NOTE_LIMIT // 2)
+        self.assertEqual(scan.call_count, 1)
 
     def test_printable_ascii_skips_unicode_category_lookups(self):
         category = converter.unicodedata.category
@@ -362,6 +362,12 @@ class Import(unittest.TestCase):
         self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
             converter.safe_text(note + "é")
+        self.assertEqual(scan.call_count, 1)
+
+    def test_repeated_characters_lookup_their_category_once(self):
+        category = converter.unicodedata.category
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text("é" * 64 + "\n" + ANS)
         self.assertEqual(scan.call_count, 1)
 
     def test_preview_entry_encodes_the_selected_note_once(self):

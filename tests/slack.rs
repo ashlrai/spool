@@ -1378,4 +1378,28 @@ sys.exit(code)
         );
         assert_eq!(receipt(f.slack("replies"), 1), hold("missing_oauth"));
     }
+
+    #[test]
+    fn an_overlong_post_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        f.write(
+            "team send --from operator --to room --id long",
+            json!({"text": "x".repeat(4001)}),
+        );
+        let digest = f.get("bus preview --id long")["expect"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let post = format!("post --sender {SENDER} --expect {digest}");
+        assert_eq!(
+            receipt(f.slack_for("long", &post), 1),
+            hold("message_too_long")
+        );
+        for _ in 0..3 {
+            assert_eq!(f.call_for("long", &post, "ok", 1), hold("message_too_long"));
+        }
+        assert!(!f.root.path().join("runtime/starts").exists());
+        assert!(!f.root.path().join("runtime/methods").exists());
+        f.unclaimed();
+    }
 }

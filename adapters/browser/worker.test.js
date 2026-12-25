@@ -900,3 +900,33 @@ test("an unopened browser tab is named and the next poll retries it", async () =
   assert.deepEqual(w.sent[1].payload.rows, rows);
   assert.match(w.titles.at(-1), /claude: accepted/);
 });
+
+test("alarms still recover after a startup or install storage error", async () => {
+  for (const event of ["onStartup", "onInstalled"]) {
+    const w = worker({ local: { enabled: true } });
+    const { get } = w.chrome.storage.local;
+    w.chrome.storage.local.get = async () => { throw Error("private"); };
+    await w.chrome.runtime[event].fire();
+    assert.equal(w.badges.at(-1), "!");
+    assert.match(w.titles.at(-1), /could not be read or saved/);
+    assert.doesNotMatch(w.titles.at(-1), /private/);
+    assert.deepEqual(w.opened, []);
+    assert.deepEqual(w.sent, []);
+    w.chrome.storage.local.get = get;
+    await w.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+    assert.equal(w.badges.at(-1), "ON");
+    assert.match(w.titles.at(-1), /claude: accepted/);
+    assert.deepEqual(w.sent[0].payload.rows, rows);
+  }
+
+  const w = worker();
+  await w.click();
+  const old = w.timer();
+  w.chrome.storage.local.set = async () => { throw Error("private"); };
+  await w.click();
+  assert.equal(w.timer(), undefined);
+  assert.equal(w.badges.at(-1), "!");
+  await w.chrome.alarms.onAlarm.fire(old);
+  assert.equal(w.badges.at(-1), "!");
+  assert.equal(w.sent.length, 1);
+});

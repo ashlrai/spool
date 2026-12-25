@@ -322,6 +322,7 @@ def received(folder):
             if (not isinstance(row, dict)
                     or not isinstance(row.get("system"), str)
                     or not isinstance(row.get("failed"), dict)
+                    or path.relative_to(Path(folder)).parts != (row["system"], "result.json")
                     or any(step not in STEPS or not isinstance(log, str)
                            for step, log in row["failed"].items())):
                 raise ValueError("not a result")

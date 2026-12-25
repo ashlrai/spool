@@ -690,6 +690,7 @@ class ServiceTests(unittest.TestCase):
             "https://github.com/../spool.git",
             "https://github.com/ashlrai/..",
             "git@github.com:./spool.git",
+            "https://github.com/ashlrai/spöol.git",
         ):
             with self.subTest(bad), self.assertRaises(hosted.Refused):
                 hosted.repository(bad)

@@ -313,6 +313,11 @@ fn decide(
     native: bool,
 ) -> Result<Evidence> {
     ensure!(
+        p.version == 1,
+        "Claude usage reading version {} is not supported; update Spool or the browser reader",
+        p.version
+    );
+    ensure!(
         p.observed_at <= at,
         "Claude usage reading is {} seconds in the future; check the clock and take a new reading",
         p.observed_at - at

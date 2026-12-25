@@ -1686,3 +1686,68 @@ fn paused_account_after_side_stages_b_until_it_pauses() {
         "{after}"
     );
 }
+
+#[test]
+fn hourly_mix_reports_missing_b_calls_separately_from_busy_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let busy = cli(root, &["community", "demo", "busy-2"]);
+    assert_eq!(busy["evidence"]["before"], json!([0, 1]));
+    assert_eq!(busy["evidence"]["after"], json!([1, 0]));
+    let source = include_str!("../src/community/cases.rs");
+    let mix = source
+        .split_once("fn mix(rule: Rule, values: Numbers, changed: bool)")
+        .unwrap()
+        .1
+        .split_once("\n#[cfg(test)]")
+        .unwrap()
+        .0;
+    assert!(
+        mix.contains("calls(\"b\").context(\"no calls for B\")?"),
+        "{mix}"
+    );
+    assert!(
+        !mix.contains("ensure!(calls(\"b\").is_none() == busy"),
+        "{mix}"
+    );
+}
+
+#[test]
+fn default_list_builds_compact_rows_without_full_summaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let compact = cli(root, &["community", "list"]);
+    let full = cli(root, &["community", "list", "--all"]);
+    let compact_rows = compact["challenges"].as_array().unwrap();
+    let full_rows = full["challenges"].as_array().unwrap();
+    assert_eq!(compact_rows.len(), full_rows.len());
+    for (row, all) in compact_rows.iter().zip(full_rows) {
+        assert_eq!(
+            *row,
+            json!({
+                "id": all["id"],
+                "status": all["status"],
+                "title": all["title"],
+            })
+        );
+    }
+    let source = include_str!("../src/community.rs");
+    let list = source
+        .split_once("fn list(table: bool, all: bool) -> Result<Value> {")
+        .unwrap()
+        .1
+        .split_once("\n#[derive(Serialize, Deserialize)]")
+        .unwrap()
+        .0;
+    let (_, compact_branch) = list
+        .split_once("if all {")
+        .expect("list should branch on all");
+    let (_, compact_branch) = compact_branch.split_once("} else {").unwrap();
+    let summaries = compact_branch.matches(".summary(").count();
+    let picks = list.matches("show::pick(").count();
+    assert_eq!(
+        summaries, 0,
+        "built {summaries} full summaries in compact list"
+    );
+    assert_eq!(picks, 0, "rebuilt rows with show::pick {picks} times");
+}

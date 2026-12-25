@@ -351,8 +351,6 @@ def observe(argv):
     windows = {
         period: window for period, window in windows.items() if window.get("state") != "disabled"
     }
-    if not windows:
-        raise QuotaError("A quota period is disabled. " + LOOK)
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 

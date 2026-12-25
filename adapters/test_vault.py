@@ -741,6 +741,30 @@ class VaultTests(unittest.TestCase):
         self.assertIsNot(idle, conn)
         self.assertTrue(conn.closed)
 
+    def test_a_stale_pooled_connection_is_replaced_with_a_fresh_one(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Stale(http.client.HTTPConnection):
+            def __init__(self, host):
+                super().__init__(host, timeout=10)
+                self.sock = left
+                self.closed = False
+
+            def endheaders(self, *args, **kwargs):
+                raise BrokenPipeError
+
+            def close(self):
+                self.closed = True
+
+        stale = Stale(self.host)
+        self.door.pool[self.host] = [stale]
+        reply = self.ask(Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+        self.assertTrue(stale.closed)
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):
@@ -769,6 +793,16 @@ class VaultTests(unittest.TestCase):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
+
+    def test_a_key_is_not_noted_when_nothing_could_be_sent(self):
+        class Down(http.client.HTTPConnection):
+            def connect(self):
+                raise OSError(SECRET)
+
+        with patch.object(vault, "connect", lambda host: Down(host, timeout=10)):
+            reply = self.ask(Authorization=TICKET)
+        self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
+        self.assertFalse(self.mark.exists())
 
     def test_a_service_that_never_answers_is_not_called_unreachable(self):
         with socket.create_server(("127.0.0.1", 0)) as silent:

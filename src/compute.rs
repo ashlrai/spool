@@ -182,10 +182,12 @@ impl Sample {
                 .as_deref()
                 .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             && self.model_servers.len() <= 16
-            && self
-                .model_servers
-                .iter()
-                .all(|s| s.name.len() <= 64 && plain_label(Some(s.name.as_str())))
+            && self.model_servers.iter().all(|s| {
+                s.name.len() <= 64
+                    && plain_label(Some(s.name.as_str()))
+                    && s.idle_since
+                        .is_none_or(|since| (1..=self.observed_at).contains(&since))
+            })
             && plain_label(self.model.as_deref())
             && plain_label(self.processor.as_deref())
     }

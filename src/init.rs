@@ -159,8 +159,17 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             .split_once('=')
             .context("use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")?;
         let (host, port) = if let Some((host, raw)) = alias.split_once('@') {
-            ensure!(raw.bytes().all(|b| b.is_ascii_digit()), "invalid peer port");
-            (host, Some(raw.parse::<u16>().context("invalid peer port")?))
+            let port = if raw.bytes().all(|b| b.is_ascii_digit()) {
+                raw.parse::<u16>().ok().filter(|&port| port > 0)
+            } else {
+                None
+            }
+            .with_context(|| {
+                format!(
+                    "invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535"
+                )
+            })?;
+            (host, Some(port))
         } else {
             (alias, None)
         };

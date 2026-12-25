@@ -308,6 +308,13 @@ class Integrations(unittest.TestCase):
                 scan.mcp(row)
         self.assertEqual(substitute.call_count, 0)
 
+    def test_non_canonical_labels_do_not_scan_every_row_with_a_regex(self):
+        names = ["Google Drive", "phantom_secrets_mcp", "GitHub", PRIVATE] * 8
+        with patch("integrations.re.sub", wraps=scan.re.sub) as substitute:
+            resolved = [scan.label(name) for name in names]
+        self.assertEqual(substitute.call_count, 0)
+        self.assertEqual(resolved[:4], ["google-drive", "phantom-secrets", "github", None])
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(

@@ -864,6 +864,36 @@ fn odd_each_allocations_in_a_process_of_its_own() {
 }
 
 #[test]
+fn odd_each_packs_valid_examples_instead_of_allocating_each_one() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--test-threads=1",
+            "odd_each_example_allocations_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore]
+fn odd_each_example_allocations_in_a_process_of_its_own() {
+    let examples = 4_000;
+    let valid: Vec<String> = (0..examples).map(|i| format!("[{i}]")).collect();
+    let before = ALLOCS.load(std::sync::atomic::Ordering::Relaxed);
+    odd::each(valid, |_| true);
+    let allocs = ALLOCS
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(before);
+    assert!(
+        allocs < examples / 10,
+        "odd::each made {allocs} allocations for {examples} valid examples"
+    );
+}
+
+#[test]
 fn second_team_gets_only_missing_cases_and_cannot_replace_the_corpus() {
     let dir = fixture();
     let root = dir.path();

@@ -1216,3 +1216,26 @@ fn starter_check_skips_pathlib_import() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(stdout.trim(), "1 0", "loaded extra modules: {stdout}");
 }
+
+#[test]
+fn invalid_peer_port_names_the_peer_and_valid_range() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for spec in [
+        "mini@=reader",
+        "mini@0=reader",
+        "mini@abc=reader",
+        "mini@65536=reader",
+    ] {
+        let err = invoke(
+            root,
+            &["init", "kit", "--model", "writer", "--peer", spec],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        let expected =
+            format!("invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535");
+        assert!(text.contains(&expected), "{spec}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}

@@ -661,9 +661,15 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
 
     def test_aside_waits_only_for_its_own_child(self):
-        with patch("os.fork", return_value=42), patch("os.waitpid") as waitpid:
+        with patch("os.fork", return_value=42), patch("os.waitpid", return_value=(42, 0)) as waitpid:
             fence.aside(lambda: None)
         waitpid.assert_called_once_with(42, 0)
+
+    def test_aside_refuses_to_start_without_a_watcher(self):
+        with patch("os.fork", return_value=42), patch("os.waitpid", return_value=(42, 1 << 8)), \
+                self.assertRaises(OSError) as error:
+            fence.aside(lambda: None)
+        self.assertIn("watcher did not start", str(error.exception))
 
     def test_ending_the_server_closes_and_reaps_running_calls(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="sleep 60")))

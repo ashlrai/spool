@@ -572,7 +572,8 @@ class Storage:
             if given in (GIVEN["CACHES"] or []):
                 self.refused[given] = why
         unseen = set(roots)
-        model_paths = {os.path.normcase(model) for model in models.found if isinstance(model, str)}
+        model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))
+        model_paths = set(model_trees)
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
             if marker not in unseen:
                 continue
@@ -599,8 +600,11 @@ class Storage:
                 if not half and (path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path)):
                     continue
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
-                if not half and TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
-                    continue
+                if not half and TAG in names:
+                    at = bisect.bisect_left(model_trees, marker + os.sep)
+                    holds_model = at < len(model_trees) and model_trees[at].startswith(marker + os.sep)
+                    if marker in model_paths or holds_model:
+                        continue
                 if marker not in roots and (half or TAG in names and tagged(path)):
                     row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
