@@ -666,6 +666,16 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(commands, {"exec", "cloud"})
 
+    def test_blank_line_ends_a_command_table(self):
+        top = ("Commands:\n  sessions  List sessions\n\n"
+               "  cloud  mentioned outside the table\nOptions:\n  -p, --single [prompt]\n")
+        _, commands = cloud.help_fields("Usage: grok [OPTIONS]\n" + top, "grok")
+        self.assertEqual(commands, {"sessions"})
+        row = self.inspect("grok", top, version="grok 2.0.0")
+        self.assertTrue(row["local"])
+        self.assertFalse(row["cloud"])
+        self.assertEqual(self.calls, [("--version",), ("--help",)])
+
     def test_long_flags_with_trailing_short_aliases_are_parsed(self):
         flags, _ = cloud.help_fields(
             "Usage: claude [OPTIONS]\nOptions:\n  --print, -p  Print response\n  --cloud, -c  Cloud\n",
