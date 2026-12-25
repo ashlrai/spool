@@ -752,6 +752,13 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, expected={"5h": short, "weekly": week})
         self.assertEqual(make_encoder.call_count, 0)
 
+    def test_map_rejects_window_name_starting_with_hyphen(self):
+        for target in ("-", "-short", "--fetch"):
+            with self.subTest(target=target):
+                self.invoke(envelope(SHORT), "--map", "5h=" + target, reason="--map 5h=WINDOW")
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
