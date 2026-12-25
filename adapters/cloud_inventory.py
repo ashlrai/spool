@@ -56,6 +56,15 @@ def search_path(entries):
     return os.pathsep.join(map(str, search_entries(entries)))
 
 
+@lru_cache(maxsize=64)
+def folder_entries(folder, windows):
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    return frozenset(name.casefold() if windows else name for name in names)
+
+
 @lru_cache(maxsize=1)
 def sandbox_exec(is_file):
     try:
@@ -81,9 +90,14 @@ def executable(name):
 def executable_in(name, entries, windows):
     suffixes = (".exe", ".cmd") if windows else ("",)
     for parent in search_entries(entries):
+        names = folder_entries(parent, windows)
         for suffix in suffixes:
+            filename = name + suffix
+            key = filename.casefold() if windows else filename
+            if names is not None and key not in names:
+                continue
             try:
-                candidate = parent / (name + suffix)
+                candidate = parent / filename
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
             except OSError:

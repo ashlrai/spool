@@ -622,6 +622,7 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn("SystemRoot", cloud.environment(self.root))
 
     def test_unreadable_windows_exe_does_not_hide_cmd_shim_in_same_folder(self):
+        (self.root / "codex.exe").write_bytes(b"never execute")
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")
         shim.chmod(0o700)
@@ -770,18 +771,44 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.executable("codex"), path)
         self.assertEqual(checked, [path])
 
+    def test_missing_executable_lookups_read_each_path_folder_once(self):
+        folder = self.root / "bin"
+        folder.mkdir()
+        reads = []
+        stats = []
+        real_listdir = os.listdir
+        real_is_file = Path.is_file
+
+        def listdir(path):
+            if Path(path) == folder:
+                reads.append(Path(path))
+            return real_listdir(path)
+
+        def is_file(file):
+            if file.parent == folder:
+                stats.append(file)
+            return real_is_file(file)
+
+        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, [folder])
+        self.assertEqual(stats, [])
+
     def test_executable_checks_duplicate_path_entries_once(self):
         missing = self.root / "missing"
         checked = []
+        real = os.listdir
 
-        def is_file(file):
-            checked.append(file)
-            return False
+        def listdir(path):
+            checked.append(Path(path))
+            return real(path)
 
-        with patch.object(cloud, "SEARCH", (missing,) * 16), \
-                patch.object(cloud, "WINDOWS", False), patch.object(Path, "is_file", is_file):
-            self.assertIsNone(cloud.executable("codex"))
-        self.assertEqual(checked, [missing / "codex"])
+        with patch.object(cloud, "SEARCH", (missing,) * 16), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir):
+                self.assertIsNone(cloud.executable("codex"))
+        self.assertEqual(checked, [missing])
 
     def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
         seen = {}
