@@ -1,5 +1,6 @@
 //! Read-only summaries of dispatches. The private reply map, source trees,
 //! mission text, command arguments and conversation history are never decoded.
+mod enrollment;
 mod spend;
 
 use crate::{
@@ -35,6 +36,9 @@ pub struct Options {
     /// Include a row for each day.
     #[arg(long)]
     all: bool,
+    /// Validate a proposed local run-enrollment draft. Never enroll or collect.
+    #[arg(long, conflicts_with_all = ["days", "all"])]
+    pub(crate) check_run_enrollment: bool,
 }
 
 // Projection of record.json. Unknown fields, including replies, are skipped by
@@ -698,6 +702,10 @@ pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
     report.since = report.as_of + 1 - DAY;
     scan(&mut report, pool, state)?;
     Ok(report.spend.summary())
+}
+
+pub(crate) fn check_run_enrollment(pool: &Path) -> Value {
+    enrollment::check(pool)
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
