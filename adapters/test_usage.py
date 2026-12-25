@@ -457,6 +457,13 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_empty_standard_input_says_what_happened_and_what_to_do(self):
+        why = ("No snapshot arrived on standard input. Pipe a fresh provider snapshot into "
+               "this command.")
+        for raw in (b"", b" "):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.reject(raw, *CLAUDE, why=why), 1)
+
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
                "on standard input without --fetch.")
