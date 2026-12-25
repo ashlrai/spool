@@ -191,7 +191,7 @@ def prepare(keys):
     return standins, tickets(tuple(standins)), boundary
 
 
-def unlock(keys, host, headers, prepared=None):
+def unlock(keys, host, headers, prepared=None, used_keys=None):
     """The headers with every stand-in replaced, and the pairs that hold a key."""
     used, pairs, out = [], [], []
     if prepared is None:
@@ -262,11 +262,8 @@ def unlock(keys, host, headers, prepared=None):
         out.append((name, value))
     if not used:
         raise Refused(401, "send the stand-in from the environment where the key belongs")
-    for key in {k["mark"]: k for k in used}.values():
-        try:
-            Path(key["mark"]).touch()
-        except OSError:
-            pass
+    if used_keys is not None:
+        used_keys.extend(used)
     return out, pairs
 
 
@@ -375,8 +372,9 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(400, "the Content-Length header is not valid")
         if lengths and codings:
             raise Refused(400, "the request cannot have both Content-Length and Transfer-Encoding")
-        # This notes the key as used, so every other refusal comes first.
-        headers, pairs = unlock(self.keys, host, kept, self.prepared)
+        # The keys are noted only after they are sent.
+        used = []
+        headers, pairs = unlock(self.keys, host, kept, self.prepared, used)
         upstream = self.server.borrow(host)
         keep = False
         try:
@@ -394,6 +392,11 @@ class Door(BaseHTTPRequestHandler):
                 why = f"the certificate of {host} was not accepted ({error.verify_message}), so nothing was sent"
                 fix = "check this computer's clock, root certificates and any proxy before trying again"
                 raise Refused(502, f"{why}; {fix}") from None
+            for key in {k["mark"]: k for k in used}.values():
+                try:
+                    Path(key["mark"]).touch()
+                except OSError:
+                    pass
             gone = False
 
             def send(data):

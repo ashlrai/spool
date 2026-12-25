@@ -770,6 +770,16 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
 
+    def test_a_key_is_not_noted_when_nothing_could_be_sent(self):
+        class Down(http.client.HTTPConnection):
+            def connect(self):
+                raise OSError(SECRET)
+
+        with patch.object(vault, "connect", lambda host: Down(host, timeout=10)):
+            reply = self.ask(Authorization=TICKET)
+        self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
+        self.assertFalse(self.mark.exists())
+
     def test_a_service_that_never_answers_is_not_called_unreachable(self):
         with socket.create_server(("127.0.0.1", 0)) as silent:
             there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
