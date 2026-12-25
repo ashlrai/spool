@@ -966,6 +966,26 @@ fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
 }
 
 #[test]
+fn a_sign_in_report_hashes_the_pool_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let opts = access::Options {
+        refresh: false,
+        if_idle: false,
+        sign_in: None,
+        code: false,
+        scope: fleet::Scope::default(),
+    };
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let report = access::run(&pool, Path::new(""), opts).unwrap();
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[test]
 fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut pool = spec::Pool::default();
