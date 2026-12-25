@@ -427,7 +427,9 @@ class Door(BaseHTTPRequestHandler):
                 send_head(upstream)
             for key in {k["mark"]: k for k in used}.values():
                 try:
-                    Path(key["mark"]).touch()
+                    mark = Path(key["mark"])
+                    if not mark.is_symlink():
+                        mark.touch()
                 except OSError:
                     pass
             gone = False

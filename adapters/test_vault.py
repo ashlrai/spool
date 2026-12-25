@@ -222,6 +222,14 @@ class VaultTests(unittest.TestCase):
         self.folder.cleanup()
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
+    def test_a_mark_symlink_does_not_touch_another_file(self):
+        other = Path(self.folder.name, "other")
+        other.write_bytes(b"")
+        os.utime(other, (1, 1))
+        self.mark.symlink_to(other)
+        self.ask(Authorization=TICKET).read()
+        self.assertEqual(other.stat().st_mtime, 1)
+
     def test_a_key_used_twice_in_one_request_is_noted_once(self):
         with patch.object(vault.Path, "touch", autospec=True) as touch:
             reply = self.ask(Authorization=TICKET, x_api_key=TICKET)
