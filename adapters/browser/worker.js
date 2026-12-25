@@ -224,19 +224,14 @@ async function sample(profile, ticket) {
   }
 }
 
-async function display(enabled, results = []) {
-  const failed = results.some(status => status !== "accepted");
-  const text = !enabled ? "OFF" : failed ? "!" : "ON";
+async function display(ticket, enabled, results = []) {
+  if (ticket !== generation) return;
+  const text = enabled === null || results.some(status => status !== "accepted") ? "!" : enabled ? "ON" : "OFF";
+  const head = enabled === null ? "unknown. The setting could not be read or saved. Click again." :
+    enabled ? "on. Click to stop." : "off. Click to start.";
   const lines = results.map((status, i) => SPOOL.profiles[i].source + ": " + status);
-  const title = ["Spool usage " + (enabled ? "on. Click to stop." : "off. Click to start."), ...lines].join("\n");
+  const title = ["Spool usage " + head, ...lines].join("\n");
   await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title })]);
-}
-
-async function unknown(ticket) {
-  if (ticket === generation) await Promise.all([
-    chrome.action.setBadgeText({ text: "!" }),
-    chrome.action.setTitle({ title: "Spool usage unknown. The setting could not be read or saved. Click again." }),
-  ]);
 }
 
 async function poll(ticket) {
@@ -247,14 +242,14 @@ async function poll(ticket) {
     try {
       ({ enabled } = await chrome.storage.local.get("enabled"));
     } catch {
-      await unknown(ticket);
+      await display(ticket, null);
       return;
     }
     if (enabled !== true || ticket !== generation) return;
     const results = await Promise.all(SPOOL.profiles.map(profile =>
       sample(profile, ticket).catch(() =>
       "browser storage unavailable. It retries automatically. If it continues, restart Chrome.")));
-    if (ticket === generation) await display(true, results);
+    await display(ticket, true, results);
   } finally {
     if (polling === ticket) polling = null;
   }
@@ -274,11 +269,11 @@ function configure(toggle) {
       await chrome.storage.session.remove(SPOOL.profiles.map(p => marker(p.source)));
     }
     if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
-    if (ticket === generation) await display(enabled);
+    await display(ticket, enabled);
     return enabled;
   }).catch(async () => {
     // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
-    await unknown(ticket);
+    await display(ticket, null);
     return false;
   }).catch(() => false);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});
