@@ -627,4 +627,5 @@ if __name__ == "__main__":
     except ReleaseError as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
-        sys.exit(f"Release stopped ({type(error).__name__}). Run it again to carry on.")
+        detail = f": {error}" if str(error) else ""
+        sys.exit(f"Release stopped ({type(error).__name__}){detail}. Run it again to carry on.")

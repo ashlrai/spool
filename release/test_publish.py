@@ -816,6 +816,14 @@ class PublishTests(unittest.TestCase):
         for name, text in original.items():
             self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
 
+    def test_a_missing_notes_file_is_named_when_a_release_stops(self):
+        missing = self.root / "notes-that-are-not-there.md"
+        done = subprocess.run([sys.executable, "-B", str(publish.ROOT / "release/publish.py"),
+                               "--notes", str(missing)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(str(missing), done.stderr)
+        self.assertIn("FileNotFoundError", done.stderr)
+
     def test_homebrew_gets_the_version_and_four_checksums_after_the_release(self):
         before = self.brew()
         self.assertIn(f"v{self.now}", before)
