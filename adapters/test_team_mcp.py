@@ -602,6 +602,16 @@ print(json.dumps(packet))
             with self.assertRaises(ValueError):
                 m.note(dict(entry, expires_at=bad), 1)
 
+    def test_profile_projection_omits_null_reporting_and_pending_and_checks_values(self):
+        agent = dict(id="alice", role="agent", channel="local", provider="custom")
+        self.assertEqual(m.profile(dict(agent, reporting=None, pending=None)), agent)
+        self.assertEqual(m.profile(dict(agent, reporting="root", pending=0)),
+                         dict(agent, reporting="root", pending=0))
+        for bad in (dict(reporting="other"), dict(reporting=1), dict(pending=-1),
+                    dict(pending=2049), dict(pending=True), dict(pending="0")):
+            with self.assertRaises(ValueError):
+                m.profile(dict(agent, **bad))
+
     def test_later_brief_pages_do_not_profile_the_roster_again(self):
         agents = [dict(id=name, role="agent", channel="local", provider="custom") for name in ("alice", "bob")]
         text = "shared note"

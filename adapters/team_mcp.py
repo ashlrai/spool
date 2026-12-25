@@ -209,9 +209,9 @@ def pick(row, keys):
 def profile(row):
     require(matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
             and matches(row["channel"], KEY) and matches(row["role"], KEY))
-    if "reporting" in row:
+    if row.get("reporting") is not None:
         require(row["reporting"] in ("root", "unknown", "configured"))
-    if "pending" in row:
+    if row.get("pending") is not None:
         require(number(row["pending"], 0, 2048))
     for key, pattern in (("parent", KEY), ("worker", r"[A-Za-z0-9_-]{1,96}")):
         if row.get(key) is not None:
