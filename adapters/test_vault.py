@@ -249,6 +249,14 @@ class VaultTests(unittest.TestCase):
         ])
         self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
 
+    def test_a_key_split_after_a_shorter_key_waits_for_the_rest(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "abc"},
+            {"name": "LONG", "secret": "abcxyz"},
+        ])
+        self.assertEqual(scrub.feed(b"abc"), b"")
+        self.assertEqual(scrub.feed(b"xyz", True), b"[LONG]")
+
     def test_a_longer_key_that_starts_later_is_scrubbed_first(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "abcdef"},
@@ -261,7 +269,8 @@ class VaultTests(unittest.TestCase):
         # the start of every form, so the work grew with the keys and their length.
         scrub = vault.Scrub([{"name": f"K{i}", "secret": f"secret-number-{i}"} for i in range(20)])
         whole, part = MagicMock(wraps=scrub.whole.sub), MagicMock(wraps=scrub.part.search)
-        scrub.whole, scrub.part = MagicMock(sub=whole), MagicMock(search=part)
+        spans = MagicMock(wraps=scrub.whole.spans)
+        scrub.whole, scrub.part = MagicMock(sub=whole, spans=spans), MagicMock(search=part)
         chunk = b"data: secret so far\n\n"
         for _ in range(10):
             self.assertEqual(scrub.feed(chunk), chunk)

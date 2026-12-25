@@ -95,20 +95,25 @@ class Whole:
             b"(?=(" + b"|".join(re.escape(form) for form in forms) + b"))"
         ).finditer
 
-    def sub(self, replace, data):
-        if not self.rank:
-            return data
+    def spans(self, data):
         found = []
         for hit in self.search(data):
             start = hit.start()
             longest = hit[1]
             for form in (longest, *self.prefix[longest]):
                 found.append((self.rank[form], start, start + len(form), form))
-        if not found:
+        return sorted(found)
+
+    def sub(self, replace, data, spans=None):
+        if not self.rank:
+            return data
+        if spans is None:
+            spans = self.spans(data)
+        if not spans:
             return data
         used = bytearray(len(data))
         chosen = []
-        for _, start, end, form in sorted(found):
+        for _, start, end, form in spans:
             if any(used[start:end]):
                 continue
             used[start:end] = b"\x01" * (end - start)
@@ -148,13 +153,25 @@ class Scrub:
     def feed(self, data, last=False):
         data = self.rest + data
         wait = 0
+        spans = []
         if self.keys:
-            data = self.whole.sub(lambda form: self.names[form], data)
+            spans = self.whole.spans(data)
             if not last:
                 found = self.part.search(data, max(0, len(data) - self.cut))
-                wait = len(data) - found.start() if found else 0
+                if found:
+                    start = found.start()
+                    for _, begin, end, _ in sorted(
+                        spans, key=lambda span: span[1], reverse=True
+                    ):
+                        if begin < start < end:
+                            start = begin
+                    wait = len(data) - start
         self.rest = data[len(data) - wait:]
-        return data[:len(data) - wait]
+        data = data[:len(data) - wait]
+        if self.keys:
+            spans = [span for span in spans if span[2] <= len(data)]
+            data = self.whole.sub(lambda form: self.names[form], data, spans)
+        return data
 
 
 @functools.lru_cache(maxsize=128)
