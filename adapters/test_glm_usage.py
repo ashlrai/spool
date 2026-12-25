@@ -545,6 +545,29 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_row_type_is_read_once_for_each_row(self):
+        class CountingRow(dict):
+            def __getitem__(self, key):
+                if key == "type":
+                    self.reads += 1
+                return super().__getitem__(key)
+
+        raw = json.dumps(envelope(WEEK, MCP, SHORT)).encode()
+        rows = []
+        for row in glm_usage.limits(raw):
+            counted = CountingRow(row)
+            counted.reads = 0
+            rows.append(counted)
+        windows = glm_usage.readings(rows, NOW)
+        self.assertEqual(
+            windows,
+            {
+                "5h": {"remaining_bps": 8765, "reset_at": NOW + 600},
+                "weekly": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+            },
+        )
+        self.assertEqual([row.reads for row in rows], [1, 1, 1])
+
     def test_limits_rejects_non_utf8_bom_and_lone_surrogates(self):
         text = json.dumps(envelope(SHORT))
         for bad in (

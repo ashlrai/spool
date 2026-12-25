@@ -107,6 +107,7 @@ def bridge(args):
         try:
             info = os.lstat(path)
             valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
+                     and info.st_uid in (0, os.geteuid())
                      and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         except (OSError, ValueError):
             valid = False
@@ -176,8 +177,9 @@ def main(argv=None):
                                       "equal to 'Spool iMessage - %s'; create or rename one if needed, "
                                       "remove or rename any duplicates, then submit again." % args.target),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
-                              "not symlinks or writable by everyone, so this run wrote no claim "
-                              "and sent nothing. Resolve both paths to real files, then retry."),
+                              "not symlinks, not writable by everyone, and owned by the operator "
+                              "or root, so this run wrote no claim and sent nothing. Resolve both "
+                              "paths to real files, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
                                "run wrote no claim and sent nothing. Point --spool at that file, "
                                "make it executable if needed, then retry."),

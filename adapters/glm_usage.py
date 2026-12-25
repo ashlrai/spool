@@ -214,8 +214,10 @@ def summary_state(row, used, reset, now, period):
 def readings(rows, now, *, summary=False):
     windows = {}
     for row in rows:
-        require(isinstance(row, dict) and isinstance(row["type"], str))
-        if row["type"] not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
+        require(isinstance(row, dict))
+        kind = row["type"]
+        require(isinstance(kind, str))
+        if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row["unit"]
         require(type(unit) is int)

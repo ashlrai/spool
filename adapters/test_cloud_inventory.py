@@ -961,6 +961,36 @@ class InventoryTests(unittest.TestCase):
             loaded = runpy.run_path(cloud.__file__)
         self.assertEqual(loaded["SEARCH"], (self.root,))
 
+    def test_windows_cleanup_overrun_inside_reserve_still_reports(self):
+        clock = [0.0]
+        fake_time = Mock()
+        fake_time.monotonic.side_effect = lambda: clock[0]
+        fake_time.time.return_value = 42
+        use = {"freefall": False, "noca": False, "chatgpt_desktop": False}
+
+        def backgrounded(function, tool, deadline):
+            finish = deadline + 2 + 0.3
+            task = Mock()
+
+            def result(timeout):
+                remaining = finish - clock[0]
+                if remaining > timeout:
+                    clock[0] += timeout
+                    raise FutureTimeout()
+                clock[0] = finish
+                return cloud.empty("ok")
+
+            task.result.side_effect = result
+            return task
+
+        with patch.object(cloud, "time", fake_time), \
+                patch.object(cloud, "MAC", False), \
+                patch.object(cloud, "WINDOWS", True), \
+                patch.object(cloud, "computer_use", return_value=use), \
+                patch.object(cloud, "background", backgrounded):
+            providers = cloud.report()["providers"]
+        self.assertEqual(providers, {tool: cloud.empty("ok") for tool in VERSION})
+
 
 if __name__ == "__main__":
     unittest.main()
