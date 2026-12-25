@@ -1132,6 +1132,13 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(reply["In-Reply-To"], "<a1@mail>")
         self.assertEqual(reply["References"], "<a1@mail>")
 
+    def test_truncated_or_empty_setup_line_exits_cleanly(self):
+        for raw in (b"", b'{"service": "te', b"null\n", b"[]\n"):
+            with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \
+                 patch.object(chat, "say") as said:
+                chat.main()
+            said.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

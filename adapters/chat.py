@@ -837,7 +837,13 @@ def main():
     try:
         # A line cut inside a character must not stop the reader before the end.
         sys.stdin.reconfigure(errors="replace")
-        serve(json.loads(sys.stdin.readline()))
+        try:
+            setup = json.loads(sys.stdin.readline())
+        except ValueError:
+            return
+        if not isinstance(setup, dict):
+            return
+        serve(setup)
     except Trouble as e:
         say(event="trouble", state=str(e))
     except (BrokenPipeError, KeyboardInterrupt):
