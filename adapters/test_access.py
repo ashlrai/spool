@@ -463,6 +463,22 @@ class Readiness(unittest.TestCase):
         self.assertEqual(list(dict.fromkeys(path.parent for path in checked)), folders)
 
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_one_folder_under_many_path_names_is_searched_once(self):
+        real, other = self.root / "real", self.root / "other"
+        real.mkdir()
+        links = [self.root / f"link{i}" for i in range(9)]
+        for link in links:
+            link.symlink_to(real)
+        spec = importlib.util.spec_from_file_location("linked_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, [real, *links, other]))):
+            spec.loader.exec_module(fresh)
+        with patch.object(os.path, "isfile", return_value=False) as is_file:
+            self.assertIsNone(fresh.executable("codex"))
+        self.assertEqual([os.path.realpath(call.args[0].parent) for call in is_file.call_args_list],
+                         [str(real), str(other)])
+
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_macos_status_protects_the_target_of_a_symlinked_home(self):
         real, link = self.root / "real", self.root / "link"
         real.mkdir()
