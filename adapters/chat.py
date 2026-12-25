@@ -779,7 +779,7 @@ def deliver(link, row, ended):
             confirm(row["ack"])
         return None
     text = row.get("text")
-    for _ in range(3):
+    for attempt in range(3):
         try:
             if row.get("typing"):
                 return link.typing(row["chat"])
@@ -787,7 +787,11 @@ def deliver(link, row, ended):
         except Trouble as e:
             # Sending twice is worse than not sending, so only a service
             # that said "later" is asked again.
-            if str(e) != "slow_down" or row.get("typing"):
+            state = str(e)
+            if row.get("typing"):
+                return None
+            if state != "slow_down" or attempt == 2:
+                say(event="trouble", state=state)
                 return None
             if ended.wait(e.wait):
                 return None

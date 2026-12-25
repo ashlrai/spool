@@ -601,6 +601,24 @@ class ChatTests(unittest.TestCase):
             chat.deliver(fake, row, Never())
             self.assertEqual(fake.tries, tries, states)
 
+    def test_a_reply_still_refused_after_the_last_retry_is_reported(self):
+        class Waiting:
+            def __init__(self):
+                self.waits = []
+
+            def wait(self, seconds):
+                self.waits.append(seconds)
+
+        class Busy:
+            def send(self, *_):
+                raise chat.Trouble("slow_down", 7)
+
+        ended = Waiting()
+        with patch.object(chat, "say") as said:
+            chat.deliver(Busy(), dict(chat="1", text="hi"), ended)
+        self.assertEqual(ended.waits, [7, 7])
+        said.assert_called_once_with(event="trouble", state="slow_down")
+
     def test_mail_open_recovers_when_smtp_closes_on_quit(self):
         class FakeSMTP:
             closed = False
