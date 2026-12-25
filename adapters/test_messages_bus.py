@@ -427,6 +427,23 @@ class PacketTests(unittest.TestCase):
             self.assertIn("make it executable", result["next"])
             runner.assert_not_called()
 
+    def test_invalid_scope_says_nothing_was_sent_and_how_to_fix_it(self):
+        for scope in [
+            ["--expect-pool", "not-a-digest", "--id", "task", "--target", "instinct"],
+            ["--expect-pool", "a" * 64, "--id", "_bad", "--target", "instinct"],
+            ["--expect-pool", "a" * 64, "--id", "task", "--target", "user@example.invalid"],
+        ]:
+            cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", *scope, "preview"]
+            stdout = io.StringIO()
+            with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_scope")
+            self.assertIn("wrote no claim and sent nothing", result["next"])
+            self.assertIn("64-character lowercase hex pool_sha256", result["next"])
+            self.assertIn("lowercase local alias", result["next"])
+            runner.assert_not_called()
+
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

@@ -176,7 +176,11 @@ def main(argv=None):
                               "both paths to real files, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
                                "run wrote no claim and sent nothing. Point --spool at that file, "
-                               "make it executable if needed, then retry.")
+                               "make it executable if needed, then retry."),
+            "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this "
+                              "run wrote no claim and sent nothing. Pass a valid message ID, a "
+                              "64-character lowercase hex pool_sha256, and a lowercase local alias "
+                              "as --target, then retry.")
         }
         if str(reason) in guidance:
             result["next"] = guidance[str(reason)]
