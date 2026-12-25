@@ -26,7 +26,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf, absolute},
+    path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::Ordering,
     thread,
@@ -627,23 +627,40 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     )
 }
 
-fn linked(path: &Path, links: u8) -> PathBuf {
-    if links == 0 {
-        return path.to_owned();
+fn follow_links(out: &mut PathBuf, path: &Path, links: &mut u8) {
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(part);
+                }
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if *links > 0
+                    && let Ok(target) = fs::read_link(out.as_path())
+                {
+                    *links -= 1;
+                    if target.is_absolute() {
+                        out.clear();
+                    } else {
+                        out.pop();
+                    }
+                    follow_links(out, &target, links);
+                }
+            }
+        }
     }
-    if let Ok(target) = fs::read_link(path) {
-        let base = path.parent().unwrap_or(Path::new(""));
-        let target = if target.is_absolute() {
-            target
-        } else {
-            base.join(target)
-        };
-        return linked(&target, links - 1);
-    }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        return linked(parent, links).join(name);
-    }
-    path.to_owned()
+}
+
+fn linked(path: &Path, mut links: u8) -> PathBuf {
+    let mut out = PathBuf::new();
+    follow_links(&mut out, path, &mut links);
+    out
 }
 
 /// Whether the pool is there. A disk can come later than the sign-in, but what
