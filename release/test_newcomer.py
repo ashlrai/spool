@@ -129,6 +129,15 @@ class IssueTests(unittest.TestCase):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 
+    def test_identical_failures_on_every_system_are_described_once(self):
+        same = {system: {"demo": "no Python anywhere"} for system in newcomer.SYSTEMS}
+        issue = newcomer.describe(same, LINK)
+        visible = issue.split("-->\n", 1)[1]
+        self.assertEqual(visible.count("no Python anywhere"), 1)
+        self.assertEqual(visible.count(newcomer.STEPS["demo"]), 1)
+        for system in newcomer.SYSTEMS:
+            self.assertIn(system, visible)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
@@ -625,6 +634,27 @@ class PersonTests(unittest.TestCase):
         self.assertEqual((self.root / "packages").read_text(),
                          "add --no-cache ca-certificates curl git python3\n")
 
+    def test_a_container_left_running_does_not_block_the_next_try(self):
+        containers = set()
+
+        def need(*argv, **options):
+            if argv[:2] == ("docker", "run"):
+                if "--name" in argv:
+                    name = argv[argv.index("--name") + 1]
+                    if name in containers:
+                        raise RuntimeError("The container name is already in use.")
+                    container = name
+                else:
+                    container = f"container-{len(containers)}"
+                containers.add(container)
+                return container
+            return ""
+
+        with patch.object(tempfile, "tempdir", str(self.root)), patch.object(newcomer, "need", need):
+            first = newcomer.Person("sh", "alpine:3.22", None)
+            second = newcomer.Person("sh", "debian:12", None)
+        self.assertNotEqual(first.container, second.container)
+
     def test_a_computer_that_cannot_get_ready_says_why(self):
         # The stand-in for dnf cannot write its list here, so it fails.
         (self.root / "packages").mkdir()
@@ -648,6 +678,20 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(list(failed), ["result"])
         self.assertIn("Cannot get ready", failed["result"])
         self.assertIn("No such file or directory", failed["result"])
+
+    def test_unparseable_look_output_is_reported_instead_of_crashing(self):
+        real_need = newcomer.need
+
+        def noisy(*argv, **options):
+            if newcomer.LOOK in argv:
+                return "warning: locale not set"
+            return real_need(*argv, **options)
+
+        with patch.object(newcomer, "need", noisy):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot inspect ~/.local/bin/spool", failed["result"])
+        self.assertIn("warning: locale not set", failed["result"])
 
     def test_a_process_left_running_does_not_fail_a_finished_command(self):
         script = ("import subprocess, sys; "

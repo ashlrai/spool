@@ -276,6 +276,13 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "claude")["claude"]
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_version"))
 
+    def test_non_ascii_version_probe_is_refused_as_invalid_version(self):
+        with (
+            patch.object(u, "command", return_value=b"\xff"),
+            self.assertRaisesRegex(u.Refusal, "invalid_version"),
+        ):
+            u.probed("claude", self.claude.path, self.root)
+
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
@@ -1430,6 +1437,16 @@ class UpkeepTests(unittest.TestCase):
                 if code != 200 or size != 3:
                     response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
+
+    def test_fetch_rejects_non_ascii_publisher_checksum(self):
+        source = ("downloads.cursor.com", "/lab/1.0/darwin/arm64/agent-cli-package.tar.gz", "d" * 64)
+        with (
+            patch.object(u, "public", return_value=b"\xff"),
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            self.assertRaisesRegex(u.Refusal, "checksum_mismatch"),
+        ):
+            u.fetch_package(source, self.root / "cursor.tar.gz", u.time.monotonic() + 10)
+        http.assert_not_called()
 
     def test_fetch_rejects_malformed_content_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)

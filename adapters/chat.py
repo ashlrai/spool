@@ -116,7 +116,7 @@ def call(host, method, path, headers, body=None, timeout=20):
             # Telegram says how long in the body.
             try:
                 retry = json.loads(raw)["parameters"]["retry_after"]
-            except STRANGE:
+            except STRANGE + (RecursionError,):
                 pass
         try:
             seconds = float(30 if retry is None else retry)
@@ -134,7 +134,7 @@ def call(host, method, path, headers, body=None, timeout=20):
         raise Trouble("offline")
     try:
         data = json.loads(raw) if raw else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Trouble("offline") from None
     return status, data
 

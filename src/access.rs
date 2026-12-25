@@ -252,13 +252,16 @@ fn scan_with_hash(
                     .ok()
                     .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
                 let row = Access::open(&path)?;
+                let written_after = modified(&path)
+                    .zip(modified(&failed))
+                    .is_some_and(|(report, marker)| report > marker);
                 let finished = match (&row, started) {
-                    (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
+                    (Some(saved), Some(prior)) if prior < u64::MAX => {
+                        saved.observed_at > prior || (saved.observed_at == prior && written_after)
+                    }
                     // The unreadable sentinel is above every observation time. The replacement
                     // is the cache file written after that marker.
-                    (Some(_), Some(_)) => modified(&path)
-                        .zip(modified(&failed))
-                        .is_some_and(|(a, b)| a > b),
+                    (Some(_), Some(_)) => written_after,
                     _ => false,
                 };
                 Ok((row, finished))

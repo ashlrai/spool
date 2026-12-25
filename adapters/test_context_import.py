@@ -684,6 +684,16 @@ class Import(unittest.TestCase):
         self.note.write_text("Slack app-level tokens use the xapp- prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_slack_browser_tokens_without_label_are_refused(self):
+        args = self.args("markdown", self.note)
+        for prefix in ("xoxc-", "xoxd-"):
+            self.note.write_text("Slack browser uses " + prefix + "PRIVATE0abcdefghj0123", encoding="utf-8")
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Slack browser tokens use xoxc- and xoxd- prefixes.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_huggingface_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Model download uses hf_PRIVATEabcdefghjklmnopqrstuvwxyz", encoding="utf-8")

@@ -1134,6 +1134,35 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(outside, [])
 
+    def test_source_parent_chain_stops_at_seen_directories(self):
+        nested = self.source.parent
+        parts = [f"d{i}" for i in range(15)]
+        for part in parts:
+            nested = nested / part
+        nested.mkdir(parents=True)
+        prefix = "/".join(parts)
+        names = []
+        for i in range(100):
+            (nested / f"f{i}").write_text("ok")
+            names.append(f"{prefix}/f{i}")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=names)))
+        real_parents = Path.parents
+        steps = 0
+
+        def count_parents(path):
+            nonlocal steps
+            for parent in real_parents.fget(path):
+                if path.parent == nested:
+                    steps += 1
+                yield parent
+
+        pins = watch.Pins()
+        with patch.object(Path, "parents", property(count_parents)):
+            watch.Mission(self.mission, pins, {})
+        # First file walks 15 dirs + root (16); each of the other 99 stops at d14 (99).
+        self.assertEqual(steps, 115)
+
     def test_replaced_source_root_is_followed_and_retargeted_one_refused(self):
         outside = self.root / "outside"
         outside.mkdir()

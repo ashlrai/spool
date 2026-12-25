@@ -278,9 +278,12 @@ _ROWS = r"""
         data.accounts.filter(name => name === label).length !== 1)) return '';
     return JSON.stringify(data.rows);
 """
-_SCRIPT = _JXA.replace("PROJECT_RESULT", _MATCH).replace("FIXED_PROGRAMS", json.dumps({
-    page: _CAPTURE.replace("EXPECTED_URL", json.dumps(page)) for page in PAGES
-}))
+def _program(result, page, urls):
+    return _JXA.replace("PROJECT_RESULT", result).replace("FIXED_PROGRAMS", json.dumps(
+        {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in urls}))
+
+
+_SCRIPT = _program(_MATCH, _CAPTURE, PAGES)
 
 
 def _fixed_programs():
@@ -288,14 +291,10 @@ def _fixed_programs():
     for source, (url, _) in _PROFILES.items():
         headers = (["Received", "State", "Balance", "Expires"] if source == "openai"
                    else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
-        body = _METERS if source == "claude" else _TABLE.replace(
-            "HEADERS", json.dumps(headers))
+        body = _METERS if source == "claude" else _TABLE.replace("HEADERS", json.dumps(headers))
         for account in ([False] if source == "claude" else [False, True]):
-            page = _DASHBOARD.replace("COLLECT_ROWS", body.replace(
-                "ACCOUNT_CHECK", _BUTTONS if account else ""))
-            programs[source, account] = _JXA.replace("PROJECT_RESULT", _ROWS).replace(
-                "FIXED_PROGRAMS", json.dumps(
-                    {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in url.split()}))
+            page = _DASHBOARD.replace("COLLECT_ROWS", body.replace("ACCOUNT_CHECK", _BUTTONS if account else ""))
+            programs[source, account] = _program(_ROWS, page, url.split())
     return programs
 
 
@@ -342,7 +341,7 @@ def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
-    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
+    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
     try:
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:

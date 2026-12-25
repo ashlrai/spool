@@ -230,8 +230,13 @@ async function sample(profile, ticket) {
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically.";
-    if (!reading) return "dashboard unavailable. It retries automatically. If it continues, check the account text " +
-      "and time zone in browser.json, and that the page is in English with US dollars.";
+    if (!reading) {
+      const setting = profile.source === "claude" ? "the time zone" :
+        profile.source === "grok" ? "the account text" : "the account text and time zone";
+      return "dashboard unavailable. It retries automatically. If it continues, check " + setting +
+        " in browser.json, and that the page is in English" +
+        (profile.source === "grok" ? "." : " with US dollars.");
+    }
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
   } catch {
     const next = " Run spool browser status or spool browser register.";

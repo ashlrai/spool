@@ -1240,6 +1240,27 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(rows), 12)
         self.assertLessEqual(calls, 12)
 
+    def test_a_cache_scan_does_not_rewalk_the_parents_of_every_cache(self):
+        for n in range(8):
+            folder = self.work / f"{n}/target"
+            self.file(folder / "debug/lib")
+            self.file(folder / storage.TAG, SIGNED)
+        calls = 0
+        dirname = os.path.dirname
+
+        def counting(path):
+            nonlocal calls
+            if path.startswith(str(self.work) + os.sep):
+                calls += 1
+            return dirname(path)
+
+        models = storage.argparse.Namespace(found={})
+        told = storage.Storage(60)
+        with self.later(24), patch.object(storage.os.path, "dirname", counting):
+            rows = list(told.caches(models))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(calls, 0)
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
