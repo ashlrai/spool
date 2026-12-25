@@ -38,14 +38,12 @@ function readDashboard(source, account, labels, offers) {
       }
       visible.set(node, ok);
     }
-    if (!ok) {
-      outcomes.set(el, false);
-      return false;
+    if (ok) {
+      const r = el.getBoundingClientRect();
+      ok = r.width > 0 && r.height > 0;
     }
-    const r = el.getBoundingClientRect();
-    const result = r.width > 0 && r.height > 0;
-    outcomes.set(el, result);
-    return result;
+    outcomes.set(el, ok);
+    return ok;
   }
 
   // Check the displayed grammar here. The native normalizer owns calendar,
