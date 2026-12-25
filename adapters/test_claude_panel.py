@@ -1307,6 +1307,10 @@ func redeemSetup(_ others: [AXUIElement]) throws -> (View, AXUIElement) {
     precondition(rows([["This week","100% used",week[2]]],[offer] + others) != nil)
     return (try View(), reset)
 }
+let (renamedView, renamedReset) = try redeemSetup([])
+fields[renamedReset]!["AXDescription"] = "Buy credits"
+pressed = []
+precondition((try? redeem(renamedView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
 let coveringSlot = node("AXGroup")
 let (staleView, _) = try redeemSetup([coveringSlot])
 fields[coveringSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
