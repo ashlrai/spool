@@ -94,6 +94,7 @@ def parse_plan(text):
         return "unknown"
     if re.search(
         r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
+        r"(?:signed|logged) in[ \t]*:[ \t]*(?:no|false)|"
         r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",
         plain,
         re.I,
