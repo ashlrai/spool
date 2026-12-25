@@ -169,6 +169,37 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(first_key, second_key)
         self.assertNotEqual(first_key, third_key)
 
+    def test_reply_timestamps_are_validated_once_per_page(self):
+        root = "1700000000.000001"
+        after = "1700000000.000002"
+        stamps = [f"1700000000.00000{n}" for n in "34567"]
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=after, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY)] + [
+            dict(ts=ts, thread_ts=root, text=f"reply-{ts}") for ts in stamps
+        ]
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        checks = 0
+        real_fullmatch = bus.re.fullmatch
+
+        def count(pattern, value, *args, **kwargs):
+            nonlocal checks
+            if pattern == bus.STAMP:
+                checks += 1
+            return real_fullmatch(pattern, value, *args, **kwargs)
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus.re, "fullmatch", side_effect=count):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (len(stamps), stamps[-1]))
+        self.assertEqual(checks, 2 + len(stamps))
+
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
