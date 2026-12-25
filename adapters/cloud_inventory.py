@@ -6,6 +6,7 @@ Only normalized feature IDs, versions and an optional local count leave it.
 """
 
 from concurrent.futures import TimeoutError as FutureTimeout
+import errno
 from functools import lru_cache
 import json
 import os
@@ -401,14 +402,21 @@ def report():
             "computer_use": computer_use()}
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 1:
-        sys.exit("cloud inventory takes no arguments; run it again without any")
+def write_report(data):
     try:
-        print(json.dumps(report(), separators=(",", ":")))
+        print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
-    except BrokenPipeError:
+    except OSError as error:
+        # Windows can report a closed pipe as an invalid argument on flush.
+        if not isinstance(error, BrokenPipeError) and not (WINDOWS and error.errno == errno.EINVAL):
+            raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("cloud inventory takes no arguments; run it again without any")
+    write_report(report())

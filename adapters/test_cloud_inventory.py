@@ -1,6 +1,7 @@
 """Offline probes for version-gated, non-interactive CLI capability discovery."""
 
 from concurrent.futures import TimeoutError as FutureTimeout
+import errno
 import json
 import os
 from pathlib import Path
@@ -543,6 +544,27 @@ class InventoryTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"open stdout", r.stderr)
         self.assertNotIn(b"PRIVATE", r.stderr)
+
+    def test_invalid_stdout_write_on_windows_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", True), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
+        for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
+            with self.subTest(windows=windows, code=code):
+                stdout = Mock()
+                stdout.flush.side_effect = OSError(code, "Write failed")
+                with patch.object(cloud, "WINDOWS", windows), patch.object(sys, "stdout", stdout):
+                    with self.assertRaises(OSError) as error:
+                        cloud.write_report({})
+                self.assertEqual(error.exception.errno, code)
 
     def test_argument_refusal_says_how_to_run_again(self):
         r = subprocess.run([sys.executable, "-I", "-S", cloud.__file__, "PRIVATE_prompt"], cwd=self.root,
