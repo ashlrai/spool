@@ -1033,6 +1033,18 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_empty_replay_is_accepted_and_keeps_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(
+            f.call("replies --replay", "fake_checked", 0),
+            json!({"state":"checked","matched":0,"imported":0,"replay":true,"more":false,"after":null})
+        );
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
     fn an_empty_reply_scan_cannot_discard_the_saved_cursor() {
         let f = Fixture::simulated();
         f.call(&f.post(), "ok", 0);

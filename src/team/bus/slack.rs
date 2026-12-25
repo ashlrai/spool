@@ -333,7 +333,7 @@ fn accepted(
                         next > start
                     };
                     (*replay || (ordered && current >= next))
-                        && (next.is_some() || t["after"].is_null())
+                        && (*replay || next.is_some() || t["after"].is_null())
                 });
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
