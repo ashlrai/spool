@@ -1340,9 +1340,16 @@ class StorageTests(unittest.TestCase):
             free.bind(("127.0.0.1", 0))
             self.assertEqual(self.ask(free.getsockname()[1], "tags"), [])
         with patch.object(storage.http.client, "HTTPConnection") as server:
-            server.return_value.getresponse.return_value.read.return_value = b'{"models": [{"name": "m"}]}'
-            self.assertEqual(self.ask(11435, "ps"), [{"name": "m"}])
+            server.return_value.getresponse.return_value.read.return_value = b'{"models": [{"name": "m", "size": 1}]}'
+            self.assertEqual(self.ask(11435, "ps"), [{"name": "m", "size": 1}])
             server.return_value.request.assert_called_once_with("GET", "/api/ps")
+
+    def test_malformed_model_entries_from_a_server_are_skipped(self):
+        payload = (b'{"models": [null, {"name": "bad"}, {"name": "bad-size", "size": "big"},'
+                   b'{"name": "good:latest", "size": 50000}]}')
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read.return_value = payload
+            self.assertEqual(self.ask(11435, "ps"), [{"name": "good:latest", "size": 50000}])
 
     def test_a_server_of_ollama_with_null_models_says_nothing(self):
         with patch.object(storage.http.client, "HTTPConnection") as server:

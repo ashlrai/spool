@@ -284,7 +284,10 @@ def ask(port, what):
     try:
         conn.request("GET", "/api/" + what)
         models = json.loads(conn.getresponse().read())["models"]
-        return models if isinstance(models, list) else []
+        if not isinstance(models, list):
+            return []
+        return [model for model in models if isinstance(model, dict) and isinstance(model.get("name"), str)
+                and isinstance(model.get("size"), int)]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return []
     finally:
