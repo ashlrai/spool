@@ -127,7 +127,7 @@ def computer_use():
             home = Path.home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except RuntimeError:
+        except (RuntimeError, KeyError):
             pass
 
         def installed(name):
@@ -344,7 +344,7 @@ def inspect(tool, exe, folder, deadline):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
-            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+            except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
                 pass
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
