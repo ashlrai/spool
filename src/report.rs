@@ -171,6 +171,7 @@ pub fn table(report: &Value) -> String {
     let mut unobserved = vec![];
     let mut doubted = vec![];
     let mut doubted_refresh = false;
+    let mut doubted_observe = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
@@ -211,7 +212,11 @@ pub fn table(report: &Value) -> String {
                 .to_owned()
         } else if row["doubt"] == true {
             doubted.push(id.as_str());
-            doubted_refresh |= row["reads"] == true;
+            if row["reads"] == true {
+                doubted_refresh = true;
+            } else {
+                doubted_observe = true;
+            }
             "reading it once more".to_owned()
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
@@ -256,11 +261,14 @@ pub fn table(report: &Value) -> String {
         .unwrap();
     }
     if !doubted.is_empty() {
-        let how = if doubted_refresh {
-            "spool usage --refresh"
-        } else {
-            "spool observe"
-        };
+        let mut how = Vec::new();
+        if doubted_refresh {
+            how.push("spool usage --refresh");
+        }
+        if doubted_observe {
+            how.push("spool observe");
+        }
+        let how = how.join(" and ");
         write!(
             text,
             "\nEarly reset reported for {}. No units are offered until a second reading confirms it. Run {how} in a minute.",
