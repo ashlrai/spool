@@ -3348,3 +3348,35 @@ fn compute_rejects_malformed_spool_versions() {
     let local = &p.ok(&["compute"])["machines"]["local"];
     assert_eq!(local["sample"]["spool"], "1.2.3");
 }
+
+#[cfg(unix)]
+#[test]
+fn compute_rejects_disk_available_bytes_below_free_bytes() {
+    let p = Pool::new();
+    let mut bad = sample(p.now);
+    bad["disk_available_bytes"] = json!(499);
+    p.stub("ssh", &bad);
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(peer["sample"].is_null());
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid machine sample")
+    );
+    let history = json!({"machines":{"local":{"trend":[bad],"scan_failed":false}}});
+    write(&p.cache("compute", "local"), history.to_string());
+    p.reject(&["compute"], "invalid machine history");
+    for available in [500, 900] {
+        let mut good = sample(p.now);
+        good["disk_available_bytes"] = json!(available);
+        p.stub("ssh", &good);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], false);
+        assert_eq!(peer["fresh"], true);
+        assert_eq!(peer["sample"]["disk_available_bytes"], available);
+    }
+}

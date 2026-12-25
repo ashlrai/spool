@@ -174,6 +174,9 @@ impl Sample {
             && pair(self.ram_available_bytes, Some(self.ram_total_bytes))
             && pair(self.disk_free_bytes, self.disk_total_bytes)
             && pair(self.disk_available_bytes, self.disk_total_bytes)
+            && self
+                .disk_available_bytes
+                .is_none_or(|available| self.disk_free_bytes.is_some_and(|free| free <= available))
             && self.disk_total_bytes != Some(0)
             && self.disk_free_bytes.is_some() == self.disk_total_bytes.is_some()
             && pair(self.swap_used_bytes, self.swap_total_bytes)
