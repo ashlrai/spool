@@ -103,15 +103,19 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"import os
+import stat
 from pathlib import Path
 
 expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
 path = Path("slots.py")
 if path.is_symlink():
     raise SystemExit(1)
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
-    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as file:
-        actual = file.read()
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise SystemExit(1)
+        actual = file.read(len(expected) + 2)
 except OSError:
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)

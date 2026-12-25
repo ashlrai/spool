@@ -1078,3 +1078,47 @@ fn the_starter_mission_bounds_a_silent_worker_to_two_minutes() {
         serde_json::from_slice(&fs::read(root.join("kit/mission.json")).unwrap()).unwrap();
     assert_eq!(mission["timeout_ms"], json!(120_000));
 }
+
+#[cfg(unix)]
+#[test]
+fn starter_check_rejects_a_non_regular_slots_file_without_blocking() {
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    let fifo = Command::new("python3")
+        .args(["-I", "-S", "-c", "import os, sys; os.mkfifo(sys.argv[1])"])
+        .arg(kit.join("slots.py"))
+        .status()
+        .unwrap();
+    assert!(fifo.success());
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let mut child = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("starter check blocked on a FIFO slots.py");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(1));
+}
