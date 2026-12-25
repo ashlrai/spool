@@ -110,10 +110,15 @@ class Whole:
         used = bytearray(len(data))
         chosen = []
         for _, start, end, form in spans:
-            if any(used[start:end]):
-                continue
-            used[start:end] = b"\x01" * (end - start)
-            chosen.append((start, end, form))
+            free = used.find(b"\x01", start, end)
+            if free < 0:
+                free = end
+            for stop in range(free, start, -1):
+                piece = form[:stop - start]
+                if piece in self.rank:
+                    used[start:stop] = b"\x01" * (stop - start)
+                    chosen.append((start, stop, piece))
+                    break
         out, at = [], 0
         for start, end, form in sorted(chosen):
             out += [data[at:start], replace(form)]
