@@ -234,6 +234,10 @@ class ResetDue(ValueError):
     """A meter resets this minute, so its reading may be from either window."""
 
 
+class GrantMissing(ValueError):
+    """The grant table was read, but no API grant matches --grant."""
+
+
 class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
@@ -317,7 +321,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         issued[end] = (left, start, total, scopes)
         if left:
             active[end] = left * 10000 // total
-    require(matched)
+    if not matched:
+        raise GrantMissing(grant)
     if not active:
         raise NoEligibleGrant()
     first = min(active)
@@ -517,6 +522,11 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page was read, but a meter resets this minute. "
             "Refresh the page after a minute and run again."
+        )
+    except GrantMissing as error:
+        sys.exit(
+            f"No observation. The grant table was read, but no API grant named "
+            f"{str(error)!r} is visible. Select the right account or correct --grant."
         )
     except NoEligibleGrant:
         sys.exit(
