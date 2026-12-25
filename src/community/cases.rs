@@ -481,6 +481,11 @@ impl Challenge {
     fn direct(self) -> Option<Numbers> {
         let n = u8::try_from(self.n).ok()?;
         match self.rule {
+            Alias => Some([1, 2, n, n.checked_add(3)?]),
+            Busy => {
+                let a = n.checked_add(2)?;
+                Some([a, 2, a.checked_mul(2)?, a.checked_mul(4)?])
+            }
             Checks => {
                 let d = n.checked_mul(2)?;
                 Some([n.checked_mul(3)?, 2, d.checked_sub(1)?, d])
@@ -493,6 +498,7 @@ impl Challenge {
             Pause if n.is_multiple_of(2) => Some([5, 2, n / 2, 6]),
             Pause => Some([3, 2, n, 4]),
             Tie => Some([1, 2, n.checked_mul(2)?, n.checked_mul(4)?]),
+            Weekly => Some([2, 1, 2, n.checked_mul(2)?.checked_add(4)?]),
             _ => None,
         }
     }
@@ -942,6 +948,14 @@ mod tests {
             });
             assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
             assert_eq!(found, Some(c.example().unwrap()));
+        }
+    }
+
+    #[test]
+    fn remaining_hourly_examples_are_constructed_without_scanning_the_input_space() {
+        for rule in [Alias, Busy, Weekly] {
+            let (first, last) = rule.sizes();
+            direct_examples(rule, first..=last);
         }
     }
 

@@ -1076,6 +1076,39 @@ fn patch_generation_renders_the_growing_catalog_once() {
 }
 
 #[test]
+fn every_hourly_kind_has_a_direct_example() {
+    let source = include_str!("../src/community/cases.rs");
+    let direct = source
+        .split_once("fn direct(self) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n    fn search")
+        .unwrap()
+        .0;
+    let constructed = ["Alias", "Busy", "Grant", "Tie", "Weekly"]
+        .into_iter()
+        .filter(|rule| direct.contains(&format!("{rule} =>")))
+        .count();
+    assert_eq!(constructed, 5);
+}
+
+#[test]
+fn hourly_demos_return_the_direct_examples() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (id, values, before, after) in [
+        ("alias-3", [1, 2, 3, 6], [3, 1], [3, 2]),
+        ("busy-2", [4, 2, 8, 16], [0, 1], [1, 0]),
+        ("weekly-3", [2, 1, 2, 10], [1, 3], [1, 4]),
+    ] {
+        let record = cli(root, &["community", "demo", id]);
+        assert_eq!(record["values"], json!(values));
+        assert_eq!(record["evidence"]["before"], json!(before));
+        assert_eq!(record["evidence"]["after"], json!(after));
+    }
+}
+
+#[test]
 fn changed_file_demo_returns_the_direct_example() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
