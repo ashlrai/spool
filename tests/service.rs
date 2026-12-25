@@ -1208,7 +1208,10 @@ fn stopping_with_an_unreadable_record_says_how_to_begin_again() {
 
     let answer = place.json(&["service", "stop"]);
 
-    assert!(says(&answer, "summary", "The record cannot be read"), "{answer}");
+    assert!(
+        says(&answer, "summary", "The record cannot be read"),
+        "{answer}"
+    );
     assert!(says(&answer, "summary", "spool service start"), "{answer}");
     assert!(!place.at(".spool/service.json").exists());
 }
