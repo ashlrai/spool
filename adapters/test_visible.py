@@ -1335,6 +1335,15 @@ class VisibleTests(unittest.TestCase):
                 "allow Automation and JavaScript from Apple Events, and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
+    def test_non_ascii_rows_within_the_utf16_limit_are_read(self):
+        rows = [["😀" * 138 + str(i), "Active", "$4 / $10", "Feb 1, 2031"]
+                for i in range(20)]
+        text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 8192)
+        self.assertGreater(len(text.encode()), 8192)
+        self.read.return_value = (text + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
             "anthropic": [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]],
