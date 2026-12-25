@@ -360,7 +360,7 @@ def cloud():
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if re.fullmatch(MODEL, model):
+            if model not in found and re.fullmatch(MODEL, model):
                 found.add(model)
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))

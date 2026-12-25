@@ -623,6 +623,14 @@ print(commands[tuple(sys.argv[2:])])
             )
         client.request.assert_called_once()
 
+    def test_duplicate_cloud_models_are_matched_once(self):
+        client = self.reply(200, [{"id": MODEL}] * 100)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+        self.assertLess(match.call_count, 10)
+        client.request.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
