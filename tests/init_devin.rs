@@ -137,6 +137,41 @@ fn console_all_in_spends_the_whole_observed_credit_window() {
         serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
     assert!(pool["groups"]["anthropic"]["limit"].is_null(), "{pool}");
     assert_eq!(pool["windows"]["anthropic-grant"]["limit"], json!(10_000));
+    let argv = pool["resources"]["claude-console"]["command"]
+        .as_array()
+        .unwrap();
+    assert!(!argv.contains(&json!("--replace")));
+
+    let opted_in = home.join("opted-in");
+    fs::create_dir(&opted_in).unwrap();
+    invoke(
+        &opted_in,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+            "--replace",
+        ],
+        0,
+    );
+    let pool: Value =
+        serde_json::from_slice(&fs::read(opted_in.join("kit/pool.json")).unwrap()).unwrap();
+    let argv = pool["resources"]["claude-console"]["command"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        argv.iter()
+            .filter(|arg| arg.as_str() == Some("--replace"))
+            .count(),
+        1
+    );
+    assert_eq!(argv.last().unwrap().as_str(), Some("--replace"));
 }
 
 #[cfg(unix)]

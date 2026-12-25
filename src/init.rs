@@ -559,7 +559,6 @@ fn console_worker(
                 "--model",
                 model,
                 "--allow-remote",
-                "--replace",
             ]
             .map(String::from)
             .to_vec(),
@@ -986,11 +985,6 @@ pub fn init(options: Options) -> Result<Value> {
             }
         }
     }
-    if replace {
-        for worker in pool.resources.values_mut() {
-            worker.command.push("--replace".into());
-        }
-    }
     let mut told = String::new();
     if let Some(project) = &project {
         ensure!(
@@ -1075,6 +1069,11 @@ pub fn init(options: Options) -> Result<Value> {
             anthropic_model.as_deref().unwrap(),
             all_in,
         )?;
+    }
+    if replace {
+        for worker in pool.resources.values_mut() {
+            worker.command.push("--replace".into());
+        }
     }
     pool.validate()?;
     let team = pool.actions.get("team");
