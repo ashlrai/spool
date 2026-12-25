@@ -803,7 +803,17 @@ class PeerSetupTests(unittest.TestCase):
         ]
         for path in keep:
             path.write_bytes(b"keep")
-        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        original = peer.DIGEST
+        matched = []
+
+        class Probe:
+            def fullmatch(self, text):
+                matched.append(text)
+                return original.fullmatch(text)
+
+        with patch.object(peer, "DIGEST", Probe()):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertNotIn(stale.name[14:] * 2, matched)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, *keep})
         for path in keep:
             self.assertEqual(path.read_bytes(), b"keep")

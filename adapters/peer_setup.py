@@ -20,6 +20,7 @@ BESIDE = "fence.py"
 FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
+TOKEN = re.compile("[a-f0-9]{32}")
 RENAME = {}
 
 
@@ -289,7 +290,7 @@ def setup(worker_sha256, expected, payload_hex):
             with os.scandir(folder) as entries:
                 for entry in entries:
                     name = entry.name
-                    stale_stage = name.startswith(".worker-stage-") and DIGEST.fullmatch(name[14:] * 2)
+                    stale_stage = name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
                     old_backup = (name != backup_name
                                   and name.startswith(".worker-") and name.endswith(".bak")
                                   and DIGEST.fullmatch(name[8:-4]))
