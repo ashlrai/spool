@@ -150,8 +150,17 @@ pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
 }
 
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
+    scan_with_hash(pool, state, hosts, refresh, hash(pool).ok().as_deref())
+}
+
+fn scan_with_hash(
+    pool: &Pool,
+    state: &Path,
+    hosts: &[String],
+    refresh: bool,
+    pool_sha256: Option<&str>,
+) -> Map<Value> {
     let wanted: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
-    let pool_sha256 = hash(pool).ok();
     let mut enabled: BTreeSet<&str> = BTreeSet::new();
     let mut by_host: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
     for (worker, w) in &pool.resources {
@@ -178,7 +187,7 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         }
     }
     fleet::parallel(hosts, |host| {
-        let path = match &pool_sha256 {
+        let path = match pool_sha256 {
             Some(sha) => {
                 let check = if host == LOCAL || enabled.contains(host) {
                     Ok(())
@@ -284,6 +293,13 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let hosts = opts.scope.select(pool)?;
-    let machines = scan(pool, state, &hosts, opts.refresh);
-    Ok(json!({"version":1,"pool_sha256":hash(pool)?,"as_of":now(),"machines":machines}))
+    let pool_sha256 = hash(pool)?;
+    let machines = scan_with_hash(
+        pool,
+        state,
+        &hosts,
+        opts.refresh,
+        Some(pool_sha256.as_str()),
+    );
+    Ok(json!({"version":1,"pool_sha256":pool_sha256,"as_of":now(),"machines":machines}))
 }

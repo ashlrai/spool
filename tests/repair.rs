@@ -1459,3 +1459,51 @@ fn unpinned_verifier_executable_inside_root_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
+    let r = Repo::new();
+    let missing_abs = r.0.path().join("missing-checker.sh");
+    let root_abs = r.root();
+    for (exe, expected) in [
+        ("./missing.sh", "invalid repair verifier executable"),
+        ("src/missing.py", "invalid repair verifier executable"),
+        (
+            missing_abs.to_str().unwrap(),
+            "invalid repair verifier executable",
+        ),
+        (".", "is not a file"),
+        ("./src", "is not a file"),
+        (root_abs.to_str().unwrap(), "is not a file"),
+    ] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                exe,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains(expected) && error.contains(&format!("{exe:?}")),
+            "{exe}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

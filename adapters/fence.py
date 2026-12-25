@@ -382,7 +382,10 @@ def serve(folders, room):
                     if request is not cancelled:
                         say(request, result=result)
             if 0 in ready:
-                said = os.read(0, 1 << 16)
+                try:
+                    said = os.read(0, 1 << 16)
+                except OSError:
+                    break
                 if not said:
                     break
                 if overlong:

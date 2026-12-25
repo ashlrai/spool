@@ -510,7 +510,7 @@ def agy_models(binary, cwd, env, timeout=10):
         stop(child)
     models = {}
     place = 0
-    for match in _AGY_MODEL.finditer(said.decode()):
+    for match in _AGY_MODEL.finditer(said.decode(errors="replace")):
         name = match.group(1)
         if "orchestrator" in name:
             continue

@@ -1060,3 +1060,29 @@ fn an_unsupported_reading_version_says_so_instead_of_blaming_values_or_clock() {
         "Claude usage reading version 2 is not supported; update Spool or the browser reader"
     );
 }
+
+#[test]
+fn pool_pin_requires_a_browser_capture() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let key = hash(&p).unwrap();
+
+    for pin in [key, "stale".into()] {
+        let error = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: Some(pin),
+                all_in: false,
+            },
+            &b""[..],
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "pool pin requires a browser capture");
+    }
+}

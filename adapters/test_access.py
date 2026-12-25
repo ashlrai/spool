@@ -45,6 +45,9 @@ class Readiness(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        killpg = patch.object(access.os, "killpg", create=True)
+        self.killpg = killpg.start()
+        self.addCleanup(killpg.stop)
         for item in (patch.object(access, "SEARCH", (self.root,)),
                      patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))):
             item.start()
@@ -637,6 +640,8 @@ class Readiness(unittest.TestCase):
             code, text = access.run(exe, "codex", ("login", "status"), self.root,
                                     time.monotonic()+2)
         self.assertEqual(access.classify("codex", code, text), IN)
+        self.killpg.assert_called_once()
+        self.assertEqual(self.killpg.call_args[0][1], access.signal.SIGKILL)
 
     @unittest.skipIf(access.WINDOWS, "POSIX pipe")
     def test_posix_pipe_reads_without_spawning_a_reader_thread(self):

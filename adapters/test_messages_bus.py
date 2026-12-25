@@ -255,6 +255,24 @@ class PacketTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_scope"):
                 bus.bridge(self.args)
 
+    def test_uncertain_shortcut_says_what_happened_and_how_to_recover(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            incomplete = SimpleNamespace(returncode=1)
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus, "packet", return_value=self.row), \
+                    patch.object(bus.subprocess, "run", return_value=incomplete):
+                code, result = bus.bridge(self.args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["state"], "submitted")
+        self.assertEqual(result["shortcut"], "uncertain")
+        self.assertIn("claim was written", result["next"])
+        self.assertIn("may or may not have been sent", result["next"])
+        self.assertIn("Do not submit again", result["next"])
+        self.assertIn("queue it as a new message only if it is absent", result["next"])
+
     def test_unexpected_error_after_claim_reports_submitted(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
@@ -265,7 +283,11 @@ class PacketTests(unittest.TestCase):
                     patch.object(bus.subprocess, "run", side_effect=MemoryError):
                 self.assertEqual(bus.bridge(self.args), (2, {
                     "state": "submitted", "id": "task", "shortcut": "uncertain",
-                    "check_local_receipt": True}))
+                    "check_local_receipt": True,
+                    "next": ("The claim was written, but the Shortcut did not confirm completion, "
+                             "so the message may or may not have been sent. Do not submit again. "
+                             "Check the local receipt, then look in Messages for the reviewed text; "
+                             "queue it as a new message only if it is absent.")}))
 
     def test_submit_scans_the_body_once_and_still_rejects_a_changed_claim(self):
         with tempfile.TemporaryDirectory() as root:

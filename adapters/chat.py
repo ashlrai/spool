@@ -200,7 +200,7 @@ class Telegram:
         except (TypeError, ValueError):
             return
         with self.gate:
-            if cursor > self.after:
+            if self.after < cursor <= self.pending:
                 self.after = cursor
                 self.gate.notify_all()
 

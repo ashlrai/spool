@@ -136,7 +136,7 @@ def project(raw, plan):
                     tiers.setdefault(price, []).append(uid)
                     if price == "free":
                         free[uid] = name
-                        match = SWE.fullmatch(uid)
+                        match = SWE.fullmatch(uid) if uid.startswith("swe-") else None
                         if match:
                             key = (int(match[1]), int(match[2] or 0))
                             if match[3] not in latest or key > latest[match[3]][0]:

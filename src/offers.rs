@@ -597,6 +597,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             options.pool_sha256.is_some(),
             "browser reading requires a pool pin"
         );
+    } else {
+        ensure!(
+            options.pool_sha256.is_none(),
+            "pool pin requires a browser capture"
+        );
     }
     if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(

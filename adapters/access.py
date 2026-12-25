@@ -177,10 +177,13 @@ def run(exe, tool, args, folder, deadline):
             body = reader.result(timeout=max(0, until - time.monotonic()))
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
+        if not WINDOWS:
+            with suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
         require(status or code == 0)
         return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
     except Exception:
-        if child.returncode is None:
+        if child.returncode is None or not WINDOWS:
             with suppress(OSError):
                 child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
             with suppress(OSError, subprocess.TimeoutExpired):

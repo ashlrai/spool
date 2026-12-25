@@ -671,6 +671,18 @@ class CommandTests(unittest.TestCase):
             fence.aside(lambda: None)
         self.assertIn("watcher did not start", str(error.exception))
 
+    def test_a_reset_input_connection_stops_a_running_call(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        line = json.dumps(call).encode() + b"\n"
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""))
+        with patch("fence.Call", return_value=running), patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, ConnectionResetError(104, "Connection reset by peer")]), \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        running.read.assert_called_once_with()
+        running.result.assert_called_once_with()
+
     def test_ending_the_server_closes_and_reaps_running_calls(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="sleep 60")))
         line = json.dumps(call).encode() + b"\n"

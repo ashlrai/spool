@@ -158,9 +158,8 @@ class UsageScan:
             elif self.state == 3:
                 if byte in b" \t":
                     self.gap += 2 if byte == 9 else 1
-                elif self.gap >= 2:
-                    self.state = 4
-                    self.plan = plan_step(byte, 0)
+                    if self.gap >= 2:
+                        self.state = 4
                 else:
                     self.state = 5
             else:
