@@ -103,7 +103,7 @@ const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_
 export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.role==='reader'?'reviews':'writes'
 /** An agent at work: on what and for how long. It opens the steps, and beside it is the way to steer.
  * Between two calls the checks of its job run. */
-function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<ActivityCall>;since:number;took:string;children?:React.ReactNode}){
+function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<Pick<ActivityCall,'micro_usd'|'tokens'>>;since:number;took:string;children?:React.ReactNode}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
   const does=[children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
   return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}

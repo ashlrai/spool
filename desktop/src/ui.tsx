@@ -78,7 +78,9 @@ export function JobWorkers({job,unassigned=false}:{job:Job;unassigned?:boolean})
     const words=known?source+': '+plain(uses!.words):'Model unknown'
     const note=known?(source==='Selected'?'Selected for this call':'Named in this job receipt')+'. Not a provider confirmation.':'No attributable model in this job record'
     return <span className="inlineName" key={id} title={[name,words,known?plain(uses!.model!):null,note].filter(Boolean).join('\n')}>
-      <Brand id={known?uses!.mark??id:id} size={20}/><span><b>{name}</b><small className="modelLine"><span>{words}</span></small></span>
+      <Brand id={id} size={20}/><span><b>{name}</b>{known?<small className="modelLine">
+        <span>{source}: </span>{uses!.mark&&<Brand id={uses!.mark} size={12}/>}<span>{plain(uses!.words)}</span>
+      </small>:<>{' '}<small>Model unknown</small></>}</span>
     </span>
   })}</span>
 }

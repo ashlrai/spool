@@ -320,7 +320,8 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}
 /* The sheet of a job has what goes here; its model stays with its name. */
 @container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{flex-wrap:wrap}
-  .jobs .jobModelCompact{display:block;margin-top:4px}
+  .jobs td:first-child:has(.jobModelCompact:not(:empty)){white-space:normal}
+  .jobs .jobModelCompact{display:inline-flex;max-width:calc(100% - 4px);margin-inline-start:4px;vertical-align:top}
   .jobs .jobModelCompact:empty{display:none}
   .jobModelCompact .jobWorkers{display:flex;flex-direction:column;align-items:stretch;gap:4px}
   .jobModelCompact .jobWorkers .inlineName{display:flex;align-items:flex-start;white-space:normal}}
