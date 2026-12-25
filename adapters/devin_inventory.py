@@ -70,8 +70,11 @@ def parse_plan(text):
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plan, positive = None, False
     for line in lines:
-        head = line.lstrip(" \t✓✔")[:1].casefold()
-        if head not in ("p", "s", "l"):
+        head = line.lstrip(" \t✓✔").casefold()
+        if not (
+            head.startswith(("plan", "signed in", "logged in"))
+            or (head.startswith("status:") and ("signed in" in head or "logged in" in head))
+        ):
             continue
         match = re.match(
             r"([ \t]*plan[ \t]*:)|([ \t]*plan\b(?![ \t]*:))|"
