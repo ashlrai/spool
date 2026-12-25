@@ -357,7 +357,8 @@ impl News {
                 // A first look starts from the last two weeks, not from years
                 // of history. Later, an entry from before the last reading only
                 // means a page was edited.
-                let recent = row.at.map(|t| t >= since);
+                let row_at = row.at.map(|t| t.min(at));
+                let recent = row_at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
                 let mut title: String = row.title.chars().filter(|c| !hidden(*c)).collect();
@@ -376,7 +377,7 @@ impl News {
                         source: id.clone(),
                         // Copied into goals later, where no reader's check applies.
                         title,
-                        at: row.at,
+                        at: row_at,
                         url: safe_link(row.url, site.as_deref()),
                         text: wanted.then_some(text),
                         found_at: at,

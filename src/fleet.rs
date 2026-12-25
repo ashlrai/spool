@@ -66,7 +66,11 @@ impl Scope {
 
 pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
     ensure!(
-        host == LOCAL || hosts(pool).contains(host),
+        host == LOCAL
+            || pool
+                .resources
+                .values()
+                .any(|r| !r.disabled && r.host.as_deref() == Some(host)),
         "{host} is not local or an enabled SSH alias; use one of: {}",
         std::iter::once(LOCAL.to_owned())
             .chain(hosts(pool))

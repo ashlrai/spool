@@ -1745,6 +1745,26 @@ fn status_lists_only_followed_tools_before_any_check() {
 
 #[cfg(unix)]
 #[test]
+fn a_future_dated_entry_is_clamped_to_the_check_time() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let future = now + 365 * 86_400;
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(future);
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    let after = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let rows = view["sources"].as_array().unwrap();
+    let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+    let latest_at = ollama["latest"]["at"].as_u64().unwrap();
+    assert!(latest_at <= after, "latest_at={latest_at}, after={after}");
+    let news = saved_news(&f);
+    let saved_at = news["entries"]["a"]["at"].as_u64().unwrap();
+    assert!(saved_at <= after, "saved_at={saved_at}, after={after}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
     for bad in [
         "https://evil.example%2f.github.com/releases",

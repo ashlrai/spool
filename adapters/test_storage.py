@@ -1014,6 +1014,11 @@ class StorageTests(unittest.TestCase):
         self.pulled(beside, "plain:latest", ("a", 40_000))
         self.assertEqual(self.models()["plain:latest"]["folder"], str(beside))
 
+    def test_an_ollama_store_that_is_home_is_shortened_to_a_tilde(self):
+        self.given["OLLAMA"] = [[11435, str(self.home)]]
+        self.pulled(self.home, "plain:latest", ("a", 40_000))
+        self.assertEqual(self.models()["plain:latest"]["folder"], "~")
+
     @unittest.skipUnless(POSIX, "links")
     def test_a_model_that_omlx_links_to_counts_once_and_has_both_names(self):
         import sqlite3

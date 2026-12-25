@@ -463,7 +463,10 @@ def main():
     except Exception:
         state = "unavailable"
         details = {}
-    print(json.dumps({"state": state, "check_local_receipt": True, **details}))
+    output = {"state": state}
+    if state == "reconcile_required":
+        output["id"] = details["id"]
+    print(json.dumps({**output, "check_local_receipt": True, **details}))
     return 2
 
 

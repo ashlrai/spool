@@ -959,6 +959,19 @@ fn hourly_prompts_state_the_range_of_c_in_plain_words() {
 }
 
 #[test]
+fn hourly_prompts_state_the_range_of_a_and_b_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    for id in ["alias-1", "busy-2", "grant-2", "tie-1", "weekly-1"] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(
+            prompt.contains("per whole call (each 1 to 8)."),
+            "{id}: {prompt}"
+        );
+    }
+}
+
+#[test]
 fn non_hourly_prompts_state_their_ranges_in_plain_words() {
     let tmp = tempfile::tempdir().unwrap();
     for (id, phrase) in [

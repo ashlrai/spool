@@ -322,7 +322,7 @@ class Models:
             stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
         named = {}
         for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
-            under = store.startswith(self.home + os.sep)
+            under = store == self.home or store.startswith(self.home + os.sep)
             folder, owner = None if store == usual else ("~" + store[len(self.home):] if under else store), {}
             for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
                 top = os.path.join(store, tree)

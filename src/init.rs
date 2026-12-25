@@ -1044,7 +1044,7 @@ pub fn init(options: Options) -> Result<Value> {
         let r = pool
             .resources
             .get_mut(id)
-            .with_context(|| format!("--connect {id} requires --track {need}"))?;
+            .with_context(|| format!("--connect {id} requires --track {need} and --all-in"))?;
         ensure!(
             all_in && !pool.groups[&r.group].windows.is_empty(),
             "--connect {id} requires --track {need} and --all-in"

@@ -7,7 +7,11 @@ use std::{
     },
     hash::Hasher,
     ops::Range,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -200,8 +204,10 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     drop(valid);
     let valid = copied;
     let given = Arc::new(Mutex::new((0usize, 0usize, false)));
+    let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel::<()>();
     let now = given.clone();
+    let stopped = stop.clone();
     let worker = std::thread::spawn(move || {
         let _done = done;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -213,14 +219,20 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     read(text)
                 })
             };
-            if !valid.iter().all(|text| give(text).unwrap_or(true)) {
+            if !valid
+                .iter()
+                .all(|text| !stopped.load(Ordering::Acquire) && give(text).unwrap_or(true))
+            {
                 None
             } else {
                 let mut odd = Odd::new(5);
                 let mut text = Vec::new();
-                let took = std::iter::repeat_with(|| {
+                let took = std::iter::from_fn(|| {
+                    if stopped.load(Ordering::Acquire) {
+                        return None;
+                    }
                     odd.fill(&valid, &mut text);
-                    give(&text)
+                    Some(give(&text))
                 })
                 .flatten()
                 .take(MANY)
@@ -247,6 +259,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             progress = now;
             idle = Instant::now();
         } else if idle.elapsed() >= patience {
+            stop.store(true, Ordering::Release);
             if now.2 {
                 panic!(
                     "reader did not finish cleaning up within {} seconds after {}; make reader cleanup return",

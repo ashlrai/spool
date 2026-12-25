@@ -464,6 +464,30 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual({tool: row["state"] for tool, row in rows.items()}, states)
             self.assertEqual(scan.call_count, 1)
 
+    def test_shared_process_scan_converts_each_process_image_once(self):
+        def lookup(tool, _):
+            return u.Install(tool, "1.0.0", "homebrew-cask", self.brew / "bin" / tool, self.brew)
+
+        images = [f"/usr/bin/worker-{i}" for i in range(50)]
+        calls = []
+        convert = u.path_key
+
+        def counted(value, platform_name=None):
+            if value in images:
+                calls.append(value)
+            return convert(value, platform_name)
+
+        with (
+            patch.object(u, "APPS", {}),
+            patch.object(u, "discover", side_effect=lookup),
+            patch.object(u, "release", return_value="1.1.0"),
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "path_key", counted),
+        ):
+            rows = self.cli("--check", "--tool", "agy", "--tool", "devin", "--tool", "ollama")
+        self.assertEqual({row["state"] for row in rows.values()}, {"available"})
+        self.assertEqual(calls, images)
+
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
             patch.object(u, "process_images", side_effect=[["/usr/bin/python3"], ["claude"]]),

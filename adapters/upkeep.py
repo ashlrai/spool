@@ -684,6 +684,10 @@ def process_images(cwd):
     return raw.decode("utf-8", "replace").splitlines()
 
 
+def process_keys(cwd):
+    return [path_key(image.strip()) for image in process_images(cwd)]
+
+
 def shared_scan():
     # Tools checked together can share one process list. An update never uses
     # it: apply takes a fresh list immediately before each change.
@@ -693,7 +697,7 @@ def shared_scan():
     def scan(cwd):
         with lock:
             if not scans:
-                scans.append(background(process_images, cwd))
+                scans.append(background(process_keys, cwd))
         return scans[0].result()
 
     return scan
@@ -737,10 +741,9 @@ def ensure_stopped(install, cwd, scan=None):
     prefixes = tuple(path_key(str(root)).rstrip(sep) + sep for root in roots)
     shipit = path_key(APPS[install.tool][1] + ".ShipIt") if install.app else None
     aliases = {path_key(alias) for alias in aliases}
-    images = (scan or process_images)(cwd)
+    images = (scan or process_keys)(cwd)
     require(images, "process_state_unavailable")
-    for image in images:
-        norm = path_key(image.strip())
+    for norm in images:
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
         if os.path.isabs(norm):

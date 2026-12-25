@@ -944,6 +944,20 @@ class PeerSetupTests(unittest.TestCase):
         # Once to look for an earlier one and once to verify the new one.
         self.assertEqual(reads.count(self.backup.name), 2)
 
+    def test_the_worker_is_not_reread_before_it_is_swapped(self):
+        self.prior()
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        # Once to copy the old worker and once to verify the new one.
+        self.assertEqual(reads.count("worker.py"), 2)
+
     def test_a_missing_rename_operation_is_a_value_error(self):
         import ctypes
         with patch.dict(peer.RENAME, clear=True), \
