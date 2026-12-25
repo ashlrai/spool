@@ -251,6 +251,12 @@ class PublishTests(unittest.TestCase):
         # Whoever starts it by hand decides that alone.
         self.assertEqual(self.run_all()[3], f"v{self.now}")
 
+    def test_a_malformed_loop_commit_cannot_reach_git_as_an_option(self):
+        with patch.dict(publish.os.environ, SPOOL_COMMIT="--output=/tmp/outside"):
+            with self.assertRaisesRegex(publish.ReleaseError, "SPOOL_COMMIT is not a commit hash"):
+                self.run_all()
+        self.assertFalse([d for d in self.did if "--format=%h" in d])
+
     def pull(self, number, hours, sha=NEW, home="stranger/spool", **more):
         when = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return dict(dict(number=number, title="Mine <!-- @all -->", merged_at=when, updated_at=when, merge_commit_sha=sha,

@@ -478,6 +478,40 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 """
         self.node(harness, body)
 
+    def test_label_text_is_stripped_once_for_each_text_node(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let replacements = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i;
+        nodes.push({data, length:data.length, parentElement:root});
+    }
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const original = String.prototype.replace;
+    String.prototype.replace = function(search, replacement) {
+        replacements++;
+        return original.call(this, search, replacement);
+    };
+    const result = BODY;
+    String.prototype.replace = original;
+    return {replacements, result};
+}
+const {replacements, result} = capture();
+if (result !== "[]") process.exit(1);
+if (replacements !== 20) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_capture_reuses_one_range_across_text_nodes(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""

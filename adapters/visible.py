@@ -80,8 +80,9 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        const label = match ? null : line.replace(/:$/, '');
         const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(line.replace(/:$/, ''));
+                             : namePattern.test(label);
         const skip = !usable || line.length > 160 ||
             !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]');
         // With no label waiting, skipped text changes nothing and needs no layout read.
@@ -99,7 +100,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             r.right > innerWidth || r.bottom > innerHeight) continue;
         if (hidden(el) || blank.get(el)) continue;
         if (!match) {
-            previous = {text:line.replace(/:$/, ''), el:el, rect:r};
+            previous = {text:label, el:el, rect:r};
             continue;
         }
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);

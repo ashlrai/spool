@@ -699,6 +699,26 @@ class UpkeepTests(unittest.TestCase):
         release.assert_called_once()
         restart.assert_not_called()
 
+    def test_ambiguous_cask_receipt_blocks_a_downloaded_self_update(self):
+        app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        for receipt in ("1.261210,122", "1.261214,123"):
+            (cask / receipt).mkdir(parents=True)
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
+        image = str(app / "Contents/MacOS/main")
+        with (
+            patch.object(u, "process_images", return_value=[image]),
+            patch.object(
+                u,
+                "restart",
+                return_value=u.report("updated", "verified", None, "1.261220"),
+            ) as restart,
+        ):
+            row = self.cli("--apply", "--tool", "claude-duet")["claude-duet"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "manager_version_mismatch"))
+        restart.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"

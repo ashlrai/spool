@@ -295,9 +295,8 @@ def decide(failing, issues, link):
 
 
 def github(route, *options, **more):
-    done = subprocess.run(["gh", "api", f"repos/{REPO}/{route}", *options], check=True, stdout=subprocess.PIPE,
-                          encoding="utf-8", timeout=60, **more)
-    return done.stdout
+    return subprocess.check_output(["gh", "api", f"repos/{REPO}/{route}", *options],
+                                   encoding="utf-8", timeout=60, **more)
 
 
 def written(route, paginate=True):
