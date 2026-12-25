@@ -429,7 +429,7 @@ def cloud():
                 seen.add(model)
                 if re.fullmatch(MODEL, model):
                     found.add(model)
-        require(len(found) <= 128)
+                    require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
         if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):

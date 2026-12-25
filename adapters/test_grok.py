@@ -881,6 +881,15 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
 
+    def test_excess_cloud_models_stop_scanning_at_the_limit(self):
+        items = [{"id": f"grok-{index}"} for index in range(1, 513)]
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("invalid_response", []))
+        self.assertLess(match.call_count, 200)
+        client.request.assert_called_once()
+
     def test_a_stalled_cloud_connection_is_reported_as_timeout(self):
         for error in (TimeoutError(), concurrent.futures.TimeoutError()):
             future = Mock()
