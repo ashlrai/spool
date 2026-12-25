@@ -254,7 +254,7 @@ def project(result, op, actor, scope, offset):
     revision = result["revision"]
     require(number(revision, 1))
     if op not in READS:
-        require(result["agent"] == actor and result["enabled"] is True and result["share_all"] is True)
+        require(result.get("agent", actor) == actor and result["enabled"] is True and result["share_all"] is True)
         return {"ok": True, "revision": revision}
     require(result["agent"] == actor)
     total = result["total"]
@@ -285,7 +285,7 @@ def project(result, op, actor, scope, offset):
     return page
 
 
-def proposal_view(row, actor, proposal, fields, body):
+def proposal_view(row, actor, proposal, fields):
     # Never forward a larger envelope, another task or a private path.
     common = {"version", "agent", "id", "request_sha256"}
     require(isinstance(row, dict) and number(row.get("version"), 1, 1)
@@ -295,7 +295,7 @@ def proposal_view(row, actor, proposal, fields, body):
         require(row.keys() == common | {"status", "submission_sha256", "replayed"}
                 and row["request_sha256"] == fields["request_sha256"]
                 and row["status"] == "submitted" and type(row["replayed"]) is bool
-                and row["submission_sha256"] == hashlib.sha256(body).hexdigest())
+                and matches(row["submission_sha256"], DIGEST))
     else:
         require(row.keys() == common | {"role", "goal", "files", "writable"} and row["role"] == "writer"
                 and visible(row["goal"]) and row["goal"].strip() and len(row["goal"].encode()) <= 65536)
@@ -363,7 +363,7 @@ class Native:
                 return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
-                return proposal_view(row, self.actor, self.proposal, fields, body)
+                return proposal_view(row, self.actor, self.proposal, fields)
             page = project(row, command[0], self.actor, self.scope, fields.get("offset", 0))
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page

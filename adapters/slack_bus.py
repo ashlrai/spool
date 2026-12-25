@@ -70,21 +70,13 @@ def service_time(header):
 
 
 
-_CONTEXT = None
 _CONNECTION = None
-
-
-def _context():
-    global _CONTEXT
-    if _CONTEXT is None:
-        _CONTEXT = trust()
-    return _CONTEXT
 
 
 def _connection():
     global _CONNECTION
     if _CONNECTION is None:
-        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_context())
+        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
     return _CONNECTION
 
 
@@ -392,8 +384,9 @@ def receive(local, token, msg, after=None, replay=False):
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
     rows = data.get("messages")
-    check(isinstance(rows, list) and 0 < len(rows) <= 16
-          and isinstance(rows[0], dict) and rows[0].get("ts") == thread)
+    # Slack leaves out what is not after `oldest`, and that can be the parent too.
+    check(isinstance(rows, list) and len(rows) <= 16
+          and ("oldest" in args or rows and isinstance(rows[0], dict) and rows[0].get("ts") == thread))
     receipts = []
     senders = {}
     for index, row in enumerate(rows):

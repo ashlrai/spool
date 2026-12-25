@@ -553,7 +553,7 @@ def api(auth, method, params):
         other = dict(sent,ts=stamp[:-6]+'100002',user='U1111111111')
         if mode=='older':
             assert 'oldest' not in params
-            return dict(messages=[older],has_more=True)
+            return dict(messages=[dict(ts=stamp),older],has_more=True)
         if mode=='batch':
             return dict(messages=[other,sent])
         if mode=='other' or mode.startswith('other:'):

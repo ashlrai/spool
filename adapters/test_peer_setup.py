@@ -178,8 +178,10 @@ class PeerSetupTests(unittest.TestCase):
         name = f"spool-home/worker-{os.getpid()}.py"
         with patch.object(peer, "WORKER", name.rpartition("/")[2]), patch.dict(os.environ, {"PATH": os.defpath}):
             self.assertFalse(self.works())
-            child = subprocess.Popen([sys.executable, "-c", "input()", name], stdin=subprocess.PIPE)
+            child = subprocess.Popen([sys.executable, "-c", "print(flush=True); input()", name],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             try:
+                child.stdout.readline()  # Linux can show no arguments at first.
                 self.assertTrue(self.works())
             finally:
                 child.communicate(b"\n")

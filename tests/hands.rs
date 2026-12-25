@@ -951,8 +951,15 @@ fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
 fn control_names_to_check_can_start_with_a_dash_on_the_command_line() {
     let project = Project::new();
     for name in ["-5 %", "--total"] {
-        let (_, _, why) =
-            project.spool(&["hands", "--worker", "maker", "check-path", "Demo", name]);
+        let (_, _, why) = project.spool(&[
+            "hands",
+            "--worker",
+            "maker",
+            "check-path",
+            "--",
+            "Demo",
+            name,
+        ]);
         assert!(
             why.contains("say with --in where the agent builds its apps"),
             "{name}: {why}"

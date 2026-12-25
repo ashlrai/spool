@@ -91,7 +91,7 @@ test('an imported covered case can be saved as JSON without disclosing its path 
 })
 
 for(const [challenge,values,head] of [
-  ['alias-2',[2,3,4,9],['Call allocation','Worker A','Worker B','Shared units']],
+  ['alias-2',[2,3,4,9],['Result','Calls of A','Calls of B','Shared units']],
   ['checks-3',[9,3,7,8],['Result','Checks that run','Checks that do not']],
 ] as const)test(`the evidence of ${challenge} names what it counts`,async({native,page})=>{
   const {button,dialog,picker}=await contribution(page,native)

@@ -1280,7 +1280,7 @@ fn consume(
     let (mut left, mut told) = (false, false);
     let mut final_rescan = false;
     let mut finished = 0usize;
-    let mut inbox = advance::inbox::Inbox::default();
+    let mut inbox = advance::inbox::Inbox::for_shift(queue)?;
     let places = |pool: &Pool| pool.groups.values().map(|group| group.slots as usize).sum();
     let most = |pool: &Pool| opts.jobs.map_or_else(|| places(pool), usize::from);
     let most_now = Cell::new(most(pool));
