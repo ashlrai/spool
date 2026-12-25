@@ -170,6 +170,22 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
         self.assertEqual(calls, 2)
 
+    def test_project_skips_swe_matching_for_free_models_that_cannot_be_swe(self):
+        models = [model(f"glm-{i}") for i in range(100)]
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        data = payload(family("glm", *models), family("swe", model(HIGH)))
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            report = devin.project(data, "max")
+        self.assertEqual(calls, 1)
+        self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
             payload(
