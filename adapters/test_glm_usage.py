@@ -239,6 +239,16 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_socket_timeout_is_a_timeout_where_it_is_its_own_class(self):
+        class SocketTimeout(OSError):
+            """As on Python 3.9, not a TimeoutError."""
+
+        with patch("socket.timeout", SocketTimeout):
+            for step in (self.connection.request, self.response.read):
+                step.side_effect = SocketTimeout(PRIVATE)
+                self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+                step.side_effect = None
+
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
         for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):

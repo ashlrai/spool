@@ -22,6 +22,7 @@ import json
 import os
 import re
 import signal
+import socket
 import stat
 import sys
 import time
@@ -349,7 +350,7 @@ def main(argv):
         return 0
     except QuotaError as error:
         reason = str(error)
-    except (TimeoutError, FutureTimeout):
+    except (TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
