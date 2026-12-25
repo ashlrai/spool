@@ -280,15 +280,13 @@ _SCRIPT = _JXA.replace("PROJECT_RESULT", _MATCH).replace("FIXED_PROGRAMS", json.
 def _fixed_programs():
     programs = {}
     for source, (url, _) in _PROFILES.items():
+        headers = (["Received", "State", "Balance", "Expires"] if source == "openai"
+                   else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
+        body = _METERS if source == "claude" else _TABLE.replace(
+            "HEADERS", json.dumps(headers))
         for account in ([False] if source == "claude" else [False, True]):
-            if source == "claude":
-                body = _METERS
-            else:
-                headers = (["Received", "State", "Balance", "Expires"] if source == "openai"
-                           else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
-                body = _TABLE.replace("HEADERS", json.dumps(headers))
-                body = body.replace("ACCOUNT_CHECK", _BUTTONS if account else "")
-            page = _DASHBOARD.replace("COLLECT_ROWS", body)
+            page = _DASHBOARD.replace("COLLECT_ROWS", body.replace(
+                "ACCOUNT_CHECK", _BUTTONS if account else ""))
             programs[source, account] = _JXA.replace("PROJECT_RESULT", _ROWS).replace(
                 "FIXED_PROGRAMS", json.dumps(
                     {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in url.split()}))
