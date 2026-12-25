@@ -231,16 +231,32 @@ class ComputeTests(unittest.TestCase):
         row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(row["model_servers"], [])
 
+    def test_running_parses_time_only_for_model_servers(self):
+        text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
+        text += b"\n1024 0:01.00 omlx-server\n"
+        calls = []
+        real = float
+
+        def counted(value):
+            calls.append(value)
+            return real(value)
+
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "float", counted, create=True):
+            rows = list(m.running())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+
     def test_programs_are_read_as_macos_and_linux_print_them(self):
         text = (b"  1024     0:01.50 /sbin/launchd\n1048576   90:12.42 omlx-server  -a b\n"
                 b"  2048 1-02:03:04 ollama serve\n     0 00:00:00 \n")
         with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             rows = list(m.running())
-        self.assertEqual(rows, [(1024**2, 1.5, "/sbin/launchd"), (m.GIB, 5412.42, "omlx-server  -a b"),
-                                (2 * 1024**2, 93784, "ollama serve"), (0, 0, "")])
+        self.assertEqual(rows, [(m.GIB, 5412.42, "omlx-server  -a b"),
+                                (2 * 1024**2, 93784, "ollama serve")])
 
     def test_the_list_of_programs_is_never_held_whole(self):
-        child = "for _ in range(4000): print('1024 0:01.00 cc ' + 'x' * 1000)"
+        child = "for _ in range(4000): print('1024 0:01.00 omlx-server ' + 'x' * 1000)"
         real = subprocess.Popen
 
         def ps(_command, **kwargs):
@@ -260,7 +276,7 @@ class ComputeTests(unittest.TestCase):
         events = []
 
         class Process:
-            stdout = io.BytesIO(b"1024 0:01.00 cc\n")
+            stdout = io.BytesIO(b"1024 0:01.00 omlx-server\n")
             returncode = 0
 
             def __enter__(self):
@@ -284,12 +300,12 @@ class ComputeTests(unittest.TestCase):
 
         with patch.object(m.subprocess, "Popen", return_value=Process()), \
                 patch.object(m.threading, "Timer", Timer):
-            self.assertEqual(list(m.running()), [(1024**2, 1.0, "cc")])
+            self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
         self.assertEqual(events, ["start", "wait", "cancel"])
 
         events.clear()
         bad = Process()
-        bad.stdout = io.BytesIO(b"bad line\n")
+        bad.stdout = io.BytesIO(b"bad 0:01.00 omlx-server\n")
         with patch.object(m.subprocess, "Popen", return_value=bad), \
                 patch.object(m.threading, "Timer", Timer):
             with self.assertRaises(ValueError):

@@ -267,6 +267,8 @@ def running():
             for line in ps.stdout:
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
+                if not SERVER.match(command):
+                    continue
                 days, _, clock = clock.rpartition("-")
                 seconds = 0
                 for part in clock.split(":"):
