@@ -1007,7 +1007,9 @@ fn only_enabled_peers_are_selectable_and_fleet_stays_bounded() {
         for unknown in [DISABLED, "missing.invalid"] {
             p.reject(
                 &[command, &["--host", unknown]].concat(),
-                "enabled SSH alias",
+                &format!(
+                    "{unknown} is not local or an enabled SSH alias; use one of: local, peer.invalid"
+                ),
             );
         }
         p.reject(
