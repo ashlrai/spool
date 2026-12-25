@@ -177,12 +177,7 @@ mod fleet {
             let pool_hash = crate::spec::hash(pool)?;
             Self::path_with_hash(state, pool, &pool_hash, host)
         }
-        fn path_with_hash(
-            state: &Path,
-            _: &Pool,
-            _: &str,
-            host: &str,
-        ) -> Result<PathBuf> {
+        fn path_with_hash(state: &Path, _: &Pool, _: &str, host: &str) -> Result<PathBuf> {
             Ok(state.join(host))
         }
         fn read_path(_: &Path) -> Result<Option<Self>> {
@@ -196,13 +191,7 @@ mod fleet {
         fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
             Ok(())
         }
-        fn store_with_hash(
-            &self,
-            _: &Path,
-            _: &Pool,
-            _: &str,
-            _: &str,
-        ) -> Result<()> {
+        fn store_with_hash(&self, _: &Path, _: &Pool, _: &str, _: &str) -> Result<()> {
             Ok(())
         }
     }

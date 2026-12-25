@@ -86,12 +86,7 @@ impl Snapshot for Access {
     }
 }
 
-fn report_path(
-    pool: &Pool,
-    state: &Path,
-    host: &str,
-    pool_hash: Option<&str>,
-) -> Result<PathBuf> {
+fn report_path(pool: &Pool, state: &Path, host: &str, pool_hash: Option<&str>) -> Result<PathBuf> {
     match pool_hash {
         Some(pool_hash) => Access::path_with_hash(state, pool, pool_hash, host),
         None => Access::path(state, pool, host),
@@ -155,8 +150,7 @@ fn refresh_host(
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
         ensure!(
-            Access::read_path(&path)?
-                .is_some_and(|stored| stored.observed_at == row.observed_at),
+            Access::read_path(&path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
             "sign-in check superseded"
         );
         fs::remove_file(failed)?;

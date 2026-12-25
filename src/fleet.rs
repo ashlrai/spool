@@ -191,12 +191,7 @@ pub trait Snapshot: Serialize + DeserializeOwned {
         let pool_hash = hash(pool)?;
         Self::path_with_hash(state, pool, &pool_hash, host)
     }
-    fn path_with_hash(
-        state: &Path,
-        pool: &Pool,
-        pool_hash: &str,
-        host: &str,
-    ) -> Result<PathBuf> {
+    fn path_with_hash(state: &Path, pool: &Pool, pool_hash: &str, host: &str) -> Result<PathBuf> {
         allowed(pool, host)?;
         Ok(state.join("inventory").join(format!(
             "{}-{}-{}.json",
