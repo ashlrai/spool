@@ -233,6 +233,18 @@ class ChatTests(unittest.TestCase):
         self.assertIn("cursor=PAGE2", wire.sent[1][2])
         self.assertNotIn("has_more", wire.sent[0][2])
 
+    def test_slack_does_not_advance_when_pagination_stalls(self):
+        for cursor in ("", "PAGE2"):
+            page = dict(ok=True, messages=[dict(ts="1001.000001", user=SLACK["person"], text="new")],
+                        has_more=True, response_metadata=dict(next_cursor=cursor))
+            replies = [(200, page)] if not cursor else [(200, page), (200, page)]
+            wire, on = through(*replies)
+            bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+            bot.room = "D1"
+            with on:
+                self.trouble("offline", lambda: list(bot.read()))
+            self.assertEqual(bot.after, "1000.000000")
+
     def test_slack_converts_each_timestamp_once(self):
         now = int(time.time())
         rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
