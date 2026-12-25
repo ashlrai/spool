@@ -685,6 +685,16 @@ class IncludedTests(unittest.TestCase):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
 
+    def test_duplicate_input_key_is_named(self):
+        message = (
+            "No reading. The input contains a duplicate key. "
+            "Remove it and send the included balance shown in --demo."
+        )
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        repeated = json.dumps(obj).replace('"version":', '"version":1,"version":', 1)
+        self.read(repeated.encode(), "max", error=message)
+
     def test_demo_reuses_normalized_example(self):
         calls = []
         real_normalize = desktop.normalize

@@ -53,6 +53,10 @@ class Reset(ValueError):
     pass
 
 
+class DuplicateKey(ValueError):
+    pass
+
+
 class HelperOutput(ValueError):
     pass
 
@@ -74,6 +78,10 @@ ERRORS = {
     ),
     # The input was well formed, but its balance belongs to a period that has ended.
     Reset: "No reading. A limit reset after it was read. Read the balance again.",
+    DuplicateKey: (
+        "No reading. The input contains a duplicate key. "
+        "Remove it and send the included balance shown in --demo."
+    ),
     # Missing or unconfigured Apple developer tools fail before the panel is read.
     subprocess.CalledProcessError: TOOLS_ERROR,
     FileNotFoundError: TOOLS_ERROR,
@@ -179,7 +187,8 @@ def report(rows, now, plan=None):
 def unique(pairs):
     obj = {}
     for key, value in pairs:
-        require(key not in obj)
+        if key in obj:
+            raise DuplicateKey()
         obj[key] = value
     return obj
 
