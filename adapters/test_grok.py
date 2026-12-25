@@ -678,6 +678,14 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
 
+    def test_duplicate_unmatched_cloud_models_are_scanned_once(self):
+        client = self.reply(200, [{"id": "claude-4.6-sonnet-thinking"}] * 100)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", []))
+        self.assertLess(match.call_count, 10)
+        client.request.assert_called_once()
+
     def test_a_closed_cloud_connection_is_reported_as_offline(self):
         client = self.reply(200, [{"id": MODEL}])
         client.request.side_effect = OSError("unreachable")

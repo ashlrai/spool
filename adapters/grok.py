@@ -382,12 +382,15 @@ def cloud():
         rows = payload.get("items")
         require(isinstance(rows, list) and len(rows) <= 512)
         found = set()
+        seen = set()
         for row in rows:
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if model not in found and re.fullmatch(MODEL, model):
-                found.add(model)
+            if model not in seen:
+                seen.add(model)
+                if re.fullmatch(MODEL, model):
+                    found.add(model)
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
