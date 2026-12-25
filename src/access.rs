@@ -222,13 +222,16 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                         .ok()
                         .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
                     let row = Access::read_path(&path)?;
+                    let replaced = modified(&path)
+                        .zip(modified(&failed))
+                        .is_some_and(|(a, b)| a > b);
                     let finished = match (&row, started) {
-                        (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
+                        (Some(saved), Some(prior)) if prior < u64::MAX => {
+                            saved.observed_at > prior || replaced
+                        }
                         // The unreadable sentinel is above every observation time. The replacement
                         // is the cache file written after that marker.
-                        (Some(_), Some(_)) => modified(&path)
-                            .zip(modified(&failed))
-                            .is_some_and(|(a, b)| a > b),
+                        (Some(_), Some(_)) => replaced,
                         _ => false,
                     };
                     Ok((row, finished))

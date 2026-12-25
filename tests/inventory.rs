@@ -1936,6 +1936,21 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     // A later scan recorded the previous observation, then saved this one.
     write(&marker, json!(p.now - 5).to_string());
     assert_eq!(p.ok(&["access"])["machines"]["local"]["fresh"], true);
+    write(&marker, json!(p.now).to_string());
+    write(&path, sign_ins(p.now).to_string());
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    stamp(&marker, 1_700_000_000);
+    stamp(&path, 1_700_000_010);
+    let replaced = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(replaced["scan_failed"], false);
+    assert_eq!(replaced["fresh"], true);
     // That same observation has not been replaced.
     write(&marker, json!(p.now).to_string());
     let held = &p.ok(&["access"])["machines"]["local"];
