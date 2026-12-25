@@ -452,6 +452,15 @@ class PacketTests(unittest.TestCase):
                     self.assertIn("preview", calls[0])
                     self.assertEqual(calls[1:], [[bus.SHORTCUTS, "list"]])
 
+    def test_available_does_not_check_access_before_listing_shortcuts(self):
+        name = "Spool iMessage - instinct"
+        listed = SimpleNamespace(returncode=0, stdout=name.encode("utf-8") + b"\n")
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True) as access, \
+                patch.object(bus.subprocess, "run", return_value=listed):
+            self.assertTrue(bus.available(name))
+        self.assertEqual(access.call_count, 0)
+
     def test_oversized_shortcut_list_is_not_matched(self):
         name = "Spool iMessage - instinct"
         names = b"x" * (1024 * 1024) + b"\n" + name.encode("utf-8") + b"\n"
