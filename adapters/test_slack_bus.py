@@ -250,7 +250,9 @@ class SlackTests(unittest.TestCase):
         original = {"id": ROUTE["target"], "is_member": True, "is_ext_shared": False, "is_archived": False}
         for invalid in [{"id": "C2222222222"}, {"is_member": False}, {"is_archived": True},
                         {"is_ext_shared": True}, {"is_shared": True}, {"is_org_shared": True},
-                        {"is_pending_ext_shared": True}, {"is_im": True}, {"is_mpim": True}]:
+                        {"is_pending_ext_shared": True}, {"is_im": True}, {"is_mpim": True},
+                        {"is_shared": 0}, {"is_im": []}, {"pending_shared": ""},
+                        {"connected_team_ids": {}}]:
             with patch.object(bus, "api", return_value={"channel": dict(original, **invalid)}), \
                     patch.object(bus, "identity", return_value=USER):
                 with self.assertRaisesRegex(bus.Hold, "channel_not_approved"):
