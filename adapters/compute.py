@@ -122,6 +122,42 @@ def mac_available(path):
     return value.value
 
 
+def mac_idle():
+    cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    iokit = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+    ref = c.c_void_p
+    cf.CFStringCreateWithCString.restype = ref
+    cf.CFStringCreateWithCString.argtypes = [ref, c.c_char_p, c.c_uint32]
+    cf.CFNumberGetValue.restype = c.c_bool
+    cf.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
+    cf.CFRelease.argtypes, cf.CFRelease.restype = [ref], None
+    iokit.IOServiceMatching.restype = ref
+    iokit.IOServiceMatching.argtypes = [c.c_char_p]
+    iokit.IOServiceGetMatchingService.restype = UINT
+    iokit.IOServiceGetMatchingService.argtypes = [UINT, ref]
+    iokit.IORegistryEntryCreateCFProperty.restype = ref
+    iokit.IORegistryEntryCreateCFProperty.argtypes = [UINT, ref, ref, UINT]
+    iokit.IOObjectRelease.argtypes = [UINT]
+    key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
+    service = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"IOHIDSystem"))
+    number = None
+    value = c.c_int64()
+    try:
+        if not key or not service:
+            raise ValueError
+        number = iokit.IORegistryEntryCreateCFProperty(service, key, None, 0)
+        if not number or not cf.CFNumberGetValue(number, 4, c.byref(value)) or value.value < 0:
+            raise ValueError
+        return value.value // 10**9
+    finally:
+        if number:
+            cf.CFRelease(number)
+        if key:
+            cf.CFRelease(key)
+        if service:
+            iokit.IOObjectRelease(service)
+
+
 def home():
     # HOME comes from the environment. A relative one would measure the
     # volume of the current directory, which may belong to a job.
@@ -503,6 +539,9 @@ class Mac:
 
     def idle(self):
         """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
+        direct = optional(mac_idle)
+        if direct is not None:
+            return direct
         argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
         said = ask(argv)
         return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
