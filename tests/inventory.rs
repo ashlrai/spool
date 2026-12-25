@@ -2901,3 +2901,32 @@ fn sign_in_reports_reject_a_zero_end_time() {
             .contains("could not be read")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn saved_machine_history_never_keeps_momentary_idle_seconds() {
+    let mut p = Pool::new();
+    p.config["checks"] = json!([PEER]);
+    p.save();
+    p.revision = p.ok(&["compute"])["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut row = sample(p.now);
+    row["cpu_busy_bps"] = json!(0);
+    row["disk_total_bytes"] = json!(20_u64 << 30);
+    row["disk_free_bytes"] = json!(10_u64 << 30);
+    row["disk_pressure"] = json!("normal");
+    row["idle_seconds"] = json!(10);
+    let history = json!({"machines":{(PEER):{"trend":[row.clone()],"scan_failed":false}}});
+    write(&p.cache("compute", PEER), history.to_string());
+    let offline = ["compute", "--host", PEER];
+    assert_eq!(p.ok(&offline)["machines"][PEER]["could_take"], "3 cores");
+    p.stub("ssh", &row);
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    assert_eq!(
+        p.ok(&refresh)["machines"][PEER]["could_take"],
+        "nothing, somebody is using it"
+    );
+    assert_eq!(p.ok(&offline)["machines"][PEER]["could_take"], "3 cores");
+}
