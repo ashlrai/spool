@@ -77,7 +77,7 @@ def decode(raw):
 def stamp(path):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode))
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
 
 
 def unchanged(path, before):
@@ -235,7 +235,7 @@ class Mission:
             for path in self.sources:
                 if path not in seen:
                     mark = stamp(path)
-                    require(mark[2] <= remaining)
+                    require(mark[2] <= remaining and mark[5] == 1)
                     if path not in self.cache or self.cache[path][0] != mark:
                         self.cache[path] = fingerprint(path)
                     seen[path] = self.cache[path]

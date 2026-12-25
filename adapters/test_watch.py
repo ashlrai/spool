@@ -883,6 +883,16 @@ class WatchTests(unittest.TestCase):
         pkg.symlink_to(outside)
         self.assertEqual(self.once(code=1)[0]["event"], "unstable")
 
+    def test_source_hardlink_cannot_reach_git_metadata(self):
+        git = self.root / ".git"
+        git.mkdir()
+        secret = git / "config"
+        secret.write_text("PRIVATE")
+        self.source.unlink()
+        os.link(secret, self.source)
+        self.assertEqual(self.once(code=1)[0]["event"], "unstable")
+        self.assertFalse(self.calls.exists())
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
