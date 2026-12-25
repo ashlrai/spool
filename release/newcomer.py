@@ -336,8 +336,8 @@ def received(folder):
         try:
             if not path.is_symlink() and not path.exists():
                 continue
-            if not path.resolve().is_relative_to(root):
-                raise ValueError("outside results folder")
+            if not path.resolve().is_relative_to(root / system):
+                raise ValueError("outside system folder")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)

@@ -336,6 +336,16 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(issue["body"].count("### "), 1)
             self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_a_result_symlink_cannot_read_another_systems_file(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            other = Path(room) / DEBIAN
+            other.mkdir()
+            (other / "result.json").write_text(json.dumps({"system": FEDORA, "failed": {}}), encoding="utf-8")
+            (folder / "result.json").symlink_to(other / "result.json")
+            self.assertEqual(list(newcomer.received(room)), [])
+
     def test_a_result_symlink_loop_does_not_silence_the_report(self):
         calls, log = [], io.StringIO()
 
