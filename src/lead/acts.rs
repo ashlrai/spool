@@ -146,13 +146,15 @@ impl Step {
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
 
-    /// Why only a person decides it: it can cost money, or nobody can take it back.
-    fn asks(&self, pool: &Pool, state: &Path) -> Option<&'static str> {
+    /// Why only a person decides it: it can cost money, or nobody can take it back. Or
+    /// nobody is there, and then all work would wait until somebody is.
+    fn asks(&self, pool: &Pool, state: &Path, alone: bool) -> Option<&'static str> {
         let agent = pool.resources.get(&self.to);
         match self.what.as_str() {
             "on" if agent.is_some_and(|r| pool.groups[&r.group].billing == "api") => {
                 Some("Each of its calls costs money.")
             }
+            "pause" | "stop" if alone => Some("Then nothing works until you start it again."),
             "cancel" if !queue::can_return(state, &self.to) => Some("It cannot be put back."),
             _ => None,
         }
@@ -329,6 +331,17 @@ fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()
     )
 }
 
+/// What may happen without a person.
+#[derive(Clone, Copy, Default)]
+pub(super) struct May {
+    /// Whether steps happen at once.
+    pub act: bool,
+    /// Whether it read what others wrote. Then they do not.
+    pub quoted: bool,
+    /// Whether nobody asked, so perhaps nobody is there.
+    pub alone: bool,
+}
+
 /// Do these steps, or offer them to a person. A turn that goes on after a crash does
 /// nothing twice, and one that read what others wrote does nothing by itself.
 pub(super) fn take(
@@ -336,8 +349,7 @@ pub(super) fn take(
     turn: &str,
     by: Option<&str>,
     steps: Vec<Step>,
-    act: bool,
-    quoted: bool,
+    May { act, quoted, alone }: May,
 ) -> Result<()> {
     let known = rows(state);
     for (n, step) in steps.into_iter().take(MOST).enumerate() {
@@ -353,7 +365,7 @@ pub(super) fn take(
             by: by.map(str::to_owned),
             says: String::new(),
             state: State::Offered,
-            asks: step.asks(pool, state).map(str::to_owned),
+            asks: step.asks(pool, state, alone).map(str::to_owned),
             quoted,
             failed: None,
             undo: false,

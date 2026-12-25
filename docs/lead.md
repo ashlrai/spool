@@ -136,6 +136,24 @@ answers for four weeks. A lesson from an answer that read what others wrote says
 went otherwise, without their words. `spool map decisions` lists all steps, with `as_expected`
 where that is known.
 
+## It speaks first
+
+Something [stands still](queue.md#when-everything-stands-still), and what Spool did about it
+did not end it? While a shift runs all-in, the leader then gets a turn that nobody asked for.
+It looks up why, takes the steps that help, and says all of it in one sentence. You find that
+in the app between your own questions, without a question above it. In a terminal,
+`spool lead --history --include-text` marks it with `spoke`.
+
+- It hears of each standstill once, of all new ones together, and at most three times an hour.
+- It goes to whoever has most left: plans first, own computers last, and no calls that
+  cost money. An agent that you switched off gets none of it either.
+- It leaves the place free that is kept for your questions.
+- What a check, GitHub or a program said about it is left out, as that was written by others.
+- It cannot pause the queue or end the shift by itself, because then nothing works until
+  somebody comes back. That waits in [your inbox](inbox.md).
+
+`spool inbox always still --off` turns it off, and so does its switch in the app.
+
 ## See it work
 
 You see who answers, since when, what it does right now and what it thinks, and then the
