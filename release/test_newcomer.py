@@ -112,6 +112,19 @@ class IssueTests(unittest.TestCase):
             all_bad = {s: dict.fromkeys(newcomer.STEPS, log) for s in newcomer.SYSTEMS}
             self.assertLess(len(newcomer.describe(all_bad, LINK)), 65536)
 
+    def test_the_start_of_a_long_log_is_not_read(self):
+        seen = []
+        category = newcomer.unicodedata.category
+
+        def counted(char):
+            seen.append(char)
+            return category(char)
+
+        with patch.object(newcomer.unicodedata, "category", counted):
+            shown = newcomer.tail("x" * 10000 + "\nlast", 100)
+        self.assertTrue(shown.endswith("last"))
+        self.assertLessEqual(len(seen), 100)
+
     def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
         calls = []
 
