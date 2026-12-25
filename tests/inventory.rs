@@ -2509,3 +2509,18 @@ fn a_failed_machine_scan_says_how_to_recover() {
         assert!(peer.get("scan_error").is_none());
     }
 }
+
+#[test]
+fn future_machine_samples_are_not_treated_as_recent() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    let history = json!({"machines":{
+        "local":{"trend":[sample(p.now + 3600)],"scan_failed":false},
+        (PEER):{"trend":[sample(p.now - 80)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let machines = &p.ok(&["compute", "--fleet"])["machines"];
+    assert_eq!(machines["local"]["fresh"], false);
+    assert!(machines["local"]["cpu_busy_bps"].is_null());
+    assert_eq!(machines[PEER]["fresh"], false);
+    assert_eq!(machines[PEER]["cpu_busy_bps"], 10000);
+}

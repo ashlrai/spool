@@ -216,8 +216,13 @@ impl Sample {
             .is_some_and(|age| age <= FRESH)
     }
 
+    fn recent(&self, at: u64) -> bool {
+        at.checked_sub(self.observed_at)
+            .is_some_and(|age| age <= 120)
+    }
+
     fn crowded(&self, at: u64) -> bool {
-        at.saturating_sub(self.observed_at) <= 120
+        self.recent(at)
             && (self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
                 || self
                     .load_1m
@@ -244,8 +249,9 @@ impl Machine {
     }
     /// Not older than two rounds of a shift, which takes a sample every minute.
     fn recent(&self, at: u64) -> Option<&Sample> {
-        let last = self.trend.last().filter(|_| !self.scan_failed);
-        last.filter(|s| at.saturating_sub(s.observed_at) <= 120)
+        self.trend
+            .last()
+            .filter(|s| !self.scan_failed && s.recent(at))
     }
     fn receive(&mut self, reading: Option<Sample>, at: u64) {
         self.scan_failed = true;
