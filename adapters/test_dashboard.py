@@ -689,6 +689,21 @@ class Dashboard(unittest.TestCase):
                     D["grants"]("openai", table, ZONE, NOW, None)
                 self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_empty_meter_page_names_the_missing_meter(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: []}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("no meter labeled 'This week' is visible", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_command_names_a_mapped_meter_missing_from_the_page(self):
         rows = [["Unmapped meter", "0% used", "Resets Thursday 6:00 PM"]]
         argv = [

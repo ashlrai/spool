@@ -347,7 +347,6 @@ def destinations(source, mappings):
 
 def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, mapped=None):
     windows = {}
-    require(rows)
     if mapped is None:
         mapped = destinations(source, mappings)
     if source in ("claude", "grok"):
