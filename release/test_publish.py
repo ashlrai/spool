@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -846,6 +847,16 @@ class PublishTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(f"notes file {empty} is empty", done.stderr)
         self.assertIn("run without --notes", done.stderr)
+
+    def test_cli_does_not_shadow_the_notes_formatter(self):
+        given = self.root / "notes.md"
+        given.write_text("What is new.\n", encoding="utf-8")
+        for argv in (["publish.py"], ["publish.py", "--notes", str(given)]):
+            with patch.object(sys, "argv", argv), \
+                    patch.object(sys.modules["spool_release"], "run", side_effect=publish.ReleaseError("stop")), \
+                    patch.object(sys, "exit"):
+                ns = runpy.run_path(str(publish.ROOT / "release/publish.py"), run_name="__main__")
+            self.assertTrue(callable(ns["notes"]))
 
     def test_homebrew_gets_the_version_and_four_checksums_after_the_release(self):
         before = self.brew()
