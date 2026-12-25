@@ -275,6 +275,13 @@ thread_local! {
     static LEDGER_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn update_duet(pool: &Pool, l: &mut Ledger, at: u64, p: &Panel) -> bool {
+    #[cfg(test)]
+    DUET_UPDATES.with(|count| count.set(count.get() + 1));
+    meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok()
 }
 
 fn load_offer(state: &Path) -> Result<Option<Evidence>> {
@@ -405,9 +412,7 @@ fn decide(
         } else {
             None
         };
-    let duet = coupled
-        && p.duet_valid(at)
-        && meter::duet(pool, l, at, p.observed_at, &json!(p.duet)).is_ok();
+    let duet = coupled && tracks_duet(pool) && p.duet_valid(at) && update_duet(pool, l, at, p);
     Ok((
         Evidence {
             pool_sha256: key.into(),
