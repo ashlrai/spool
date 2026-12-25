@@ -350,6 +350,47 @@ fn odd_text_generates_pieces_when_given_no_valid_examples() {
 }
 
 #[test]
+fn odd_text_reads_another_example_only_when_copying_a_word() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Counted {
+        bytes: Vec<u8>,
+        reads: Arc<AtomicUsize>,
+    }
+    impl AsRef<[u8]> for Counted {
+        fn as_ref(&self) -> &[u8] {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            &self.bytes
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let valid: Vec<Counted> = (0..8u8)
+        .map(|i| Counted {
+            bytes: vec![b'0' + i; 1024],
+            reads: reads.clone(),
+        })
+        .collect();
+    let mut lazy = false;
+    'seeds: for seed in 0..256u64 {
+        let mut rng = odd::Odd::new(seed);
+        for _ in 0..4 {
+            let before = reads.load(Ordering::Relaxed);
+            rng.text(&valid);
+            if reads.load(Ordering::Relaxed) - before == 1 {
+                lazy = true;
+                break 'seeds;
+            }
+        }
+    }
+    assert!(
+        lazy,
+        "every change read another example, even when it did not copy a word"
+    );
+}
+
+#[test]
 fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
     use std::sync::{
         Arc,

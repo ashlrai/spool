@@ -68,14 +68,14 @@ impl Odd {
             text.extend_from_slice(self.pick(valid).as_ref());
             for _ in 0..=self.below(3) {
                 let other = self.pick(valid);
-                self.change(&mut text, other.as_ref());
+                self.change(&mut text, other);
             }
         }
         text.shrink_to_fit();
         text
     }
 
-    fn change(&mut self, text: &mut Vec<u8>, other: &[u8]) {
+    fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
         let at = self.below(text.len() + 1);
         let end = (at + self.below(24)).min(text.len());
         let word = word(text, at);
@@ -93,6 +93,7 @@ impl Odd {
                 text.splice(word, self.pick(&NUMBERS).bytes());
             }
             _ => {
+                let other = (*other).as_ref();
                 let from = self::word(other, self.below(other.len() + 1));
                 text.splice(word, other[from].iter().copied());
             }
