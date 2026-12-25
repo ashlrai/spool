@@ -70,7 +70,7 @@ def forms(secret):
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
              base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
              pct("%%%02X"), pct("%%%02x")}
-    return list(found)
+    return [form for form in found if form]
 
 
 @functools.cache

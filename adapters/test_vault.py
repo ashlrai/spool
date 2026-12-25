@@ -195,6 +195,10 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "short"}])
         self.assertEqual(scrub.feed(b"short", True), b"[KEY]")
 
+    def test_an_empty_key_does_not_alter_answers(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": ""}])
+        self.assertEqual(scrub.feed(b"hello", True), b"hello")
+
     def test_a_longer_key_is_scrubbed_before_a_shorter_prefix(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "sk-real-0123"},
