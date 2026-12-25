@@ -579,9 +579,14 @@ test("nested footer pagination is matched to the containing grant table", () => 
 });
 
 test("unrelated table controls are not inspected for pagination", () => {
-  let ariaReads = 0, textReads = 0;
+  let ariaReads = 0, textReads = 0, rectReads = 0;
   const control = button("Details");
   Object.defineProperty(control, "innerText", { get() { textReads++; return "Details"; } });
+  const measure = control.getBoundingClientRect;
+  control.getBoundingClientRect = function () {
+    rectReads++;
+    return measure.call(this);
+  };
   const origGetAttr = control.getAttribute;
   control.getAttribute = function (key) {
     if (key === "aria-label") ariaReads++;
@@ -591,6 +596,7 @@ test("unrelated table controls are not inspected for pagination", () => {
   assert.deepEqual(run("openai", [button(), table(), other]), [credit]);
   assert.equal(ariaReads, 0);
   assert.equal(textReads, 0);
+  assert.equal(rectReads, 0);
 
   const inForm = element("form", {}, [element("table", {}, [button("Next page")])]);
   assert.equal(run("openai", [button(), table(), inForm]), null);
