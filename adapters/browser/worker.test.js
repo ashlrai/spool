@@ -228,6 +228,18 @@ test("a busy computer may take seconds to look at the page", async () => {
   assert.deepEqual(late.closed, [1]);
 });
 
+test("a rejected page look is retried while the owned tab stays put", async () => {
+  const w = worker({
+    read: ({ n }) => {
+      if (n === 1) throw Error("frame navigated");
+    },
+  });
+  await w.click();
+  assert.equal(w.reads.length, 3);
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("accepts Claude's usage settings fragment and refuses unrelated redirects", async () => {
   for (const path of ["#settings/usage", "#settings/profile", "#settings/usage?other", "#settings/usage/"]) {
     const w = worker({open: tab => { tab.url = redirect + path; }});
