@@ -256,7 +256,8 @@ def model_servers(programs):
 
 def running():
     # Memory in KiB, and the time as [days-][hours:]minutes:seconds.
-    command = ["ps", "-A", "-o", "rss=", "-o", "time=", "-o", "args="]
+    # Without -ww, macOS cuts long lines when there is no terminal.
+    command = ["ps", "-A", "-ww", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
     timer = None
     try:

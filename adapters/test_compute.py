@@ -255,6 +255,18 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(rows, [(m.GIB, 5412.42, "omlx-server  -a b"),
                                 (2 * 1024**2, 93784, "ollama serve")])
 
+    def test_a_long_command_is_not_cut_before_the_name_of_its_model_server(self):
+        line = ("/opt/homebrew/Cellar/python@3.12/3.12.4/Frameworks/Python.framework/Versions/3.12/"
+                "Resources/Python.app/Contents/MacOS/Python -m mlx_lm.server")
+
+        def ps(command, **_kwargs):
+            # With no terminal, macOS ps cuts the line unless told twice to be wide.
+            said = line if "-ww" in command else line[:60]
+            return listing(f"1048576 0:01.00 {said}\n".encode())
+
+        with patch.object(m.subprocess, "Popen", side_effect=ps):
+            self.assertEqual(m.model_servers(m.running()), [dict(name="MLX LM", memory_bytes=m.GIB, cpu_ms=1000)])
+
     def test_the_list_of_programs_is_never_held_whole(self):
         child = "for _ in range(4000): print('1024 0:01.00 omlx-server ' + 'x' * 1000)"
         real = subprocess.Popen
