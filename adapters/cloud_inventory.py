@@ -284,7 +284,7 @@ def inspect(tool, exe, folder, deadline):
         try:
             if path[0] in commands:
                 return help_for(*path)
-        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
+        except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         return set(), set()
 

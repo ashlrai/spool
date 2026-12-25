@@ -796,6 +796,11 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
         self.assertFalse(any("relative" in str(file) for file in checked))
 
+    def test_optional_help_runtime_error_does_not_lose_probe_result(self):
+        top = "Commands:\n  exec   Run non-interactively"
+        row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
 
 if __name__ == "__main__":
     unittest.main()
