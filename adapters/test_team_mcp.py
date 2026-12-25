@@ -201,12 +201,12 @@ class Wire(unittest.TestCase):
                                dict(submission_sha256="bad"), dict(submission_sha256="c"*64),
                                dict(edits=fields["edits"])])
         ]:
-            self.assertEqual(m.proposal_view(row, "alice", "repair", args), row)
+            self.assertEqual(m.proposal_view(row, "alice", "repair", args, body), row)
             for change in invalid + [dict(id="other"), dict(agent="other"), dict(version=True),
                                      dict(request_sha256="bad"), dict(extra="PRIVATE")]:
                 with self.subTest(change=list(change)), self.assertRaises(ValueError):
-                    m.proposal_view(dict(row, **change), "alice", "repair", args)
-        self.assertTrue(m.proposal_view(dict(receipt, replayed=True), "alice", "repair", fields)["replayed"])
+                    m.proposal_view(dict(row, **change), "alice", "repair", args, body)
+        self.assertTrue(m.proposal_view(dict(receipt, replayed=True), "alice", "repair", fields, body)["replayed"])
 
     def test_proposal_launch_and_direct_native_calls_preserve_authority(self):
         options = dict(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=False,
@@ -276,7 +276,8 @@ print(json.dumps(packet))
         receipt = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE,
                        submission_sha256=hashlib.sha256(body).hexdigest(), status="submitted",
                        replayed=False)
-        with patch.object(subprocess, "Popen") as run, patch.object(m, "source_map", wraps=m.source_map) as scan:
+        with patch.object(subprocess, "Popen") as run, patch.object(m, "source_map", wraps=m.source_map) as scan, \
+                patch.object(m, "encode", wraps=m.encode) as encoded:
             child = run.return_value
             child.stdout.read.return_value = m.encode(receipt)
             child.wait.return_value = child.poll.return_value = 0
@@ -284,6 +285,7 @@ print(json.dumps(packet))
         self.assertEqual([p["result"]["isError"] for p in replies], [False] * 3)
         self.assertEqual(run.call_count, 3)
         self.assertEqual(scan.call_count, 3)
+        self.assertEqual(sum("edits" in c.args[0] for c in encoded.call_args_list), 3)
         child.stdin.write.assert_called_with(m.encode(dict(version=1, **fields)))
 
     def test_embedded_python_fits_a_windows_command_line(self):

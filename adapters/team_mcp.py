@@ -285,14 +285,13 @@ def project(result, op, actor, scope, offset):
     return page
 
 
-def proposal_view(row, actor, proposal, fields):
+def proposal_view(row, actor, proposal, fields, body):
     # Never forward a larger envelope, another task or a private path.
     common = {"version", "agent", "id", "request_sha256"}
     require(isinstance(row, dict) and number(row.get("version"), 1, 1)
             and row.get("agent") == actor and row.get("id") == proposal
             and matches(row.get("request_sha256"), DIGEST) and len(encode(row)) <= PROPOSAL_LIMIT)
     if fields:
-        body = encode(dict(version=1, **fields))
         require(row.keys() == common | {"status", "submission_sha256", "replayed"}
                 and row["request_sha256"] == fields["request_sha256"]
                 and row["status"] == "submitted" and type(row["replayed"]) is bool
@@ -364,7 +363,7 @@ class Native:
                 return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
-                return proposal_view(row, self.actor, self.proposal, fields)
+                return proposal_view(row, self.actor, self.proposal, fields, body)
             page = project(row, command[0], self.actor, self.scope, fields.get("offset", 0))
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page
