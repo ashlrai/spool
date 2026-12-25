@@ -519,6 +519,26 @@ class Integrations(unittest.TestCase):
             {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 2},
         )
 
+    def test_unknown_codex_plugins_ignore_non_boolean_enabled_values(self):
+        codex = {
+            "marketplaces": [
+                {
+                    "name": PRIVATE,
+                    "plugins": [
+                        CODEX_PLUGIN,
+                        dict(CODEX_PLUGIN, name=PRIVATE, enabled=None),
+                        {"name": PRIVATE, "installed": True},
+                    ],
+                }
+            ]
+        }
+        result = scan.codex_plugins(codex)
+        self.safe({"codex": result})
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 2},
+        )
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_unknown_cli_and_failures_do_not_echo_errors_or_arguments(self):
         with patch("integrations.run_cli", return_value=b"not a supported command") as cli:

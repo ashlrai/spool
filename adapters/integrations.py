@@ -230,8 +230,12 @@ def codex_plugins(result):
 
     def project(row):
         require(row["installed"] is True)
-        require(isinstance(row["name"], str) and type(row["enabled"]) is bool)
-        return item(label(row["name"]), enabled=row["enabled"])
+        require(isinstance(row["name"], str))
+        key = label(row["name"])
+        if key is None:
+            return item(None)
+        require(type(row.get("enabled")) is bool)
+        return item(key, enabled=row["enabled"])
 
     return collect(rows, project)
 
