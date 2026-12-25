@@ -663,16 +663,12 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
 }
 
 fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Result<Value> {
-    let key = pool_hash(pool)?;
     match (options.capture, options.pool_sha256.as_deref()) {
         (true, _) if options.refresh => {
             bail!("cannot combine a browser capture with a native refresh")
         }
         (true, None) => bail!("browser reading requires a pool pin"),
         (false, Some(_)) => bail!("pool pin requires a browser capture"),
-        (true, Some(pin)) if pin != key => bail!(
-            "pool changed since this browser reading started; review the pool and take a new reading"
-        ),
         _ => {}
     }
     ensure!(
@@ -688,12 +684,22 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         "free weekly reset requires a native refresh with --all-in"
     );
     let supported = account(pool);
-    let evidence = if options.refresh || options.capture {
+    if options.refresh {
         ensure!(supported, "Track the Claude weekly subscription first");
         ensure!(
             !options.redeem_free || meter::collected_by(pool, "claude", WEEK),
             "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
         );
+    }
+    let key = pool_hash(pool)?;
+    if let Some(pin) = options.pool_sha256.as_deref() {
+        ensure!(
+            pin == key,
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
+        ensure!(supported, "Track the Claude weekly subscription first");
+    }
+    let evidence = if options.refresh || options.capture {
         let redeem = cfg!(target_os = "macos") && options.redeem_free;
         let mut saved = None;
         let mut updated = false;

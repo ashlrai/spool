@@ -1854,3 +1854,17 @@ fn a_paused_short_command_does_not_restart_endless_commands_every_second() {
     assert_eq!(place.events("upkeep").len(), before);
     place.end();
 }
+
+#[test]
+fn a_running_supervisor_stops_cleanly_if_its_record_becomes_unreadable() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let child = place.pid("usage");
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+    place.until("end", || !place.ended().is_empty() && !kill(child, 0));
+    assert_eq!(place.ended(), "0\n");
+    let rows = place.events("unreadable");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(says(&rows[0], "error", "service.json"), "{rows:?}");
+    place.end();
+}

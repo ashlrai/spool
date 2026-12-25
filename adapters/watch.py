@@ -50,18 +50,17 @@ def locate(path, kind):
         raise Refused("missing", kind) from None
 
 
-def contained(parent, name, kind, cache=None):
+def contained(parent, name, kind, cache):
     candidate = parent / name
     key = (parent, candidate)
     resolved = candidate.resolve()
     require(resolved.is_relative_to(parent))
-    if cache is not None and key in cache and cache[key][1] == resolved:
-        return cache[key]
+    if cache.get(key) == resolved:
+        return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
     if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
         raise Refused("invalid", "mission")
-    if cache is not None:
-        cache[key] = candidate, found
+    cache[key] = found
     return candidate, found
 
 
@@ -162,8 +161,10 @@ class Pins:
         return target
 
     def check(self, keys=None, root_keys=None):
-        for path in (self.roots if root_keys is None else root_keys):
-            root, inode = self.roots[path]
+        roots = self.roots.items() if root_keys is None else [
+            (key, self.roots[key]) for key in root_keys
+        ]
+        for path, (root, inode) in roots:
             try:
                 # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
                 if (found := directory(root)) != inode or (
@@ -173,8 +174,10 @@ class Pins:
                     self.roots[path] = root, found
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", "source_root") from None
-        for path in (self.files if keys is None else keys):
-            target, before, digest, kind = self.files[path]
+        files = self.files.items() if keys is None else [
+            (key, self.files[key]) for key in keys
+        ]
+        for path, (target, before, digest, kind) in files:
             try:
                 changed = not unchanged(target, before)
                 if not changed and path != target:

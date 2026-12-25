@@ -811,10 +811,10 @@ def main(argv=()):
     try:
         print(payload)
         sys.stdout.flush()
-    except OSError as error:
+    except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
             reason = "the reader closed the pipe"
-        elif error.errno == errno.ENOSPC:
+        elif getattr(error, "errno", None) == errno.ENOSPC:
             reason = "the output device is full"
         else:
             reason = "the output is not writable"

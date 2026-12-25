@@ -703,7 +703,9 @@ class Storage:
                         raise PermissionError(name)
                 if row.active or row.key != was[0] or row.used > was[1]:
                     raise PermissionError(name)
-            except OSError:
+            except OSError as error:
+                if isinstance(error, TimeoutError):
+                    self.complete = False
                 if not os.path.lexists(name):
                     os.rename(aside, name)
                 return 0

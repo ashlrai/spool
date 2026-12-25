@@ -1206,6 +1206,17 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.main(), 1)
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
 
+    def test_an_already_closed_output_is_explained_instead_of_crashing(self):
+        closed = io.StringIO()
+        closed.close()
+        err = io.StringIO()
+        with patch.object(m.sys, "stdout", closed), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the output is not writable.\n")
+
     def test_a_closed_pipe_is_explained_instead_of_crashing(self):
         class Closed:
             def write(self, _text):

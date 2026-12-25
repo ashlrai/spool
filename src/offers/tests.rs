@@ -1596,3 +1596,166 @@ fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
         assert!(victim.exists());
     }
 }
+
+#[test]
+fn rejected_offer_checks_do_not_hash_the_pool() {
+    let (p, _, _) = fixture();
+    let mut unsupported = p.clone();
+    unsupported
+        .groups
+        .get_mut("claude")
+        .unwrap()
+        .windows
+        .retain(|id| id != WEEK);
+    unsupported.validate().unwrap();
+    let without_collector: Pool = serde_json::from_value(json!({
+        "version": 1,
+        "default": "solo",
+        "windows": {
+            "claude-week": {"kind": "observed", "limit": 100, "max_age_seconds": 600},
+            "claude-short": {"kind": "observed", "limit": 100, "max_age_seconds": 600},
+            "fable": {"kind": "observed", "limit": 100, "max_age_seconds": 600}
+        },
+        "groups": {"claude": {"windows": [WEEK, "claude-short"], "billing": "subscription", "limit": 500, "slots": 2}},
+        "resources": {"writer": {"group": "claude", "command": ["writer"], "context_bytes": 5000, "units": 3, "windows": ["fable"]}},
+        "actions": {"solo": {"writer": "writer"}},
+        "collectors": {"claude": {"command": ["read"], "windows": ["claude-short", "fable"]}}
+    }))
+    .unwrap();
+    without_collector.validate().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            &p,
+            Options {
+                refresh: true,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some("pin".into()),
+                all_in: false,
+            },
+        ),
+        (
+            &p,
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: None,
+                all_in: false,
+            },
+        ),
+        (
+            &p,
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: Some("pin".into()),
+                all_in: false,
+            },
+        ),
+        (
+            &p,
+            Options {
+                refresh: true,
+                redeem_free: false,
+                open_usage: true,
+                behind: true,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+        ),
+        (
+            &p,
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: true,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+        ),
+        (
+            &p,
+            Options {
+                refresh: true,
+                redeem_free: true,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+        ),
+        (
+            &unsupported,
+            Options {
+                refresh: true,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: false,
+            },
+        ),
+        (
+            &without_collector,
+            Options {
+                refresh: true,
+                redeem_free: true,
+                open_usage: false,
+                behind: false,
+                capture: false,
+                pool_sha256: None,
+                all_in: true,
+            },
+        ),
+    ];
+
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..3 {
+        for (pool, options) in &cases {
+            let options = Options {
+                refresh: options.refresh,
+                redeem_free: options.redeem_free,
+                open_usage: options.open_usage,
+                behind: options.behind,
+                capture: options.capture,
+                pool_sha256: options.pool_sha256.clone(),
+                all_in: options.all_in,
+            };
+            assert!(run_with(pool, dir.path(), options, &b""[..]).is_err());
+        }
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+
+    let report = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+        &b""[..],
+    )
+    .unwrap();
+    assert_eq!(report["pool_sha256"], hash(&p).unwrap());
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
+}

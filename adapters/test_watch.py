@@ -415,6 +415,16 @@ class WatchTests(unittest.TestCase):
         finally:
             self.controller.chmod(mode)
 
+    def test_missing_check_key_leaves_earlier_pins_unchanged(self):
+        pins = watch.Pins()
+        pins.pin(self.pool, "pool")
+        before = pins.files[self.pool]
+        info = self.pool.stat()
+        os.utime(self.pool, (info.st_atime + 2, info.st_mtime + 2))
+        with self.assertRaises(KeyError):
+            pins.check([self.pool, self.root / "missing"])
+        self.assertEqual(pins.files[self.pool], before)
+
     def test_unrunnable_spool_is_named(self):
         for content in ("not an executable\n", "#!/nonexistent/spool-interpreter\n"):
             with self.subTest(content=content):

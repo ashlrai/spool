@@ -516,9 +516,15 @@ fn used(pool: &Pool) -> BTreeSet<&'static str> {
 }
 
 fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Value> {
+    let unknown: Vec<_> = source
+        .iter()
+        .map(String::as_str)
+        .filter(|id| known(id).is_none())
+        .collect();
     ensure!(
-        source.iter().all(|id| known(id).is_some()),
-        "unknown source, choose from {}",
+        unknown.is_empty(),
+        "unknown source: {}; choose from {}",
+        unknown.join(", "),
         SOURCES.iter().map(|s| s.id).collect::<Vec<_>>().join(", ")
     );
     let chosen = !source.is_empty();

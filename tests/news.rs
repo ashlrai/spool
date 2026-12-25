@@ -1814,3 +1814,14 @@ fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
         assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
     }
 }
+
+#[test]
+fn an_unknown_source_names_what_was_rejected_and_what_to_choose() {
+    let f = Factory::new();
+    let out = f.run(&["news", "check", "--source", "ollama,elsewhere"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("unknown source: elsewhere"), "{err}");
+    assert!(err.contains("choose from"), "{err}");
+    assert!(err.contains("ollama"), "{err}");
+}

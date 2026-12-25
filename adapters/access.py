@@ -107,6 +107,21 @@ def cached_search_path():
 join_search_path = cached_search_path()
 
 
+def cached_realpath():
+    cache, lock = [], Lock()
+
+    def resolve(path):
+        with lock:
+            if not cache or cache[0] != path:
+                cache[:] = [path, os.path.realpath(path)]
+            return cache[1]
+
+    return resolve
+
+
+resolve_profile = cached_realpath()
+
+
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
@@ -185,7 +200,7 @@ def run(exe, tool, args, folder, deadline):
         profile = Path.home()
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + resolve_profile(profile), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     child = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,

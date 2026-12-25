@@ -609,6 +609,21 @@ print(commands[tuple(sys.argv[2:])])
         json_scan.feed(b"  --json   Print Plan JSON\n")
         self.assertTrue(json_scan.end())
 
+    def test_oversized_help_scan_is_named_oversized(self):
+        child = Mock()
+        child.stdout = io.BytesIO(b"x" * (128 * 1024 + 1))
+        child.wait.return_value = 0
+        deadline = time.monotonic() + 5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            with self.assertRaises(grok.Problem) as caught:
+                grok.local_scan(
+                    "grok", (), str(self.root), {}, deadline, grok.UsageScan()
+                )
+        self.assertEqual(str(caught.exception), "oversized")
+
     def test_oversized_help_output_is_rejected_even_at_match_boundary(self):
         line = b"  usage    Show the plan\n"
         padding = b"x" * (128 * 1024 - len(line)) + b"\n"
@@ -632,7 +647,7 @@ print(commands[tuple(sys.argv[2:])])
             with patch("grok.subprocess.Popen", side_effect=spawn):
                 with patch("grok.stop_child"):
                     result = self.invoke(["inventory", "--usage"])
-        self.assertEqual((result["cli"], result["usage"]), ("ok", "failed"))
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
         self.assertEqual(seen, [("--version",), ("--help",)])
 
     def test_malformed_usage_json_is_reported_as_invalid_response(self):

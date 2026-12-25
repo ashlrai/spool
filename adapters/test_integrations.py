@@ -1187,7 +1187,7 @@ class Integrations(unittest.TestCase):
                 package.mkdir(parents=True)
                 (package / "package.json").write_text(PRIVATE)
                 self.assertEqual(scan.node_sdks(), scan.sdks(["openai"]))
-                self.assertEqual(check.call_count, len(scan.NODE))
+                self.assertEqual(check.call_count, 1)
 
     @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
     def test_node_sdks_never_follow_symlinked_package_or_scope_directories(self):
@@ -1209,6 +1209,50 @@ class Integrations(unittest.TestCase):
                 patch("integrations.WINDOWS", False),
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
+
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_node_sdks_never_stat_through_symlinked_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            modules = root / "lib" / "node_modules"
+            modules.mkdir(parents=True)
+            package = root / "outside-package"
+            package.mkdir()
+            (package / "package.json").write_text(PRIVATE)
+            scope = root / "outside-scope"
+            scoped = scope / "codex-sdk"
+            scoped.mkdir(parents=True)
+            (scoped / "package.json").write_text(PRIVATE)
+            (modules / "openai").symlink_to(package, target_is_directory=True)
+            (modules / "@openai").symlink_to(scope, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.stat", wraps=os.stat) as stat,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+            checked = {os.fspath(call[0][0]) for call in stat.call_args_list}
+            self.assertNotIn(os.fspath(modules / "openai" / "package.json"), checked)
+            self.assertNotIn(os.fspath(modules / "@openai" / "codex-sdk"), checked)
+            self.assertNotIn(
+                os.fspath(modules / "@openai" / "codex-sdk" / "package.json"), checked
+            )
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            outside = root / "outside-lib"
+            (outside / "node_modules").mkdir(parents=True)
+            (root / "lib").symlink_to(outside, target_is_directory=True)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.stat", wraps=os.stat) as stat,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+            checked = {os.fspath(call[0][0]) for call in stat.call_args_list}
+            self.assertNotIn(os.fspath(root / "lib" / "node_modules"), checked)
 
     @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
     def test_node_sdks_never_follow_symlinked_module_directories(self):

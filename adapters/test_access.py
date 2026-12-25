@@ -711,6 +711,23 @@ class Readiness(unittest.TestCase):
         self.assertIn('(deny file-write* (subpath (param "PROFILE")))', argv[argv.index("-p") + 1])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(folder))
 
+    def test_macos_probes_resolve_the_home_profile_once(self):
+        real = os.path.realpath
+        resolved = []
+
+        def realpath(path):
+            resolved.append(path)
+            return real(path)
+
+        with patch.object(access, "MAC", True), \
+                patch.object(access.os.path, "realpath", side_effect=realpath), \
+                patch.object(access.subprocess, "Popen",
+                             side_effect=lambda *a, **kw: Mock(returncode=0, wait=Mock(return_value=0),
+                                                               stdout=io.BytesIO(b"codex-cli 0.179.0"))):
+            for _ in range(12):
+                access.run(self.root, "codex", ("--version",), self.root, time.monotonic() + 2)
+        self.assertEqual(len(resolved), 1)
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()

@@ -248,7 +248,7 @@ def local_scan(binary, args, cwd, env, deadline, scan):
             if not chunk:
                 break
             left -= len(chunk)
-            require(left)
+            require(left, "oversized")
             scan.feed(chunk)
             if scan.done():
                 # The matched line is the evidence. Stop the CLI there.

@@ -96,7 +96,7 @@ def date_time(value, zone):
         hour % 12 + (12 if marker == "PM" else 0),
         int(minute),
     )
-    if shown not in zone_names(local, zone):
+    if shown not in zone_names(local, zone) and shown not in zone_names(local.replace(fold=1), zone):
         require(
             re.fullmatch(
                 r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-]\d{1,2}(?::\d{2})?)",
