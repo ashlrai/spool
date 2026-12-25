@@ -24,29 +24,24 @@ MAC = "~/Applications/Spool.app/Contents/MacOS/spool-desktop"
 DEBIAN = "/usr/bin/spool-desktop"
 WIN = r"%LOCALAPPDATA%\Spool\spool-desktop.exe"
 
+def on_x64_and_arm(system, *values):
+    return {f"{system} on {arch}": values for arch in ("x64", "Arm")}
+
+
 # Each system, with the shell a person has there and the place of the app, if it has
 # one. An image means a fresh container.
 SYSTEMS = {
     "macOS on Apple silicon": ("sh", None, MAC),
     "macOS on Intel": ("sh", None, MAC),
-    "Ubuntu 24.04 on x64": ("sh", None, DEBIAN),
-    "Ubuntu 24.04 on Arm": ("sh", None, DEBIAN),
-    "Ubuntu 22.04 on x64": ("sh", "ubuntu:22.04", DEBIAN),
-    "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04", DEBIAN),
-    "Debian 12 on x64": ("sh", "debian:12", DEBIAN),
-    "Debian 12 on Arm": ("sh", "debian:12", DEBIAN),
-    "Debian 11 on x64": ("sh", "debian:11", None),
-    "Debian 11 on Arm": ("sh", "debian:11", None),
-    "Alpine on x64": ("sh", "alpine:3.22", None),
-    "Alpine on Arm": ("sh", "alpine:3.22", None),
-    "Fedora on x64": ("sh", "fedora:latest", None),
-    "Fedora on Arm": ("sh", "fedora:latest", None),
-    "AlmaLinux 9 on x64": ("sh", "almalinux:9", None),
-    "AlmaLinux 9 on Arm": ("sh", "almalinux:9", None),
-    "Windows PowerShell 5.1 on x64": ("powershell", None, WIN),
-    "Windows PowerShell 5.1 on Arm": ("powershell", None, WIN),
-    "PowerShell 7 on x64": ("pwsh", None, WIN),
-    "PowerShell 7 on Arm": ("pwsh", None, WIN),
+    **on_x64_and_arm("Ubuntu 24.04", "sh", None, DEBIAN),
+    **on_x64_and_arm("Ubuntu 22.04", "sh", "ubuntu:22.04", DEBIAN),
+    **on_x64_and_arm("Debian 12", "sh", "debian:12", DEBIAN),
+    **on_x64_and_arm("Debian 11", "sh", "debian:11", None),
+    **on_x64_and_arm("Alpine", "sh", "alpine:3.22", None),
+    **on_x64_and_arm("Fedora", "sh", "fedora:latest", None),
+    **on_x64_and_arm("AlmaLinux 9", "sh", "almalinux:9", None),
+    **on_x64_and_arm("Windows PowerShell 5.1", "powershell", None, WIN),
+    **on_x64_and_arm("PowerShell 7", "pwsh", None, WIN),
 }
 
 # The line from the README, how to put Spool in the path as the installer says,
