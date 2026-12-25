@@ -606,6 +606,29 @@ test("Claude usage ignores headings, meters and offers inside unsafe containers"
   }
 });
 
+test("nested unsafe regions are climbed once however deeply they overlap", () => {
+  const depth = 32;
+  const editors = [];
+  let inner = null;
+  for (let i = 0; i < depth; i++) {
+    inner = element("div", { contenteditable: "" }, inner ? [inner] : []);
+    editors.push(inner);
+  }
+  const p = panel([week]);
+  inner.parentElement = p;
+  p.children.push(inner);
+  let climbs = 0;
+  for (const editor of editors) {
+    const parent = editor.parentElement;
+    Object.defineProperty(editor, "parentElement", {
+      configurable: true,
+      get() { climbs++; return parent; },
+    });
+  }
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(climbs, depth);
+});
+
 test("Claude usage counts only nearby ancestors of a deep meter card", () => {
   const bar = element("div", { role: "meter", "aria-valuetext": week[1] });
   const title = element("h2", {}, [], "Usage");

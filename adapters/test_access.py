@@ -526,6 +526,19 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.executable("codex"), exe)
             self.assertIsNone(access.executable("claude"))
 
+    def test_a_case_only_path_listing_difference_reaches_the_file_check(self):
+        program = "codex.exe" if access.WINDOWS else "codex"
+        (self.root / ("Codex.exe" if access.WINDOWS else "Codex")).touch()
+        entries = access.path_listings()
+        patches = (patch.object(access.PATH_LISTINGS, "current", entries, create=True),
+                   patch.object(os.path, "normcase", lambda name: name),
+                   patch.object(os.path, "isfile", return_value=True),
+                   patch.object(os, "access", return_value=True))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.assertEqual(access.executable("codex"), self.root / program)
+
     def test_repeated_path_entries_are_searched_once(self):
         folders = [self.root / "first", self.root / "second"]
         spec = importlib.util.spec_from_file_location("fresh_access", access.__file__)
@@ -802,6 +815,27 @@ class Readiness(unittest.TestCase):
         with patch.object(access.subprocess, "Popen", return_value=fake):
             text = access.run(self.root, "agy", ("--help",), self.root, time.monotonic()+2)[1]
         self.assertTrue(access.advertised(text, "agy", "login"))
+
+    def test_a_closed_report_pipe_says_the_report_could_not_be_written(self):
+        class Closed(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError()
+
+        stderr = io.StringIO()
+        patches = (patch.object(sys, "argv", [access.__file__]),
+                   patch.object(sys, "stdout", Closed()),
+                   patch.object(sys, "stderr", stderr),
+                   patch.dict(os.environ, PATH=str(self.root)))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        source = Path(access.__file__).read_text()
+        with self.assertRaises(SystemExit) as ended:
+            exec(compile(source, access.__file__, "exec"),
+                 {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
+        self.assertIn("could not write its report: standard output is closed",
+                      stderr.getvalue())
 
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],

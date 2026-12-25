@@ -371,7 +371,7 @@ def main(argv):
     try:
         newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)
-    except RuntimeError as error:
+    except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")

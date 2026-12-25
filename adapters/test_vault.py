@@ -310,6 +310,14 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(len(scrub.whole.spans(text.encode())), 1)
         self.assertEqual(scrub.feed(text.encode(), True), b"[K19]")
 
+    def test_a_shorter_key_before_an_overlapping_longer_one_is_scrubbed(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "sk-1"},
+            {"name": "MED", "secret": "sk-1234"},
+            {"name": "LONG", "secret": "23456789"},
+        ])
+        self.assertEqual(scrub.feed(b"sk-123456789", True), b"[SHORT][LONG]")
+
     def test_a_key_split_after_a_shorter_key_waits_for_the_rest(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "abc"},

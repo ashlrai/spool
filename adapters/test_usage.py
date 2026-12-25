@@ -284,6 +284,19 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         ):
             self.reject({"usage": bad}, *args)
 
+    def test_error_snapshots_never_authorize_work(self):
+        self.reject(
+            {"error": PRIVATE, "rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}},
+            *CLAUDE,
+        )
+        self.reject(
+            {"error": PRIVATE, "quota": {"bucket": {"remaining_fraction": 1, "reset_time": STAMP}}},
+            *GOOGLE,
+        )
+        muse = {"observedAtMs": int(time.time()) * 1000, "window": {"usedPercent": 0, "resetsAtMs": RESET * 1000}}
+        self.reject({"error": PRIVATE, "usage": muse}, "muse", "--map", "window=short")
+        self.reject({"usage": dict(muse, error=PRIVATE)}, "muse", "--map", "window=short")
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",

@@ -294,6 +294,7 @@ class Call:
 
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     calls, by_id, rest, cancelled = set(), {}, b"", object()
     deadlines = []
     overlong = False

@@ -238,6 +238,15 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_file(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(meta.file_type().is_file(), "invalid inventory file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 pub trait Snapshot: Serialize + DeserializeOwned {
     const NAME: &'static str;
     fn observed_at(&self) -> u64;
@@ -277,7 +286,10 @@ pub trait Snapshot: Serialize + DeserializeOwned {
             "machine clock mismatch"
         );
         ensure_dir(path)?;
-        let _lock = lock(&path.with_extension("lock"))?;
+        let lock_path = path.with_extension("lock");
+        check_file(&lock_path)?;
+        let _lock = lock(&lock_path)?;
+        check_file(path)?;
         if let Ok(Some(prev)) = Self::open(path)
             && prev.observed_at() > self.observed_at()
             && prev.observed_at().saturating_sub(now()) <= 300

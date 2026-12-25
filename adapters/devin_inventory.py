@@ -25,6 +25,7 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 8 * 1024 * 1024
+DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
@@ -219,6 +220,11 @@ def inventory(included_only=False):
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
     require(Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe")))
+    detached = (
+        {"creationflags": DETACHED_PROCESS}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
     deadline = time.monotonic() + 20
     with tempfile.TemporaryDirectory(prefix="spool-devin-") as tmp:
 
@@ -236,6 +242,7 @@ def inventory(included_only=False):
                         stdout=f,
                         stderr=subprocess.STDOUT if stderr else subprocess.DEVNULL,
                         timeout=remaining,
+                        **detached
                     )
                 except TimeoutError:
                     raise

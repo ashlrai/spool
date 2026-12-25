@@ -224,10 +224,12 @@ class Integrations(unittest.TestCase):
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),
                 patch("integrations.site.getsitepackages", return_value=[]),
-                patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as glob,
+                patch("integrations.os.scandir", wraps=os.scandir) as scandir,
+                patch("integrations.os.stat", wraps=os.stat) as stat,
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
-            self.assertEqual(glob.call_count, 1)
+            self.assertEqual(scandir.call_count, 1)
+            self.assertEqual(stat.call_count, 0)
 
     def test_python_sdks_match_mixed_case_dist_info_names(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -721,6 +723,18 @@ class Integrations(unittest.TestCase):
                 return b"Commands:\n  plugin   Manage plugins\n"
             self.assertEqual(command[1:], ["plugin", "list", "--json"])
             return b"{}"
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertEqual(cli.call_count, 2)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_timed_out_claude_plugin_list_does_not_recheck_help_options(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugin   Manage plugins\n"
+            raise FutureTimeout()
 
         with patch("integrations.run_cli", side_effect=fake_run) as cli:
             result = scan.scan("claude", "/binary", ["claude_plugins"], 1)

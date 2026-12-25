@@ -260,6 +260,7 @@ thread_local! {
     static POOL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MARKER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LEDGER_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LEDGER_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -268,6 +269,12 @@ fn load_offer(state: &Path) -> Result<Option<Evidence>> {
     #[cfg(test)]
     LEDGER_LOADS.with(|count| count.set(count.get() + 1));
     Ok(Ledger::load(state)?.claude_offer)
+}
+
+fn change_ledger(state: &Path, f: impl FnOnce(&mut Ledger) -> Result<()>) -> Result<()> {
+    #[cfg(test)]
+    LEDGER_CHANGES.with(|count| count.set(count.get() + 1));
+    store::change(state, f)
 }
 
 fn pool_hash(pool: &Pool) -> Result<String> {
@@ -303,14 +310,7 @@ fn idle(l: &Ledger) -> bool {
         .values()
         .any(|r| r.groups.iter().any(|g| g == "claude"))
 }
-fn decide(
-    pool: &Pool,
-    key: &str,
-    l: &mut Ledger,
-    p: &Panel,
-    at: u64,
-    native: bool,
-) -> Result<(Evidence, bool)> {
+fn check_panel(p: &Panel, at: u64) -> Result<()> {
     ensure!(
         p.version == 1,
         "Claude usage reading version {} is not supported; update Spool or the browser reader",
@@ -331,6 +331,17 @@ fn decide(
         p.valid(at),
         "Claude usage reading has an expired or invalid value; take a new reading"
     );
+    Ok(())
+}
+fn decide(
+    pool: &Pool,
+    key: &str,
+    l: &mut Ledger,
+    p: &Panel,
+    at: u64,
+    native: bool,
+) -> Result<(Evidence, bool)> {
+    check_panel(p, at)?;
     let saved = l.claude_offer.as_ref();
     // A saved time still in the future means the clock was set back. It
     // cannot order readings, and is never fresh enough to confirm one.
@@ -512,7 +523,7 @@ fn record_missed(state: &Path, at: u64, why: String) -> Result<()> {
     }
     #[cfg(test)]
     MISSED_WRITES.with(|count| count.set(count.get() + 1));
-    store::change(state, |ledger| {
+    change_ledger(state, |ledger| {
         ledger.claude_page = Some(Missed { at, why });
         Ok(())
     })
@@ -611,20 +622,24 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     let mut saved = None;
     if options.refresh || options.capture {
         ensure!(account(pool), "Track the Claude weekly subscription first");
-        fs::create_dir_all(state)?;
-        let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
         let redeem = cfg!(target_os = "macos")
             && options.refresh
             && options.redeem_free
             && options.all_in
             && meter::collected_by(pool, "claude", WEEK);
-        if redeem {
-            touch(state)?;
-        }
         let mut updated = false;
-        let p = if options.capture {
-            capture(input)?
+        let (p, _guard) = if options.capture {
+            let p = capture(input)?;
+            check_panel(&p, now())?;
+            fs::create_dir_all(state)?;
+            let guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+            (p, guard)
         } else {
+            fs::create_dir_all(state)?;
+            let guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+            if redeem {
+                touch(state)?;
+            }
             let parsed = panel(&options);
             if parsed.is_err() && tracks_duet(pool) {
                 let why = crate::browser::access::obstacle().unwrap_or_else(|| {
@@ -633,15 +648,16 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 record_missed(state, now(), why)?;
             }
             let parsed = parsed?;
+            check_panel(&parsed, now())?;
             updated = meter::claude(pool, state)?;
             ensure!(
                 updated || !options.redeem_free,
                 "confirm a current Claude Code balance before a reset"
             );
-            parsed
+            (parsed, guard)
         };
         let mut requested = None;
-        store::change(state, |ledger| {
+        change_ledger(state, |ledger| {
             let at = now();
             let (mut observed, current) = decide(pool, &key, ledger, &p, at, options.refresh)?;
             if observed.duet {
@@ -669,7 +685,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 .as_deref()
                 .is_ok_and(|b| b.trim_ascii() == b"submitted")
             {
-                store::change(state, |ledger| {
+                change_ledger(state, |ledger| {
                     let c = ledger
                         .claude_offer
                         .as_mut()

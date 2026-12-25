@@ -165,7 +165,9 @@ class Pins:
         for path, (root, inode) in roots:
             try:
                 # Idle ticks stat or lstat each pin once; only a changed one is resolved again.
-                if (found := directory(root)) != inode:
+                if (found := directory(root)) != inode or (
+                    path != root and directory(path) != inode
+                ):
                     require(path.resolve(strict=True) == root and found is not None)
                     self.roots[path] = root, found
             except (OSError, ValueError, RuntimeError):
@@ -176,6 +178,9 @@ class Pins:
         for path, (target, before, digest, kind) in files:
             try:
                 changed = not unchanged(target, before)
+                if not changed and path != target:
+                    info = os.stat(path)
+                    changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
                     now, current = fingerprint(target)

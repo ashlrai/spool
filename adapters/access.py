@@ -61,7 +61,7 @@ def path_listings():
         with lock:
             if parent not in cache:
                 try:
-                    cache[parent] = {os.path.normcase(entry) for entry in os.listdir(parent)}
+                    cache[parent] = {entry.casefold() for entry in os.listdir(parent)}
                 except OSError:
                     cache[parent] = None
             return cache[parent]
@@ -77,7 +77,7 @@ def executable(name):
         program = name + (".exe" if WINDOWS else "")
         candidate = parent / program
         listed = entries(parent) if entries else None
-        present = listed is None or os.path.normcase(program) in listed
+        present = listed is None or program.casefold() in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
         if present and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
@@ -368,4 +368,10 @@ if __name__ == "__main__":
               "It prints the sign-in status of each as JSON.",
               file=sys.stdout if helping else sys.stderr)
         raise SystemExit(0 if helping else 2)
-    print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
+    try:
+        print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
+    except BrokenPipeError:
+        print("access.py could not write its report: standard output is closed.", file=sys.stderr)
+        with suppress(OSError):
+            sys.stdout.close()
+        raise SystemExit(1)

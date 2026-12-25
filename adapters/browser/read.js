@@ -100,7 +100,12 @@ function readDashboard(source, account, labels, offers) {
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
       for (const u of nodes) {
-        if (u.matches(unsafe)) for (let p = u; p && p !== d; p = p.parentElement) under.add(p);
+        if (u.matches(unsafe)) {
+          for (let p = u; p && p !== d; p = p.parentElement) {
+            if (under.has(p)) break;
+            under.add(p);
+          }
+        }
       }
       return { d, nodes, under };
     });

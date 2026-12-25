@@ -268,13 +268,27 @@ def python_sdks():
         site.getusersitepackages(),
         *site.getsitepackages(),
     }
+
+    def scan(root):
+        try:
+            entries = os.scandir(root)
+        except OSError:
+            return
+        with entries:
+            for entry in entries:
+                if not os.path.normcase(entry.name).endswith(".dist-info"):
+                    continue
+                name, _, version = entry.name.lower().partition("-")
+                with suppress(OSError):
+                    if (
+                        name in PYTHON
+                        and "0" <= version[:1] <= "9"
+                        and entry.is_dir(follow_symlinks=False)
+                    ):
+                        yield PYTHON[name]
+
     return sdks(
-        PYTHON[name]
-        for root in roots
-        if root and os.path.isabs(root)
-        for path in Path(root).glob("*-[0-9]*.dist-info")
-        for name, _, version in [path.name.lower().partition("-")]
-        if name in PYTHON and "0" <= version[:1] <= "9" and real_directory(path)
+        label for root in roots if root and os.path.isabs(root) for label in scan(root)
     )
 
 
@@ -479,7 +493,7 @@ def scan(cli, binary, keys, deadline, path=None):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except FileNotFoundError:
+                except (FileNotFoundError, FutureTimeout):
                     raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without

@@ -1059,6 +1059,15 @@ class StorageTests(unittest.TestCase):
         self.pulled(self.home, "plain:latest", ("a", 40_000))
         self.assertEqual(self.models()["plain:latest"]["folder"], "~")
 
+    def test_a_launchctl_answer_that_never_comes_hides_no_ollama_models(self):
+        self.pulled(self.home / ".ollama/models", "plain:latest", ("e", 40_000))
+        error = subprocess.TimeoutExpired(["/bin/launchctl"], 10)
+        with patch.dict(os.environ, {"OLLAMA_MODELS": ""}), patch.object(storage, "MAC", True), \
+                patch.object(storage.subprocess, "run", side_effect=error):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["plain:latest"])
+        self.assertEqual(report["refused"], {})
+
     @unittest.skipUnless(POSIX, "links")
     def test_a_model_that_omlx_links_to_counts_once_and_has_both_names(self):
         import sqlite3

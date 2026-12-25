@@ -76,6 +76,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Install bubblewrap", said.getvalue())
 
+    def test_the_server_can_wait_for_the_children_it_starts(self):
+        was = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            with patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", return_value=b""):
+                fence.serve({}, 0)
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+        finally:
+            signal.signal(signal.SIGCHLD, was)
+
     def test_a_missing_folder_is_named_in_the_error(self):
         with tempfile.TemporaryDirectory() as place:
             missing = os.path.join(place, "nowhere")

@@ -1216,3 +1216,76 @@ fn a_browser_reading_cannot_clear_a_submitted_reset_hold() {
     assert_eq!(native.state(145), "observed");
     assert_eq!(native.hold("claude", 145), None);
 }
+
+#[test]
+fn invalid_browser_captures_do_not_lock_or_load_the_ledger() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+
+    let mut stale = view.clone();
+    stale.observed_at = at - 31;
+    let mut future = view.clone();
+    future.observed_at = at + 60;
+    let mut unsupported = view.clone();
+    unsupported.version = 2;
+    let mut expired = view.clone();
+    expired.reset_at = at;
+
+    let bad = [
+        serde_json::to_vec(&stale).unwrap(),
+        serde_json::to_vec(&future).unwrap(),
+        serde_json::to_vec(&unsupported).unwrap(),
+        serde_json::to_vec(&expired).unwrap(),
+    ];
+
+    LEDGER_CHANGES.with(|count| count.set(0));
+    for _ in 0..5 {
+        for payload in &bad {
+            assert!(
+                run_with(
+                    &p,
+                    dir.path(),
+                    Options {
+                        refresh: false,
+                        redeem_free: false,
+                        open_usage: false,
+                        behind: false,
+                        capture: true,
+                        pool_sha256: Some(key.clone()),
+                        all_in: false,
+                    },
+                    payload.as_slice(),
+                )
+                .is_err()
+            );
+        }
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+
+    let payload = serde_json::to_vec(&view).unwrap();
+    let report = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key),
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(report["offer"]["observed_at"], at);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+}

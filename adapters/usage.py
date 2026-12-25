@@ -337,7 +337,7 @@ def mappings_for(provider, mappings):
 
 
 def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
-    require(isinstance(data, dict))
+    require(isinstance(data, dict) and "error" not in data)
     observed = now
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
@@ -352,7 +352,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         limits = agy_limits(data, group)
     elif provider == "muse":
         limits = data["usage"]
-        require(isinstance(limits, dict))
+        require(isinstance(limits, dict) and "error" not in limits)
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
         observed = limits["observedAtMs"] // 1000
