@@ -163,7 +163,7 @@ function inventory(rows) {
     check(!prev);
     let group = groups.get(id);
     if (!group) {
-      group = { place: groups.size, entries: {} };
+      group = { place: groups.size, entries: {}, family: match[1] };
       groups.set(id, group);
     }
     seen.set(key, id);
@@ -171,10 +171,10 @@ function inventory(rows) {
   }
   check(groups.size > 0);
   const models = {};
-  for (const [id, { entries }] of groups) {
-    for (const name of [...order, id]) {
-      if (entries[name]) models[name] = entries[name];
-    }
+  for (const [id, { entries, family }] of groups) {
+    if (entries[family]) models[family] = entries[family];
+    if (entries.default) models.default = entries.default;
+    if (entries[id]) models[id] = entries[id];
   }
   return models;
 }

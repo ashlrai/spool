@@ -551,6 +551,28 @@ test("a full model list is read in one pass instead of rescanning for every mode
   });
 });
 
+test("skip names that cannot belong to a model group", async () => {
+  const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "opus");
+  let reads = 0;
+  Object.defineProperty(Object.prototype, "opus", {
+    configurable: true,
+    get() {
+      reads++;
+      return undefined;
+    },
+  });
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "opus", original);
+    else delete Object.prototype.opus;
+  }
+  assert.equal(Object.keys(sample.models.claude).length, rows.length);
+  assert.equal(reads, 0);
+});
+
 test("build the model list without rescanning every name for every model", async () => {
   const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
   const original = Map.prototype.get;
