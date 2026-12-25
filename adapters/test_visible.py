@@ -16,7 +16,9 @@ NOW = 1_798_700_000
 RESET = NOW + 1000
 AMOUNT = ["--limit-cents", "50000"]
 PRIVATE = "PRIVATE_BROWSER_DATA"
-NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
+NO_OBSERVATION = ("No visible amount matched the case-sensitive label exactly once. "
+                  "Open the exact page given by --url in the front tab, keep that tab "
+                  "focused, check the exact label given by --label, and retry.\n")
 INVALID_OPTIONS = ("The options are invalid, so the browser was not read. Run this program "
                    "with --help, correct them, and retry.\n")
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
@@ -994,6 +996,12 @@ class VisibleTests(unittest.TestCase):
         self.child.wait.return_value = 0
         self.read.return_value = b"\n"
         self.observe()
+
+    def test_no_observation_names_the_page_label_focus_and_retry(self):
+        self.read.return_value = b"\n"
+        self.observe(error=("No visible amount matched the case-sensitive label exactly once. "
+                            "Open the exact page given by --url in the front tab, keep that tab "
+                            "focused, check the exact label given by --label, and retry.\n"))
 
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
