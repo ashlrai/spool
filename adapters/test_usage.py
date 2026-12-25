@@ -1400,6 +1400,36 @@ assert sys.stdin.read() == ""
         self.assertEqual(len(models), 21)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_read_codex_validates_a_repeated_effort_once_per_model(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level} for level in ("medium", "low", "medium")
+                ],
+            }
+            for i in range(8)
+        ]
+        checked = []
+        pattern = usage._EFFORT
+
+        class Efforts:
+            def fullmatch(self, value):
+                checked.append(value)
+                return pattern.fullmatch(value)
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage, "_EFFORT", Efforts()):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 9)
+        self.assertEqual(checked, ["medium", "low"] * 8)
+
     def test_read_codex_never_validates_efforts_it_drops(self):
         rows = [
             {

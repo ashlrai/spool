@@ -449,7 +449,13 @@ def read_codex(child, *, want_models=True):
                 # Persistent works on for hours.
                 efforts = [level for level in levels if level not in ("ultra", "persistent")]
                 require(effort not in ("ultra", "persistent"))
-                require(all(isinstance(level, str) and _EFFORT.fullmatch(level) for level in (effort, *efforts)))
+                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
+                checked = {effort}
+                for level in efforts:
+                    require(isinstance(level, str))
+                    if level not in checked:
+                        checked.add(level)
+                        require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
