@@ -340,6 +340,7 @@ class Discord:
 
 class Slack:
     host, pause = "slack.com", 3
+    escaped = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
     states = {"invalid_auth": "bad_secret", "token_revoked": "bad_secret",
               "account_inactive": "bad_secret", "not_authed": "bad_secret",
               "missing_scope": "missing_scope", "user_not_found": "bad_person",
@@ -405,7 +406,7 @@ class Slack:
         if chat != self.room:
             raise ValueError("bad recipient")
         def post(part):
-            part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            part = part.translate(self.escaped)
             self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,
                      unfurl_links=False, unfurl_media=False)
 
