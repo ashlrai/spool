@@ -924,8 +924,8 @@ fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
             windows: vec![],
         },
     );
-    let worker = |host: Option<String>, target: Option<spec::Target>, disabled: bool| {
-        spec::Resource {
+    let worker =
+        |host: Option<String>, target: Option<spec::Target>, disabled: bool| spec::Resource {
             group: "plan".into(),
             host,
             command: vec!["python3".into(), "worker.py".into(), "devin".into()],
@@ -934,8 +934,7 @@ fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
             probe: false,
             capabilities: vec![],
             windows: vec![],
-        }
-    };
+        };
     pool.resources
         .insert("local".into(), worker(None, None, false));
     let mut hosts = vec!["local".to_owned()];
