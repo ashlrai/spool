@@ -1358,3 +1358,32 @@ fn upkeep_does_not_take_path_from_another_pool() {
     assert!(path.contains("/agents:"), "{path}");
     place.end();
 }
+
+#[test]
+fn a_deleted_pool_found_through_a_link_is_not_waited_for() {
+    let place = Place::new();
+    let link = place.0.path().join("link");
+    symlink(place.pool(), &link).unwrap();
+    let pool = link.join("pool.json");
+    fs::rename(place.pool(), place.0.path().join("home/away")).unwrap();
+    let args = ["--pool", pool.to_str().unwrap(), "service", "run"];
+    let mut command = place.command(&place.program(), &args);
+    let mut run = command
+        .current_dir("/")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut done = run.try_wait().unwrap();
+    while done.is_none() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(50));
+        done = run.try_wait().unwrap();
+    }
+    if done.is_none() {
+        let _ = run.kill();
+    }
+    let status = run.wait().unwrap();
+    assert!(done.is_some(), "service run is still waiting");
+    assert!(status.success());
+}

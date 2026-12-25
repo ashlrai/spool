@@ -631,12 +631,32 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     )
 }
 
+fn linked(path: &Path, links: u8) -> PathBuf {
+    if links == 0 {
+        return path.to_owned();
+    }
+    if let Ok(target) = fs::read_link(path) {
+        let base = path.parent().unwrap_or(Path::new(""));
+        let target = if target.is_absolute() {
+            target
+        } else {
+            base.join(target)
+        };
+        return linked(&target, links - 1);
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        return linked(parent, links).join(name);
+    }
+    path.to_owned()
+}
+
 /// Whether the pool is there. A disk can come later than the sign-in, but what
 /// is missing in the home folder was deleted.
 pub fn await_pool(pool: &Path) -> bool {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
-        if home.as_ref().is_some_and(|home| pool.starts_with(home)) {
+        let target = linked(pool, 40);
+        if home.as_ref().is_some_and(|home| target.starts_with(home)) {
             return false;
         }
         thread::sleep(Duration::from_secs(5));
