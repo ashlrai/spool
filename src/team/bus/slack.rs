@@ -424,6 +424,16 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             return Ok(hold("invalid_receipt"));
         }
     }
+    if token.is_none()
+        && valid_paths
+        && matches!(
+            opts.action,
+            Action::Reconcile { .. } | Action::Check { pending: true, .. }
+        )
+        && delivered(pool, &state, scope, &opts.id)
+    {
+        return Ok(hold("local_hold"));
+    }
     let Some(token) = token else {
         return Ok(hold("missing_oauth"));
     };

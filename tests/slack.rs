@@ -1048,6 +1048,20 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_confirmed_delivery_holds_reconcile_and_pending_check_before_slack_authorization() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(receipt(f.slack(&reconcile), 1), hold("local_hold"));
+        assert_eq!(receipt(f.slack("check --pending"), 1), hold("local_hold"));
+        assert_eq!(receipt(f.slack("replies"), 1), hold("missing_oauth"));
+    }
+
+    #[test]
     fn a_mismatched_reconcile_digest_reports_preview_change_before_slack_authorization() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
