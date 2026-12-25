@@ -859,6 +859,13 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(publish.ReleaseError, "lists spool twice"):
                 publish.checksums("v1.2.3")
 
+    def test_a_malformed_public_release_tag_cannot_reach_git_as_an_option(self):
+        bad = "--output=/tmp/outside"
+        self.rows, self.tags = [dict(self.draft(f"v{self.now}", False), tag_name=bad)], {bad: NEW}
+        with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
+            self.run_all()
+        self.assertFalse([d for d in self.did if d.startswith("git diff")])
+
     def test_a_malformed_tag_cannot_reach_gh_or_the_homebrew_formula(self):
         for bad in ("--help", 'v1.0.0"#{system("id")}"', "v1.0.0\n  system 'id'"):
             with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):

@@ -498,6 +498,7 @@ def publish(given, every=0, at_once=False):
     known = {r["tag_name"]: r for r in rows}
     public = [r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]]
     before = public[0] if public else None
+    require(before is None or re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
     if before:
         # The run that published it may have been cut off before this.
         head = website(known[before]) or head
