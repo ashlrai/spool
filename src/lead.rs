@@ -1327,10 +1327,22 @@ fn job_view(state: &Path, pool: &Path, job: &str) -> Result<(Mission, Value)> {
 
 /// One turn that answers what agents ask. The family is not `leader`, so a person
 /// who waits still has that place. Only an answer happens at once.
+///
+/// The answer to a persistent agent leaves this computer. So its question has a turn of
+/// its own, where nothing of any job is known.
 pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value> {
     let _guard = lock(&state.join("asks.lock"))?;
     let open = inbox::open_asks(state)?;
     ensure!(!open.is_empty(), "nothing asks");
+    let (away, here): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, q)| q.mate.is_some());
+    let turns = away.into_iter().map(|one| vec![one]).chain([here]);
+    let turns = turns.filter(|these| !these.is_empty());
+    // One without an answer keeps no other waiting.
+    let turns: Vec<_> = turns.map(|these| ask((pool, state, path), these)).collect();
+    turns.into_iter().next_back().context("nothing asks")?
+}
+
+fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<Value> {
     let mut jobs = vec![];
     let mut questions = vec![];
     for (id, question) in &open {
@@ -1341,6 +1353,10 @@ pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value
             "text": question.text(),
             "choices": question.choices(),
         });
+        if question.mate.is_some() {
+            row["where"] = json!(question.url);
+            row["reads_it"] = json!("outside this computer, so say nothing private");
+        }
         if let Some(job) = &question.job
             && let Ok((mission, view)) = job_view(state, path, job)
         {
