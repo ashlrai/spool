@@ -233,14 +233,15 @@ class Telegram:
         rows = self.api("getUpdates", offset=offset, timeout=25, allowed_updates=["message"])
         high, found = offset, []
         for row in rows:
-            high = max(high, int(row["update_id"]) + 1)
+            update = int(row["update_id"]) + 1
+            high = max(high, update)
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
             # A group has other readers. Only a private chat is one person.
             if chat.get("type") == "private" and not who.get("is_bot") and m.get("text"):
                 found.append(dict(
                     id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
-                    at=m["date"], text=m["text"], cursor=str(int(row["update_id"]) + 1)))
+                    at=m["date"], text=m["text"], cursor=str(update)))
         if high == offset:
             return
         self.pending = high
