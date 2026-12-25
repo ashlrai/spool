@@ -1008,6 +1008,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((models["Chat-4bit"]["keeper"], models["org/name"]["keeper"]), ("LM Studio", "Hugging Face"))
         self.assertGreaterEqual(models["org/name"]["bytes"], len(BLOCK))
 
+    def test_an_ollama_store_beside_home_keeps_its_full_folder_path(self):
+        beside = self.root / "home2/models"
+        self.given["OLLAMA"] = [[11435, str(beside)]]
+        self.pulled(beside, "plain:latest", ("a", 40_000))
+        self.assertEqual(self.models()["plain:latest"]["folder"], str(beside))
+
     @unittest.skipUnless(POSIX, "links")
     def test_a_model_that_omlx_links_to_counts_once_and_has_both_names(self):
         import sqlite3
