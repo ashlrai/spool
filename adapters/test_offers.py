@@ -335,6 +335,19 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"output reader closed", bad.stderr)
         self.assertNotIn(b"BrokenPipeError", bad.stderr)
 
+    def test_time_zone_cannot_open_a_drive_path(self):
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["ZoneInfo"]
+
+        def opened(name):
+            raise AssertionError("time zone opened")
+
+        parse_globals["ZoneInfo"] = opened
+        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
+        for alias in ("C:/Outside", "C:Outside"):
+            with self.subTest(timezone=alias), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=alias), START)
+
     def test_time_zone_cannot_name_a_file_outside_the_zone_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             inside, outside = Path(folder, "zoneinfo"), Path(folder, "_")

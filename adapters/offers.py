@@ -88,7 +88,8 @@ def parse(panel, now):
     require(type(tz) is str and 1 <= len(tz) <= 96 and tz.isprintable())
     # ZoneInfo's own path check lets "../_/name" leave the time zone folder, and
     # "." or empty parts, as in "./America/New_York", open a zone under another name.
-    require(all(tz.split("/")) and "." not in tz and "\\" not in tz)
+    # Drive syntax such as "C:/name" can leave the folder on Windows.
+    require(all(tz.split("/")) and "." not in tz and "\\" not in tz and ":" not in tz)
     zone = _zone(tz)
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)
