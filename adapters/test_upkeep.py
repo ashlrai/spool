@@ -198,6 +198,28 @@ class UpkeepTests(unittest.TestCase):
             ("available", "2.1.346", "newer_release"),
         )
 
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_disabling_updates_still_allows_read_only_native_package_checks(self):
+        app = self.bundle(u.MAC_APPS / "Claude.app", "claude-desktop", "19.1.0")
+        app.parent.chmod(0o755)
+        app.chmod(0o755)
+        with (
+            patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
+            patch.object(u, "release", return_value="19.2.0"),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"),
+            patch.object(u, "verify"),
+            patch.object(u, "apply") as update,
+        ):
+            checked = self.cli("--check", "--tool", "claude-desktop")["claude-desktop"]
+            applied = self.cli("--apply", "--tool", "claude-desktop")["claude-desktop"]
+        self.assertEqual(
+            (checked["state"], checked["available"], checked["detail"]),
+            ("available", "19.2.0", "newer_release"),
+        )
+        self.assertEqual((applied["state"], applied["detail"]), ("blocked", "updates_disabled"))
+        update.assert_not_called()
+
     def test_claude_release_version_is_read_to_end(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

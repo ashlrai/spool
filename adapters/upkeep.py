@@ -1075,8 +1075,9 @@ def extract_cursor(archive, staged):
     cursor_files(staged)
 
 
-def mac_policy(install, cwd):
-    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
+def mac_policy(install, cwd, *, allow_disabled=False):
+    if not allow_disabled:
+        require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     # Leave centrally managed software with IT. No profile payload or
     # application preferences are read.
     lines = command(["/usr/bin/profiles", "status", "-type", "enrollment"], cwd).splitlines()
@@ -1482,7 +1483,7 @@ def inspect(tool, args, scan):
                 return install, report("manual", "use_vendor_updater", install, target)
             ensure_stopped(install, cwd, scan)
             if native_package(install):
-                mac_policy(install, cwd)
+                mac_policy(install, cwd, allow_disabled=not args.apply)
                 if install.app:
                     verify(install, cwd)
             return install, report("available", "newer_release", install, target)
