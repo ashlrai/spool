@@ -1219,8 +1219,13 @@ def check_bundle(path, tool, target, cwd):
     current_user(path, directory=True)
     info, current = bundle_info(path, tool)
     require(current == target)
-    program = info["CFBundleExecutable"]
-    require(re.fullmatch(r"[A-Za-z0-9 _.-]+", program) and program not in {".", ".."})
+    program = info.get("CFBundleExecutable")
+    require(
+        isinstance(program, str)
+        and re.fullmatch(r"[A-Za-z0-9 _.-]+", program)
+        and program not in {".", ".."},
+        "invalid_metadata",
+    )
     executable = path / "Contents/MacOS" / program
     current_user(executable)
     signed(path, *APPS[tool][1:3], cwd)

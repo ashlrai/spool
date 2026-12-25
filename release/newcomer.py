@@ -356,7 +356,7 @@ def report(folder):
         for method, route, fields in decide(failing, issues, link):
             print(method, route)
             github(route, "--method", method, "--input", "-", input=json.dumps(fields))
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         return f"Cannot reach GitHub: {error}"
 
 

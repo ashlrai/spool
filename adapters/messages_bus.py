@@ -97,6 +97,8 @@ def available(name):
     except (OSError, subprocess.TimeoutExpired):
         return False
     exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
+    if len(listed.stdout) > 1024 * 1024:
+        return False
     first = listed.returncode == 0 and re.search(exact, listed.stdout)
     return bool(first) and exact.search(listed.stdout, first.end()) is None
 

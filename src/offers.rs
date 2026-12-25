@@ -546,11 +546,15 @@ fn reserve(
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
-    fs::create_dir_all(dir)?;
-    ensure!(
-        dir.symlink_metadata()?.is_dir(),
-        "invalid offer receipt directory"
-    );
+    match dir.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "offer receipt path {} is not a real directory; remove or replace it and retry",
+            dir.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(dir)?,
+        Err(err) => return Err(err.into()),
+    }
     let old = match path.symlink_metadata() {
         Ok(_) => true,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,

@@ -391,6 +391,8 @@ test("timeout, malformed result and injection errors withdraw readings and clean
     ({ result }) => { result.result = null; },
     ({ result }) => { result.result = [["unsafe"]]; },
     ({ result }) => { result.result = [["This week", "12\u0007% used", rows[0][2]]]; },
+    ({ result }) => { result.result = [["This week", " 12% used", rows[0][2]]]; },
+    ({ result }) => { result.result = [["This week", "12% used", rows[0][2] + " "]]; },
     ({ result, n }) => { result.result = [["This week", n + "% used", rows[0][2]]]; },
   ]) {
     const w = worker({ read });
@@ -413,6 +415,7 @@ test("an offer reaches the host only with its known fields", async () => {
     { ...good, note: "private" },
     { ...good, rows: [["private"]] },
     { ...good, weekly_reset: { note: "private" } },
+    { ...good, weekly_reset: " " },
     { ...good, claim_by: "Dec 25\n2:59 AM EST" },
     "private",
   ]) {

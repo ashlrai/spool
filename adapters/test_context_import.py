@@ -810,6 +810,15 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
 
+    def test_deeply_nested_json_is_refused_before_decoding(self):
+        nested = b"[" * 2000 + b"]" * 2000
+        exported = self.chat.read_bytes()
+        self.chat.write_bytes(exported[:2] + b"\"padding\":" + nested + b"," + exported[2:])
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)
         for raw in (b"{", b"\xffPRIVATE_DATA"):

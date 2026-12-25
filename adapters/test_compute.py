@@ -73,6 +73,7 @@ class ComputeTests(unittest.TestCase):
             return m.disk_signal(total * m.GIB, free * m.GIB, (free if available is None else available) * m.GIB)
         self.assertEqual(signal(100, -1), "unknown")
         self.assertEqual(signal(0, 0), "unknown")
+        self.assertEqual(m.disk_signal(100 * m.GIB, 10 * m.GIB, None), "unknown")
         self.assertEqual(signal(1024, 22), "normal")
         self.assertEqual(signal(1024, 9), "elevated")
         self.assertEqual(signal(1024, 4), "critical")

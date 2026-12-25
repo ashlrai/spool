@@ -512,7 +512,7 @@ def agy_models(binary, cwd, env, timeout=10):
     place = 0
     for match in _AGY_MODEL.finditer(said.decode(errors="replace")):
         name = match.group(1)
-        if "orchestrator" in name:
+        if "orchestrator" in name or name in models:
             continue
         models[name] = {"model": name, "place": place}
         place += 1

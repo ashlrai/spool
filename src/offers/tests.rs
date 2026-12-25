@@ -1161,3 +1161,36 @@ fn unmatched_captures_report_the_claude_week_only_once() {
     let missed = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
     assert!(missed.why.contains("different numbers"), "{}", missed.why);
 }
+
+#[test]
+fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "ready");
+
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+    let expected = format!(
+        "offer receipt path {} is not a real directory; remove or replace it and retry",
+        dir.display()
+    );
+
+    fs::write(&dir, "not a directory").unwrap();
+    let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert!(e.claim.is_none());
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(&dir).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), &dir).unwrap();
+        let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(e.claim.is_none());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+}

@@ -1027,6 +1027,31 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertFalse([d for d in self.did if d.startswith("git diff")])
 
+    def test_a_malformed_cutoff_trailer_cannot_reach_git_as_an_option(self):
+        repo, git_calls = self.root / "repo", []
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        (repo / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nBy hand.\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "--quiet", "-m", "Notes\n\nChanges-Until: --output=/tmp/outside")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "After")
+
+        def run(*argv, **_):
+            if argv[0] == "gh":
+                return "[]"
+            git_calls.append(argv)
+            return git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run), patch.object(publish, "written", return_value=None) as asked:
+            publish.entry("v0.1.1", "v0.1.0")
+        self.assertEqual([change["title"] for change in asked.call_args[0][1]], ["After"])
+        self.assertFalse(any("--output=/tmp/outside" in arg for argv in git_calls for arg in argv))
+        with patch.object(publish, "run", side_effect=AssertionError("ran git")):
+            with self.assertRaisesRegex(publish.ReleaseError, "Unexpected revision"):
+                publish.merged("--output=/tmp/outside")
+
     def test_a_malformed_tag_cannot_reach_gh_or_the_homebrew_formula(self):
         for bad in ("--help", 'v1.0.0"#{system("id")}"', "v1.0.0\n  system 'id'"):
             with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):

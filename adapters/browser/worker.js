@@ -163,7 +163,8 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       }
       const width = source === "anthropic" ? 5 : source === "openai" ? 4 : 3;
       const printable = (value, empty) => typeof value === "string" && value.length <= 256 &&
-        (empty === true || value.length > 0) && !/[^\S ]|\p{C}/u.test(value);
+        (empty === true || value.length > 0) && value === value.trim() &&
+        !/(?: {2}|[^\S ]|\p{C})/u.test(value);
       const grid = list => Array.isArray(list) && list.length <= 32 &&
         list.every(row => Array.isArray(row) && row.length === width &&
           row.every(v => printable(v)));

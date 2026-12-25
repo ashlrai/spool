@@ -129,6 +129,7 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
                 patch("builtins.open", side_effect=AssertionError),
             ):
                 self.assertEqual(
@@ -167,6 +168,7 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.sysconfig.get_path", return_value=str(scanned)),
                 patch("integrations.site.getusersitepackages", return_value=str(scanned)),
+                patch("integrations.site.getsitepackages", return_value=[]),
             ):
                 python_result = scan.python_sdks()
 
@@ -185,6 +187,29 @@ class Integrations(unittest.TestCase):
         self.assertEqual(python_result, scan.sdks(()))
         self.assertEqual(node_result, scan.sdks(()))
 
+    def test_python_sdks_include_secondary_standard_locations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            primary = root / "primary"
+            secondary = root / "secondary"
+            user = root / "user"
+            for directory in (primary, secondary, user):
+                directory.mkdir()
+            (primary / "anthropic-1.dist-info").mkdir()
+            (secondary / "openai-1.dist-info").mkdir()
+            (user / "mcp-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(primary)),
+                patch("integrations.site.getusersitepackages", return_value=str(user)),
+                patch(
+                    "integrations.site.getsitepackages",
+                    return_value=[str(primary), str(secondary)],
+                ),
+            ):
+                self.assertEqual(
+                    scan.python_sdks(), scan.sdks(["anthropic", "openai", "mcp"])
+                )
+
     def test_python_sdks_scan_each_location_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -195,6 +220,7 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
                 patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as glob,
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
@@ -208,6 +234,7 @@ class Integrations(unittest.TestCase):
             with (
                 patch("integrations.sysconfig.get_path", return_value=temp),
                 patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai", "gemini"]))
 

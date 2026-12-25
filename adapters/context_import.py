@@ -22,6 +22,7 @@ SOURCES = ("chatgpt", "claude-memory", "grok-bot", "instinct", "markdown", "text
 PROJECT = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "GROK.md", "SPOOL.md", "CONTRIBUTING.md")
 ARCHIVE_LIMIT = 32 * 1024 * 1024
 JSON_LIMIT = 16 * 1024 * 1024
+JSON_DEPTH = 128
 TEXT_LIMIT = 256 * 1024
 NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -75,6 +76,24 @@ def digest(raw):
 
 
 def decode(raw):
+    depth = 0
+    quoted = escaped = False
+    for byte in raw:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:
+                escaped = True
+            elif byte == 0x22:
+                quoted = False
+        elif byte == 0x22:
+            quoted = True
+        elif byte in (0x5B, 0x7B):
+            depth += 1
+            require(depth <= JSON_DEPTH, "unsupported_format")
+        elif byte in (0x5D, 0x7D) and depth:
+            depth -= 1
+
     def unique(items):
         result = dict(items)
         require(len(result) == len(items), "duplicate_fields")

@@ -1026,15 +1026,8 @@ impl Keeper<'_> {
 
     fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<(Book, Stamp)> {
         let line = run.last_line();
-        // Nothing that it said can be about the signal that ended it.
-        let told: Value = status
-            .code()
-            .and_then(|_| serde_json::from_str(&line).ok())
-            .unwrap_or_default();
-        let error = (!status.success()).then(|| match told["error"].as_str() {
-            Some(error) => error.chars().take(500).collect(),
-            None => cause(&status, &line),
-        });
+        let told = told(&status, line.as_bytes());
+        let error = cause(&status, &told, &line);
         // One that was asked to end, or had less time than that, was not quick.
         let quick =
             run.child.stdin.is_some() && run.began.elapsed().as_secs() < run.seconds.min(SOON);
@@ -1112,21 +1105,12 @@ impl Keeper<'_> {
         command.envs(path.map(|path| ("PATH", path)));
         let (done, error) = match command.stdin(Stdio::null()).output() {
             Ok(out) => {
-                let told = |raw: &[u8]| {
-                    out.status
-                        .code()
-                        .and_then(|_| serde_json::from_slice(raw).ok())
-                        .unwrap_or(Value::Null)
-                };
-                let stderr = told(&out.stderr);
-                let error = (!out.status.success()).then(|| match stderr["error"].as_str() {
-                    Some(error) => error.chars().take(500).collect(),
-                    None => {
-                        let said = String::from_utf8_lossy(&out.stderr);
-                        cause(&out.status, said.trim())
-                    }
-                });
-                (told(&out.stdout), error)
+                let stderr = told(&out.status, &out.stderr);
+                let said = String::from_utf8_lossy(&out.stderr);
+                (
+                    told(&out.status, &out.stdout),
+                    cause(&out.status, &stderr, said.trim()),
+                )
             }
             Err(err) => (Value::Null, Some(err.to_string())),
         };
@@ -1135,13 +1119,25 @@ impl Keeper<'_> {
     }
 }
 
+/// What a command printed as JSON, unless a signal ended it.
+fn told(status: &ExitStatus, raw: &[u8]) -> Value {
+    status
+        .code()
+        .and_then(|_| serde_json::from_slice(raw).ok())
+        .unwrap_or_default()
+}
+
 /// Why a command that failed ended, in at most 500 letters.
-fn cause(status: &ExitStatus, said: &str) -> String {
-    if said.is_empty() || status.code().is_none() {
-        status.to_string()
-    } else {
-        said.chars().take(500).collect()
-    }
+fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
+    (!status.success()).then(|| {
+        let text = told["error"]
+            .as_str()
+            .or_else(|| (!said.is_empty() && status.code().is_some()).then_some(said));
+        text.map_or_else(
+            || status.to_string(),
+            |text| text.chars().take(500).collect(),
+        )
+    })
 }
 
 /// 10 seconds at first, then twice as long each time.

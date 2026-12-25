@@ -512,10 +512,15 @@ impl History {
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    let hosts = opts.scope.select(pool)?;
     if let Some(cores) = opts.cores {
+        ensure!(
+            hosts.len() == 1 && hosts[0] == fleet::LOCAL,
+            "--cores only sets this computer; run compute --cores without --host or --fleet"
+        );
         cores::allow(cores)?;
     }
-    let mut report = report(pool, state, opts.scope.select(pool)?, opts.refresh)?;
+    let mut report = report(pool, state, hosts, opts.refresh)?;
     if !opts.all {
         for (_, machine) in report["machines"].as_object_mut().into_iter().flatten() {
             machine.as_object_mut().map(|row| row.remove("trend"));

@@ -1496,6 +1496,25 @@ print(json.dumps(%r))
             models, {"gemini-4-neon-low": {"model": "gemini-4-neon-low", "place": 0}}
         )
 
+    def test_agy_models_keeps_the_first_place_of_a_repeated_model(self):
+        payload = (
+            b"gemini-4-neon-low\tGemini Neon (Low)\n"
+            b"gemini-4-neon-low\tGemini Neon (Low)\n"
+            b"gemini-helium-high\tGemini Helium (High)\n"
+        )
+        child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(
+            models,
+            {
+                "gemini-4-neon-low": {"model": "gemini-4-neon-low", "place": 0},
+                "gemini-helium-high": {"model": "gemini-helium-high", "place": 1},
+            },
+        )
+
     def test_agy_models_reuses_compiled_model_pattern(self):
         payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))

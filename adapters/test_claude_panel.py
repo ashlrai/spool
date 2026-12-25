@@ -799,12 +799,14 @@ FileHandle.standardOutput.write(result)
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var onPress: (() -> Void)? = nil
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
+    if let hook = onPress { hook(); return }
     let items = try children(area) + [modal]
     fields[area]!["AXChildren"] = items
     fields[modal]!["AXParent"] = area
@@ -1049,6 +1051,52 @@ precondition(!confirms([node("AXHeading",[:],[node("AXRadioGroup",[:],[node("AXR
 precondition(!confirms([node("AXHeading",[:],[node("AXGroup",["AXSubrole":"AXSheet"])])]))
 precondition(confirms([node("AXHeading",[:],[node("AXStaticText",["AXValue":"Confirm reset"])]),
                        node("AXButton",["AXTitle":"Cancel"],[node("AXStaticText",["AXValue":"Cancel"])])]))
+// Redeem clears cached roles, subroles and parents before checking dialogs.
+func redeemSetup(_ others: [AXUIElement]) throws -> (View, AXUIElement) {
+    let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
+    let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
+                     [reset] + ["Weekly reset",expires].map { node("AXStaticText",["AXValue":$0]) })
+    precondition(rows([["This week","100% used",week[2]]],[offer] + others) != nil)
+    return (try View(), reset)
+}
+let coveringSlot = node("AXGroup")
+let (staleView, _) = try redeemSetup([coveringSlot])
+fields[coveringSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+pressed = []
+precondition((try? redeem(staleView,deadline:deadline,remaining:0)) == nil && pressed.isEmpty)
+let reusedConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let reusedSlot = node("AXGroup")
+let (reusedView, reusedReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [reusedSlot]
+fields[reusedSlot]!["AXParent"] = page
+onPress = {
+    fields[reusedSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[reusedSlot]!["AXChildren"] = [prompt, reusedConfirm]
+    fields[prompt]!["AXParent"] = reusedSlot
+    fields[reusedConfirm]!["AXParent"] = reusedSlot
+}
+pressed = []
+parentReads = [:]
+precondition((try? redeem(reusedView,deadline:deadline,remaining:0)) != nil)
+precondition(pressed == [reusedReset, reusedConfirm] && parentReads.values.reduce(0,+) == 0)
+let morphedChild = node("AXGroup")
+let morphedConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let morphedSlot = node("AXGroup",[:],[morphedChild])
+let (morphedView, morphedReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [morphedSlot]
+fields[morphedSlot]!["AXParent"] = page
+onPress = {
+    fields[morphedSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    fields[morphedChild]!["AXRole"] = "AXRadioGroup"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[morphedSlot]!["AXChildren"] = [prompt, morphedConfirm, morphedChild]
+    fields[prompt]!["AXParent"] = morphedSlot
+    fields[morphedConfirm]!["AXParent"] = morphedSlot
+}
+pressed = []
+precondition((try? redeem(morphedView,deadline:deadline,remaining:0)) == nil && pressed == [morphedReset])
+onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
 func claudePage(_ used: String, _ count: Int) -> AXUIElement {
     let extra = (0..<count).map { _ in node("AXStaticText",["AXValue":"Spare"]) }

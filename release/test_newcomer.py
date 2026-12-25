@@ -536,6 +536,12 @@ class IssueTests(unittest.TestCase):
                 self.assertIn("Cannot reach GitHub:", message)
                 self.assertIn(str(error), message)
 
+    def test_report_explains_when_github_returns_invalid_json(self):
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer, "github", return_value="{bad"):
+            message = newcomer.main(["report", room])
+        self.assertIn("Cannot reach GitHub:", message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
