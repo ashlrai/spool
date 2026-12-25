@@ -297,7 +297,7 @@ def thread(row):
 def received(folder):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
     root = Path(folder).resolve()
-    for path in Path(folder).rglob("*.json"):
+    for path in Path(folder).rglob("result.json"):
         try:
             if not path.resolve().is_relative_to(root):
                 raise ValueError("outside results folder")

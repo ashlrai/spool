@@ -134,6 +134,16 @@ class IssueTests(unittest.TestCase):
                          [("issues/3/comments", "--method", "POST"), ("issues/3", "--method", "PATCH")])
         self.assertIn(LINK, calls[1][3])
 
+    def test_only_a_file_named_result_json_is_read_as_a_result(self):
+        row = {"system": FEDORA, "failed": {"demo": "no Python"}}
+        stray = {"system": FEDORA, "failed": {}}
+        with tempfile.TemporaryDirectory() as room:
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            (folder / "spool-demo.json").write_text(json.dumps(stray), encoding="utf-8")
+            self.assertEqual(list(newcomer.received(room)), [row])
+
     def test_a_result_that_was_cut_short_does_not_silence_the_report(self):
         for cut in (0, 20):
             calls, log = [], io.StringIO()
