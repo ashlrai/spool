@@ -726,14 +726,21 @@ struct RenderedUsage<Element: Equatable>: Equatable {
 // reading twice in a row, from one document, panel, account and browser tab.
 func opened<Element: Equatable>(
     target: UsageTab, lookup: () throws -> UsageTab?,
-    read: (String) -> RenderedUsage<Element>?, pause: () -> Void
+    read: (String) throws -> RenderedUsage<Element>?, pause: () -> Void
 ) throws -> Data {
     var last: RenderedUsage<Element>?
+    var failure: PanelError?
     for _ in 0..<40 {
         pause()
-        guard let current = try? lookup() else { last = nil; continue }
+        guard let current = try? lookup() else { last = nil; failure = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
-        let next = current.loading ? nil : read(current.url)
+        var next: RenderedUsage<Element>?
+        failure = nil
+        if !current.loading {
+            do { next = try read(current.url) }
+            catch let error as PanelError { failure = error }
+            catch {}
+        }
         var verified = true
         if let usage = next {
             if let confirmation = try? lookup() {
@@ -745,14 +752,14 @@ func opened<Element: Equatable>(
         }
         last = verified ? next : nil
     }
-    throw PanelError.unavailable
+    throw failure ?? PanelError.unavailable
 }
 
 func refreshed<Element: Equatable>(
     selected: () throws -> UsageTab,
     prior: (String) throws -> RenderedUsage<Element>,
     reload: (UsageTab) throws -> Bool,
-    read: (String) -> RenderedUsage<Element>?,
+    read: (String) throws -> RenderedUsage<Element>?,
     pause: () -> Bool
 ) throws -> Data {
     let tab = try selected()
@@ -761,14 +768,22 @@ func refreshed<Element: Equatable>(
     try check(try selected() == tab)
     try check(try reload(tab))
     var last: RenderedUsage<Element>?
+    var failure: PanelError?
     for _ in 0..<64 {
         guard let current = try? selected() else {
             last = nil
+            failure = nil
             if !pause() { break }
             continue
         }
         try check(tab.matches(current))
-        let next = current.loading ? nil : read(tab.url)
+        var next: RenderedUsage<Element>?
+        failure = nil
+        if !current.loading {
+            do { next = try read(tab.url) }
+            catch let error as PanelError { failure = error }
+            catch {}
+        }
         var verified = true
         if let usage = next, usage.replaces(previous) {
             if let confirmation = try? selected() {
@@ -781,7 +796,7 @@ func refreshed<Element: Equatable>(
         last = verified ? next : nil
         if !pause() { break }
     }
-    throw PanelError.unavailable
+    throw failure ?? PanelError.unavailable
 }
 
 typealias Render = RenderedUsage<AXUIElement>
@@ -860,7 +875,7 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
         try rememberApp()
         // The new tab navigated from a blank document. Claude may normalize
         // its URL. Both tab and window IDs must survive the first navigation.
-        return try opened(target:try chrome.openMissing(),lookup:chrome.lookup,read:{ try? capture($0) },pause:{
+        return try opened(target:try chrome.openMissing(),lookup:chrome.lookup,read:{ try capture($0) },pause:{
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
         })
     }
@@ -886,7 +901,7 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
         return old
     }, reload:{ tab in
         try chrome.execute(tab.reloadScript(dedicated:chrome.dedicated)).booleanValue
-    }, read:{ try? capture($0,replacing:priorArea) }, pause:{
+    }, read:{ try capture($0,replacing:priorArea) }, pause:{
         guard ProcessInfo.processInfo.systemUptime < end else { return false }
         Thread.sleep(forTimeInterval:0.25)
         return true

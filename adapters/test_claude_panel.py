@@ -307,6 +307,76 @@ let slowOpen = try? opened(target:tab, lookup:{
     return tab
 }, read:{ _ in fresh }, pause:{})
 precondition(slowOpen == fresh.data && openPolls == 5)
+// Opening or refreshing preserves a read's PanelError after retries finish,
+// while still recovering if hydration only mismatches transiently.
+let mismatchRead: (String) throws -> Screen? = { _ in throw PanelError.accountMismatch }
+do {
+    _ = try opened(target: grokTab, lookup: { grokTab }, read: mismatchRead, pause: {})
+    preconditionFailure("Expected account mismatch on open")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+    precondition(panelFailure(["--grok", "--open", "--reload"], error).contains("browser.json"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var openAttempts = 0
+let hydratedOpen = try opened(target: grokTab, lookup: { grokTab }, read: { _ in
+    openAttempts += 1
+    if openAttempts <= 2 { throw PanelError.accountMismatch }
+    return fresh
+}, pause: {})
+precondition(hydratedOpen == fresh.data && openAttempts == 4)
+var openSteps = 0
+do {
+    _ = try opened(target: grokTab, lookup: {
+        openSteps += 1
+        return openSteps <= 2 ? grokTab : nil
+    }, read: mismatchRead, pause: {})
+    preconditionFailure("Expected unavailable after tab disappears")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+let otherRead: (String) throws -> Screen? = { _ in throw NSError(domain: "fixture", code: 1, userInfo: nil) }
+do {
+    _ = try opened(target: grokTab, lookup: { grokTab }, read: otherRead, pause: {})
+    preconditionFailure("Expected unavailable for non-PanelError")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var refreshPolls = 0
+do {
+    _ = try refreshed(selected: { tab }, prior: { _ in old }, reload: { _ in true },
+                      read: mismatchRead, pause: { refreshPolls += 1; return refreshPolls < 3 })
+    preconditionFailure("Expected account mismatch on refresh")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var refreshAttempts = 0
+let hydratedRefresh = try refreshed(selected: { tab }, prior: { _ in old }, reload: { _ in true }, read: { _ in
+    refreshAttempts += 1
+    if refreshAttempts <= 2 { throw PanelError.accountMismatch }
+    return fresh
+}, pause: { true })
+precondition(hydratedRefresh == fresh.data && refreshAttempts == 4)
+var loadingPolls = 0
+do {
+    _ = try refreshed(selected: {
+        loadingPolls += 1
+        return loadingPolls == 4 ? busy : tab
+    }, prior: { _ in old }, reload: { _ in true },
+       read: mismatchRead, pause: { loadingPolls < 4 })
+    preconditionFailure("Expected unavailable when page is still loading")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 print("ok")
 """
 
@@ -1036,6 +1106,16 @@ let refreshedGrok = try refreshed(selected:{ grokTab }, prior:{ _ in
 }, pause:{ poll < 16 })
 precondition(poll == 12 && staleGrokReads == 0 && staleGrokAreas == 10)
 precondition(String(data:refreshedGrok,encoding:.utf8) == #"[["weekly","2% used","Resets Dec 28, 2026 (UTC)"]]"#)
+do {
+    _ = try opened(target:grokTab, lookup:{ grokTab }, read:{ _ in
+        try accountReading(.grok,"Other Plan")
+    }, pause:{})
+    preconditionFailure("Expected account mismatch")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """
