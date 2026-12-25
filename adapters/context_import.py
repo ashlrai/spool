@@ -28,6 +28,7 @@ NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
@@ -77,21 +78,11 @@ def digest(raw):
 
 def decode(raw):
     depth = 0
-    quoted = escaped = False
-    for byte in raw:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif byte == 0x5C:
-                escaped = True
-            elif byte == 0x22:
-                quoted = False
-        elif byte == 0x22:
-            quoted = True
-        elif byte in (0x5B, 0x7B):
+    for match in JSON_TOKEN.finditer(raw):
+        if match.lastindex == 1:
             depth += 1
             require(depth <= JSON_DEPTH, "unsupported_format")
-        elif byte in (0x5D, 0x7D) and depth:
+        elif match.lastindex == 2 and depth:
             depth -= 1
 
     def unique(items):

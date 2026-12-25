@@ -853,6 +853,19 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_json_depth_check_does_not_iterate_every_byte(self):
+        class Raw(bytes):
+            steps = 0
+
+            def __iter__(self):
+                for byte in bytes.__iter__(self):
+                    Raw.steps += 1
+                    yield byte
+
+        payload = Raw(b'[{"text":"\\"' + b"[" * 200 + b'\\\\"}]')
+        self.assertEqual(converter.decode(payload), [{"text": '"' + "[" * 200 + "\\"}])
+        self.assertEqual(Raw.steps, 0)
+
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)
         for raw in (b"{", b"\xffPRIVATE_DATA"):
