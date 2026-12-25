@@ -376,7 +376,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     if source in ("claude", "grok"):
         by_label = {}
         resets = {}
-        readings = {}
+        meter_bps = cache(claude_meter)
         today = None
         require(isinstance(rows, (list, tuple)))
         for row in rows:
@@ -395,9 +395,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 raise DuplicateMeter(key)
             _, value, reset = row
             if source == "claude":
-                bps = readings.get(value)
-                if bps is None:
-                    bps = readings[value] = claude_meter(value)
+                bps = meter_bps(value)
                 end = resets.get(reset)
                 if end is None:
                     if today is None:
