@@ -141,6 +141,7 @@ function efforts(row) {
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const places = new Map();
+  const groups = [];
   const seen = new Map();
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
@@ -156,11 +157,25 @@ function inventory(rows) {
     const prev = seen.get(key);
     if (prev?.model === id) continue;
     check(!prev);
-    if (!places.has(id)) places.set(id, places.size);
-    seen.set(key, { model: id, place: places.get(id), efforts: efforts(row) });
+    let place = places.get(id);
+    if (place === undefined) {
+      place = places.size;
+      places.set(id, place);
+      groups.push({ id, entries: {} });
+    }
+    const entry = { model: id, place, efforts: efforts(row) };
+    seen.set(key, entry);
+    groups[place].entries[key] = entry;
   }
   check(places.size > 0);
-  return Object.fromEntries(seen);
+  const models = {};
+  for (const { id, entries } of groups) {
+    for (const name of [...order, id]) {
+      const entry = entries[name];
+      if (entry) models[name] = entry;
+    }
+  }
+  return models;
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.

@@ -485,6 +485,25 @@ test("a full model id stays in the list beside an alias that resolves to it", as
   });
 });
 
+test("keep the names of each model together in their fixed order", async () => {
+  const rows = [
+    { value: "claude-opus-5-6" },
+    { value: "claude-sonnet-5-5" },
+    { value: "default", resolvedModel: "claude-opus-5-6" },
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-5" },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(Object.keys(sample.models.claude), [
+    "opus",
+    "default",
+    "claude-opus-5-6",
+    "sonnet",
+    "claude-sonnet-5-5",
+  ]);
+  assert.equal(sample.models.claude.sonnet.place, 1);
+});
+
 test("a full model list is read in one pass instead of rescanning for every model", async () => {
   let reads = 0;
   const rows = Array.from({ length: 256 }, (_, i) => {
