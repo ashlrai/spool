@@ -290,16 +290,24 @@ class Door(BaseHTTPRequestHandler):
             yield from self.take(int(self.headers.get("Content-Length") or 0))
             return
         while True:
-            raw = self.rfile.readline(100).split(b";")[0].strip()
+            line = self.rfile.readline(100)
+            if not line.endswith(b"\r\n"):
+                raise Refused(400, "the chunked body is not valid")
+            raw = line.split(b";")[0].strip()
             if not re.fullmatch(rb"[0-9a-fA-F]+", raw):
                 raise Refused(400, "the chunked body is not valid")
             size = int(raw, 16)
             if not size:
                 break
             yield from self.take(size)
-            self.rfile.readline(100)
-        while self.rfile.readline(CHUNK).strip():
-            pass
+            if self.rfile.readline(100) != b"\r\n":
+                raise Refused(400, "the chunked body is not valid")
+        while True:
+            line = self.rfile.readline(CHUNK)
+            if not line.endswith(b"\r\n"):
+                raise Refused(400, "the chunked body is not valid")
+            if line == b"\r\n":
+                break
 
     def say(self, status, why):
         data = json.dumps({"error": f"Spool vault: {why}"}).encode()
