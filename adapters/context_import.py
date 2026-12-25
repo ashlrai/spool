@@ -403,11 +403,13 @@ def convert(args):
     # member or a worker whose resource name cannot be a team member ID.
     if not re.fullmatch(r"(?:gb|w)-[a-f0-9]{32}", args.author):
         safe_text(args.author)
-    require((args.expect is None) == (args.out is None), "review_required")
     if args.out is not None:
+        require(args.expect is not None, "review_required")
         check_output(Path(args.out))
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
+    else:
+        require(args.expect is None, "output_path")
     check_selection(args)
     raw = read_source(args)
     source, text = selected_text(args, raw)
