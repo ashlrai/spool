@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -737,6 +738,16 @@ print(commands[tuple(sys.argv[2:])])
             future = Mock()
             future.result.side_effect = error
             with patch("grok.background", return_value=future):
+                self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
+
+    def test_a_socket_timeout_is_reported_as_timeout(self):
+        class LegacySocketTimeout(OSError):
+            pass
+
+        for timeout_type in (socket.timeout, LegacySocketTimeout):
+            client = self.reply(200, [{"id": MODEL}])
+            client.request.side_effect = timeout_type("timed out")
+            with patch.object(grok.socket, "timeout", timeout_type):
                 self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
 
     def test_a_closed_cloud_connection_is_reported_as_offline(self):

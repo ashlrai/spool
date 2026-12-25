@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -369,7 +370,7 @@ def exchange(path):
 
     try:
         return bounded(send, 14)
-    except (concurrent.futures.TimeoutError, TimeoutError):
+    except (concurrent.futures.TimeoutError, TimeoutError, socket.timeout):
         raise Problem("timeout") from None
     except OSError:
         raise Problem("offline") from None
