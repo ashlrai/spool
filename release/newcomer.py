@@ -96,13 +96,19 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
 
 def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
-    try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=SECONDS, **options)
-        code, out, err = done.returncode, done.stdout, done.stderr
-    except subprocess.TimeoutExpired as late:
-        code, out, err = 1, late.stdout or b"", (late.stderr or b"") + b"\nIt took more than %d seconds." % SECONDS
-    except OSError as error:
-        code, out, err = 1, b"", f"{error}\n".encode("utf-8")
+    # Files, not pipes: a process it leaves running would hold a pipe open.
+    with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as complained:
+        note = b""
+        try:
+            code = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=said, stderr=complained,
+                                  timeout=SECONDS, **options).returncode
+        except subprocess.TimeoutExpired:
+            code, note = 1, b"\nIt took more than %d seconds." % SECONDS
+        except OSError as error:
+            code, note = 1, f"{error}\n".encode("utf-8")
+        said.seek(0)
+        complained.seek(0)
+        out, err = said.read(), complained.read() + note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     # A line starting with `::` is a workflow command in GitHub Actions logs.

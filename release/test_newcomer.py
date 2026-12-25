@@ -417,6 +417,14 @@ class PersonTests(unittest.TestCase):
         self.assertIn("Cannot get ready", failed["result"])
         self.assertIn("No such file or directory", failed["result"])
 
+    def test_a_process_left_running_does_not_fail_a_finished_command(self):
+        script = ("import subprocess, sys; "
+                  "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']); print('done')")
+        with patch.object(newcomer, "SECONDS", 4), contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start(sys.executable, "-c", script)
+        self.assertEqual((code, out.strip()), (0, "done"))
+        self.assertNotIn("It took more than", log)
+
     def test_command_output_cannot_run_github_actions_workflow_commands(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
