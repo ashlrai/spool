@@ -36,10 +36,11 @@ IDENTITIES = {
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
-# Exclude relative and empty entries even on Windows, where which() can
-# otherwise resolve a file from the current checkout before PATH.
+# Exclude relative, empty and double-slash entries even on Windows, where
+# which() can otherwise resolve a file from the current checkout before PATH.
 SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
-               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+               if p.is_absolute() and not str(p).startswith(("\\\\", "//"))
+               and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
 @lru_cache(maxsize=1)

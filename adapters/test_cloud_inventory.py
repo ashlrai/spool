@@ -4,6 +4,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -849,6 +850,11 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  exec   Run non-interactively"
         row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
+    def test_search_path_ignores_double_slash_entries(self):
+        with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):
+            loaded = runpy.run_path(cloud.__file__)
+        self.assertEqual(loaded["SEARCH"], (self.root,))
 
 
 if __name__ == "__main__":
