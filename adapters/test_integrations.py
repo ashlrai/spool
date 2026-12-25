@@ -198,7 +198,11 @@ class Integrations(unittest.TestCase):
             (outside / "openai-1.2.3.dist-info").mkdir(parents=True)
             linked = root / "site-packages"
             linked.symlink_to(outside, target_is_directory=True)
-            for candidate in (str(linked), str(linked) + os.sep):
+            for candidate in (
+                str(linked),
+                str(linked) + os.sep,
+                os.path.join(str(linked), "."),
+            ):
                 with (
                     patch("integrations.sysconfig.get_path", return_value=candidate),
                     patch("integrations.site.getusersitepackages", return_value=candidate),

@@ -281,6 +281,8 @@ def python_sdks():
     ):
         if root and os.path.isabs(root):
             stripped = root.rstrip(seps)
+            while os.path.basename(stripped) == ".":
+                stripped = os.path.dirname(stripped)
             roots.add(stripped if os.path.isabs(stripped) else root)
 
     def scan(root):
