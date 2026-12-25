@@ -399,6 +399,17 @@ fn a_reader_that_closes_early_is_not_called_malformed() {
 }
 
 #[test]
+fn an_expired_value_in_a_reading_asks_for_a_new_one() {
+    let (p, mut l, mut view) = fixture();
+    view.reset_at = 100;
+    let error = decide(&p, &mut l, &view, 100, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading has an expired or invalid value; take a new reading"
+    );
+}
+
+#[test]
 fn an_oversized_browser_reading_says_it_exceeded_the_size_limit() {
     let oversized = vec![b'x'; 8193];
     assert_eq!(

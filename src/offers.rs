@@ -293,7 +293,10 @@ fn decide(
         "Claude usage reading is {} seconds old (limit 30); take a new reading",
         at - p.observed_at
     );
-    ensure!(p.valid(at), "expired or malformed usage panel");
+    ensure!(
+        p.valid(at),
+        "Claude usage reading has an expired or invalid value; take a new reading"
+    );
     let saved = l.claude_offer.as_ref();
     // A saved time still in the future means the clock was set back. It
     // cannot order readings, and is never fresh enough to confirm one.
