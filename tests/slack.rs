@@ -685,8 +685,7 @@ sys.exit(code)
         let f = Fixture::simulated();
         fs::write(f.root.path().join("runtime/mode"), "ok").unwrap();
         let mut cmd = f.slack("check");
-        cmd.env(TOKEN, format!("{FAKE}\r\n"))
-            .stdin(Stdio::null());
+        cmd.env(TOKEN, format!("{FAKE}\r\n")).stdin(Stdio::null());
         assert_eq!(
             receipt(cmd, 0),
             json!({"state":"connected","sender":SENDER})
