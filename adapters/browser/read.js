@@ -10,7 +10,7 @@ function readDashboard(source, account, labels, offers) {
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
   const clean = text => text.trim().replace(/\s+/g, " ");
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
-  const text = el => clean(el.innerText);
+  const text = el => clean(el.innerText ?? "");
 
   // The page cannot change during one synchronous read. Check each node once,
   // caching both visible and hidden subtrees from the top down.
