@@ -712,6 +712,8 @@ class Email:
                 if e.smtp_code < 500:
                     raise Trouble("slow_down", 30) from None
                 raise Trouble("bad_secret", 300) from None
+            if 400 <= getattr(e, "smtp_code", 0) < 500:
+                raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
 
     def letter(self, chat, text, reply):

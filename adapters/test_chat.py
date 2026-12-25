@@ -552,6 +552,18 @@ class ChatTests(unittest.TestCase):
                 chat.deliver(box, dict(chat="me@gmail.com", text="hi"), Never())
         self.assertEqual(sent.call_count, 1)
 
+    def test_a_busy_smtp_greeting_is_retried(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        replies = [(421, b"try later"), (220, b"")]
+        with patch("smtplib.SMTP_SSL.connect", side_effect=replies), \
+             patch("smtplib.SMTP_SSL.login"), \
+             patch("smtplib.SMTP_SSL.send_message") as sent:
+            chat.deliver(chat.Email(EMAIL), dict(chat="me@gmail.com", text="hi"), Never())
+        self.assertEqual(sent.call_count, 1)
+
     def test_a_mail_reply_refused_for_now_is_sent_again(self):
         class Never:
             def wait(self, _):
