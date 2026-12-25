@@ -673,16 +673,27 @@ class Email:
     @staticmethod
     def fresh(text):
         """Only what was just written, without the quoted thread or signature."""
-        lines, kept = text.replace("\r", "").split("\n"), []
-        for n, line in enumerate(lines):
+        kept, start, end = [], 0, len(text)
+        while start < end:
+            cut = text.find("\n", start)
+            if cut < 0:
+                cut = end
+            line = text[start:cut].replace("\r", "")
             # Mail apps wrap a long "On ... wrote:" onto a second line.
-            intro = line.startswith("On ") and any(
-                part.rstrip().endswith("wrote:") for part in lines[n:n + 2])
+            intro = line.startswith("On ")
+            if intro:
+                intro = line.rstrip().endswith("wrote:")
+                if not intro and cut < end:
+                    more = text.find("\n", cut + 1)
+                    if more < 0:
+                        more = end
+                    intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
             # Outlook and some phones copy the thread unmarked below this line.
             copied = re.fullmatch(r"-{2,} ?original message ?-{2,}", line.strip().lower())
             if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
                 break
             kept.append(line)
+            start = cut + 1
         return "\n".join(kept).strip()
 
     def outgoing(self):
