@@ -42,6 +42,13 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def unhex(text, sha256):
+    require(isinstance(text, str) and 0 < len(text) <= LIMIT * 2)
+    data = bytes.fromhex(text)
+    require(data.hex() == text and digest(data) == sha256)
+    return data
+
+
 def owned(info):
     # On a folder, setgid only picks the group of new entries. It lets nobody write.
     refused = 0o5022 if stat.S_ISDIR(info.st_mode) else 0o7022
@@ -181,19 +188,13 @@ def setup(worker_sha256, expected, payload_hex):
     install = expected is not None or payload_hex is not None
     require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3))
     sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
-    if FENCE is not None:
-        require(isinstance(sha256, str) and DIGEST.fullmatch(sha256))
-        require(isinstance(older, (list, tuple))
-                and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older))
+    require(FENCE is None or (isinstance(sha256, str) and DIGEST.fullmatch(sha256)
+            and isinstance(older, (list, tuple))
+            and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
-        require(isinstance(payload_hex, str) and 0 < len(payload_hex) <= LIMIT * 2)
-        payload = bytes.fromhex(payload_hex)
-        require(payload.hex() == payload_hex and digest(payload) == worker_sha256)
-        if sha256:
-            require(isinstance(fence_hex, str) and 0 < len(fence_hex) <= LIMIT * 2)
-            fence_data = bytes.fromhex(fence_hex)
-            require(fence_data.hex() == fence_hex and digest(fence_data) == sha256)
+        payload = unhex(payload_hex, worker_sha256)
+        fence_data = unhex(fence_hex, sha256) if sha256 else None
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
