@@ -1662,3 +1662,22 @@ fn started_commands_are_recorded_even_when_a_later_begin_fails() {
         );
     }
 }
+
+#[test]
+fn the_log_starts_a_new_line_after_an_unfinished_write() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    fs::write(&log, r#"{"event":"cut""#).unwrap();
+
+    place.start("usage --watch 60");
+
+    let text = fs::read_to_string(&log).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(rows.iter().any(|row| row["event"] == "began"), "{text}");
+    place.end();
+}
