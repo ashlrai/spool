@@ -21,6 +21,7 @@ a program that ends with a code of your choice first, such as sh -c "exit 7".
 """
 
 import argparse
+from collections import deque
 from contextlib import suppress
 import ctypes
 import heapq
@@ -222,7 +223,7 @@ class Call:
 
     def __init__(self, request, folders, room, command, seconds):
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
-        self.size, self.kept = 0, b""
+        self.size, self.kept, self.length = 0, deque(), 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
         try:
             self.pid = os.fork()
@@ -250,7 +251,23 @@ class Call:
         said = os.read(self.output, 1 << 16)
         size = len(said)
         if size:
-            self.kept = (said if size >= KEPT else self.kept + said)[-KEPT:]
+            if size >= KEPT:
+                self.kept.clear()
+                self.kept.append((said[-KEPT:], 0))
+                self.length = KEPT
+            else:
+                self.kept.append((said, 0))
+                self.length += size
+                while self.length > KEPT:
+                    first, at = self.kept[0]
+                    left = len(first) - at
+                    if left <= self.length - KEPT:
+                        self.length -= left
+                        self.kept.popleft()
+                    else:
+                        self.kept.popleft()
+                        self.kept.appendleft((first, at + self.length - KEPT))
+                        self.length = KEPT
         self.size += size
         return said
 
@@ -266,7 +283,8 @@ class Call:
             text = f"Stopped after {self.seconds:g} seconds, with all that it started."
         if self.size > KEPT:
             text += f" The first {self.size - KEPT} bytes of its output are left out."
-        return {"content": [{"type": "text", "text": text + "\n" + self.kept.decode(errors="replace")}], "isError": late or code != 0}
+        kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
+        return {"content": [{"type": "text", "text": text + "\n" + kept}], "isError": late or code != 0}
 
 
 def serve(folders, room):

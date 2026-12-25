@@ -499,12 +499,25 @@ class CommandTests(unittest.TestCase):
                 copied[0] += len(left) + self.size
                 return Counted(len(left) + self.size)
 
+        def make_call():
+            output, theirs = os.pipe()
+            self.addCleanup(os.close, output)
+            with patch("os.pipe", return_value=(output, theirs)), patch("os.fork", return_value=7):
+                return fence.Call(1, {}, ".", "true", 1)
+
         chunk = Counted(1 << 16)
-        call = object.__new__(fence.Call)
-        call.output, call.size, call.kept = 0, 0, b"x" * fence.KEPT
+        call = make_call()
         with patch("os.read", return_value=chunk):
             self.assertIs(call.read(), chunk)
         self.assertLessEqual(copied[0], fence.KEPT)
+
+        copied[0] = 0
+        chunks = [Counted(1000) for _ in range(10)]
+        call = make_call()
+        with patch("os.read", side_effect=chunks):
+            for chunk in chunks:
+                self.assertIs(call.read(), chunk)
+        self.assertEqual(copied[0], 0)
 
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
