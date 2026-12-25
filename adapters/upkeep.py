@@ -1593,6 +1593,9 @@ class Parser(argparse.ArgumentParser):
             problem = "The --claude-channel value is neither latest nor stable."
         elif message.startswith("unrecognized arguments:"):
             problem = "An option or positional value is not part of this command."
+        elif message.startswith("argument --") and message.endswith(": expected one argument"):
+            option = message.split(":", 1)[0].removeprefix("argument ")
+            problem = f"The {option} option is missing its value. Add a value or remove the option."
         elif message.startswith("argument --"):
             problem = "An option is missing its value or has an unexpected value."
         else:

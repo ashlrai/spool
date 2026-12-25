@@ -1167,13 +1167,7 @@ impl Keeper<'_> {
         // One that was asked to end, or had less time than that, was not quick.
         let quick =
             run.child.stdin.is_some() && run.began.elapsed().as_secs() < run.seconds.min(SOON);
-        self.ended(
-            name,
-            run.order,
-            told["status"].as_str().map(Into::into),
-            error,
-            quick,
-        )
+        self.ended(name, run.order, reported(&told), error, quick)
     }
 
     /// Logs how a run ended and returns the change for the record.
@@ -1246,7 +1240,7 @@ impl Keeper<'_> {
             }
             Err(err) => (Value::Null, Some(err.to_string())),
         };
-        self.log(json!({"event":"upkeep", "status":done["status"], "error":error}));
+        self.log(json!({"event":"upkeep", "status":reported(&done), "error":error}));
         Ok(())
     }
 }
@@ -1257,6 +1251,13 @@ fn told(status: &ExitStatus, raw: &[u8]) -> Value {
         .code()
         .and_then(|_| serde_json::from_slice(raw).ok())
         .unwrap_or_default()
+}
+
+/// What a command reported as its status, in at most 500 letters.
+fn reported(told: &Value) -> Option<String> {
+    told["status"]
+        .as_str()
+        .map(|text| text.chars().take(500).collect())
 }
 
 /// Why a command that failed ended, in at most 500 letters.

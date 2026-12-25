@@ -406,13 +406,18 @@ def written(before, changes):
         pool = max(working, key=lambda path: Path(path).parent in (ROOT, *ROOT.parents))
         # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
         changes, most = changes[:800], 1500
-        while len(json.dumps(changes)) > 110_000 and most:
-            most //= 2
-            changes = [{**change, "text": change["text"][:most]} for change in changes]
+        payload = json.dumps(changes, indent=0, ensure_ascii=False)
+        while len(payload.encode("utf-8")) > 110_000 and (most or changes):
+            if most:
+                most //= 2
+                changes = [{**change, "text": change["text"][:most]} for change in changes]
+            else:
+                changes = changes[:len(changes) // 2]
+            payload = json.dumps(changes, indent=0, ensure_ascii=False)
         older = entries(ROOT / CHANGELOG, 2)
         pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md")) if path.stem != "README"}
-        files = dict(zip(changelog.FILES, ("", json.dumps(changes, indent=0, ensure_ascii=False),
+        files = dict(zip(changelog.FILES, ("", payload,
                                            older, json.dumps(pages, indent=0))))
         check = str(ROOT / "release/changelog.py")
         mission = {"version": 1, "family": "changelog", "root": ".", "goal": changelog.goal(before),

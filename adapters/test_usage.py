@@ -1763,6 +1763,20 @@ print(json.dumps(%r))
             stderr.strip(), b"No observation. Writing to standard output failed."
         )
 
+    def test_emit_keeps_the_exit_code_when_error_output_is_closed(self):
+        with tempfile.TemporaryFile() as stream:
+            stdout = Mock()
+            stdout.write.side_effect = OSError("closed")
+            stdout.fileno.return_value = stream.fileno()
+            stderr = Mock()
+            stderr.write.side_effect = OSError("closed")
+            with _DIRECT, patch.object(sys, "stdout", stdout), patch.object(
+                sys, "stderr", stderr
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    usage.emit("{}", 75)
+        self.assertEqual(stopped.exception.code, 75)
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)

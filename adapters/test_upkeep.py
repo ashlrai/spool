@@ -149,6 +149,25 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn(problem, err.getvalue())
             self.assertIn("Run with --help for valid options and tool names.", err.getvalue())
 
+    def test_missing_cli_values_name_the_option_and_next_step(self):
+        for args, problem in (
+            (["--tool"], "The --tool option is missing its value."),
+            (["--expect-current"], "The --expect-current option is missing its value."),
+            (["--expect-available"], "The --expect-available option is missing its value."),
+            (["--claude-channel"], "The --claude-channel option is missing its value."),
+        ):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(problem, err.getvalue())
+            self.assertIn("Add a value or remove the option.", err.getvalue())
+            self.assertIn("Run with --help for valid options and tool names.", err.getvalue())
+
     def test_help_explains_apply_expectations_and_claude_channel(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:

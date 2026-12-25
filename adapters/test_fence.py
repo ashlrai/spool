@@ -549,6 +549,13 @@ class CommandTests(unittest.TestCase):
                 self.assertIs(call.read(), chunk)
         self.assertEqual(copied[0], 0)
 
+    def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
+        call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
+            text = fence.Call.result(call)["content"][0]["text"]
+        self.assertIn("what follows is the end", text)
+        self.assertIn("write long output to a file and read that file in parts", text.lower())
+
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
 
@@ -1005,7 +1012,9 @@ class ServerTests(unittest.TestCase):
 
     def test_of_a_long_output_the_end_is_kept(self):
         text, failed = self.run_it("yes | head -c 20000; echo end")
-        self.assertTrue(text.startswith("Exit code 0. The first 12004 bytes of its output are left out.\ny\n"), text[:90])
+        self.assertTrue(text.startswith(
+            "Exit code 0. The first 12004 bytes of its output are left out; what follows is the end."
+            " Write long output to a file and read that file in parts.\ny\n"), text[:90])
         self.assertTrue(text.endswith("y\nend\n"))
         self.assertLess(len(text), 10000)
         self.assertFalse(failed)

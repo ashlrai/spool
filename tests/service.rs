@@ -1720,3 +1720,43 @@ fn a_failed_command_of_another_pool_names_that_pool_in_its_hint() {
     assert!(says(&status, "summary", hint), "{status}");
     place.end();
 }
+
+#[test]
+fn upkeep_and_kept_commands_cap_status_in_the_log_and_record() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    let long = "x".repeat(700);
+    let noisy = format!(
+        r#"#!/bin/sh
+here=${{0%/*}}
+case "$*" in
+*" --kept "*) printf '%s\n' '{{"status":"{long}"}}'; exit 0;;
+*" upkeep "*) printf '%s\n' '{{"status":"{long}"}}'; exit 0;;
+esac
+exec "$here/real" "$@"
+"#
+    );
+    let new = place.tools().join("noisy");
+    executable(&new, &noisy);
+    fs::rename(new, place.program()).unwrap();
+    let before = place.events("upkeep").len();
+    place.until("two more upkeeps", || {
+        place.events("upkeep").len() >= before + 2
+    });
+    let upkeep = place.events("upkeep").pop().unwrap();
+    assert_eq!(
+        upkeep["status"].as_str().unwrap().chars().count(),
+        500,
+        "{upkeep}"
+    );
+    let ended = place.events("ended").pop().unwrap();
+    assert_eq!(
+        ended["status"].as_str().unwrap().chars().count(),
+        500,
+        "{ended}"
+    );
+    let record = place.record();
+    let kept = record["commands"]["queue"]["ended"].as_str().unwrap();
+    assert_eq!(kept.chars().count(), 500, "{record}");
+    place.end();
+}

@@ -890,6 +890,9 @@ class PublishTests(unittest.TestCase):
         # Many changes say less each, so that one request holds them.
         self.assertEqual(written({}, "verified", changes=[{"commit": "1" * 8, "title": "One", "text": "a" * 1500}] * 3000), "Better.")
         self.assertTrue(80_000 < len(self.files["changes.json"]) < 120_000, len(self.files["changes.json"]))
+        long_titles = [{"commit": "1" * 8, "title": "T" * 200, "text": ""}] * 800
+        self.assertEqual(written({}, "verified", changes=long_titles), "Better.")
+        self.assertLessEqual(len(self.files["changes.json"].encode("utf-8")), 110_000)
         for states_ in ({}, "failed"), ({}, "running", "held"), ({}, "blocked"):
             self.assertIsNone(written(*states_))
             self.assertFalse([argv for argv in asked if "cancel" in argv])

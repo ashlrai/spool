@@ -595,9 +595,7 @@ class Email:
     def fetch(self, box, uid):
         try:
             status, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
-        except (imaplib.IMAP4.abort, OSError):
-            raise Trouble("offline") from None
-        except imaplib.IMAP4.error:
+        except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
         if status != "OK":
             raise Trouble("offline")
