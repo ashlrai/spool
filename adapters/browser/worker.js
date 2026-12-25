@@ -22,12 +22,12 @@ function inspect(state, tab) {
   if (owned.get(state.id) !== state) return false;
   const redirects = ["https://claude.ai/new", "https://claude.ai/new#settings/usage"];
   const redirected = redirects.includes(tab.pendingUrl) ? tab.pendingUrl : tab.url;
-  const allowRedirect = state.source === "claude" && !state.sampled && redirects.includes(redirected) &&
+  const allowRedirect = state.source === "claude" && redirects.includes(redirected) &&
     (state.url === pages.claude || (state.url === redirects[0] && redirected === redirects[1]));
   const matches = url => url === state.url || (allowRedirect && url === redirected);
   const blank = !state.committed && (!tab.url || tab.url === "about:blank") && matches(tab.pendingUrl);
   if (tab.id !== state.id || tab.windowId !== state.windowId || tab.active !== false ||
-      tab.highlighted || tab.discarded || tab.pinned || tab.frozen ||
+      tab.highlighted || tab.discarded || tab.pinned || tab.frozen || tab.incognito ||
       (tab.pendingUrl && !matches(tab.pendingUrl)) || (!blank && !matches(tab.url)) ||
       (state.loaded && !allowRedirect && (tab.status !== "complete" || tab.pendingUrl || !tab.url))) {
     owned.delete(state.id);
@@ -50,20 +50,20 @@ function release(id) {
 
 function waitForTab(id, ms) {
   return new Promise(resolve => {
-    const timer = setTimeout(() => {
-      waiting.delete(id);
-      resolve();
-    }, ms);
-    waiting.set(id, () => {
+    const done = () => {
       clearTimeout(timer);
       waiting.delete(id);
-      resolve();
-    });
+      resolve(null);
+    };
+    const timer = setTimeout(done, ms);
+    waiting.set(id, done);
   });
 }
 
 chrome.tabs.onActivated.addListener(({ tabId }) => release(tabId));
-chrome.tabs.onRemoved.addListener(id => release(id));
+chrome.tabs.onRemoved.addListener(id => {
+  if (!owned.get(id)?.closing) release(id);
+});
 chrome.tabs.onMoved.addListener(id => release(id));
 chrome.tabs.onDetached.addListener(id => release(id));
 chrome.tabs.onReplaced.addListener((_, oldId) => release(oldId));
@@ -71,9 +71,8 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
   const loading = !state.loaded;
-  if ("groupId" in change || "pinned" in change || "mutedInfo" in change) owned.delete(id);
-  else inspect(state, tab);
-  if (owned.get(id) !== state || (loading && state.loaded)) wake(id);
+  if ("groupId" in change || "pinned" in change || "mutedInfo" in change || !inspect(state, tab)) release(id);
+  else if (loading && state.loaded) wake(id);
 });
 
 async function current(state) {
@@ -93,6 +92,8 @@ async function bounded(promise, ms) {
 
 async function capture({ source, account, labels, offers }, ticket, lease) {
   if (!Object.hasOwn(pages, source)) return null;
+  // Only Claude's page has an offer panel. The host takes an offer from no other source.
+  offers = offers === true && source === "claude";
   const url = pages[source];
   const origins = [new URL(url).origin + "/*"];
   if (!await chrome.permissions.contains({ origins })) {
@@ -106,7 +107,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   owned.set(tab.id, state);
   try {
     if (!inspect(state, tab)) return null;
-    let previous, documentId, waits = 0;
+    let previous, documentId, documentPage, waits = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
@@ -118,25 +119,29 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if ((attempt || state.loaded) && !await current(state)) return null;
       if (ticket !== generation || Date.now() >= deadline) return null;
       if (!state.loaded) continue;
+      if (documentId && state.url !== documentPage) {
+        previous = undefined;
+        documentId = undefined;
+      }
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
       // A busy computer can need seconds for a look. Date it from before, so
       // that a reset in between cannot move old usage into the next window.
       const observed_at = Math.floor(Date.now() / 1000);
       const page = state.url;
-      let result;
+      let result = null;
       try {
-        result = await bounded(chrome.scripting.executeScript({
-          target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
-        }), deadline - Date.now());
-      } catch {
-        result = null;
+        result = await Promise.race([
+          waitForTab(tab.id, deadline - Date.now()),
+          Promise.resolve(chrome.scripting.executeScript({
+            target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
+          })).catch(() => null),
+        ]);
+      } catch {} finally {
+        wake(tab.id);
       }
       if (ticket !== generation || !await current(state) || ticket !== generation) return null;
-      if (!state.loaded || state.url !== page) {
-        if (Date.now() >= deadline) return null;
-        continue;
-      }
+      if (!state.loaded || state.url !== page) continue;
       if (!result) return null;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
@@ -151,17 +156,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         continue;
       }
       const width = source === "anthropic" ? 5 : source === "openai" ? 4 : 3;
+      const printable = (value, empty) => typeof value === "string" && value.length <= 256 &&
+        (empty === true || value.length > 0) && !/[^\S ]|\p{C}/u.test(value);
       const grid = list => Array.isArray(list) && list.length <= 32 &&
         list.every(row => Array.isArray(row) && row.length === width &&
-          row.every(v => typeof v === "string" && v.length > 0 && v.length <= 256));
+          row.every(v => printable(v)));
       if (!grid(rows) || (!rows.length && !offer)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
       if (offer && (!grid(offer.rows) ||
           Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
           ![offer.weekly_reset, offer.boost_until, offer.claim_by].every(v =>
-            typeof v === "string" && v.length <= 256))) return null;
-      state.sampled = true;
+            printable(v, true)))) return null;
       documentId = entry.documentId;
+      documentPage = page;
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
@@ -174,7 +181,9 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     try {
       // Recheck at the last possible point. A changed tab also voids the sample.
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
+      state.closing = true;
       await chrome.tabs.remove(tab.id);
+      if (owned.get(tab.id) !== state) throw new Error();
     } finally {
       owned.delete(tab.id);
     }
@@ -206,18 +215,22 @@ async function sample(profile, ticket) {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
-    if (!reading) return "dashboard unavailable";
-    return reply?.ok === true ? "accepted" : "reading rejected";
+    if (!reading) return "dashboard unavailable. It retries automatically. If it continues, check the account text " +
+      "and time zone in browser.json, and that the page is in English with US dollars.";
+    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
   } catch {
-    return open ? paused + " Native host unavailable." : "native host unavailable";
+    const next = " Run spool browser status or spool browser register.";
+    return (open ? paused + " Native host unavailable." : "native host unavailable.") + next;
   }
 }
 
-async function display(enabled, results = []) {
-  const failed = results.some(status => status !== "accepted");
-  const text = !enabled ? "OFF" : failed ? "!" : "ON";
+async function display(ticket, enabled, results = []) {
+  if (ticket !== generation) return;
+  const text = enabled === null || results.some(status => status !== "accepted") ? "!" : enabled ? "ON" : "OFF";
+  const head = enabled === null ? "unknown. The setting could not be read or saved. Click again." :
+    enabled ? "on. Click to stop." : "off. Click to start.";
   const lines = results.map((status, i) => SPOOL.profiles[i].source + ": " + status);
-  const title = ["Spool usage " + (enabled ? "on. Click to stop." : "off. Click to start."), ...lines].join("\n");
+  const title = ["Spool usage " + head, ...lines].join("\n");
   await Promise.all([chrome.action.setBadgeText({ text }), chrome.action.setTitle({ title })]);
 }
 
@@ -225,11 +238,18 @@ async function poll(ticket) {
   if (ticket !== generation || polling === ticket) return;
   polling = ticket;
   try {
-    const { enabled } = await chrome.storage.local.get("enabled");
+    let enabled;
+    try {
+      ({ enabled } = await chrome.storage.local.get("enabled"));
+    } catch {
+      await display(ticket, null);
+      return;
+    }
     if (enabled !== true || ticket !== generation) return;
     const results = await Promise.all(SPOOL.profiles.map(profile =>
-      sample(profile, ticket).catch(() => "local storage unavailable")));
-    if (ticket === generation) await display(true, results);
+      sample(profile, ticket).catch(() =>
+      "browser storage unavailable. It retries automatically. If it continues, restart Chrome.")));
+    await display(ticket, true, results);
   } finally {
     if (polling === ticket) polling = null;
   }
@@ -249,14 +269,11 @@ function configure(toggle) {
       await chrome.storage.session.remove(SPOOL.profiles.map(p => marker(p.source)));
     }
     if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
-    if (ticket === generation) await display(enabled);
+    await display(ticket, enabled);
     return enabled;
   }).catch(async () => {
     // The alarm and the stored setting may disagree now. Do not leave an old ON or OFF.
-    if (ticket === generation) await Promise.all([
-      chrome.action.setBadgeText({ text: "!" }),
-      chrome.action.setTitle({ title: "Spool usage unknown. The setting could not be read or saved. Click again." }),
-    ]);
+    await display(ticket, null);
     return false;
   }).catch(() => false);
   return settings.then(enabled => enabled && poll(ticket)).catch(() => {});

@@ -48,59 +48,125 @@ pub struct Options {
     verify: Vec<String>,
 }
 
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) else {
+        return true;
+    };
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    };
+    #[cfg(not(unix))]
+    let same = (a.len(), a.created().ok(), a.modified().ok())
+        == (b.len(), b.created().ok(), b.modified().ok());
+    same
+}
+
 impl Options {
     fn mission(mut self, pool: &Pool, state: Option<&Path>) -> Result<Mission> {
-        fn resolve(root: &PathBuf, state: Option<&Path>, name: &str) -> Result<String> {
+        fn checked_file(
+            root: &Path,
+            state: Option<&Path>,
+            name: &str,
+            kind: &str,
+            group: &str,
+        ) -> Result<PathBuf> {
             let path = root
                 .join(name)
                 .canonicalize()
-                .with_context(|| format!("invalid repair file {name:?}"))?;
+                .with_context(|| format!("invalid {kind} {name:?}"))?;
             ensure!(
                 path.starts_with(root),
-                "keep repair files inside the repair root: {name:?}"
+                "keep {group} inside the repair root: {name:?}"
             );
             ensure!(
                 !state.is_some_and(|dir| path.starts_with(dir)),
-                "keep repair files outside the queue directory: {name:?}"
+                "keep {group} outside the queue directory: {name:?}"
             );
-            let rel = path
-                .strip_prefix(root)
-                .ok()
-                .and_then(|item| item.to_str())
-                .context("expected a UTF-8 path")?;
-            ensure!(!rel.is_empty(), "invalid repair file {name:?}");
-            Ok(rel.replace('\\', "/"))
+            ensure!(path.is_file(), "{kind} {name:?} is not a file");
+            Ok(path)
         }
         let root = self
             .root
             .canonicalize()
             .with_context(|| format!("invalid repair root {:?}", self.root))?;
+        ensure!(
+            root.is_dir(),
+            "repair root {:?} is not a directory",
+            self.root
+        );
+        ensure!(
+            !self.goal.trim().is_empty(),
+            "repair --goal cannot be blank"
+        );
+        ensure!(
+            !self.family.trim().is_empty(),
+            "repair --family cannot be blank"
+        );
+        ensure!(
+            self.verify
+                .first()
+                .is_some_and(|exe| !exe.trim().is_empty()),
+            "repair verifier executable cannot be blank"
+        );
+        if let Some(line) = self.failure_line.as_deref() {
+            ensure!(
+                !line.trim().is_empty(),
+                "repair --failure-line cannot be blank"
+            );
+            ensure!(
+                !line.contains(['\r', '\n']),
+                "repair --failure-line must be a single line"
+            );
+        }
         // Spellings that resolve to one source must share one repair.
-        for names in [&mut self.write, &mut self.context] {
-            for name in names {
-                let resolved = resolve(&root, state, name)?;
-                *name = resolved;
-            }
+        for name in self.write.iter_mut().chain(self.context.iter_mut()) {
+            let path = checked_file(&root, state, name, "repair file", "repair files")?;
+            let rel = path
+                .strip_prefix(&root)
+                .ok()
+                .and_then(|item| item.to_str())
+                .context("expected a UTF-8 path")?;
+            *name = rel.replace('\\', "/");
         }
         // Option order has no meaning and must not fund the same repair twice.
-        for names in [&mut self.write, &mut self.context, &mut self.resource] {
-            names.sort();
-        }
+        self.write.sort();
+        self.context.sort();
+        self.resource.sort();
         let mut seen = BTreeSet::new();
-        for name in &self.write {
+        for (index, name) in self.write.iter().enumerate() {
             ensure!(
                 seen.insert(name),
                 "duplicate --write file {name:?}; list each writable file once"
             );
+            ensure!(
+                !self.write[..index]
+                    .iter()
+                    .any(|other| same_file(&root.join(other), &root.join(name))),
+                "duplicate --write file {name:?}; list each writable file once"
+            );
         }
         let mut context = BTreeSet::new();
-        for name in &self.context {
+        for (index, name) in self.context.iter().enumerate() {
             ensure!(
-                !seen.contains(name),
+                !self
+                    .write
+                    .iter()
+                    .any(|write| same_file(&root.join(write), &root.join(name))),
                 "file {name:?} is listed in both --write and --context; remove it from --context"
             );
             ensure!(
                 context.insert(name),
+                "duplicate --context file {name:?}; list each context file once"
+            );
+            ensure!(
+                !self.context[..index]
+                    .iter()
+                    .any(|other| same_file(&root.join(other), &root.join(name))),
                 "duplicate --context file {name:?}; list each context file once"
             );
         }
@@ -136,12 +202,19 @@ impl Options {
         }
         let mut hints = Map::new();
         for hint in self.hint {
-            let (id, text) = hint.split_once('=').context("expected --hint ID=TEXT")?;
+            let (id, text) = hint
+                .split_once('=')
+                .filter(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
+                .with_context(|| format!("expected --hint ID=TEXT: {hint:?}"))?;
             ensure!(
                 hints.insert(id.into(), text.into()).is_none(),
                 "duplicate repair hint {id:?}"
             );
         }
+        ensure!(
+            self.failure_line.is_none() || hints.len() <= 1,
+            "with --failure-line, supply at most one --hint"
+        );
         if hints.is_empty() && self.failure_line.is_some() {
             hints.insert(
                 "check".into(),
@@ -150,35 +223,40 @@ impl Options {
         }
         let mut files = self.write.clone();
         files.extend(self.context);
-        let mut pins = BTreeSet::new();
+        if let Some(exe) = self
+            .verify
+            .first()
+            .and_then(|exe| root.join(exe).canonicalize().ok())
+        {
+            ensure!(
+                !files.iter().any(|p| same_file(&root.join(p), &exe)),
+                "repair verifier executable cannot be a worker file: {:?}",
+                self.verify[0]
+            );
+        }
+        let mut pins = BTreeSet::<PathBuf>::new();
         for name in &self.pin {
-            let file = root
-                .join(name)
-                .canonicalize()
-                .with_context(|| format!("invalid repair pin {name:?}"))?;
+            let file = checked_file(&root, state, name, "repair pin", "checker pins")?;
             ensure!(
-                file.starts_with(&root),
-                "keep checker pins inside the repair root: {name:?}"
-            );
-            ensure!(
-                !state.is_some_and(|dir| file.starts_with(dir)),
-                "keep checker pins outside the queue directory: {name:?}"
-            );
-            ensure!(
-                !files
-                    .iter()
-                    .any(|p| root.join(p).canonicalize().is_ok_and(|p| p == file)),
+                !files.iter().any(|p| root
+                    .join(p)
+                    .canonicalize()
+                    .is_ok_and(|p| same_file(&p, &file))),
                 "keep checker pins separate from worker files: {name:?}"
+            );
+            ensure!(
+                !pins.iter().any(|other| same_file(other, &file)),
+                "duplicate repair pin {name:?}"
             );
             let path = file.to_str().context("expected a UTF-8 checker path")?;
             for arg in self.verify.iter_mut().filter(|arg| {
                 root.join(arg.as_str())
                     .canonicalize()
-                    .is_ok_and(|p| p == file)
+                    .is_ok_and(|p| same_file(&p, &file))
             }) {
                 *arg = path.into();
             }
-            ensure!(pins.insert(file), "duplicate repair pin {name:?}");
+            pins.insert(file);
         }
         Ok(Mission {
             version: 1,
@@ -261,6 +339,28 @@ pub(in crate::queue) fn run(
         "pinned_files":mission.verify_files.len(), "pool_sha256":campaign.pool_sha256,
     });
     let id = format!("repair-{}", &job[5..]);
+    // A known job needs only its own receipt, not a scan of the whole queue.
+    if q.path(&job).try_exists()? && (submit.is_none() || !q.stopping()? || !q.consumer_active()?) {
+        let e = q.get(&job)?;
+        ensure!(
+            e.identity == campaign.snapshot(0)?.identity,
+            "discovery receipt changed"
+        );
+        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
+        let owned = grant.id == id;
+        ensure!(
+            !owned || (grant.pin == campaign.pin && grant.units == mission.budget),
+            "discovery profile changed"
+        );
+        report["state"] = json!("duplicate");
+        report["job"] = json!(job);
+        report["status"] = json!(e.status);
+        if submit.is_none() {
+            report["campaign"] = json!(grant.id);
+        }
+        report["granted_units"] = json!(if owned { grant.units } else { 0 });
+        return Ok(report);
+    }
     if submit.is_some() {
         let state = if q.stopping()? && q.consumer_active()? {
             Some("stopped")
@@ -281,28 +381,6 @@ pub(in crate::queue) fn run(
             report["granted_units"] = json!(granted);
             return Ok(report);
         }
-    }
-    // A known job needs only its own receipt, not a scan of the whole queue.
-    if q.path(&job).try_exists()? && (submit.is_none() || !q.stopping()?) {
-        let e = q.get(&job)?;
-        ensure!(
-            e.identity == campaign.snapshot(0)?.identity,
-            "discovery receipt changed"
-        );
-        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
-        let owned = grant.id == id;
-        ensure!(
-            !owned || (grant.pin == campaign.pin && grant.units == mission.budget),
-            "discovery profile changed"
-        );
-        report["state"] = json!("duplicate");
-        report["job"] = json!(job);
-        report["status"] = json!(e.status);
-        if submit.is_none() {
-            report["campaign"] = json!(grant.id);
-        }
-        report["granted_units"] = json!(if owned { grant.units } else { 0 });
-        return Ok(report);
     }
     let opts = super::Options {
         id,

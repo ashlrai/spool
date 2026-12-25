@@ -145,8 +145,8 @@ def newest_build(tag, sha=None, legacy=False):
 def red():
     """The last checks of main, if they failed. A run that was stopped says nothing."""
     rows = api("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50")["workflow_runs"]
-    last = next((r for r in rows if r["conclusion"] in ("success", "failure")), None)
-    return last["html_url"] if last and last["conclusion"] == "failure" else None
+    last = next((r for r in rows if r["conclusion"] in ("success", "failure", "timed_out")), None)
+    return last["html_url"] if last and last["conclusion"] != "success" else None
 
 
 def newest_main():
@@ -180,6 +180,14 @@ def commit(message, files, change):
     return run("git", "rev-parse", "HEAD")
 
 
+def put(title, name, text):
+    """Commit this text to a file on main, unless it is there already."""
+    path = ROOT / name
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return None
+    return commit(title, [name], lambda: path.write_text(text, encoding="utf-8"))
+
+
 def checksums(tag):
     """SHA-256 of every file of a public release, from its SHA256SUMS."""
     require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"Unexpected release tag: {tag}.")
@@ -189,6 +197,7 @@ def checksums(tag):
     for line in text.splitlines():
         digest, _, name = line.partition("  ")
         require(re.fullmatch(r"[0-9a-f]{64}", digest) and name, f"{tag} has an unreadable SHA256SUMS.")
+        require(name not in found, f"{tag} lists {name} twice in SHA256SUMS.")
         found[name] = digest
     return found
 
@@ -235,16 +244,11 @@ def formula(release):
     needed = {names(tag, target)[0] for _, _, target in BREW} | {"SHA256SUMS"}
     if not needed <= files:
         return None  # Somebody made it by hand.
-    text = formula_text(tag, checksums(tag))
     path = ROOT / FORMULA
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
+    if path.is_file() and f"https://github.com/{REPO}/releases/download/{tag}/" in path.read_text(encoding="utf-8"):
         return None
-
-    def write():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    return commit(f"Spool {tag} in Homebrew", [FORMULA], write)
+    text = formula_text(tag, checksums(tag))
+    return put(f"Spool {tag} in Homebrew", FORMULA, text)
 
 
 def website(release):
@@ -261,13 +265,10 @@ def website(release):
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
         # The release workflow looks into the packages and says it in these words.
-        "notarized": "Apple notarized its Mac apps" in (release["body"] or ""),
+        "notarized": "Apple notarized its Mac apps" in (release["body"] or "").rsplit("\n\n---\n\n", 1)[-1],
         "apps": {target: {"url": app["browser_download_url"], "size": app["size"]} for target, app in apps.items()},
     }, indent=2) + "\n"
-    if (ROOT / SITE).read_text(encoding="utf-8") == text:
-        return None
-    return commit(f"Spool {release['tag_name']} on the website", [SITE],
-                  lambda: (ROOT / SITE).write_text(text, encoding="utf-8"))
+    return put(f"Spool {release['tag_name']} on the website", SITE, text)
 
 
 def outside(before, head):
@@ -290,9 +291,9 @@ def outside(before, head):
     raise ReleaseError(f"Too much changed on GitHub since {before} to find what came from outside.")
 
 
-def held(tag, before, head):
+def held(tag, rows):
     """Why no version begins here yet, or None."""
-    if not (rows := outside(before, head)):
+    if not rows:
         return None
     free = datetime.fromisoformat(rows[0]["merged_at"]) + timedelta(hours=OUTSIDE)
     if datetime.now(timezone.utc) >= free:
@@ -303,9 +304,15 @@ def held(tag, before, head):
 
 def merged(since):
     """What came to main since then, with commits named Spool listed individually."""
+    fields = run("git", "log", "-z", "--format=%H%x00%P%x00%an%x00%s%x00%b%x00%cI", f"{since}..HEAD").split("\0")
+    commits = list(zip(*[iter(fields)] * 6))
+    if not commits:
+        return [], []
+    # Nothing in this range was merged before its oldest commit was made.
+    day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
     try:
         rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
-                              "--json", "mergeCommit,title,body,isCrossRepository"))
+                              "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
     except (ReleaseError, ValueError):
         rows = []  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
@@ -316,10 +323,6 @@ def merged(since):
         text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, flags=re.M)[0]
         return {"commit": sha[:8], "title": title, "text": " ".join(text.split())[:most]}
 
-    fields = run("git", "log", "-z", "--format=%H%x00%P%x00%an%x00%s%x00%b", f"{since}..HEAD").split("\0")
-    commits = list(zip(*[iter(fields)] * 5))
-    if not commits:
-        return [], []
     by_sha = {row[0]: row for row in commits}
     parents = {parent for row in commits for parent in row[1].split()}
     cur = next(row[0] for row in commits if row[0] not in parents)
@@ -403,7 +406,7 @@ def written(before, changes):
                 else:
                     spool("--pool", pool, "queue", "cancel", job)
                     break
-    except (OSError, ValueError, KeyError, ReleaseError):
+    except (OSError, ValueError, KeyError, TypeError, ReleaseError):
         pass  # A release goes out without it.
     return None
 
@@ -413,11 +416,11 @@ def entry(tag, before):
     if not before:
         return "The first release."
     # Up to there the last entry goes. Some of what came later was released with it.
-    noted = run("git", "log", "-1", "--format=%(trailers:key=Changes-Until,valueonly)", "-S", f"## {before} (", "--", CHANGELOG)
-    sent, own = merged(noted or before)
-    text = written(before, sent + own) or changelog.titles(sent + own, before, tag)
+    added, _, noted = run("git", "log", "-1", "--format=%H%x00%(trailers:key=Changes-Until,valueonly)",
+                          "-S", f"## {before} (", "--", CHANGELOG).partition("\0")
+    sent, own = merged(noted or added or before)
     # The Git author name used for grouping does not establish who made a change or how it was verified.
-    return text.strip()
+    return (written(before, sent + own) or changelog.titles(sent + own, before, tag)).strip()
 
 
 def unlisted():
@@ -497,6 +500,7 @@ def publish(given, every=0, at_once=False):
     known = {r["tag_name"]: r for r in rows}
     public = [r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]]
     before = public[0] if public else None
+    require(before is None or re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
     if before:
         # The run that published it may have been cut off before this.
         head = website(known[before]) or head
@@ -517,11 +521,12 @@ def publish(given, every=0, at_once=False):
             begun = newest_build(tag, target, legacy=bool(at))
     ready = release and release["draft"] and (at or begun and begun["conclusion"] == "success")
     active = begun and begun["status"] != "completed"
-    older = (ready or active) and begun and begun["head_sha"] != head
+    pinned = (begun and begun["head_sha"]) or at
+    older = (ready or active) and pinned and pinned != head
     if older and active and every:
         return say(f"{tag} is being built. What came since waits for the next one.")
     if older:
-        head = begun["head_sha"]
+        head = pinned
     elif (release and not (ready or active)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
@@ -538,7 +543,8 @@ def publish(given, every=0, at_once=False):
     seen = os.environ.get("SPOOL_COMMIT")
     if starting and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
         return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
-    if starting and not at_once and (why := held(tag, before, head)):
+    sent = outside(before, head) if starting and not at_once else None
+    if starting and not at_once and (why := held(tag, sent)):
         return say(why)
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
     if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
@@ -546,8 +552,10 @@ def publish(given, every=0, at_once=False):
         text = "" if found else given or entry(tag, before)
         newest = newest_main()
         # Something from outside can land while an agent writes.
-        if newest != head and not at_once and (why := held(tag, before, newest)):
-            return say(why)
+        if newest != head and not at_once:
+            sent = outside(before, newest)
+            if (why := held(tag, sent)):
+                return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
@@ -590,12 +598,15 @@ def publish(given, every=0, at_once=False):
     require(release, f"Expected a draft of {tag}.")
     remote = tagged(tag)
     require(not remote or remote == head, f"{tag} does not point to {head}. Run this again.")
-    require(remote or release.get("target_commitish") == head, f"The draft of {tag} must target {head}.")
+    require(remote or release.get("target_commitish") == head,
+            f"The draft of {tag} targets {release.get('target_commitish') or 'nothing'} instead of {head}. Delete the draft and run this again.")
     require(len(release["assets"]) == ASSETS,
             f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
+    if sent is None:
+        sent = outside(before, head)
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest",
                     "--target", head, "--notes-file", "-"],
-                   input=notes(tag, before, release, outside(before, head)).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
+                   input=notes(tag, before, release, sent).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
     if older:
         return publish(given, every, at_once)
@@ -614,8 +625,18 @@ if __name__ == "__main__":
                         help=f"Do not wait {OUTSIDE} hours after a change from outside, because you have read it")
     options = parser.parse_args()
     try:
-        publish(options.notes and options.notes.read_text(encoding="utf-8").strip(), options.every, options.at_once)
+        given = options.notes and options.notes.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as error:
+        detail = getattr(error, "strerror", None) or error
+        sys.exit(f"Release stopped ({type(error).__name__}): cannot read notes file {options.notes}: "
+                 f"{detail}. Create or fix the file, or run without --notes.")
+    if options.notes and not given:
+        sys.exit(f"Release stopped: notes file {options.notes} is empty. "
+                 "Write what is new in it or run without --notes.")
+    try:
+        publish(given, options.every, options.at_once)
     except ReleaseError as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
-        sys.exit(f"Release stopped ({type(error).__name__}). Run it again to carry on.")
+        detail = f": {error}" if str(error) else ""
+        sys.exit(f"Release stopped ({type(error).__name__}){detail}. Run it again to carry on.")

@@ -128,6 +128,8 @@ test("billing requires one rendered exact organization button", () => {
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
+    t => { t.tHead.rows[0].cells[0].colSpan = 2; },
+    t => { t.tHead.rows[0].cells[0].rowSpan = 2; },
     t => { t.attrs["aria-rowcount"] = "16"; },
     t => { t.attrs["aria-busy"] = "true"; },
     t => { t.css = { opacity: "0" }; },
@@ -238,6 +240,23 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.equal(run("claude", [p], opts).offer.weekly_reset, "");
   p.children.push(group);
   assert.equal(run("claude", [p], opts), null);
+});
+
+test("offer capture scans usage dialog nodes once for both group titles", () => {
+  const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, ...extra]);
+  let scans = 0;
+  for (const card of p.children.slice(1)) {
+    const bar = card.children[0];
+    const original = bar.matches;
+    bar.matches = function (selector) {
+      if (selector === 'div[role="group"]') scans++;
+      return original.call(this, selector);
+    };
+  }
+  assert.deepEqual(run("claude", [p], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  assert.equal(scans, extra.length + 1);
 });
 
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
@@ -362,6 +381,21 @@ test("hidden subtrees and visible ancestors are checked once per read", () => {
   assert.equal(checks, 1);
 });
 
+test("billing measures rel links once across account and pagination checks", () => {
+  let rects = 0;
+  const links = Array.from({ length: 20 }, (_, i) => {
+    const link = element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i);
+    const measure = link.getBoundingClientRect;
+    link.getBoundingClientRect = function () {
+      rects++;
+      return measure.call(this);
+    };
+    return link;
+  });
+  assert.deepEqual(run("openai", [button(), table(), ...links]), [credit]);
+  assert.equal(rects, links.length);
+});
+
 test("reject grant tables paginated by a form button or padded aria-label", () => {
   const padded = () => element("button", { "aria-label": " Go to\nnext page " }, [], ">");
   for (const extra of [
@@ -378,6 +412,26 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
   foot.parentElement = t;
   t.children.push(foot);
   assert.equal(run("openai", [button(), t]), null);
+
+  const rowTable = table();
+  const cell = rowTable.tBodies[0].rows[0].cells[0];
+  const more = element("button", { "aria-label": " Load more " }, [], "");
+  more.parentElement = cell;
+  cell.children.push(more);
+  assert.equal(run("openai", [button(), rowTable]), null);
+});
+
+test("reject grant tables paginated by a plain link", () => {
+  for (const extra of [
+    element("a", { href: "#next" }, [], "Next page"),
+    element("a", { href: "#previous", "aria-label": "Go to previous page" }, [], ">"),
+    element("a", { href: "#2", rel: "nofollow next" }, [], "2"),
+    element("a", { href: "#2", rel: "NEXT" }, [], "2"),
+  ]) {
+    assert.equal(run("openai", [button(), table(), extra]), null);
+  }
+  const hidden = element("a", { href: "#next", hidden: "" }, [], "Next page");
+  assert.deepEqual(run("openai", [button(), table(), hidden]), [credit]);
 });
 
 test("Claude usage counts meters once instead of rescanning the dialog per meter", () => {
@@ -393,23 +447,23 @@ test("Claude usage counts meters once instead of rescanning the dialog per meter
     element("h2", {}, [], "Usage"),
     list,
   ]);
-  let meterScans = 0, unsafeScans = 0;
-  const origList = list.querySelectorAll;
-  list.querySelectorAll = function (selector) {
-    if (selector.includes("meter")) meterScans++;
-    if (selector.includes("input")) unsafeScans++;
-    return origList.call(this, selector);
+  // Count each search the read starts on the dialog or on a node above a meter.
+  let scans = 0;
+  const count = (node, method, skip) => {
+    const orig = node[method];
+    node[method] = function (selector) {
+      if (selector !== skip) scans++;
+      return orig.call(this, selector);
+    };
   };
-  let cardMeterScans = 0;
-  const origCard = cards[0].querySelectorAll;
-  cards[0].querySelectorAll = function (selector) {
-    if (selector.includes("meter")) cardMeterScans++;
-    return origCard.call(this, selector);
-  };
+  count(dialog, "querySelectorAll", '[role="dialog"]');
+  for (const node of cards.flatMap(c => [c, c.children[0]])) count(node, "querySelector");
   assert.deepEqual(run("claude", [dialog]), [week]);
-  assert.equal(meterScans, 1);
-  assert.equal(unsafeScans, 0);
-  assert.equal(cardMeterScans, 1);
+  assert.equal(scans, 1);
+  scans = 0;
+  assert.deepEqual(run("claude", [dialog], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  assert.equal(scans, 1);
 
   const shared = element("div", {}, [
     element("div", { role: "meter", "aria-valuetext": week[1] }),
@@ -417,4 +471,163 @@ test("Claude usage counts meters once instead of rescanning the dialog per meter
   ], [week[0], week[2]].join("\n"));
   const mixed = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), shared]);
   assert.equal(run("claude", [mixed]), null);
+});
+
+test("billing reads each page button once and does not rescan the grant table for buttons", () => {
+  let textReads = 0, ancestorWalks = 0, tableButtonScans = 0, rowButtonRects = 0;
+  const nav = Array.from({ length: 20 }, (_, i) => {
+    const b = button("Nav " + i);
+    const label = b.innerText;
+    Object.defineProperty(b, "innerText", { get() { textReads++; return label; } });
+    const origClosest = b.closest;
+    b.closest = function (selector) {
+      ancestorWalks++;
+      return origClosest.call(this, selector);
+    };
+    return b;
+  });
+  const rows = Array.from({ length: 20 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  for (const tr of t.tBodies[0].rows) {
+    const details = button("Details");
+    const origRect = details.getBoundingClientRect;
+    details.getBoundingClientRect = function () {
+      rowButtonRects++;
+      return origRect.call(this);
+    };
+    details.parentElement = tr.cells[0];
+    tr.cells[0].children.push(details);
+  }
+  const origQuery = t.querySelectorAll;
+  t.querySelectorAll = function (selector) {
+    if (selector.includes("button")) tableButtonScans++;
+    return origQuery.call(this, selector);
+  };
+  assert.deepEqual(run("anthropic", [button(), ...nav, t], { labels: [] }), rows);
+  assert.equal(textReads, nav.length);
+  assert.equal(ancestorWalks, nav.length);
+  assert.equal(tableButtonScans, 1);
+  assert.equal(rowButtonRects, rows.length);
+
+  const foot = element("tfoot", {}, [button("Load more")]);
+  foot.parentElement = t;
+  t.children.push(foot);
+  assert.equal(run("anthropic", [button(), ...nav, t], { labels: [] }), null);
+});
+
+test("nested footer pagination is matched to the containing grant table", () => {
+  const t = table();
+  const foot = element("tfoot");
+  foot.parentElement = t;
+  t.children.push(foot);
+  const more = button("Load more");
+  const nested = element("table", {}, [more]);
+  nested.parentElement = foot;
+  const holder = element("div");
+  holder.children.push(nested);
+  assert.equal(run("openai", [button(), t, holder]), null);
+
+  const complete = table();
+  const other = element("table", {}, [button("Load more")]);
+  assert.deepEqual(run("openai", [button(), complete, other]), [credit]);
+});
+
+test("unrelated table controls are not inspected for pagination", () => {
+  let ariaReads = 0, textReads = 0;
+  const control = button("Details");
+  Object.defineProperty(control, "innerText", { get() { textReads++; return "Details"; } });
+  const origGetAttr = control.getAttribute;
+  control.getAttribute = function (key) {
+    if (key === "aria-label") ariaReads++;
+    return origGetAttr.call(this, key);
+  };
+  const other = element("table", {}, [control]);
+  assert.deepEqual(run("openai", [button(), table(), other]), [credit]);
+  assert.equal(ariaReads, 0);
+  assert.equal(textReads, 0);
+
+  const inForm = element("form", {}, [element("table", {}, [button("Next page")])]);
+  assert.equal(run("openai", [button(), table(), inForm]), null);
+});
+
+test("billing checks shared table ancestry once however many row buttons it has", () => {
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  for (const tr of t.tBodies[0].rows) {
+    const details = button("Details");
+    details.parentElement = tr.cells[0];
+    tr.cells[0].children.push(details);
+  }
+  const wrap = element("div", {}, [t]);
+  let formChecks = 0;
+  const matches = wrap.matches;
+  wrap.matches = function (selector) {
+    if (selector === "form") formChecks++;
+    return matches.call(this, selector);
+  };
+  assert.deepEqual(run("anthropic", [button(), wrap], { labels: [] }), rows);
+  assert.equal(formChecks, 1);
+});
+
+test("Claude usage ignores headings, meters and offers inside unsafe containers", () => {
+  const meter = () => element("div", { role: "meter", "aria-valuetext": week[1] });
+  const card = (tag = "div") => element(tag, {}, [meter()], [week[0], week[2]].join("\n"));
+  for (const tag of ["form", "table"]) {
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element("h2", {}, [], "Usage"), card(tag),
+    ])]), null);
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element("h2", {}, [], "Usage"), element(tag, {}, [card()]),
+    ])]), null);
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element(tag, {}, [element("h2", {}, [], "Usage")]), card(),
+    ])]), null);
+    assert.equal(run("claude", [element("section", { role: "dialog" }, [
+      element(tag, { role: "heading" }, [], "Usage"), card(),
+    ])]), null);
+    assert.equal(run("claude", [element(tag, {}, [panel([week])])]), null);
+
+    const p = panel([week]);
+    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+      [button("Reset for free")], "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+    const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+      [], "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.");
+    const wrapped = element(tag, {}, [reset, gift]);
+    wrapped.parentElement = p;
+    p.children.push(wrapped);
+    assert.deepEqual(run("claude", [p], { offers: true }),
+      { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+  }
+});
+
+test("Claude usage counts only nearby ancestors of a deep meter card", () => {
+  const bar = element("div", { role: "meter", "aria-valuetext": week[1] });
+  const title = element("h2", {}, [], "Usage");
+  let counting = false;
+  Object.defineProperty(title, "innerText", { get() { counting = true; return "Usage"; } });
+  const wrappers = [];
+  let card = element("div", {}, [bar, title], [week[0], week[2]].join("\n"));
+  wrappers.push(card);
+  for (let i = 0; i < 100; i++) {
+    card = element("div", {}, [card]);
+    wrappers.push(card);
+  }
+  const dialog = element("section", { role: "dialog" }, [card]);
+  const ancestors = [];
+  for (let p = bar.parentElement; p; p = p.parentElement) ancestors.push(p);
+  bar.closest = selector => bar.matches(selector) ? bar :
+    ancestors.find(ancestor => ancestor.matches(selector)) || null;
+  let looks = 0;
+  for (const node of [bar, ...wrappers]) {
+    const parent = node.parentElement;
+    Object.defineProperty(node, "parentElement", {
+      configurable: true,
+      get() {
+        if (counting) looks++;
+        return parent;
+      },
+    });
+  }
+  assert.deepEqual(run("claude", [dialog]), [week]);
+  assert.equal(looks, 7);
 });

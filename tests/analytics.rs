@@ -343,6 +343,29 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
+fn an_uncertain_call_keeps_its_joined_wait_in_latency() {
+    let p = Fleet::new();
+    let id = "uncertain_wait";
+    let events = vec![
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+        ),
+        ("unknown", json!({"step":1,"worker":"a"})),
+        (
+            "joined",
+            json!({"step":1,"role":"writer","elapsed_ms":2_460_000}),
+        ),
+    ];
+    p.save(id, &record(id, &p.current, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["workload"]["uncertain"], 1);
+    assert_eq!(r["workload"]["latency_samples"], 1);
+    assert_eq!(r["workload"]["p50_ms"], 2_460_000);
+    assert_eq!(r["workers"]["a"]["latency_samples"], 1);
+}
+
+#[test]
 fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
@@ -1145,6 +1168,56 @@ fn pool_changed_splits_previous_and_current_pool_totals() {
 }
 
 #[test]
+fn pool_changed_away_from_current_keeps_earlier_dispatches_current() {
+    let p = Fleet::new();
+    let old = "b".repeat(64);
+    let id = "left_current_pool";
+    let mut rec = record(
+        id,
+        &old,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            ("pool_changed", json!({"pool_sha256":old})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":7,
+                    "groups":{"a":"after_move"},"worker_units":{"a":7}}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+            (
+                "check",
+                json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ],
+    );
+    rec["events"][0]["detail"]["pool_sha256"] = json!(p.current);
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["current"]["calls"], 1);
+    assert_eq!(r["current"]["units"], 1);
+    assert_eq!(r["current"]["previous_calls"], 0);
+    assert_eq!(r["previous"]["calls"], 1);
+    assert_eq!(r["previous"]["units"], 7);
+    assert_eq!(r["previous"]["previous_calls"], 1);
+    assert_eq!(r["groups"]["local"]["previous_calls"], 0);
+    assert_eq!(r["groups"]["after_move"]["previous_calls"], 1);
+}
+
+#[test]
 fn truncated_report_says_what_happened_and_how_to_narrow_it() {
     let p = Fleet::new();
     let old = "d".repeat(64);
@@ -1246,6 +1319,10 @@ fn unreadable_receipts_are_reported_in_says() {
     assert_eq!(r["coverage"]["unreadable"], 1);
     let says = r["says"].as_str().unwrap_or("");
     assert!(says.contains("1 unreadable receipt was skipped."), "{says}");
+    assert!(
+        says.contains("Repair each one or move it out of the runs directory, then retry."),
+        "{says}"
+    );
     let second = p.save("bad_two", &json!({}));
     fs::write(second.join("record.json"), b"{PRIVATE").unwrap();
     let r = p.analytics(&[]);
@@ -1304,4 +1381,131 @@ fn does_not_look_up_leader_for_a_record_dropped_at_the_call_limit() {
     assert_eq!(r["workload"]["calls"], 80_004);
     assert_eq!(r["coverage"]["records"], 4);
     assert_eq!(r["coverage"]["reads"], 5);
+}
+
+#[test]
+fn truncated_one_day_report_does_not_tell_you_to_narrow_days() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let mut events = Vec::new();
+    for i in 0..1025 {
+        let id = format!("w{i}");
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
+        ));
+        events.push((
+            "quota_paused",
+            json!({"step":1,"role":"writer","worker":id}),
+        ));
+        events.push(("joined", json!({"step":1,"role":"writer"})));
+    }
+    p.save("many", &record("many", &old, p.now, events));
+    let r = p.analytics(&["--days", "1"]);
+    assert_eq!(r["coverage"]["truncated"], true);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(
+        says.contains("even at --days 1") && !says.contains("narrow --days"),
+        "{says}"
+    );
+}
+
+#[test]
+fn skips_opening_empty_or_aliased_receipts_before_reading() {
+    let p = Fleet::new();
+    for i in 0..20 {
+        let path = p.save(&format!("empty_{i}"), &json!({}));
+        fs::write(path.join("record.json"), b"").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let aliased = p.save("aliased", &one("aliased", &p.current, p.now));
+        fs::hard_link(aliased.join("record.json"), aliased.join("other.json")).unwrap();
+    }
+    p.save("good", &one("good", &p.current, p.now));
+    let r = p.analytics(&[]);
+    let expected_unreadable = if cfg!(unix) { 21 } else { 20 };
+    assert_eq!(r["coverage"]["unreadable"], expected_unreadable);
+    assert_eq!(r["coverage"]["records"], 1);
+    assert_eq!(r["coverage"]["reads"], 1);
+    assert_eq!(r["workload"]["calls"], 1);
+}
+
+#[test]
+fn an_empty_receipt_beyond_the_record_limit_is_not_counted() {
+    let p = Fleet::new();
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let first = p.now - 20_000;
+    for i in 0..10_000 {
+        let id = format!("limited_{i}");
+        let path = p.save(&id, &record(&id, &p.current, p.now, vec![]));
+        stamp(path, first + i);
+    }
+    let empty = p.save("empty", &json!({}));
+    fs::write(empty.join("record.json"), b"").unwrap();
+    stamp(empty, first - 1);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["records"], 10_000);
+    assert_eq!(r["coverage"]["reads"], 10_000);
+    assert_eq!(r["coverage"]["truncated"], true);
+}
+
+#[test]
+fn skips_opening_truncated_receipts_shorter_than_a_valid_plan() {
+    let p = Fleet::new();
+    let minimal = format!(
+        "{{\"id\":\"m\",\"pool_sha256\":\"{}\",\"status\":\"failed\",\"units\":0,\"events\":[{{\"seq\":0,\"run\":\"m\",\"at\":1,\"event\":\"plan\",\"detail\":{{\"pool_sha256\":\"{}\"}}}}]}}",
+        p.current, p.current
+    );
+    assert_eq!(minimal.len(), 264);
+    let path = p.save("m", &json!({}));
+    fs::write(path.join("record.json"), &minimal).unwrap();
+    for i in 0..20 {
+        let path = p.save(&format!("short_{i}"), &json!({}));
+        let body = if i % 2 == 0 { "{}" } else { &minimal[..260] };
+        fs::write(path.join("record.json"), body).unwrap();
+    }
+    p.save("good", &one("good", &p.current, p.now));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 20);
+    assert_eq!(r["coverage"]["records"], 2);
+    assert_eq!(r["coverage"]["reads"], 2);
+    assert_eq!(r["workload"]["calls"], 1);
+}
+
+#[test]
+fn an_oversized_receipt_does_not_hide_the_oldest_valid_receipt() {
+    let p = Fleet::new();
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let first = p.now - 20_000;
+    for i in 0..10_000 {
+        let id = format!("limited_{i}");
+        let path = p.save(&id, &record(&id, &p.current, p.now, vec![]));
+        stamp(path, first + i);
+    }
+    let oversized = p.save("oversized", &json!({}));
+    fs::File::create(oversized.join("record.json"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    stamp(oversized, first + 10_000);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 10_000);
+    assert_eq!(r["coverage"]["reads"], 10_000);
 }

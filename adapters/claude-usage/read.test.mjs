@@ -86,9 +86,15 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const sample = run("--fable");
   assert.equal(sample.status, 0, sample.stderr);
   assert.equal(JSON.parse(sample.stdout).windows.fable.remaining_bps, 9000);
-  const invalid = run("--fable", "--fable");
-  assert.equal(invalid.status, 1);
-  assert.match(JSON.parse(invalid.stdout).reason, /^Claude Code did not answer as/);
+  for (const invalid of [run("--fable", "--fable"), run("--usage")]) {
+    assert.equal(invalid.status, 1);
+    assert.deepEqual(JSON.parse(invalid.stdout), {
+      version: 1,
+      reason:
+        "An argument for the Claude usage collector is unknown or repeated. Use only --dual and --fable, " +
+        "each at most once.",
+    });
+  }
   // A temporary folder that is still in use does not spoil a good reading.
   writeFileSync(join(sdk, "read.mjs"), `
     import fs from "node:fs";
@@ -191,6 +197,14 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
       version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
     });
   }
+
+  writeFileSync(join(root, "claude.exe"), "", { mode: 0o700 });
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  const end = spawnSync(process.execPath, ["--import", asWindows, join(root, "read.mjs")], {
+    cwd: root, env: { ...base, SYSTEMROOT: "relative" }, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 1, end.stderr);
+  assert.match(JSON.parse(end.stdout).reason, /full path in SYSTEMROOT.*pool\.json/);
 });
 
 test("pass the resolved temporary folder to Claude Code in its environment", (t) => {
@@ -437,6 +451,26 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
   }
 });
 
+test("a model that offers xhigh effort keeps the model list", async () => {
+  const levels = ["low", "medium", "high", "xhigh", "max"];
+  const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: levels }];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(sample.models?.claude.opus.efforts, levels);
+});
+
+test("a slow model inventory never holds back the reading", async () => {
+  const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6" }];
+  const query = (spec) => {
+    const stream = mock([builtin], events(), {}, rows)(spec);
+    stream.supportedModels = () =>
+      new Promise((done) => setTimeout(() => done(rows), 20));
+    return stream;
+  };
+  const sample = await collect(query, { names: true }, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.ok(!("models" in sample));
+});
+
 test("a full model id stays in the list beside an alias that resolves to it", async () => {
   const rows = [
     { value: "opus", resolvedModel: "claude-opus-5-6" },
@@ -449,6 +483,25 @@ test("a full model id stays in the list beside an alias that resolves to it", as
       "claude-opus-5-6": { model: "claude-opus-5-6", place: 0 },
     },
   });
+});
+
+test("keep the names of each model together in their fixed order", async () => {
+  const rows = [
+    { value: "claude-opus-5-6" },
+    { value: "claude-sonnet-5-5" },
+    { value: "default", resolvedModel: "claude-opus-5-6" },
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-5" },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(Object.keys(sample.models.claude), [
+    "opus",
+    "default",
+    "claude-opus-5-6",
+    "sonnet",
+    "claude-sonnet-5-5",
+  ]);
+  assert.equal(sample.models.claude.sonnet.place, 1);
 });
 
 test("a full model list is read in one pass instead of rescanning for every model", async () => {
@@ -496,6 +549,46 @@ test("a full model list is read in one pass instead of rescanning for every mode
     place: 254,
     efforts: ["low", "high"],
   });
+});
+
+test("skip names that cannot belong to a model group", async () => {
+  const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "opus");
+  let reads = 0;
+  Object.defineProperty(Object.prototype, "opus", {
+    configurable: true,
+    get() {
+      reads++;
+      return undefined;
+    },
+  });
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "opus", original);
+    else delete Object.prototype.opus;
+  }
+  assert.equal(Object.keys(sample.models.claude).length, rows.length);
+  assert.equal(reads, 0);
+});
+
+test("build the model list without rescanning every name for every model", async () => {
+  const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
+  const original = Map.prototype.get;
+  let gets = 0;
+  Map.prototype.get = function (key) {
+    gets++;
+    return original.call(this, key);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    Map.prototype.get = original;
+  }
+  assert.equal(Object.keys(sample.models.claude).length, rows.length);
+  assert.equal(gets, rows.length * 2);
 });
 
 test("1M suffixes and skipped rows still match and check effort levels", async () => {
@@ -565,6 +658,67 @@ test("lines for a display never hide a report, not even before the first event",
   }
 });
 
+test("hooks, tools, tasks, persisted files and streamed replies are never skipped as display lines", async () => {
+  const [init, usage, result] = events();
+  const forbidden = [
+    { type: "system", subtype: "hook_started", session_id: "s" },
+    { type: "system", subtype: "hook_progress", session_id: "s" },
+    { type: "system", subtype: "hook_response", session_id: "s" },
+    { type: "system", subtype: "files_persisted", session_id: "s" },
+    { type: "system", subtype: "task_started", session_id: "s" },
+    { type: "system", subtype: "task_progress", session_id: "s" },
+    { type: "system", subtype: "task_notification", session_id: "s" },
+    { type: "tool_progress", session_id: "s" },
+    { type: "tool_use_summary", session_id: "s" },
+    { type: "stream_event", session_id: "s" },
+    { type: "system", subtype: 1, session_id: "s" },
+    { type: 1, session_id: "s" },
+  ];
+  for (const extra of forbidden) {
+    for (const bad of [
+      [extra, init, usage, result],
+      [init, extra, usage, result],
+      [init, usage, extra, result],
+    ]) {
+      const state = {};
+      await assert.rejects(
+        collect(mock([builtin], bad, state), {}, {}),
+        (err) => err.constructor === Error,
+      );
+      assert.equal(state.closed, true);
+    }
+  }
+});
+
+test("stop reading after too many display events without a result", async () => {
+  const [init, usage, result] = events();
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  const allowed = [
+    ...Array(100).fill(redraw),
+    init,
+    ...Array(100).fill(redraw),
+    usage,
+    ...Array(56).fill(redraw),
+    result,
+  ];
+  const ok = await collect(mock([builtin], allowed, {}), {}, {});
+  assert.equal(ok.windows["claude-week"].remaining_bps, 3998);
+  let reads = 0;
+  function* flood() {
+    for (let i = 0; i < 4000; i++) {
+      reads++;
+      yield redraw;
+    }
+  }
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin], flood(), state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 257);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {
   for (const commands of [
     [],
@@ -576,6 +730,94 @@ test("unsupported, custom and shadowed names close input without submitting a pr
     await assert.rejects(collect(mock(commands, events(), state), {}, {}));
     assert.deepEqual(state, { closed: true });
   }
+});
+
+test("reject case, slash and whitespace variants that could shadow usage", async () => {
+  for (const commands of [
+    [builtin, { name: "Usage", builtin: false }],
+    [builtin, { name: "/usage", builtin: false }],
+    [builtin, { name: " usage ", builtin: false }],
+    [builtin, { name: "other", aliases: ["USAGE"] }],
+    [builtin, { name: "other", aliases: ["/usage"] }],
+    [builtin, { name: "other", aliases: [" /Usage "] }],
+    [{ name: "Usage", builtin: true }],
+    [{ name: "/usage", builtin: true }],
+    [builtin, { name: "other", aliases: "other" }],
+    "usage",
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+});
+
+test("reject non-string command names and aliases before submitting /usage", async () => {
+  const sparse = [];
+  sparse[1] = "other";
+  for (const commands of [
+    [builtin, {}],
+    [builtin, { name: null }],
+    [builtin, { name: { value: "usage" } }],
+    [builtin, { name: "other", aliases: [{ name: "usage" }] }],
+    [builtin, { name: "other", aliases: [null] }],
+    [builtin, { name: "other", aliases: sparse }],
+    [{ ...builtin, aliases: "other" }],
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+  let reads = 0;
+  const shifting = {
+    name: "other",
+    get aliases() {
+      reads++;
+      return reads < 3 ? ["usage"] : [];
+    },
+  };
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin, shifting], events(), state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+  assert.deepEqual(state, { closed: true });
+});
+
+test("stop scanning supported commands as soon as usage is custom or shadowed", async () => {
+  const rest = Array.from({ length: 200 }, (_, i) => ({ name: `cmd-${i}`, aliases: ["other"] }));
+  for (const [head, limit] of [
+    [[{ ...builtin, builtin: false }], 1],
+    [[{ name: "other", aliases: ["usage"] }], 1],
+    [[builtin, { name: "other", aliases: ["usage"] }], 2],
+    [[builtin, builtin], 2],
+  ]) {
+    let reads = 0;
+    const commands = [...head, ...rest].map((item) => ({
+      ...item,
+      get name() {
+        reads++;
+        return item.name;
+      },
+    }));
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(reads, limit);
+    assert.deepEqual(state, { closed: true });
+  }
+  await assert.rejects(
+    collect(mock([builtin, ...rest, { name: "other", aliases: ["usage"] }], events(), {}), {}, {}),
+    (err) => err.constructor === Error,
+  );
 });
 
 test("reject mixed sessions, tools, credit fallback and any model execution", async () => {
@@ -663,10 +905,33 @@ test("limits that could not be fetched are late too, a paid or missing plan is n
   assert.equal(await ends((r) => (r.rate_limits.limits = undefined)), undefined);
   assert.equal(await ends((r) => (r.rate_limits = null)), undefined);
   assert.equal(await ends((r) => (r.rate_limits.extra_usage.is_enabled = true)), undefined);
+  assert.equal(await ends((r) => delete r.rate_limits.extra_usage), undefined);
+  assert.equal(await ends((r) => (r.rate_limits.extra_usage = null)), undefined);
   assert.equal(await ends((r) => {
     r.rate_limits.limits = null;
     r.rate_limits.extra_usage.is_enabled = true;
   }), undefined);
+});
+
+test("when Claude cannot fetch limits, say when to read them again", async () => {
+  const data = events();
+  data[1].usage_report.rate_limits.limits = null;
+  const end = await collect(mock([builtin], data, {}), {}, {}).catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "Claude Code could not fetch your limits just now. Run spool usage --refresh again in a few " +
+      "minutes. Until then the last reading counts while it is fresh.",
+  );
+});
+
+test("a report without rate limits is no evidence of a missing plan", async () => {
+  const data = events();
+  delete data[1].usage_report.rate_limits;
+  await assert.rejects(
+    collect(mock([builtin], data, {}), {}, {}),
+    (err) => err.constructor === Error,
+  );
 });
 
 test("a person reads why their plan has no reading and what to do", async () => {
@@ -754,6 +1019,24 @@ function weeklyReading(fields, now = 1) {
   return observation(report([{ ...week, ...fields }]), {}, now).windows["claude-week"];
 }
 
+test("read the percent and reset of a usage limit only once", () => {
+  const reads = { percent: 0, resets_at: 0 };
+  const row = {
+    ...week,
+    get percent() {
+      reads.percent++;
+      return 60.019;
+    },
+    get resets_at() {
+      reads.resets_at++;
+      return reset;
+    },
+  };
+  const sample = observation(report([row]), {}, 1).windows["claude-week"];
+  assert.equal(sample.remaining_bps, 3998);
+  assert.deepEqual(reads, { percent: 1, resets_at: 1 });
+});
+
 test("every exact hundredth of a percent leaves the expected whole basis points", () => {
   for (let used = 0; used <= 10000; used++) {
     const percent = used / 100;
@@ -831,5 +1114,22 @@ test("reject missing, duplicate, malformed, stale and unmapped readings", () => 
     [{ ...week, kind: "other" }],
   ]) {
     assert.throws(() => observation(report(limits), {}, 1));
+  }
+});
+
+test("validate ignored Fable limits even without --fable", () => {
+  const unused = { ...scoped, percent: 0, resets_at: null };
+  assert.deepEqual(Object.keys(observation(report([week, unused]), {}, 1).windows), ["claude-week"]);
+  for (const limits of [
+    [week, scoped, scoped],
+    [week, { ...scoped, percent: 101 }],
+    [week, { ...scoped, resets_at: "1970-01-01T00:00:00Z" }],
+    [short, week, { ...scoped, percent: 101 }],
+    [short, week, scoped, scoped],
+  ]) {
+    assert.throws(
+      () => observation(report(limits), {}, 1),
+      (err) => err.constructor === Error,
+    );
   }
 });

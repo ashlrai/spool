@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import vault
 
@@ -67,6 +67,14 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "10")
             self.end_headers()
             self.wfile.write(b"abcde12345")
+            return
+        if self.path == "/same-lengths":
+            self.send_response(200)
+            self.send_header("Content-Length", "5")
+            self.send_header("Content-Length", "5")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"abcde")
             return
         if self.path == "/hop":
             self.send_response(200)
@@ -178,6 +186,58 @@ class VaultTests(unittest.TestCase):
         self.folder.cleanup()
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
+    def test_a_key_used_twice_in_one_request_is_noted_once(self):
+        with patch.object(vault.Path, "touch", autospec=True) as touch:
+            reply = self.ask(Authorization=TICKET, x_api_key=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(touch.call_count, 1)
+
+    def test_every_stand_in_in_a_header_is_found_in_one_pass(self):
+        keys = [
+            {"name": f"K{i:02d}", "secret": f"secret-{i:02d}", "ticket": f"stand-in-{i:02d}",
+             "hosts": [self.host], "mark": str(self.mark.with_name(f"K{i:02d}-used"))}
+            for i in range(20)
+        ]
+        standins = tuple(key["ticket"] for key in keys)
+        scan = MagicMock(wraps=vault.tickets(standins))
+        text = " ".join(standins)
+        with patch.object(vault, "tickets", return_value=scan):
+            out, _ = vault.unlock(keys, self.host, [("X-Keys", text)])
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(out[0][1], " ".join(key["secret"] for key in keys))
+
+    def test_the_stand_in_search_is_made_once_for_the_keys(self):
+        keys = self.door.RequestHandlerClass.keys
+        scan = MagicMock(wraps=vault.tickets)
+        with patch.object(vault, "tickets", scan):
+            door = vault.serve(keys)
+            threading.Thread(target=door.serve_forever, args=(0.01,), daemon=True).start()
+            self.addCleanup(door.server_close)
+            self.addCleanup(door.shutdown)
+
+            def ask():
+                conn = http.client.HTTPConnection("127.0.0.1", door.server_address[1], timeout=10)
+                self.addCleanup(conn.close)
+                conn.request("GET", f"/{self.host}/v1/x?q=1", headers={"Authorization": TICKET})
+                return conn.getresponse()
+
+            for _ in range(10):
+                reply = ask()
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual(scan.call_count, 1)
+
+    def test_a_longer_stand_in_is_used_before_a_shorter_prefix(self):
+        keys = [
+            {"name": "SHORT", "secret": "short-secret", "ticket": "spool-key",
+             "hosts": [self.host], "mark": str(self.mark.with_name("SHORT-used"))},
+            {"name": "LONG", "secret": "long-secret", "ticket": "spool-key-2",
+             "hosts": [self.host], "mark": str(self.mark.with_name("LONG-used"))},
+        ]
+        out, _ = vault.unlock(keys, self.host, [("X-Key", "spool-key-2")])
+        self.assertEqual(out[0][1], "long-secret")
+
     def test_an_answer_that_quotes_a_key_in_another_way_is_clean_too(self):
         # Some services store the keys of others and show them.
         reply = self.ask(method="POST", body="other-secret", Authorization=TICKET)
@@ -191,12 +251,55 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
         self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")
 
+    def test_a_percent_encoded_key_that_is_not_ascii_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk\u00e9"}])
+        self.assertEqual(scrub.feed(b"url=sk%C3%A9", True), b"url=[KEY]")
+
+    def test_a_short_key_in_an_answer_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "short"}])
+        self.assertEqual(scrub.feed(b"short", True), b"[KEY]")
+
+    def test_an_empty_key_does_not_alter_answers(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": ""}])
+        self.assertEqual(scrub.feed(b"hello", True), b"hello")
+
     def test_a_longer_key_is_scrubbed_before_a_shorter_prefix(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "sk-real-0123"},
             {"name": "LONG", "secret": "sk-real-0123456789"},
         ])
         self.assertEqual(scrub.feed(b"sk-real-0123456789", True), b"[LONG]")
+
+    def test_a_key_split_after_a_shorter_key_waits_for_the_rest(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "abc"},
+            {"name": "LONG", "secret": "abcxyz"},
+        ])
+        self.assertEqual(scrub.feed(b"abc"), b"")
+        self.assertEqual(scrub.feed(b"xyz", True), b"[LONG]")
+
+    def test_a_longer_key_that_starts_later_is_scrubbed_first(self):
+        scrub = vault.Scrub([
+            {"name": "SHORT", "secret": "abcdef"},
+            {"name": "LONG", "secret": "cdefghij"},
+        ])
+        self.assertEqual(scrub.feed(b"abcdefghij", True), b"ab[LONG]")
+
+    def test_each_chunk_is_searched_once_for_all_the_forms(self):
+        # A reply used to go over each chunk once per form, and compare its ending with
+        # the start of every form, so the work grew with the keys and their length.
+        scrub = vault.Scrub([{"name": f"K{i}", "secret": f"secret-number-{i}"} for i in range(20)])
+        whole, part = MagicMock(wraps=scrub.whole.sub), MagicMock(wraps=scrub.part.search)
+        spans = MagicMock(wraps=scrub.whole.spans)
+        scrub.whole, scrub.part = MagicMock(sub=whole, spans=spans), MagicMock(search=part)
+        chunk = b"data: secret so far\n\n"
+        for _ in range(10):
+            self.assertEqual(scrub.feed(chunk), chunk)
+        self.assertEqual((whole.call_count, part.call_count), (10, 10))
+        # A key cut by the end of a chunk is scrubbed when the rest arrives.
+        self.assertEqual(scrub.feed(b"secret-number-7", True), b"[K7]")
+        self.assertEqual(scrub.feed(b"end secret-num"), b"end ")
+        self.assertEqual(scrub.feed(b"ber-17 goes on", True), b"[K17] goes on")
 
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
@@ -234,11 +337,42 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(reply.status, 200)
             self.assertEqual(json.loads(reply.read())["body"], "body")
 
+    def test_chunked_transfer_coding_applied_twice_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Transfer-Encoding: chunked, chunked\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "4\r\nbody\r\n0\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_a_body_length_that_is_not_a_number_is_refused(self):
         reply = self.ask(content_length="many", Authorization=TICKET)
         self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
         # The key went nowhere, so it was not used.
         self.assertFalse(self.mark.exists())
+
+    def test_an_upload_that_ends_early_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/hangup HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Content-Length: 8\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "half"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"upload" in reply.read()), (400, True))
 
     def test_conflicting_body_lengths_are_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
@@ -257,10 +391,47 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
 
+    def test_a_request_with_both_content_length_and_transfer_encoding_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Content-Length: 4\r\n"
+                "Transfer-Encoding: chunked\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+                "4\r\nbody\r\n0\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
+    def test_a_request_with_multiple_host_headers_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Host: evil.example\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"Host" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_an_answer_with_conflicting_body_lengths_is_refused(self):
         reply = self.ask(f"/{self.host}/lengths", Authorization=TICKET)
         self.assertEqual((reply.status, b"length" in reply.read()), (502, True))
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
+
+    def test_an_empty_answer_with_repeated_body_length_sends_one_length(self):
+        reply = self.ask(f"/{self.host}/same-lengths", "HEAD", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.headers["Content-Length"]), (200, "5"))
+        self.assertEqual(reply.read(), b"")
 
     def test_a_negative_chunk_size_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
@@ -345,6 +516,12 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertNotIn("x-hop", self.service.seen)
         self.assertEqual(self.service.seen["x-kept"], "2")
+
+    def test_an_answer_is_not_asked_for_in_parts_that_could_split_a_key(self):
+        reply = self.ask(Range="bytes=0-9", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        reply.read()
+        self.assertNotIn("range", self.service.seen)
 
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
@@ -453,6 +630,37 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 7)
 
+    def test_repeated_basic_auth_reuses_cached_key_encodings(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        pair = base64.b64encode(f"git:{TICKET}".encode()).decode()
+        with patch.object(vault, "forms", wrap):
+            for _ in range(10):
+                reply = self.ask(Authorization=f"Basic {pair}")
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+                reply.read()
+        self.assertEqual(n, 3)
+
+    def test_basic_auth_user_names_do_not_fill_the_process_caches(self):
+        vault.table.cache_clear()
+        vault.passes.cache_clear()
+        for i in range(150):
+            pair = base64.b64encode(f"user{i}:{TICKET}".encode()).decode()
+            reply = self.ask(Authorization=f"Basic {pair}")
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+            reply.read()
+        self.assertLess(vault.table.cache_info().currsize, 150)
+        self.assertLess(vault.passes.cache_info().currsize, 150)
+
     def test_one_scrubber_cleans_an_answers_headers_and_body(self):
         n = 0
         real = vault.Scrub
@@ -484,6 +692,33 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 1)
 
+    def test_bytes_already_inside_tls_do_not_leak_into_the_next_job(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Pending:
+            def fileno(self):
+                return left.fileno()
+
+            def pending(self):
+                return 1
+
+        class Connection:
+            def __init__(self):
+                self.sock = Pending()
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        conn = Connection()
+        self.door.pool[self.host] = [conn]
+        idle = self.door.borrow(self.host)
+        self.addCleanup(idle.close)
+        self.assertIsNot(idle, conn)
+        self.assertTrue(conn.closed)
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):
@@ -494,6 +729,19 @@ class VaultTests(unittest.TestCase):
         with patch.object(vault, "connect", lambda host: HungUp(host, timeout=10)):
             reply = self.ask(f"/{self.host}/full", "POST", b"abcd" * 50000, Authorization=TICKET)
         self.assertEqual((reply.status, reply.headers["Retry-After"]), (429, "60"))
+
+    def test_a_rejected_certificate_is_not_called_unreachable(self):
+        class Untrusted(http.client.HTTPConnection):
+            def connect(self):
+                error = vault.ssl.SSLCertVerificationError()
+                error.verify_message = "certificate has expired"
+                raise error
+
+        with patch.object(vault, "connect", Untrusted):
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn(f"{self.host} was not accepted (certificate has expired), so nothing was sent", error)
 
     def test_a_service_that_is_down_says_so_without_details(self):
         with patch.object(vault, "connect", side_effect=OSError(SECRET)):
@@ -519,6 +767,17 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+    def test_uncertain_service_failures_say_to_check_before_retrying(self):
+        reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertIn("check whether it acted before trying again", error)
+
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
+            with patch.object(vault, "connect", there):
+                error = json.loads(self.ask(Authorization=TICKET).read())["error"]
+        self.assertIn("check whether it acted before trying again", error)
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
@@ -532,6 +791,14 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 403)
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
+
+    def test_an_unexpected_host_header_names_the_expected_values(self):
+        port = self.door.server_address[1]
+        reply = self.ask(Host="evil.example", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 400)
+        self.assertIn(f"127.0.0.1:{port}", error)
+        self.assertIn(f"localhost:{port}", error)
 
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)

@@ -65,9 +65,10 @@ fn starter(home: &Path, plan: &str, extra: &[&str]) -> Value {
     assert_eq!(r["probe"], true);
     assert_eq!(pool["actions"]["devin"]["writer"], "devin");
     let argv = r["command"].as_array().unwrap();
+    let trusted = workspace.canonicalize().unwrap();
     assert!(
         argv.windows(2)
-            .any(|p| p == ["--devin-workspace", workspace.to_str().unwrap()])
+            .any(|p| p == ["--devin-workspace", trusted.to_str().unwrap()])
     );
     assert!(argv.contains(&json!("--allow-remote")));
     pool
@@ -113,6 +114,97 @@ fn included_worker_keeps_paid_windows_visible_without_spending_them() {
 
 #[cfg(unix)]
 #[test]
+fn console_all_in_spends_the_whole_observed_credit_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = invoke(
+        home,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["claude-console"]));
+    let pool: Value =
+        serde_json::from_slice(&fs::read(home.join("kit/pool.json")).unwrap()).unwrap();
+    assert!(pool["groups"]["anthropic"]["limit"].is_null(), "{pool}");
+    assert_eq!(pool["windows"]["anthropic-grant"]["limit"], json!(10_000));
+    let argv = pool["resources"]["claude-console"]["command"]
+        .as_array()
+        .unwrap();
+    assert!(!argv.contains(&json!("--replace")));
+
+    let opted_in = home.join("opted-in");
+    fs::create_dir(&opted_in).unwrap();
+    invoke(
+        &opted_in,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+            "--replace",
+        ],
+        0,
+    );
+    let pool: Value =
+        serde_json::from_slice(&fs::read(opted_in.join("kit/pool.json")).unwrap()).unwrap();
+    let argv = pool["resources"]["claude-console"]["command"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        argv.iter()
+            .filter(|arg| arg.as_str() == Some("--replace"))
+            .count(),
+        1
+    );
+    assert_eq!(argv.last().unwrap().as_str(), Some("--replace"));
+}
+
+#[cfg(unix)]
+#[test]
+fn console_all_in_setup_includes_the_forecast_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(
+        tmp.path(),
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["claude-console"]));
+    let steps = kit["steps"].as_array().unwrap();
+    let forecast = steps.iter().find(|step| step["id"] == "forecast").unwrap();
+    assert_eq!(
+        forecast["argv"],
+        json!(["spool", "plan", "mission.json", "--all-in", "--forecast"])
+    );
+    assert_eq!(forecast["contacts"], json!([]));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
     let tmp = tempfile::tempdir().unwrap();
     let pool = starter(tmp.path(), "devin-max-cli,grok-cli", &[]);
@@ -129,7 +221,7 @@ fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
         let window = map.split_once('=').unwrap().1;
         json!({"command":command,"env":["HOME"],"windows":[window],"every_seconds":600})
     };
-    let folder = tmp.path().join("trusted empty");
+    let folder = tmp.path().join("trusted empty").canonicalize().unwrap();
     assert_eq!(
         pool["collectors"],
         json!({
@@ -269,6 +361,93 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
 }
 
 #[test]
+fn devin_workspace_errors_name_the_cause_and_next_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let missing = root.join("missing");
+    let check = |kit: &str, workspace: &str, expected: &str| {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                kit,
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+            ],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        assert!(text.contains(expected), "{kit} {workspace}: {text}");
+        assert!(!root.join(kit).exists());
+    };
+    check("kit", "trusted", "must be an absolute path");
+    check(
+        "kit",
+        missing.to_str().unwrap(),
+        "must be an existing directory",
+    );
+    check("kit", root.to_str().unwrap(), "must be empty");
+    check(
+        "trusted/kit",
+        empty.to_str().unwrap(),
+        "cannot be inside --devin-workspace",
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
+        for name in ["link", "link/", "link/."] {
+            let link = root.join(name);
+            check("kit", link.to_str().unwrap(), "cannot be a symlink");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_parent_cannot_redirect_the_devin_workspace_later() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let real = root.join("real");
+    let empty = real.join("empty");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&empty).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+    let indirect = root.join("alias/empty");
+    let kit = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            indirect.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["devin"]));
+    let pool: Value =
+        serde_json::from_slice(&fs::read(root.join("kit/pool.json")).unwrap()).unwrap();
+    let argv = pool["resources"]["devin"]["command"].as_array().unwrap();
+    let trusted = empty.canonicalize().unwrap();
+    assert!(
+        argv.windows(2)
+            .any(|p| p == ["--devin-workspace", trusted.to_str().unwrap()])
+    );
+    assert!(!argv.contains(&json!(indirect.to_str().unwrap())));
+}
+
+#[test]
 fn connect_without_matching_track_names_the_account_and_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -399,6 +578,25 @@ fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
     let text = err.as_str().unwrap();
     assert!(text.contains("is already there. Delete it"), "{text}");
     assert_eq!(fs::read_to_string(root.join("kit")).unwrap(), "taken");
+}
+
+#[test]
+fn missing_or_file_parent_reports_the_parent_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(root, &["init", "missing/kit"], 2);
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("parent directory missing does not exist or cannot be accessed"),
+        "{text}"
+    );
+    assert!(!root.join("missing").exists());
+
+    fs::write(root.join("taken"), "not a dir").unwrap();
+    let err = invoke(root, &["init", "taken/kit"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("parent taken is not a directory"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("taken")).unwrap(), "not a dir");
 }
 
 #[test]
@@ -790,4 +988,83 @@ fn a_corrupt_scripts_note_does_not_block_script_renewal() {
         include_bytes!("../adapters/fence.py")
     );
     assert!(serde_json::from_slice::<Value>(&fs::read(kit.join(".scripts.json")).unwrap()).is_ok());
+}
+
+#[test]
+fn duplicate_ssh_alias_names_the_alias_and_how_to_fix_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "mini=reader,mini=reader",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("duplicate SSH alias mini; remove or rename one --peer"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
+fn duplicate_claude_console_reports_the_duplicate_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--connect",
+            "claude-console,claude-console",
+            "--anthropic-model",
+            "claude-sonnet-4-5",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("duplicate connected account: claude-console"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn starter_check_does_not_follow_a_symlinked_slots_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let outside = root.join("outside.py");
+    fs::write(
+        &outside,
+        "def free_slots(total, busy):\n    return max(0, total - busy)\n",
+    )
+    .unwrap();
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    std::os::unix::fs::symlink(&outside, kit.join("slots.py")).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<_> = mission["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let status = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
 }

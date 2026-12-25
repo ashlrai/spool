@@ -163,6 +163,44 @@ class ChatTests(unittest.TestCase):
         self.assertIn("cursor=PAGE2", wire.sent[1][2])
         self.assertNotIn("has_more", wire.sent[0][2])
 
+    def test_slack_converts_each_timestamp_once(self):
+        now = int(time.time())
+        rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
+                for i in range(3, 0, -1)]
+        calls, real = 0, float
+
+        def counting(value):
+            nonlocal calls
+            calls += 1
+            return real(value)
+
+        wire, on = through((200, dict(ok=True, messages=rows)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on, patch.dict(chat.__dict__, float=counting):
+            self.assertEqual([m["text"] for m in bot.read()], ["m1", "m2", "m3"])
+        self.assertEqual(calls, len(rows) + 1)
+
+    def test_discord_converts_each_snowflake_once(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        rows = [dict(id=str(snow + 2), content="second", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 1), content="first", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 3), content="my own reply", author=dict(id="999"))]
+        calls, real = 0, int
+
+        def counting(value):
+            nonlocal calls
+            calls += 1
+            return real(value)
+
+        wire, on = through((200, rows))
+        bot = chat.Discord(DISCORD)
+        bot.room = "55"
+        with on, patch.dict(chat.__dict__, int=counting):
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(calls, len(rows))
+
     def test_failures_are_a_closed_list_and_carry_no_service_text(self):
         bot = chat.Telegram(TELEGRAM)
         for status, body, state in [(401, {}, "bad_secret"), (409, {}, "used_elsewhere"),
@@ -175,6 +213,14 @@ class ChatTests(unittest.TestCase):
         _, on = through((429, {}, {"Retry-After": "7"}))
         with on:
             self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 7)
+        stamp = format_datetime(datetime.fromtimestamp(1700000007, timezone.utc), usegmt=True)
+        _, on = through((429, {}, {"Retry-After": stamp}))
+        with on, patch.object(chat.time, "time", return_value=1700000000):
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 7)
+        for header in ("soon", "NaN"):
+            _, on = through((429, {}, {"Retry-After": header}))
+            with on:
+                self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)
         # A redirect is an answer, not a place to send the token.
         wire, on = through((302, {}, {"Location": "https://evil.example"}))
         with on:
@@ -210,6 +256,12 @@ class ChatTests(unittest.TestCase):
         self.assertIsNone(box.parse(b"\xff\x00 not mail"))
         # With no text, a phone's subject line is the message.
         self.assertEqual(box.parse(self.letter(box, body="", Subject="pause"))["text"], "pause")
+
+    def test_mail_with_an_impossible_date_is_ignored(self):
+        box = chat.Email(EMAIL)
+        raw = re.sub(rb"Date: [^\r\n]*", b"Date: Mon, 1 Jan 99999999999 00:00:00 +0000",
+                     self.letter(box))
+        self.assertIsNone(box.parse(raw))
 
     def test_a_mail_tag_cannot_change_the_search_command(self):
         for tag in ('injected" OR 1:', "injected\r\nNOOP", "injectedtag\\"):
@@ -333,6 +385,13 @@ class ChatTests(unittest.TestCase):
         reply.replace_header("To", box.tagged)
         self.assertIsNone(box.parse(bytes(reply)))
 
+    def test_mail_replies_only_go_to_the_owner(self):
+        box = chat.Email(EMAIL)
+        with patch.object(box, "outgoing") as outgoing:
+            with self.assertRaises(ValueError):
+                box.send("other@example.com", "hi", "")
+        outgoing.assert_not_called()
+
     def test_only_new_words_count_in_a_reply(self):
         fresh = chat.Email.fresh
         for mark in ("-----Original Message-----", "-------- Original message --------"):
@@ -354,6 +413,34 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(re.sub(r"\s+", "", "".join(parts)), re.sub(r"\s+", "", text))
         self.assertEqual(list(chat.pieces("x" * 25, 10)), ["x" * 10, "x" * 10, "x" * 5])
         self.assertEqual(list(chat.pieces("  ", 10)), [])
+
+    def test_a_long_reply_is_not_copied_again_for_every_piece(self):
+        class Counted(str):
+            copies = 0
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if not isinstance(key, slice):
+                    return part
+                Counted.copies += len(part)
+                return Counted(part)
+
+            def strip(self):
+                return Counted(super().strip())
+
+            def lstrip(self):
+                return Counted(super().lstrip())
+
+        text = Counted("x" * 15000)
+        Counted.copies = 0
+        parts = list(chat.pieces(text, 100))
+        self.assertEqual("".join(parts), str(text))
+        self.assertEqual(Counted.copies, len(text))
+        sent = []
+        Counted.copies = 0
+        chat.post_pieces(text, 100, sent.append)
+        self.assertEqual("".join(sent), str(text))
+        self.assertLessEqual(Counted.copies, 2 * len(text))
 
     def test_a_reply_is_retried_only_when_the_service_said_later(self):
         class Fake:
@@ -406,7 +493,10 @@ class ChatTests(unittest.TestCase):
             fine = (200, dict(ok=True, result={}))
             wire, on = through(fine, (429, {}, {"Retry-After": "1"}), *[fine] * (len(parts) * 2))
             with on:
-                chat.deliver(kind(setup), dict(chat="70", text=text), Never())
+                bot = kind(setup)
+                if kind is not chat.Telegram:
+                    bot.room = "70"
+                chat.deliver(bot, dict(chat="70", text=text), Never())
             # Only the refused part is asked for twice.
             self.assertEqual([row[3][key] for row in wire.sent], parts[:2] + parts[1:])
 
@@ -460,6 +550,18 @@ class ChatTests(unittest.TestCase):
             with patch("smtplib.SMTP_SSL.login", side_effect=[busy, None]), \
                  patch("smtplib.SMTP_SSL.send_message") as sent:
                 chat.deliver(box, dict(chat="me@gmail.com", text="hi"), Never())
+        self.assertEqual(sent.call_count, 1)
+
+    def test_a_busy_smtp_greeting_is_retried(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        replies = [(421, b"try later"), (220, b"")]
+        with patch("smtplib.SMTP_SSL.connect", side_effect=replies), \
+             patch("smtplib.SMTP_SSL.login"), \
+             patch("smtplib.SMTP_SSL.send_message") as sent:
+            chat.deliver(chat.Email(EMAIL), dict(chat="me@gmail.com", text="hi"), Never())
         self.assertEqual(sent.call_count, 1)
 
     def test_a_mail_reply_refused_for_now_is_sent_again(self):
@@ -546,6 +648,25 @@ class ChatTests(unittest.TestCase):
         fake = Fake()
         chat.deliver(fake, dict(chat="1", text="hi"), ended)
         self.assertEqual(fake.tries, 1)
+
+    def test_a_rate_limit_waits_as_long_as_the_body_says(self):
+        _, on = through((429, dict(ok=False, parameters=dict(retry_after=45))))
+        with on:
+            bot = chat.Telegram(TELEGRAM)
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 45)
+
+    def test_a_zero_retry_after_waits_one_second_instead_of_thirty(self):
+        _, on = through((429, dict(ok=False, parameters=dict(retry_after=0))))
+        with on:
+            bot = chat.Telegram(TELEGRAM)
+            self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 1)
+
+    def test_a_rate_limit_with_no_usable_delay_waits_thirty_seconds(self):
+        bot = chat.Telegram(TELEGRAM)
+        for delay in ([1], {"seconds": 1}, 10 ** 400, "nan", "inf", "-inf"): 
+            _, on = through((429, dict(ok=False, parameters=dict(retry_after=delay))))
+            with on:
+                self.assertEqual(self.trouble("slow_down", lambda: bot.api("getMe")).wait, 30)
 
     def test_trust_loads_root_certificates_once(self):
         if hasattr(chat.trust, "cache_clear"):
@@ -936,6 +1057,204 @@ class ChatTests(unittest.TestCase):
                              (200, dict(ok=True)))
         self.assertEqual(closed.asked, 0)
         self.assertEqual(wire.sent, [("discord.com", "POST", "/api/v10/x", None, {})])
+
+    def test_slack_catchup_reads_five_hundred_messages_in_one_request(self):
+        now = int(time.time())
+        all_rows = [dict(ts=f"{now}.{i:06d}", user=SLACK["person"], text=f"m{i}")
+                    for i in range(500, 0, -1)]
+        calls = 0
+
+        class PagedSlack(Wire):
+            def request(self, method, path, body, headers):
+                nonlocal calls
+                calls += 1
+                super().request(method, path, body, headers)
+                query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+                limit = int(query["limit"])
+                start = int(query.get("cursor", "0"))
+                page = all_rows[start:start + limit]
+                more = start + limit < len(all_rows)
+                nxt = str(start + limit) if more else ""
+                self.replies.append((200, dict(
+                    ok=True, messages=page, has_more=more,
+                    response_metadata=dict(next_cursor=nxt),
+                )))
+
+        wire = PagedSlack()
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with patch.object(chat.http.client, "HTTPSConnection", wire):
+            got = list(bot.read())
+        self.assertEqual(len(got), 500)
+        self.assertEqual(got[0]["text"], "m1")
+        self.assertEqual(got[-1]["text"], "m500")
+        self.assertEqual(calls, 1)
+
+    def test_mail_without_a_message_id_does_not_overwrite_the_default_subject(self):
+        box = chat.Email(EMAIL)
+        m = EmailMessage()
+        m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+        m["Date"] = format_datetime(datetime.now(timezone.utc))
+        m["Subject"] = "Fix auth"
+        m.set_content("status\n")
+        self.assertEqual(box.parse(bytes(m))["text"], "status")
+        reply = box.letter("me@gmail.com", "Two jobs left.", "")
+        self.assertEqual(reply["Subject"], "Spool")
+
+    def test_an_imap_error_during_inbox_select_is_offline_and_not_a_bad_password(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                raise chat.imaplib.IMAP4.error("mailbox error")
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            self.trouble("offline", chat.Email(EMAIL).inbox)
+        self.assertEqual(mail.left, 1)
+
+    def test_a_busy_inbox_select_is_slow_down_and_not_a_bad_password(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                raise chat.imaplib.IMAP4.error("[UNAVAILABLE] try later")
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            trouble = self.trouble("slow_down", chat.Email(EMAIL).inbox)
+            self.assertEqual(trouble.wait, 30)
+        self.assertEqual(mail.left, 1)
+
+    def test_trailing_skipped_chat_messages_are_stored(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        rows = [dict(id=str(snow + 1), content="first", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 2), content="my own reply", author=dict(id="999"))]
+        wire, on = through((200, rows))
+        bot = chat.Discord(DISCORD)
+        bot.room = "55"
+        with on:
+            got = list(bot.read())
+        self.assertEqual([(row.get("text"), row["cursor"]) for row in got],
+                         [("first", str(snow + 2))])
+
+        rows = [dict(ts=f"{now}.000100", user="U99999999", text="bot"),
+                dict(ts=f"{now}.000200", user=SLACK["person"], subtype="channel_join", text="x")]
+        wire, on = through((200, dict(ok=True, messages=rows)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on:
+            self.assertEqual(list(bot.read()),
+                             [dict(event="cursor", cursor=f"{now}.000200")])
+
+    def test_replies_cannot_be_sent_to_a_group_or_another_room(self):
+        wire, on = through((200, dict(ok=True, result={})))
+        bot = chat.Telegram(TELEGRAM)
+        with on:
+            with self.assertRaises(ValueError):
+                bot.send("-70", "hi", "")
+            with self.assertRaises(ValueError):
+                bot.typing("-70")
+        self.assertEqual(wire.sent, [])
+
+        wire, on = through((200, {}))
+        bot = chat.Discord(DISCORD)
+        bot.room = "55"
+        with on:
+            with self.assertRaises(ValueError):
+                bot.send("66", "hi", "")
+            with self.assertRaises(ValueError):
+                bot.typing("66")
+        self.assertEqual(wire.sent, [])
+
+        wire, on = through((200, dict(ok=True)))
+        bot = chat.Slack(SLACK)
+        bot.room = "D1"
+        with on:
+            with self.assertRaises(ValueError):
+                bot.send("D2", "hi", "")
+        self.assertEqual(wire.sent, [])
+
+    def test_discord_catchup_reads_five_hundred_messages_in_one_poll(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        all_rows = [dict(id=str(snow + i), content=f"m{i}", author=dict(id=DISCORD["person"]))
+                    for i in range(1, 501)]
+
+        class PagedDiscord(Wire):
+            def request(self, method, path, body, headers):
+                super().request(method, path, body, headers)
+                query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+                after, limit = int(query["after"]), int(query["limit"])
+                page = [row for row in all_rows if int(row["id"]) > after][:limit]
+                self.replies.append((200, list(reversed(page))))
+
+        wire = PagedDiscord()
+        bot = chat.Discord(dict(DISCORD, cursor=str(snow)))
+        bot.room = "55"
+        got, polls = [], 0
+        with patch.object(chat.http.client, "HTTPSConnection", wire):
+            while len(got) < 500:
+                polls += 1
+                got.extend(bot.read())
+        self.assertEqual(polls, 1)
+        self.assertEqual(len(got), 500)
+        self.assertEqual(got[0]["text"], "m1")
+        self.assertEqual(got[-1]["text"], "m500")
+        self.assertEqual(bot.after, snow + 500)
+
+
+    def test_mail_replies_stay_threaded_after_a_restart(self):
+        box = chat.Email(EMAIL)
+        box.parse(self.letter(box, Subject="Fix auth"))
+        restarted = chat.Email(EMAIL)
+        reply = restarted.letter("me@gmail.com", "Two jobs left.", "<a1@mail>")
+        self.assertEqual(reply["In-Reply-To"], "<a1@mail>")
+        self.assertEqual(reply["References"], "<a1@mail>")
+
+    def test_truncated_or_empty_setup_line_exits_cleanly(self):
+        for raw in (b"", b'{"service": "te', b"null\n", b"[]\n"):
+            with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \
+                 patch.object(chat, "say") as said:
+                chat.main()
+            said.assert_not_called()
+
+    def test_duplicate_automatic_mail_headers_are_still_ignored(self):
+        box = chat.Email(EMAIL)
+        for headers in ((("Auto-Submitted", "no"), ("Auto-Submitted", "auto-replied")),
+                        (("X-Spool", ""), ("X-Spool", "1"))):
+            m = EmailMessage()
+            m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+            m["Date"] = format_datetime(datetime.now(timezone.utc))
+            m["Message-ID"], m["Subject"] = "<auto@mail>", "Spool"
+            for key, value in headers:
+                m[key] = value
+            m.set_content("status\n")
+            self.assertIsNone(box.parse(bytes(m)), headers)
+
+    def test_malformed_mail_generation_is_offline_and_closes_the_connection(self):
+        for bad in (b"", b"   ", b"bad"):
+            box = chat.Email(dict(EMAIL, cursor="8:4"))
+            mail = self.mailbox(8, 20, {})
+            mail.left = 0
+            mail.logout = lambda m=mail: setattr(m, "left", m.left + 1)
+            mail.response = lambda _name, v=bad: ("OK", [v])
+            with patch.object(box, "inbox", return_value=mail):
+                self.trouble("offline", lambda: list(box.read()))
+            self.assertEqual(mail.left, 1, bad)
 
 
 if __name__ == "__main__":

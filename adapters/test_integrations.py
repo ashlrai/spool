@@ -153,6 +153,38 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex", "claude-agent", "mcp"]))
 
+    @unittest.skipIf(os.name == "nt", "symlink creation needs extra privilege")
+    def test_sdk_markers_never_follow_symlinks_outside_the_installation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scanned = root / "site-packages"
+            outside = root / "outside"
+            scanned.mkdir()
+            outside.mkdir()
+            (scanned / "openai-1.2.3.dist-info").symlink_to(
+                outside, target_is_directory=True
+            )
+            with (
+                patch("integrations.sysconfig.get_path", return_value=str(scanned)),
+                patch("integrations.site.getusersitepackages", return_value=str(scanned)),
+            ):
+                python_result = scan.python_sdks()
+
+            binary = root / "bin" / "node"
+            package = root / "lib" / "node_modules" / "openai"
+            target = root / "outside-file"
+            package.mkdir(parents=True)
+            target.write_text(PRIVATE)
+            (package / "package.json").symlink_to(target)
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.WINDOWS", False),
+            ):
+                node_result = scan.node_sdks()
+
+        self.assertEqual(python_result, scan.sdks(()))
+        self.assertEqual(node_result, scan.sdks(()))
+
     def test_python_sdks_scan_each_location_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -370,6 +402,27 @@ class Integrations(unittest.TestCase):
         self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
         self.assertEqual(found["codex_mcp"], {"state": "ok", "items": [], "other": 160})
 
+    def test_mcp_rows_are_not_scanned_again_after_validation(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER),
+        )
+        found, passes = {}, []
+        collect = scan.collect
+
+        def count(rows, project):
+            passes.append(len(rows))
+            return collect(rows, project)
+
+        with patch("integrations.collect", side_effect=count):
+            scan.server(child, found)
+        self.assertEqual(passes, [0, 0])
+        self.assertEqual(
+            found["codex_mcp"],
+            {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
+        )
+
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
             dict(id=2, error=dict(code=-32601, message=PRIVATE)),
@@ -422,11 +475,39 @@ class Integrations(unittest.TestCase):
             for key in ["codex_apps", "codex_mcp"]:
                 self.assertEqual(found[key]["state"], "ok")
 
+    def test_null_marketplace_load_errors_are_treated_as_empty(self):
+        result = scan.codex_plugins(
+            dict(
+                marketplaces=[{"name": PRIVATE, "plugins": [CODEX_PLUGIN]}],
+                marketplaceLoadErrors=None,
+            )
+        )
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 0},
+        )
+
+    def test_oversized_codex_marketplace_is_rejected_without_copying_rows(self):
+        import tracemalloc
+
+        oversized = {"marketplaces": [{"plugins": [CODEX_PLUGIN] * (scan.MAX_ROWS * 100)}]}
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            with self.assertRaises(ValueError):
+                scan.codex_plugins(oversized)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, scan.MAX_ROWS * 8)
+
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [
             b'[{"id":"github","id":"canva"}]',
             b'[{"id":"github","enabled":1}]',
+            b'[{"id":"github","enabled":null}]',
             b'[{"id":"github","enabled":NaN}]',
+            b'[{"id":"github"}]',
             b"{}",
             b"\xff",
             json.dumps([{"id": "github"}] * (scan.MAX_ROWS + 1)).encode(),
@@ -440,6 +521,38 @@ class Integrations(unittest.TestCase):
         with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
             scan.claude_plugins(b'[{"id":"github"}]')
 
+    def test_unknown_claude_plugins_ignore_non_boolean_enabled_values(self):
+        claude = [
+            dict(id="canva@" + PRIVATE, enabled=True),
+            dict(id=PRIVATE, enabled="yes"),
+            dict(id=PRIVATE + "@market", enabled=1),
+        ]
+        result = scan.claude_plugins(json.dumps(claude).encode())
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 2},
+        )
+
+    def test_unknown_codex_plugins_ignore_non_boolean_enabled_values(self):
+        codex = {
+            "marketplaces": [
+                {
+                    "name": PRIVATE,
+                    "plugins": [
+                        CODEX_PLUGIN,
+                        dict(CODEX_PLUGIN, name=PRIVATE, enabled=None),
+                        {"name": PRIVATE, "installed": True},
+                    ],
+                }
+            ]
+        }
+        result = scan.codex_plugins(codex)
+        self.safe({"codex": result})
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 2},
+        )
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_unknown_cli_and_failures_do_not_echo_errors_or_arguments(self):
         with patch("integrations.run_cli", return_value=b"not a supported command") as cli:
@@ -452,9 +565,60 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(value, scan.source("failed"))
         out, err = io.StringIO(), io.StringIO()
         with redirect_stderr(err), redirect_stdout(out):
-            self.assertEqual(scan.main([PRIVATE]), 1)
+            self.assertEqual(scan.main([PRIVATE]), 2)
         self.assertNotIn(PRIVATE, err.getvalue())
+        self.assertEqual(
+            err.getvalue(),
+            "Unknown arguments. Run integrations.py with no arguments or with --refresh.\n",
+        )
         self.assertEqual(out.getvalue(), "")
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_cli_disappearing_mid_scan_is_missing_without_an_extra_probe(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugin   Manage plugins\n"
+            raise FileNotFoundError(PRIVATE)
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("missing"))
+        self.assertEqual(cli.call_count, 2)
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
+    def test_unavailable_inventory_message_tells_caller_what_to_do_next(self):
+        for args, expected in [
+            (["--refresh"], "Retry without --refresh"),
+            ([], "Check local environment and retry."),
+        ]:
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(scan.main(args), 1)
+            self.assertNotIn(PRIVATE, err.getvalue())
+            self.assertIn("Integration inventory unavailable.", err.getvalue())
+            self.assertIn(expected, err.getvalue())
+            self.assertEqual(out.getvalue(), "")
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_help_command_names_without_descriptions_are_supported(self):
+        plugins = json.dumps([{"id": "canva@" + PRIVATE, "enabled": True}]).encode()
+
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugin\n"
+            self.assertEqual(command[1:], ["plugin", "list", "--json"])
+            return plugins
+
+        with patch("integrations.run_cli", side_effect=fake_run):
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(
+            result["claude_plugins"],
+            {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 0},
+        )
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_working_claude_starts_twice_and_only_failures_ask_for_options(self):
@@ -482,6 +646,19 @@ class Integrations(unittest.TestCase):
             self.assertEqual(cli.call_count, starts)
             self.assertNotIn(PRIVATE, json.dumps(result))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_invalid_claude_plugin_json_does_not_recheck_help_options(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            if command[1:] == ["--help"]:
+                return b"Commands:\n  plugin   Manage plugins\n"
+            self.assertEqual(command[1:], ["plugin", "list", "--json"])
+            return b"{}"
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertEqual(cli.call_count, 2)
+
     def test_refresh_without_home_uses_the_account_home(self):
         home = os.path.abspath(os.sep)
         with (
@@ -500,12 +677,26 @@ class Integrations(unittest.TestCase):
     def test_refresh_with_empty_home_uses_the_account_home(self):
         with (
             patch.dict(os.environ, {"HOME": ""}),
+            patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=os.path.abspath("account"))),
             patch("integrations.run_cli", return_value=b"not a supported command") as cli,
         ):
             result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_count, 1)
-        self.assertTrue(os.path.isabs(cli.call_args[0][2]["HOME"]))
+        self.assertEqual(cli.call_args[0][2]["HOME"], os.path.abspath("account"))
+
+    @unittest.skipIf(os.name == "nt", "pwd is Unix only")
+    def test_refresh_with_relative_home_uses_the_account_home(self):
+        home = os.path.abspath(os.sep)
+        with (
+            patch.dict(os.environ, {"HOME": "relative"}),
+            patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=home)),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(cli.call_args[0][2]["HOME"], home)
 
     def test_refresh_without_path_uses_the_system_default(self):
         with (
@@ -529,6 +720,21 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
 
+    def test_duplicate_path_entries_are_not_resolved_repeatedly(self):
+        fixed = os.path.abspath(os.sep)
+        repeated = os.pathsep.join([fixed] * 10)
+        with (
+            patch.dict(os.environ, {"PATH": repeated}),
+            patch("integrations.shutil.which", return_value=None) as find,
+        ):
+            for name in ("node", "codex", "claude"):
+                scan.executable(name)
+        checked = sum(
+            len(call[1]["path"].split(os.pathsep)) for call in find.call_args_list
+        )
+        self.assertEqual(find.call_count, 3)
+        self.assertEqual(checked, 3)
+
     def test_cli_falls_back_to_default_path_when_no_absolute_entries_remain(self):
         fixed = os.path.abspath(os.sep)
         for path in ("", os.pathsep.join([".", "bin", ""])):
@@ -539,6 +745,25 @@ class Integrations(unittest.TestCase):
                 result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
             self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
             self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
+
+    def test_inventory_filters_the_path_once_for_all_tool_lookups(self):
+        fixed = os.path.abspath(os.sep)
+        entries = [fixed, ".", "bin", ""]
+        is_absolute = os.path.isabs
+        checked = []
+
+        def count(entry):
+            checked.append(entry)
+            return is_absolute(entry)
+
+        with (
+            patch.dict(os.environ, {"PATH": os.pathsep.join(entries)}),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.shutil.which", return_value=None),
+            patch("integrations.os.path.isabs", side_effect=count),
+        ):
+            scan.inventory(False)
+        self.assertEqual(len(checked), len(entries))
 
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
@@ -693,6 +918,28 @@ class Integrations(unittest.TestCase):
             raw = scan.run_cli(command, cwd, {}, scan.time.monotonic() + 5)
         self.assertEqual(raw, b"done\n")
 
+    @unittest.skipIf(os.name == "nt", "executable mode bits are Unix only")
+    def test_executable_ignores_relative_path_entries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            real = root / "real"
+            local = root / "local"
+            real.mkdir()
+            local.mkdir()
+            for directory in (real, local):
+                binary = directory / "codex"
+                binary.write_text("#!/bin/sh\n", encoding="utf-8")
+                binary.chmod(0o700)
+            old_cwd = os.getcwd()
+            os.chdir(local)
+            try:
+                with patch.dict(
+                    os.environ, {"PATH": os.pathsep.join([".", "", str(real)])}
+                ):
+                    self.assertEqual(scan.executable("codex"), str(real / "codex"))
+            finally:
+                os.chdir(old_cwd)
+
     def test_windows_only_allows_native_executables(self):
         with (
             patch("integrations.WINDOWS", True),
@@ -700,7 +947,7 @@ class Integrations(unittest.TestCase):
             patch("integrations.os.path.realpath", return_value=os.path.abspath("codex.cmd")),
         ):
             self.assertIsNone(scan.executable("codex"))
-            find.assert_called_once_with("codex.exe")
+            find.assert_called_once_with("codex.exe", path=scan.search_path())
 
     def test_windows_node_sdks_check_default_npm_appdata_prefix(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -717,6 +964,25 @@ class Integrations(unittest.TestCase):
                 patch("builtins.open", side_effect=AssertionError),
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(["codex"]))
+
+    def test_node_sdks_skip_missing_module_directories_and_duplicate_prefixes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "bin" / "node"
+            target = root / "libexec" / "node"
+            with (
+                patch("integrations.executable", return_value=str(binary)),
+                patch("integrations.os.path.realpath", return_value=str(target)),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.real_file", wraps=scan.real_file) as check,
+            ):
+                self.assertEqual(scan.node_sdks(), scan.sdks(()))
+                self.assertEqual(check.call_count, 0)
+                package = root / "lib" / "node_modules" / "openai"
+                package.mkdir(parents=True)
+                (package / "package.json").write_text(PRIVATE)
+                self.assertEqual(scan.node_sdks(), scan.sdks(["openai"]))
+                self.assertEqual(check.call_count, len(scan.NODE))
 
 
 FAKE = (

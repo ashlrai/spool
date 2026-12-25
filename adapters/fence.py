@@ -25,6 +25,7 @@ from contextlib import suppress
 import ctypes
 import heapq
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -94,12 +95,13 @@ RUN = {
 
 def aside(watch, *what):
     """Watch from a process that nobody waits for. The output stays open that long."""
-    if not os.fork():
+    pid = os.fork()
+    if not pid:
         if not os.fork():  # A child of its own would keep a program waiting that waits for all of them.
             os.setsid()
             watch(*what)
         os._exit(0)
-    os.wait()
+    os.waitpid(pid, 0)
 
 
 def end_the_rest(name, *starters):
@@ -170,6 +172,12 @@ def wait_for_the_rest(status, ours):
 
 
 def on_linux(folders, program, local=False):
+    # An earlier command could have left a bwrap of its own where PATH looks.
+    path = map(os.path.realpath, os.environ.get("PATH", os.defpath).split(os.pathsep))
+    path = [place for place in path if not any(Path(place).is_relative_to(folder) for folder in folders)]
+    bwrap = shutil.which("bwrap", path=os.pathsep.join(path))
+    if not bwrap:
+        raise OSError("no bwrap on PATH outside the folders to write in")
     status, ours = os.pipe()
     os.set_inheritable(ours, True)
     aside(wait_for_the_rest, status, ours)
@@ -180,12 +188,12 @@ def on_linux(folders, program, local=False):
     # By its name, a folder could be another one by the next call of a server.
     # Bubblewrap closes what is open here before the program starts.
     for folder, held in folders.items():
-        os.set_inheritable(held, local)
-        binds += ("--bind-fd", str(held), folder) if local else ("--bind", folder, folder)
+        os.set_inheritable(held, True)
+        binds += ("--bind-fd", str(held), folder)
     if not local and os.path.exists("/run/docker.sock"):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
-        shutil.which("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
+        bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
         *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
     ]
 
@@ -228,7 +236,14 @@ class Call:
     def read(self):
         """Take what it said by now. That is nothing only at its end."""
         said = os.read(self.output, 1 << 16)
-        self.size, self.kept = self.size + len(said), (self.kept + said)[-KEPT:]
+        size = len(said)
+        if size >= KEPT:
+            kept = said[-KEPT:]
+        elif size:
+            kept = (self.kept + said)[-KEPT:]
+        else:
+            kept = self.kept
+        self.size, self.kept = self.size + size, kept
         return said
 
     def stop(self):
@@ -251,17 +266,33 @@ def serve(folders, room):
     calls, by_id, rest, cancelled = set(), {}, b"", object()
     deadlines = []
 
+    def not_json(value):
+        raise ValueError(value)
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(value)
+        return number
+
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
 
+    def frozen(value):
+        if isinstance(value, list):
+            return list, tuple(map(frozen, value))
+        if isinstance(value, dict):
+            return dict, frozenset((key, frozen(item)) for key, item in value.items())
+        return ("number" if type(value) in (int, float) else type(value)), value
+
     def slot(request):
-        return (type(request), request) if isinstance(request, (str, int, float)) else None
+        return frozen(request)
 
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
-        if method == "notifications/cancelled":
-            for call in by_id.pop(slot(given.get("requestId")), ()):
+        if method == "notifications/cancelled" and "requestId" in given:
+            for call in by_id.pop(slot(given["requestId"]), ()):
                 call.request = cancelled
                 call.stop()
         if "id" not in frame:
@@ -278,10 +309,11 @@ def serve(folders, room):
             words = given.get("arguments")
             words = words if isinstance(words, dict) else {}  # Or the agent would wait for an answer to this call.
             command, seconds = words.get("command"), words.get("seconds", 120)
+            name = given.get("name")
             text = "Follow the schema of the tool."
-            if "name" in given and given["name"] != "run":
-                text = f'Unknown tool {given["name"]!r}. Call "run" instead.'
-            elif given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
+            if isinstance(name, str) and name != "run":
+                text = f'Unknown tool {name!r}. Call "run" instead.'
+            elif name == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
                     call = Call(frame["id"], folders, room, command, seconds)
                     calls.add(call)
@@ -300,7 +332,9 @@ def serve(folders, room):
 
     with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
         while True:
-            now = time.monotonic()
+            if not calls:
+                deadlines.clear()
+            now = time.monotonic() if deadlines else None  # Only a call that waits on time needs the clock.
             while deadlines:
                 ends, _, reference = deadlines[0]
                 call = reference()
@@ -329,7 +363,7 @@ def serve(folders, room):
                 *lines, rest = (rest + said).split(b"\n")
                 for line in lines:
                     try:
-                        take(json.loads(line))
+                        take(json.loads(line, parse_constant=not_json, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
     for call in calls:
@@ -337,6 +371,7 @@ def serve(folders, room):
     for call in calls:
         while call.read():
             pass
+        call.result()
 
 
 def main():
@@ -350,14 +385,18 @@ def main():
         parser.error("name a program after --, or a folder with --serve")
     if sys.platform != "darwin" and not shutil.which("bwrap"):
         parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
-    if not all(map(os.path.exists, args.write)):
-        parser.exit(69, "A folder to write in is missing.\n")
-    if not all(map(os.path.isdir, args.write)):
-        parser.exit(69, "A path to write in is not a folder. Name a folder instead.\n")
+    for folder in args.write:
+        if not os.path.exists(folder):
+            parser.exit(69, f"A folder to write in is missing: {folder}. Create it or name an existing folder.\n")
+        if not os.path.isdir(folder):
+            parser.exit(69, f"A path to write in is not a folder: {folder}. Name a folder instead.\n")
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]
-    folders = {folder: os.open(folder, os.O_RDONLY) for folder in sorted({*given})}
+    try:
+        folders = {folder: os.open(folder, os.O_RDONLY) for folder in sorted({*given})}
+    except OSError as error:
+        parser.exit(69, f"Could not open a folder to write in: {error}\n")
     if args.serve:
         serve(folders, folders[given[0]])
     else:

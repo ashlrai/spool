@@ -110,6 +110,96 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state=state))
             self.assertTrue(0 < sum(read) <= 1 << 16, sum(read))
 
+    def test_codex_looks_read_an_unchanged_log_only_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes((b"x" * 1023 + b"\n") * 64)
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        with patch.object(Path, "open", opened):
+            for _ in range(16):
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(sum(read), 1 << 16)
+
+    def test_codex_looks_read_an_unfinished_line_again_only_after_the_log_grows(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type": "turn.started"}\n{"type": "turn.comp')
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        with patch.object(Path, "open", opened):
+            for _ in range(16):
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(sum(read), path.stat().st_size)
+        with path.open("ab") as log:
+            log.write(b'leted"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
+    def test_codex_look_reads_an_unfinished_line_again_only_when_it_ends(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        first = b'{"type":"turn.completed","text":"' + b"x" * 4096
+        path.write_bytes(first)
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        read, real = [], Path.open
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        chunks = [b"x" * 16] * 32 + [b'"}\n']
+        with patch.object(Path, "open", opened):
+            for chunk in chunks[:-1]:
+                with real(path, "ab") as log:
+                    log.write(chunk)
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+            with real(path, "ab") as log:
+                log.write(chunks[-1])
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertLessEqual(sum(read), 2 * path.stat().st_size)
+
+    def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        event = json.dumps(dict(type="turn.completed", text="before\u2028after"), ensure_ascii=False)
+        path.write_bytes(event.encode() + b"\n")
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+
     def test_codex_says_what_is_missing_and_can_be_asked_again(self):
         for how, why in [("Not logged in. Run `codex login`.", "codex login"), ("no such environment", "published")]:
             said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")
@@ -244,6 +334,42 @@ class CodexTests(unittest.TestCase):
         self.assertIn("Permission denied", str(raised.exception))
         self.assertFalse(path.exists())
 
+    def test_codex_refuses_and_cleans_up_when_no_executable_was_found(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10, cli=None)
+
+        def start(argv, **options):
+            if argv[0] is None:
+                raise TypeError("expected str, bytes or os.PathLike object, not NoneType")
+            raise FileNotFoundError(2, "No such file or directory")
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("No such file or directory", str(raised.exception))
+        self.assertFalse(path.exists())
+
+    def test_codex_start_hides_other_makers_keys(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        environments = []
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            environments.append(dict(options.get("env", os.environ)))
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            return FakeRun()
+
+        keys = dict.fromkeys([hosted.CLAUDE_KEY, hosted.DEVIN_KEY, hosted.GROK_KEY], KEY)
+        with patch.dict(os.environ, keys), patch.object(hosted.subprocess, "Popen", start):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        [environment] = environments
+        for name in keys:
+            self.assertNotIn(name, environment)
+
     def test_codex_look_does_not_scan_path_for_the_cli(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -254,6 +380,98 @@ class CodexTests(unittest.TestCase):
                 patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
             self.assertEqual(hosted.answer(args), dict(state="ended"))
         self.assertEqual(which.call_count, 0)
+
+    def test_codex_start_scans_path_once_for_the_cli(self):
+        args = hosted.argparse.Namespace(maker="codex", action="start", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        programs = []
+
+        def start(argv, stdout, **options):
+            programs.append(argv[0])
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                patch.object(hosted.shutil, "which", return_value=str(self.root / "codex")) as which, \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            said = hosted.answer(args)
+        self.assertEqual(said, dict(state="started", id="0199-synthetic", url="https://chatgpt.com/codex"))
+        self.assertEqual(programs, [str(self.root / "codex")])
+        self.assertEqual(which.call_count, 1)
+
+    def test_codex_only_parses_log_lines_for_needed_events(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        noise = (json.dumps(dict(type="item.completed", text="x" * 100)) + "\n") * 200
+        path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
+        with patch.object(hosted.json, "loads", wraps=hosted.json.loads) as loads:
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(loads.call_count, 1)
+
+    def test_codex_start_stops_reading_a_busy_log_at_its_deadline(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        now, real = [0.0], Path.open
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write((b"x\n" * (1 << 15)) * 2)
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    if data:
+                        now[0] += 0.5
+                    return data
+
+                file.read = counted
+            return file
+
+        def wait(_):
+            now[0] += 0.5
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(Path, "open", opened), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]), \
+                self.assertRaises(TimeoutError):
+            hosted.codex_start(args, self.job)
+
+    def test_codex_start_reads_the_log_after_the_final_wait(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        now = [0.0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            return FakeRun()
+
+        def wait(_):
+            now[0] = 1.0
+            with path.open("ab") as log:
+                log.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
 
 
 class ServiceTests(unittest.TestCase):
@@ -286,7 +504,7 @@ class ServiceTests(unittest.TestCase):
                 return self
 
             def read(self, most):
-                return json.dumps(self.body).encode()
+                return self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
 
             def close(self):
                 pass
@@ -402,12 +620,16 @@ class ServiceTests(unittest.TestCase):
             "https://keeper:secret@github.com/ashlrai/spool.git",
             "git@github.com:ashlrai/spool.git",
             "ssh://git@github.com/ashlrai/spool",
+            "ssh://git@github.com:22/ashlrai/spool.git",
         ):
             self.assertEqual(hosted.repository(remote), "ashlrai/spool")
         for bad in (
             "https://notgithub.com/ashlrai/spool.git",
             "https://evil.example/github.com/ashlrai/spool.git",
             "git@notgithub.com:ashlrai/spool.git",
+            "https://github.com/../spool.git",
+            "https://github.com/ashlrai/..",
+            "git@github.com:./spool.git",
         ):
             with self.subTest(bad), self.assertRaises(hosted.Refused):
                 hosted.repository(bad)
@@ -430,6 +652,60 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(maker):
                 self.replies = [reply]
                 self.assertEqual(self.say(*args, "start")["url"], hosted.PAGES[maker])
+
+    def test_looks_without_pull_requests_do_not_scan_the_remote(self):
+        self.replies = [(200, dict(status="running", pull_requests=[])), (200, dict(latestRunId="run-1")),
+                        (200, dict(status="RUNNING", git=dict(branches=[])))]
+        with patch.object(hosted, "repository", wraps=hosted.repository) as scan:
+            self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="working", pull_request=None))
+            self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
+        self.assertEqual(scan.call_count, 0)
+
+    def test_look_skips_non_dict_pull_request_entries(self):
+        wrong = "https://github.com/a/b/pull/1"
+        self.replies = [(200, dict(status="exit", pull_requests=[None, "bad", dict(pr_url=wrong), dict(pr_url=PULL)]))]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="ended", pull_request=PULL))
+        self.replies = [(200, dict(latestRunId="run-1")),
+                        (200, dict(status="FINISHED", git=dict(branches=[None, "main", dict(prUrl=wrong), dict(prUrl=PULL)])))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=PULL))
+
+    def test_a_malformed_grok_status_is_not_called_ended(self):
+        for bad in (None, 123):
+            with self.subTest(bad):
+                self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status=bad))]
+                self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
+
+    def test_a_failed_grok_run_has_ended(self):
+        self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="FAILED"))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+
+    def test_an_unrecognized_grok_status_is_not_called_ended(self):
+        self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="UNRECOGNIZED"))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="unknown"))
+
+    def test_a_malformed_devin_status_is_not_called_working(self):
+        for bad in (None, 123):
+            with self.subTest(bad):
+                self.replies = [(200, dict(status=bad))]
+                self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+
+    def test_an_unrecognized_devin_status_is_not_called_working(self):
+        self.replies = [(200, dict(status="UNRECOGNIZED"))]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
+
+    def test_look_handles_malformed_optional_fields(self):
+        self.replies = [(200, dict(status="running", status_detail=123, pull_requests=456))]
+        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="working", pull_request=None))
+        self.replies = [(200, dict(latestRunId="run-1")),
+                        (200, dict(status="FINISHED", git="unexpected"))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+        self.replies = [(200, dict(latestRunId="run-1")),
+                        (200, dict(status="FINISHED", git=dict(branches=123)))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="ended", pull_request=None))
+
+    def test_stop_accepts_a_whitespace_only_reply(self):
+        self.replies = [(204, b" \n")]
+        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="stopped"))
 
 
 if __name__ == "__main__":

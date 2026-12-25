@@ -125,11 +125,11 @@ impl Tool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b == b'_')
             && match self.state.as_str() {
-                "available" => {
-                    self.current.is_some()
-                        && self.available.is_some()
-                        && self.current != self.available
-                }
+                "available" => self
+                    .current
+                    .as_deref()
+                    .zip(self.available.as_deref())
+                    .is_some_and(|(current, available)| newer(available, current)),
                 "updated" | "current" => self.current.is_some() && self.available == self.current,
                 "missing" => self.current.is_none() && self.available.is_none(),
                 _ => true,
@@ -414,8 +414,8 @@ pub fn apply(
     let tools = [tool.to_owned()];
     names(&tools)?;
     ensure!(
-        version(current) && version(target) && current != target,
-        "expected exact current and target versions"
+        version(current) && version(target) && newer(target, current),
+        "expected an exact current version and a newer target"
     );
     fs::create_dir_all(state.join("updates"))?;
     let path = receipt(state, host, tool)?;

@@ -378,6 +378,7 @@ test("timeout, malformed result and injection errors withdraw readings and clean
     () => { throw Error("sensitive detail"); },
     ({ result }) => { result.result = null; },
     ({ result }) => { result.result = [["unsafe"]]; },
+    ({ result }) => { result.result = [["This week", "12\u0007% used", rows[0][2]]]; },
     ({ result, n }) => { result.result = [["This week", n + "% used", rows[0][2]]]; },
   ]) {
     const w = worker({ read });
@@ -400,6 +401,7 @@ test("an offer reaches the host only with its known fields", async () => {
     { ...good, note: "private" },
     { ...good, rows: [["private"]] },
     { ...good, weekly_reset: { note: "private" } },
+    { ...good, claim_by: "Dec 25\n2:59 AM EST" },
     "private",
   ]) {
     const bad = worker({ profiles, read: ({ result }) => { result.result = { rows, offer }; } });
@@ -408,6 +410,24 @@ test("an offer reaches the host only with its known fields", async () => {
     assert.doesNotMatch(JSON.stringify([bad.sent, bad.titles]), /private/);
     assert.deepEqual(bad.closed, [1]);
   }
+});
+
+test("offers belong to Claude alone, as in the host", async () => {
+  const usage = [["weekly", "12% used", "Resets Mar 4, 2031 (UTC)"]];
+  const w = worker({
+    profiles: [{ source: "grok", account: "Example Org", labels: ["weekly"], offers: true }],
+    read: ({ result }) => { result.result = usage; },
+  });
+  await w.click();
+  assert.deepEqual(w.reads[0].args, ["grok", "Example Org", ["weekly"]]);
+  assert.deepEqual(w.sent[0].payload, { version: 1, source: "grok", observed_at: 2_000_000_000, rows: usage });
+  assert.match(w.titles.at(-1), /grok: accepted/);
+
+  const truthy = worker({ profiles: [{ ...profile, offers: "yes" }] });
+  await truthy.click();
+  assert.deepEqual(truthy.reads[0].args, ["claude", null, ["This week"]]);
+  assert.deepEqual(truthy.sent[0].payload.rows, rows);
+  assert.equal("offer" in truthy.sent[0].payload, false);
 });
 
 test("activation during the last ownership check invalidates even two matching reads", async () => {
@@ -422,6 +442,19 @@ test("activation during the last ownership check invalidates even two matching r
   assert.equal(w.session["paused.claude"], true);
 });
 
+test("activation while the owned tab closes invalidates matching readings", async () => {
+  const w = worker();
+  const close = w.chrome.tabs.remove;
+  w.chrome.tabs.remove = async id => {
+    w.chrome.tabs.onActivated.fire({ tabId: id });
+    await close(id);
+  };
+  await w.click();
+  assert.equal(w.reads.length, 2);
+  assert.deepEqual(w.closed, [1]);
+  assert.equal(w.sent[0].payload.rows, null);
+});
+
 test("no tab opens if storage cannot record a poll in progress", async () => {
   const w = worker();
   w.chrome.storage.session.set = async () => { throw Error("private"); };
@@ -429,7 +462,8 @@ test("no tab opens if storage cannot record a poll in progress", async () => {
   assert.deepEqual(w.opened, []);
   assert.deepEqual(w.sent, []);
   assert.equal(w.badges.at(-1), "!");
-  assert.match(w.titles.at(-1), /local storage unavailable/);
+  assert.match(w.titles.at(-1),
+    /claude: browser storage unavailable\. It retries automatically\. If it continues, restart Chrome\./);
 });
 
 test("a click that storage cannot save is shown and the next click works", async () => {
@@ -495,7 +529,9 @@ test("missing site access explains how to re-enable it and recovers on the next 
 
   const unreadable = worker({ read: ({ result }) => { result.result = null; } });
   await unreadable.click();
-  assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable$/);
+  assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable\. It retries automatically\./);
+  assert.match(unreadable.titles.at(-1), /check the account text and time zone in browser\.json/);
+  assert.match(unreadable.titles.at(-1), /page is in English with US dollars\./);
 });
 
 test("loading tab updates that keep ownership do not burn read attempts", async () => {
@@ -595,9 +631,9 @@ test("allowed Claude redirects during executeScript wait for the new page instea
     },
   });
   await afterSample.click();
-  assert.equal(afterSample.sent[0].payload.rows, null);
-  assert.deepEqual(afterSample.closed, []);
-  assert.equal(afterSample.session["paused.claude"], true);
+  assert.deepEqual(afterSample.sent[0].payload.rows, rows);
+  assert.deepEqual(afterSample.closed, [1]);
+  assert.equal(afterSample.reads.length, 4);
 });
 
 test("loaded tab waits wake on stop or tab loss and stay within the capture deadline", async () => {
@@ -655,4 +691,167 @@ test("loaded tab waits wake on stop or tab loss and stay within the capture dead
   assert.equal(capped.sent[0].payload.rows, null);
   assert.deepEqual(capped.closed, [1]);
   assert.equal(capped.sent[0].payload.observed_at, 2_000_000_015);
+});
+
+test("in-flight page reads wake on stop, tab loss, or allowed redirect", async () => {
+  const taken = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => chrome.tabs.onActivated.fire({ tabId: tab.id }));
+      return new Promise(() => {});
+    },
+  });
+  await taken.click();
+  assert.equal(taken.reads.length, 1);
+  assert.deepEqual(taken.closed, []);
+  assert.equal(taken.sent[0].payload.rows, null);
+  assert.equal(taken.session["paused.claude"], true);
+  assert.equal(taken.sent[0].payload.observed_at, 2_000_000_000);
+
+  let stopped, closedEarly;
+  const off = worker({
+    read: ({ wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => { stopped = off.click(); });
+      closedEarly = wait(200).then(() => [...off.closed]);
+      return new Promise(() => {});
+    },
+  });
+  await off.click();
+  await stopped;
+  assert.deepEqual(await closedEarly, [1]);
+  assert.deepEqual(off.sent, []);
+
+  const redirected = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => {
+        tab.status = "loading";
+        tab.pendingUrl = redirect;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      });
+      wait(200).then(() => {
+        tab.url = redirect;
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await redirected.click();
+  assert.deepEqual(redirected.sent[0].payload.rows, rows);
+  assert.deepEqual(redirected.closed, [1]);
+  assert.equal(redirected.reads.length, 3);
+
+  const sampled = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 2) return;
+      wait(100).then(() => {
+        tab.status = "loading";
+        tab.pendingUrl = redirect;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      });
+      wait(200).then(() => {
+        tab.url = redirect;
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await sampled.click();
+  assert.deepEqual(sampled.sent[0].payload.rows, rows);
+  assert.deepEqual(sampled.closed, [1]);
+  assert.deepEqual(sampled.reads.map(({ target }) => target.frameIds ? "frame" : "document"),
+    ["frame", "document", "frame", "document"]);
+
+  const steady = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      wait(100).then(() => chrome.tabs.onUpdated.fire(tab.id, { title: "Usage" }, { ...tab }));
+      return wait(400);
+    },
+  });
+  await steady.click();
+  assert.deepEqual(steady.sent[0].payload.rows, rows);
+  assert.deepEqual(steady.closed, [1]);
+  assert.equal(steady.reads.length, 2);
+});
+
+test("host rejection and native host failure tooltips tell the user what to run", async () => {
+  const rejected = worker({ send: () => ({ ok: false }) });
+  await rejected.click();
+  assert.equal(rejected.badges.at(-1), "!");
+  assert.match(rejected.titles.at(-1), /claude: reading rejected\. Run spool browser status and check browser\.json\./);
+
+  const missing = worker({ send: () => { throw Error("sensitive detail"); } });
+  await missing.click();
+  assert.equal(missing.badges.at(-1), "!");
+  assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register\./);
+  assert.doesNotMatch(missing.titles.at(-1), /sensitive/);
+
+  const pausedAndMissing = worker({
+    open: tab => { tab.url = "https://claude.ai/login"; },
+    send: () => { throw Error("sensitive detail"); },
+  });
+  await pausedAndMissing.click();
+  assert.equal(pausedAndMissing.badges.at(-1), "!");
+  assert.match(
+    pausedAndMissing.titles.at(-1),
+    /claude: paused\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
+  );
+  assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
+});
+
+test("incognito tabs are rejected without reading, closing, or reopening on alarms", async () => {
+  const incognito = worker({ open: tab => { tab.incognito = true; } });
+  await incognito.click();
+  assert.deepEqual(incognito.reads, []);
+  assert.deepEqual(incognito.closed, []);
+  assert.equal(incognito.sent[0].payload.rows, null);
+  assert.equal(incognito.session["paused.claude"], true);
+  assert.match(incognito.titles.at(-1), /paused/);
+  await incognito.tick();
+  assert.equal(incognito.opened.length, 1);
+
+  const normal = worker({ open: tab => { tab.incognito = false; } });
+  await normal.click();
+  assert.deepEqual(normal.sent[0].payload.rows, rows);
+  assert.deepEqual(normal.closed, [1]);
+});
+
+test("a poll that cannot read the setting shows unknown and recovers on the next alarm", async () => {
+  const w = worker();
+  await w.click();
+  assert.equal(w.badges.at(-1), "ON");
+  const { get } = w.chrome.storage.local;
+  w.chrome.storage.local.get = async () => { throw Error("private"); };
+  await w.tick();
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /could not be read or saved/);
+  assert.doesNotMatch(w.titles.at(-1), /private/);
+  assert.equal(w.opened.length, 1);
+  assert.equal(w.sent.length, 1);
+  w.chrome.storage.local.get = get;
+  await w.tick();
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+  assert.equal(w.sent.length, 2);
+
+  let started, fail;
+  const busy = new Promise(resolve => { started = resolve; });
+  w.chrome.storage.local.get = () => {
+    started();
+    return new Promise((_, reject) => { fail = reject; });
+  };
+  const reading = w.tick();
+  await busy;
+  w.chrome.storage.local.get = get;
+  const stop = w.click();
+  fail(Error("private"));
+  await Promise.all([reading, stop]);
+  assert.equal(w.badges.at(-1), "OFF");
+  assert.match(w.titles.at(-1), /Spool usage off/);
 });

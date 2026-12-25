@@ -165,6 +165,12 @@ pub(crate) fn pretty(id: &str) -> String {
     first.chain(letters).collect()
 }
 
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// How long a limit runs, where its kind or its name tells.
 pub(crate) fn length(pool: &Pool, id: &str) -> Option<u64> {
     match pool.windows[id] {
@@ -648,7 +654,7 @@ impl View<'_> {
     fn limit(&self, groups: &[&String], id: &str) -> Value {
         let (window, row) = (self.pool.windows[id], &self.usage["windows"][id]);
         let counted = !matches!(window, Window::Observed { .. });
-        let error = row["error"].as_str();
+        let error = row["error"].as_str().map(plain);
         let read = row["observed_at"].as_u64();
         let end = row["reset_at"].as_u64().or(row["expires_at"].as_u64());
         let credit = is_credit(self.pool, id);
@@ -682,8 +688,8 @@ impl View<'_> {
         };
         let left = left.filter(|_| matches!(state, "used_up" | "current" | "old" | "blocked"));
         let why = said["blocked_by"].as_str().filter(|why| !why.is_empty());
-        let why = why.map(|why| format!("What blocks it: {why}."));
-        let note = match error.unwrap_or_default() {
+        let why = why.map(|why| format!("What blocks it: {}.", plain(why)));
+        let note = match error.as_deref().unwrap_or_default() {
             _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
             _ if state == "ended" && said["monthly"] == true => {
                 "The next one has come. Look on its page and enter it."
@@ -719,7 +725,7 @@ impl View<'_> {
             "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
-            "help":matches!(state, "old" | "started_over" | "unread").then(|| self.help(id)),
+            "help":matches!(state, "old" | "started_over" | "unread").then(|| plain(self.help(id))),
         })
     }
 

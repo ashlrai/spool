@@ -31,6 +31,9 @@ TIMEOUT = 6
 KEY = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 DIGEST = r"^[0-9a-f]{64}$"
 RELAY = r"^relay-[0-9a-f]{48}$"
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+RESERVED = frozenset({"aux", "con", "git~1", "nul", "prn", "conin$", "conout$"}
+                     | {prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"})
 QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {
     "request_sha256": dict(type="string", pattern=DIGEST, description="Digest from spool_proposal_request."),
@@ -145,13 +148,14 @@ def source_map(files):
     require(isinstance(files, dict) and 1 <= len(files) <= 128)
     seen = set()
     for path, text in files.items():
-        require(visible(text) and visible(path) and path.lower() not in seen
+        lowered = path.lower()
+        require(visible(text) and visible(path) and lowered not in seen
                 and not re.search(r'[\\:*?"<>|\r\n\t]', path))
-        for part in path.split("/"):
-            require(part and not part.endswith((" ", ".")) and part.lower() != ".git"
-                    and not re.fullmatch(r"AUX|CON|GIT~1|NUL|PRN|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
-                                         part.split(".", 1)[0].rstrip(" "), re.I | re.ASCII))
-        seen.add(path.lower())
+        for part, lowered_part in zip(path.split("/"), lowered.split("/")):
+            stem = part.split(".", 1)[0].rstrip(" ").translate(ASCII_LOWER)
+            require(part and not part.endswith((" ", ".")) and lowered_part != ".git"
+                    and stem not in RESERVED)
+        seen.add(lowered)
 
 
 def arguments(name, fields, actor, proposal=None):
@@ -198,64 +202,59 @@ def arguments(name, fields, actor, proposal=None):
     return argv, body
 
 
+def pick(row, keys):
+    return {key: row[key] for key in keys if row.get(key) is not None}
+
+
 def profile(row):
     require(matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
             and matches(row["channel"], KEY) and matches(row["role"], KEY))
-    value = {key: row[key] for key in ("id", "provider", "channel", "role")}
-    if "reporting" in row:
+    if row.get("reporting") is not None:
         require(row["reporting"] in ("root", "unknown", "configured"))
-        value["reporting"] = row["reporting"]
-    if "pending" in row:
+    if row.get("pending") is not None:
         require(number(row["pending"], 0, 2048))
-        value["pending"] = row["pending"]
     for key, pattern in (("parent", KEY), ("worker", r"[A-Za-z0-9_-]{1,96}")):
         if row.get(key) is not None:
             require(matches(row[key], pattern))
-            value[key] = row[key]
-    return value
+    return pick(row, ("id", "provider", "channel", "role", "reporting", "pending", "parent", "worker"))
 
 
 def note(row, revision):
     require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
             and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
             and plain(row["text"]) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
-    value = {key: row[key] for key in ("id", "author", "source", "revision", "updated_at", "text", "sha256")}
-    if "expires_at" in row:
+    if row.get("expires_at") is not None:
         require(number(row["expires_at"], row["updated_at"] + 1))
-        value["expires_at"] = row["expires_at"]
-    return value
+    return pick(row, ("id", "author", "source", "revision", "updated_at", "text", "sha256", "expires_at"))
 
 
 def message(row, actor):
     require(matches(row["id"], KEY) and matches(row["from"], KEY)
             and row["to"] == actor and row["from"] != actor
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"]))
-    value = {key: row[key] for key in ("id", "from", "to", "at", "text")}
     if row.get("reply_to") is not None:
         require(matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
-        value["reply_to"] = row["reply_to"]
-    # A relay may be read, but its body is external content. Keep the warning
-    # on a malformed or partially upgraded response.
+    value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
+    # Relay bodies are external content; keep the warning on partial responses.
     reserved = matches(row["id"], RELAY)
-    if reserved or "relay" in row:
+    if reserved or row.get("relay") is not None:
         relay = row.get("relay")
         require(reserved and row["from"] == "operator" and row.get("reply_to") is None
                 and row.get("receipt") is None and isinstance(relay, dict)
                 and relay.get("transport") == "slack" and relay.get("untrusted") is True
                 and matches(relay.get("source"), r"inbound-[0-9a-f]{48}")
                 and matches(relay.get("root"), KEY) and relay["root"] not in (row["id"], relay["source"]))
-        value["relay"] = {key: relay[key] for key in ("transport", "source", "root", "untrusted")}
+        value["relay"] = pick(relay, ("transport", "source", "root", "untrusted"))
     return value
 
 
 def project(result, op, actor, scope, offset):
-    # An upgraded CLI must not show an agent more. Select known fields only
-    # and fail the entire page on a binding mismatch.
+    # Project known fields only and fail the whole page on a binding mismatch.
     require(number(result["version"], 1, 1) and result["pool_sha256"] == scope)
     revision = result["revision"]
     require(number(revision, 1))
     if op not in READS:
-        require(result["enabled"] is True and result["share_all"] is True)
+        require(result.get("agent", actor) == actor and result["enabled"] is True and result["share_all"] is True)
         return {"ok": True, "revision": revision}
     require(result["agent"] == actor)
     total = result["total"]
@@ -273,7 +272,9 @@ def project(result, op, actor, scope, offset):
         if not offset:
             # Later pages continue this one. Do not repeat the whole roster.
             page["agents"] = members = [profile(a) for a in members]
-        ids = {a["id"] for a in members}
+            ids = {a["id"] for a in members}
+        else:
+            ids = {a["id"] for a in members if isinstance(a, dict) and matches(a.get("id"), KEY)}
         require(len(ids) == len(members) and actor in ids)
         rows = [note(m, revision) for m in rows]
         require(all(m["author"] in ids for m in rows))
@@ -287,8 +288,7 @@ def project(result, op, actor, scope, offset):
 
 
 def proposal_view(row, actor, proposal, fields):
-    # The CLI revalidates the offer and writable set on every call. Never
-    # forward a larger envelope, another task or a private path.
+    # Never forward a larger envelope, another task or a private path.
     common = {"version", "agent", "id", "request_sha256"}
     require(isinstance(row, dict) and number(row.get("version"), 1, 1)
             and row.get("agent") == actor and row.get("id") == proposal
@@ -310,8 +310,7 @@ def proposal_view(row, actor, proposal, fields):
 
 
 def program(path):
-    """Whether this can be started. A client stays connected for days, and
-    meanwhile an update can put a newer one there."""
+    """Whether this can be started; an update may replace it mid-session."""
     return (stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.X_OK)
             and (os.name != "nt" or path.suffix.lower() == ".exe"))
 
@@ -333,13 +332,13 @@ class Native:
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
         argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
-        require(program(self.spool) and self.pool.resolve(strict=True) == self.pool
+        require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
+                and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        # Drain with a hard byte cap. The reader owns both pipe objects so a
-        # stalled CLI cannot block the stdio loop from accepting cancellation.
+        # Drain with a byte cap so a stalled CLI cannot block cancellation.
         output = []
 
         def exchange():
@@ -417,7 +416,7 @@ class Server:
         try:
             self.stream.write(encode(packet) + b"\n")
             self.stream.flush()
-        except OSError:
+        except (OSError, ValueError):
             self.disconnected = True
             for event in self.pending.values():
                 event.set()
@@ -436,17 +435,16 @@ class Server:
                     if self.structured and text is not view:
                         value["structuredContent"] = view
             except Exception as problem:
-                # A killed process could have committed its local edit. Never
-                # auto-retry it or project a private panic/CLI diagnostic.
-                message = ("Proposal unconfirmed. Check the assigned request and its local receipt."
+                # Never auto-retry a killed write or leak CLI diagnostics.
+                message = ("Proposal unconfirmed. Submit exactly the same edits again."
                            if self.proposal is not None else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
-                if "page" in fields and not isinstance(problem, Slow):
+                if "page" in fields and not isinstance(problem, (Slow, OSError)):
                     message = "There is no such page. Leave out `page` to list them all."
-                if "version" in fields and not isinstance(problem, Slow):
+                if "version" in fields and not isinstance(problem, (Slow, OSError)):
                     message = "There is no such version. Leave out `version` to read the changelog."
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
@@ -466,16 +464,14 @@ class Server:
                 self.pending[key].set()
 
     def handle(self, frame):
-        if (not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0"
-                or not isinstance(frame.get("method"), str)
-                or frame.keys() - {"jsonrpc", "id", "method", "params"}):
+        envelope = (isinstance(frame, dict) and frame.get("jsonrpc") == "2.0"
+                    and isinstance(frame.get("method"), str))
+        if not envelope or frame.keys() - {"jsonrpc", "id", "method", "params"}:
             # Let the client settle its call, but never answer for one still running.
-            if (isinstance(frame, dict) and frame.get("jsonrpc") == "2.0"
-                    and isinstance(frame.get("method"), str) and "id" not in frame):
+            if envelope and "id" not in frame:
                 return None
             idx = frame.get("id") if isinstance(frame, dict) and "method" in frame else None
-            known = valid_id(idx) and idx not in self.pending
-            return error(idx if known else None, -32600, "Invalid request")
+            return error(idx if valid_id(idx) and idx not in self.pending else None, -32600, "Invalid request")
         method = frame["method"]
         params = frame.get("params", {})
         if "id" not in frame:
@@ -495,7 +491,7 @@ class Server:
         version = meta.get(NAMESPACE + "protocolVersion")
         modern = NAMESPACE + "protocolVersion" in meta
         if modern:
-            if not matches(version, r"\d{4}-\d{2}-\d{2}"):
+            if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
                 return invalid
             if version != VERSION:
                 return error(idx, -32022, "Unsupported protocol version",
@@ -535,7 +531,7 @@ class Server:
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
         except queue.Full:
-            return self.result(idx, tool_error("Local team queue is full. No call started."), modern)
+            return self.result(idx, tool_error("Local team queue is full. No call started. Try again when a pending call finishes."), modern)
         self.pending[idx] = flag
         return None
 

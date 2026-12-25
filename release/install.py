@@ -224,8 +224,21 @@ def published(kind, target, tag=None, source=False):
     """The newest release, or the one with this tag. None if it is not public."""
     if PARCEL:
         key = f"{kind} {tag or 'latest'}"
-        require(key in PARCEL["rows"], "not_sent")
-        return PARCEL["rows"][key]
+        rows = PARCEL.get("rows")
+        require(isinstance(rows, dict), "invalid_metadata")
+        require(key in rows, "not_sent")
+        row = rows[key]
+        require(row is None or isinstance(row, dict), "invalid_metadata")
+        if row is not None:
+            require(row.keys() == {"tag", "sha", "source", "asset", "asset_size", "bundle", "bundle_size"}
+                    and row["source"] is False and is_hex(row["sha"], 40) and is_hex(row["asset"])
+                    and is_hex(row["bundle"])
+                    and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
+                    and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB,
+                    "invalid_metadata")
+            tag_version(row["tag"])
+            require(tag is None or row["tag"] == tag, "tag_mismatch")
+        return row
     wanted = tag
     try:
         repository = api("")
@@ -739,7 +752,6 @@ class Installer:
         self.current = current
         local = self.home / ".local/share/spool"
         self.base = local / "updates" / kind
-        self.record = self.base / "state.json"
         self.destination = None
         if kind == "cli":
             self.destination = local / "bin" / ("spool.exe" if target in WIN_CPU else "spool")
@@ -750,9 +762,8 @@ class Installer:
             self.destination = destination
             name = hashlib.sha256(os.fsencode(destination)).hexdigest()[:16]
             self.base = self.base.with_name(f"{kind}-{name}")
-            self.record = self.base / "state.json"
-        self.state = {"version": 1, "target": target, "kind": kind, "pending": None,
-                      "installed": None, "previous": None, "staged": None}
+        self.record = self.base / "state.json"
+        self.state = {"version": 1, "target": target, "kind": kind, "pending": None, **dict.fromkeys(SLOTS)}
         self.managed = False
         self.newest = None
         self.signature = None
@@ -1452,7 +1463,8 @@ class Keeper:
             found = here(kind, path, self.target)
             if found is None:
                 continue
-            app = Installer(self.home, kind, self.target, found, path)
+            packaged = kind == "desktop" and self.target not in MAC_CPU
+            app = Installer(self.home, kind, self.target, found, None if packaged else path)
             with contextlib.suppress(Stop):
                 app.load()
             old = self.data["places"].get(str(path), {})
@@ -1758,13 +1770,12 @@ def changes(tag):
 def worker_active():
     """Whether an agent works on this computer for some other one. A small Linux has no ps."""
     if sys.platform == "linux":
-        found = []
         for entry in Path("/proc").glob("[0-9]*/cmdline"):
             with contextlib.suppress(OSError):
-                found.append(entry.read_bytes().replace(b"\0", b" "))
-        called = b"\n".join(found)
-    else:
-        called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
+                if b"spool-home/worker.py" in entry.read_bytes().replace(b"\0", b" "):
+                    return True
+        return False
+    called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
     return b"spool-home/worker.py" in called
 
 
@@ -1777,10 +1788,15 @@ def pack(home, target, needs, number):
     # It can have been withdrawn since this computer took it.
     require((rows["cli latest"] or {}).get("tag") == "v" + number, "tag_mismatch")
     paths = []
+    packed = {}
     for need in needs:
         kind, _, old = need.partition("@")
         tag = "v" + (old or number)
+        if (kind, tag) in packed:
+            rows[f"{kind} {tag if old else 'latest'}"] = packed[(kind, tag)]
+            continue
         row = published(kind, target, tag)
+        packed[(kind, tag)] = row
         rows[f"{kind} {tag if old else 'latest'}"] = row
         if row is None:
             continue  # Nobody published that one, so over there it is a build of one's own.
@@ -1799,14 +1815,19 @@ def pack(home, target, needs, number):
 def receive(folder):
     """The other end of `pack`: one line of JSON, then each of the files."""
     global PARCEL
-    parcel = parse(sys.stdin.buffer.readline())
+    header = sys.stdin.buffer.readline(MIB + 1)
+    require(len(header) <= MIB, "invalid_metadata")
+    parcel = parse(header)
     files = parcel.get("files") if isinstance(parcel, dict) else None
     require(isinstance(files, list) and len(files) <= 32, "invalid_metadata")
+    seen = set()
     for item in files:
         require(isinstance(item, list) and len(item) == 2
                 and isinstance(item[0], str) and item[0] not in (".", "..")
                 and re.fullmatch("[A-Za-z0-9._-]+", item[0])
+                and item[0].casefold() not in seen
                 and type(item[1]) is int and 0 < item[1] <= 192 * MIB, "invalid_metadata")
+        seen.add(item[0].casefold())
     require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in files) + 256 * MIB, "disk_full")
     for name, size in files:
         with (folder / name).open("xb") as file:

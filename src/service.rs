@@ -14,7 +14,7 @@ use crate::{
     remote,
     report::countdown,
     spec::{Map, identifier, read},
-    store::{BUSY, held, now, save, wait},
+    store::{BUSY, held, now, replace, save, wait},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{CommandFactory, parser::ValueSource};
@@ -26,7 +26,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf, absolute},
+    path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::Ordering,
     thread,
@@ -102,11 +102,29 @@ pub(crate) fn without_time(command: Vec<String>) -> Vec<String> {
     let mut args = vec![];
     let mut rest = command.into_iter();
     while let Some(arg) = rest.next() {
+        if arg == "--" {
+            args.push(arg);
+            args.extend(rest);
+            break;
+        }
         if arg == "--for-seconds" {
             rest.next();
         } else if !arg.starts_with("--for-seconds=") {
             args.push(arg);
         }
+    }
+    args
+}
+
+fn with_time(command: &[String], seconds: u64) -> Vec<String> {
+    let mut args = command.to_vec();
+    if seconds > 0 {
+        let at = command
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(command.len());
+        args.insert(at, "--for-seconds".into());
+        args.insert(at + 1, seconds.to_string());
     }
     args
 }
@@ -248,7 +266,7 @@ impl Kept {
         if self.status(alive) == "failed" {
             lines.push(format!(
                 "To try now: spool service start --name {name} {}",
-                self.order.args.join(" ")
+                with_time(&self.order.args, self.order.seconds).join(" ")
             ));
         }
         if let Some(error) = self.failure() {
@@ -287,6 +305,14 @@ fn load(state: &Path) -> Result<Book> {
     Ok(book)
 }
 
+fn load_or_empty(state: &Path) -> Result<(Book, bool)> {
+    match load(state) {
+        Ok(book) => Ok((book, false)),
+        Err(err) if err.root_cause().is::<io::Error>() => Err(err),
+        Err(_) => Ok((Book::default(), true)),
+    }
+}
+
 fn store(state: &Path, book: &mut Book) -> Result<()> {
     book.version = 1;
     save(&state.join(RECORD), book)
@@ -311,12 +337,21 @@ pub(crate) fn alive(state: &Path) -> bool {
     held(&state.join(LIFE))
 }
 
+/// The book of a live supervisor, or an empty one.
+fn live(state: &Path) -> Book {
+    alive(state)
+        .then(|| load(state).ok())
+        .flatten()
+        .unwrap_or_default()
+}
+
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
-    let book = alive(state).then(|| load(state).ok())??;
-    let mut wanted = book.wanted();
-    let (_, kept) = wanted.find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
+    let book = live(state);
+    let (_, kept) = book
+        .wanted()
+        .find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
 }
 
@@ -327,40 +362,63 @@ pub(crate) fn knows(state: &Path, name: &str) -> bool {
 
 /// Whether this is started again and again until somebody stops it.
 pub(crate) fn keeps(state: &Path, name: &str) -> bool {
-    alive(state)
-        && load(state).is_ok_and(|book| book.commands.get(name).is_some_and(|kept| !kept.stopped))
+    live(state)
+        .commands
+        .get(name)
+        .is_some_and(|kept| !kept.stopped)
 }
 
 /// What is started again and again without success: its name, why it failed,
 /// and whether it is the queue.
 pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
-    let book = alive(state)
-        .then(|| load(state).ok())
-        .flatten()
-        .unwrap_or_default();
     // One that only just started can fail as it did before.
     let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
     let bad = |(name, kept): (&String, &Kept)| {
         let why = kept.failure().filter(|_| bad(kept))?;
         Some((name.clone(), why.clone(), kept.is_queue()))
     };
-    book.wanted().filter_map(bad).collect()
+    live(state).wanted().filter_map(bad).collect()
 }
 
 /// One line for everything that happens.
 fn log(state: &Path, mut row: Value) {
     row["at"] = json!(now());
     let path = state.join(LOG);
-    if fs::metadata(&path).is_ok_and(|file| file.len() > LOG_BYTES)
-        && let Ok(text) = fs::read(&path)
+    if fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_symlink()) {
+        return;
+    }
+    let mut options = File::options();
+    options.create(true).append(true).read(true);
+    #[cfg(unix)]
     {
-        let newer = &text[text.len() / 2..];
-        let line = newer.iter().position(|byte| *byte == b'\n');
-        let _ = fs::write(&path, &newer[line.map_or(0, |at| at + 1)..]);
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    if let Ok(mut file) = File::options().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{row}");
+    let Ok(mut file) = options.open(&path) else {
+        return;
+    };
+    if file.metadata().is_ok_and(|file| file.len() > LOG_BYTES) {
+        let mut text = vec![];
+        if file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_to_end(&mut text))
+            .is_ok()
+        {
+            let newer = &text[text.len() / 2..];
+            let line = newer.iter().position(|byte| *byte == b'\n');
+            let half = &newer[line.map_or(newer.len(), |at| at + 1)..];
+            let end = half.iter().rposition(|byte| *byte == b'\n');
+            let half = &half[..end.map_or(0, |at| at + 1)];
+            if let Ok(mut new) = tempfile::NamedTempFile::new_in(state)
+                && new.write_all(half).is_ok()
+                && writeln!(new, "{row}").is_ok()
+                && replace(new, &path).is_ok()
+            {
+                return;
+            }
+        }
     }
+    let _ = writeln!(file, "{row}");
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {
@@ -395,8 +453,8 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let life = state.join(LIFE);
     let hold = hold(state)?;
     let alive = held(&life);
-    // One that cannot be read has nothing left to keep.
-    let mut book = load(state).unwrap_or_default();
+    // One that cannot be understood has nothing left to keep.
+    let (mut book, _) = load_or_empty(state)?;
     let program = absolute(env::current_exe()?)?;
     let moved = book.program != program;
     book.program = program;
@@ -503,7 +561,7 @@ fn status(entry: &Entry, state: &Path) -> Value {
 fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     let _hold = hold(state)?;
     let alive = alive(state);
-    let mut book = load(state).unwrap_or_default();
+    let (mut book, unreadable) = load_or_empty(state)?;
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
@@ -514,7 +572,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         };
         bail!("{name} is not kept going. {names}");
     }
-    let (mut stopped, mut finishing) = (vec![], vec![]);
+    let (mut stopped, mut finishing, mut already) = (vec![], vec![], vec![]);
     for (id, kept) in &mut book.commands {
         if name.is_some_and(|name| name != id) {
             continue;
@@ -522,13 +580,16 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
         if !kept.stopped {
             kept.stopped = true;
             stopped.push(id.clone());
+        } else {
+            already.push(id.clone());
         }
         if kept.stopped && alive && (kept.since.is_some() || kept.after) {
             finishing.push(id.clone());
         }
     }
     if !alive {
-        book.commands.retain(|_, kept| !kept.stopped);
+        book.commands
+            .retain(|id, kept| !kept.stopped || name.is_some_and(|name| name != id));
     }
     let left = book.wanted().next().is_some();
     if left || alive {
@@ -549,13 +610,57 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     };
     let lines = [
         said("Stopped for good", &stopped),
+        said("Already stopped", &already),
         said("Still finishing what it began", &finishing),
     ];
     let mut text = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
     if text.is_empty() {
-        text = "Nothing is kept going.".into();
+        let empty = if unreadable {
+            "The record cannot be read, so nothing is kept going. Give each command to spool service start again."
+        } else {
+            "Nothing is kept going."
+        };
+        text = empty.into();
     }
-    Ok(json!({"version":1, "stopped":stopped, "finishing":finishing, "summary":text}))
+    Ok(
+        json!({"version":1, "stopped":stopped, "already":already, "finishing":finishing, "summary":text}),
+    )
+}
+
+fn follow_links(out: &mut PathBuf, path: &Path, links: &mut u8) {
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(part);
+                }
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if *links > 0
+                    && let Ok(target) = fs::read_link(out.as_path())
+                {
+                    *links -= 1;
+                    if target.is_absolute() {
+                        out.clear();
+                    } else {
+                        out.pop();
+                    }
+                    follow_links(out, &target, links);
+                }
+            }
+        }
+    }
+}
+
+fn linked(path: &Path, mut links: u8) -> PathBuf {
+    let mut out = PathBuf::new();
+    follow_links(&mut out, path, &mut links);
+    out
 }
 
 /// Whether the pool is there. A disk can come later than the sign-in, but what
@@ -563,7 +668,8 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
 pub fn await_pool(pool: &Path) -> bool {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
-        if home.as_ref().is_some_and(|home| pool.starts_with(home)) {
+        let target = linked(pool, 40);
+        if home.as_ref().is_some_and(|home| target.starts_with(home)) {
             return false;
         }
         thread::sleep(Duration::from_secs(5));
@@ -693,12 +799,14 @@ impl Keeper<'_> {
         };
         let book = match book {
             Ok(book) => book,
-            // Such as a folder that macOS keeps closed until the person agrees.
-            // The system tries again.
-            Err(err) if err.root_cause().is::<io::Error>() => return Err(err),
             Err(err) => {
-                // Trying again would not help, so end as if all was well.
                 self.log(json!({"event":"unreadable", "error":format!("{err:#}")}));
+                // Such as a folder that macOS keeps closed until the person agrees.
+                // The system tries again.
+                if err.root_cause().is::<io::Error>() {
+                    return Err(err);
+                }
+                // Trying again would not help, so end as if all was well.
                 return Ok(Value::Null);
             }
         };
@@ -733,15 +841,17 @@ impl Keeper<'_> {
             }
         })?;
         self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
+        let mut reads = 0;
+        let mut stop_checks = 0;
         loop {
-            self.round()?;
+            reads += self.round(&mut stop_checks)?;
             {
                 // A `start` that comes now waits, and then begins anew.
                 let _hold = hold(state)?;
                 if load(state)?.wanted().next().is_none() {
                     let _ = fs::remove_file(state.join(RECORD));
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":reads, "stop_checks":stop_checks}));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
@@ -771,10 +881,14 @@ impl Keeper<'_> {
     }
 
     /// Starts all of them and comes back once all have ended.
-    fn round(&self) -> Result<()> {
+    fn round(&self, stop_checks: &mut u64) -> Result<u64> {
         let began = Instant::now();
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
+        let record = self.state.join(RECORD);
+        let mut book = load(self.state)?;
+        let mut reads = 1;
+        let mut marked = stamp(&record);
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -785,8 +899,21 @@ impl Keeper<'_> {
                     self.finish(&name, run, status)?;
                 }
             }
-            let mut book = load(self.state)?;
-            let stops = queue.stop_generation()?;
+            let mark = stamp(&record);
+            if mark != marked {
+                book = load(self.state)?;
+                reads += 1;
+                marked = mark;
+            }
+            let stops = if book
+                .wanted()
+                .any(|(_, kept)| kept.order.stops.is_some() && kept.due())
+            {
+                *stop_checks += 1;
+                queue.stop_generation()?
+            } else {
+                0
+            };
             let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
             if book.wanted().any(|(_, kept)| kept.halted(stops))
                 || book.commands.iter().any(|(name, kept)| gone(name, kept))
@@ -818,7 +945,7 @@ impl Keeper<'_> {
                 }
             }
             if runs.is_empty() && (left == 0 || longest.is_none()) {
-                return Ok(());
+                return Ok(reads);
             }
             thread::sleep(Duration::from_millis(500));
         }
@@ -827,11 +954,12 @@ impl Keeper<'_> {
     fn begin(&self, name: &str, order: &Order, left: u64, program: &Path) -> Result<Option<Run>> {
         let mut command = apart(program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
-        command.args(&order.args);
         let mut seconds = left;
         if order.seconds > 0 {
             seconds = left.min(order.seconds);
-            command.args(["--for-seconds", &seconds.to_string()]);
+            command.args(with_time(&order.args, seconds));
+        } else {
+            command.args(&order.args);
         }
         let said = tempfile::tempfile()?;
         // To write down that it runs can take longer than a short run.
@@ -869,14 +997,10 @@ impl Keeper<'_> {
     fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<()> {
         let line = run.last_line();
         let told: Value = serde_json::from_str(&line).unwrap_or_default();
-        let error = (!status.success()).then(|| {
-            let error = match told["error"].as_str() {
-                Some(error) => error,
-                // Nothing that it said can be about the signal that ended it.
-                None if line.is_empty() || status.code().is_none() => &status.to_string(),
-                None => &line,
-            };
-            error.chars().take(500).collect()
+        let error = (!status.success()).then(|| match told["error"].as_str() {
+            Some(error) => error.chars().take(500).collect(),
+            // Nothing that it said can be about the signal that ended it.
+            None => cause(&status, &line),
         });
         // One that was asked to end, or had less time than that, was not quick.
         let quick =
@@ -921,7 +1045,11 @@ impl Keeper<'_> {
     /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
         let book = load(self.state)?;
-        let orders = || book.commands.values().map(|kept| &kept.order);
+        let orders = || {
+            book.wanted()
+                .map(|(_, kept)| &kept.order)
+                .filter(|order| order.pool == self.pool)
+        };
         let mut command = apart(if cfg!(windows) {
             env::current_exe()?
         } else {
@@ -931,7 +1059,7 @@ impl Keeper<'_> {
         command.env(crate::upkeep::ORIGINAL, &book.program);
         command.arg("--pool").arg(self.pool);
         command.args(["upkeep", "maintain", "--if-due"]);
-        // It may use what the commands may use.
+        // It may use what the commands of this pool may use.
         for flag in ["--all-in", "--live"] {
             if orders().any(|order| {
                 order
@@ -951,13 +1079,7 @@ impl Keeper<'_> {
                 let mut error = told(&out.stderr)["error"].take();
                 if error.is_null() && !out.status.success() {
                     let said = String::from_utf8_lossy(&out.stderr);
-                    let said = said.trim();
-                    let why = if said.is_empty() || out.status.code().is_none() {
-                        out.status.to_string()
-                    } else {
-                        said.chars().take(500).collect()
-                    };
-                    error = json!(why);
+                    error = json!(cause(&out.status, said.trim()));
                 }
                 (told(&out.stdout), error)
             }
@@ -965,6 +1087,15 @@ impl Keeper<'_> {
         };
         self.log(json!({"event":"upkeep", "status":done["status"], "error":error}));
         Ok(())
+    }
+}
+
+/// Why a command that failed ended, in at most 500 letters.
+fn cause(status: &ExitStatus, said: &str) -> String {
+    if said.is_empty() || status.code().is_none() {
+        status.to_string()
+    } else {
+        said.chars().take(500).collect()
     }
 }
 
@@ -1004,6 +1135,7 @@ mod tests {
         fs::write(dir.path().join(RECORD), old).unwrap();
         let book = load(dir.path()).unwrap();
         assert_eq!(book.commands["queue"].command(), "spool queue work");
+        assert!(!keeps(dir.path(), "queue"));
     }
 
     #[test]

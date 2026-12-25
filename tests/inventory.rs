@@ -31,7 +31,17 @@ const DISABLED: &str = "disabled.invalid";
 #[path = "../src/integrations.rs"]
 mod catalog;
 
-use catalog as integrations;
+mod integrations {
+    use crate::{catalog, spec::Resource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static ADAPTER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn adapter<'a>(resource: &'a Resource, billing: &'a str) -> (&'a str, Option<&'a str>) {
+        ADAPTER_CALLS.fetch_add(1, Ordering::SeqCst);
+        catalog::adapter(resource, billing)
+    }
+}
 
 // The sign-in report, with the same stand-ins.
 #[allow(dead_code)]
@@ -115,7 +125,10 @@ mod spec {
         pub provider: String,
     }
 
+    pub static HASH_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
+        HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(String::new())
     }
 
@@ -134,11 +147,15 @@ mod fleet {
     use anyhow::{Result, bail};
     use std::{
         path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     pub const LOCAL: &str = "local";
     pub static READS: AtomicUsize = AtomicUsize::new(0);
+    pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
     pub struct Scope {}
@@ -149,16 +166,31 @@ mod fleet {
         }
     }
 
+    pub fn allowed(_: &Pool, _: &str) -> Result<()> {
+        Ok(())
+    }
+
     pub trait Snapshot: Sized {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
-        fn path(state: &Path, _: &Pool, host: &str) -> Result<PathBuf> {
+        fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
+            crate::spec::hash(pool)?;
             Ok(state.join(host))
         }
-        fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
+        fn place(state: &Path, _: &str, host: &str) -> PathBuf {
+            state.join(host)
+        }
+        fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+            let path = Self::path(state, pool, host)?;
+            Self::open(&path)
+        }
+        fn open(_: &Path) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
             bail!("unreadable")
+        }
+        fn store_at(&self, _: &Path) -> Result<()> {
+            Ok(())
         }
         fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
             Ok(())
@@ -663,7 +695,10 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
         report["machines"][PEER]["sample"]["disk_pressure"],
         "critical"
     );
-    assert!(report["history_error"].is_string());
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(error.contains("were not kept"), "{error}");
+    assert!(error.contains("run the same command again"), "{error}");
     fs::remove_dir(&path).unwrap();
     let report = p.ok(&refresh);
     assert_eq!(report["machines"][PEER]["fresh"], true);
@@ -786,6 +821,8 @@ fn a_failed_connector_scan_says_how_to_recover() {
 
 #[test]
 fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
     let hosts = ["local", PEER].map(String::from);
     let pool = spec::Pool::default();
     let reads = |refresh: bool| {
@@ -806,6 +843,64 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     }
     let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count, 2);
+}
+
+#[test]
+fn sign_in_scan_classifies_each_selected_worker_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pool = spec::Pool::default();
+    pool.groups.insert(
+        "plan".into(),
+        spec::Group {
+            billing: "subscription".into(),
+            windows: vec![],
+        },
+    );
+    let worker = |host: Option<&str>, disabled: bool| spec::Resource {
+        group: "plan".into(),
+        host: host.map(str::to_owned),
+        command: vec!["python3".into(), "worker.py".into(), "devin".into()],
+        target: None,
+        disabled,
+        probe: false,
+        capabilities: vec![],
+        windows: vec![],
+    };
+    pool.resources.insert("a".into(), worker(None, false));
+    pool.resources.insert("b".into(), worker(Some(PEER), false));
+    pool.resources
+        .insert("c".into(), worker(Some("peer2.invalid"), false));
+    pool.resources
+        .insert("other".into(), worker(Some("elsewhere.invalid"), false));
+    pool.resources.insert("off".into(), worker(None, true));
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    integrations::ADAPTER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(
+        integrations::ADAPTER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert_eq!(view["local"]["providers"]["devin"]["workers"], json!(["a"]));
+    assert_eq!(view["local"]["providers"]["claude"]["workers"], json!([]));
+    assert_eq!(view[PEER]["providers"]["devin"]["workers"], json!(["b"]));
+    assert_eq!(
+        view["peer2.invalid"]["providers"]["devin"]["workers"],
+        json!(["c"])
+    );
+}
+
+#[test]
+fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 fn connector_labels() -> Vec<&'static str> {
@@ -854,6 +949,19 @@ fn disk_forecast_never_compares_free_with_available_bytes() {
         forecast(json!(9000), json!(8400)),
         json!({"bytes_per_hour":3600,"full_at":p.now + 8400})
     );
+}
+
+#[test]
+fn an_unrepresentable_disk_full_time_is_left_out_of_the_forecast() {
+    let p = Pool::new();
+    let mut trend = [sample(u64::MAX - 300), sample(u64::MAX)];
+    trend[0]["disk_available_bytes"] = json!(10000);
+    trend[1]["disk_available_bytes"] = json!(9400);
+    let history = json!({"machines":{"local":{"trend":trend,"scan_failed":false}}});
+    write(&p.cache("compute", "local"), history.to_string());
+    let forecast = &p.ok(&["compute"])["machines"]["local"]["disk_forecast"];
+    assert_eq!(forecast["bytes_per_hour"], 7200);
+    assert!(forecast["full_at"].is_null());
 }
 
 #[test]
@@ -1535,6 +1643,13 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert!(node(&map, "key:local:ANTHROPIC_API_KEY").is_null());
     assert_eq!(node(&map, "worker:remote")["provider"], "openai");
     assert_eq!(node(&map, "account:plan")["active"], 1);
+    let pending = map["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["label"] == "Pending reservation 1")
+        .unwrap();
+    assert_eq!(pending["state"], "reserved");
     for e in map["edges"].as_array().unwrap() {
         assert!(node(&map, e["from"].as_str().unwrap()).is_object());
         assert!(node(&map, e["to"].as_str().unwrap()).is_object());
@@ -1773,12 +1888,22 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
         "signed_in"
     );
     data["observed_at"] = json!(p.now);
+    data["providers"]["devin"]["version"] = json!("2.1.0");
+    write(&path, data.to_string());
+    let good = p.ok(&["access"]);
+    assert_eq!(good["machines"]["local"]["scan_failed"], false);
+    assert_eq!(
+        good["machines"]["local"]["providers"]["devin"]["version"],
+        "2.1.0"
+    );
     for corrupt in [
         json!({"state":"signed_in","evidence":"status","email":"PRIVATE_email"}),
         json!({"state":"signed_in","evidence":"missing"}),
         json!({"state":"signed_in","evidence":"status","ends_at":"PRIVATE_day"}),
         json!({"state":"signed_out","evidence":"status","ends_at":soon}),
         json!({"state":"PRIVATE_output","evidence":"status"}),
+        json!({"state":"signed_in","evidence":"status","version":""}),
+        json!({"state":"signed_in","evidence":"status","version":"1..2"}),
         Value::Null,
     ] {
         data["providers"]["devin"] = corrupt;
@@ -2000,7 +2125,10 @@ fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     assert_eq!(peer["scan_failed"], false);
     assert_eq!(peer["fresh"], true);
     assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
-    assert!(peer["cache_error"].is_string());
+    let error = peer["cache_error"].as_str().unwrap();
+    let next = format!("run access --host {PEER} --refresh");
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(error.contains(&next), "{error}");
     fs::remove_dir(&path).unwrap();
     let report = p.ok(&refresh);
     let peer = &report["machines"][PEER];
@@ -2277,4 +2405,109 @@ fn machine_history_never_follows_a_symlink_to_another_file() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     p.reject(&["compute"], "invalid machine history");
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_pressure_keeps_one_sample_for_each_machine() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let trend = vec![sample(p.now); 30];
+    let history = json!({"machines":{(PEER):{"trend":trend,"scan_failed":false}}});
+    write(&path, history.to_string());
+    p.stub("ssh", &sample(p.now));
+    p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 10 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert!(cached["machines"][PEER].get("trend").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_scans_reject_model_server_names_that_are_not_plain_labels() {
+    let p = Pool::new();
+    for name in ["PRIVATE_username", "line\nbreak"] {
+        let mut row = sample(p.now);
+        row["model_servers"] = json!([{"name":name,"memory_bytes":0,"cpu_ms":0}]);
+        p.stub("ssh", &row);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert!(peer["sample"].is_null());
+        assert!(
+            peer["scan_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid machine sample")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_peer_scan_opens_no_configured_port_forwards() {
+    let p = Pool::new();
+    p.stub("ssh", &sign_ins(p.now));
+    p.ok(&["access", "--host", PEER, "--refresh"]);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
+    assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_machine_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["compute", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run compute --host {PEER} --refresh");
+    let explains = |args: &[&str], reason: &str| {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains(&next), "{error}");
+    };
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    explains(&refresh, "machine scan failed: invalid inventory response");
+    explains(&offline, "last machine scan did not finish");
+    p.stub("ssh", &sample(p.now + 3600));
+    explains(
+        &refresh,
+        "machine scan failed: machine clock is out of range",
+    );
+    p.stub("ssh", &sample(p.now));
+    for args in [&refresh[..], &offline] {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["fresh"], true);
+        assert!(peer.get("scan_error").is_none());
+    }
+}
+
+#[test]
+fn future_machine_samples_are_not_treated_as_recent() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    let history = json!({"machines":{
+        "local":{"trend":[sample(p.now + 3600)],"scan_failed":false},
+        (PEER):{"trend":[sample(p.now - 80)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let machines = &p.ok(&["compute", "--fleet"])["machines"];
+    assert_eq!(machines["local"]["fresh"], false);
+    assert!(machines["local"]["cpu_busy_bps"].is_null());
+    assert_eq!(machines[PEER]["fresh"], false);
+    assert_eq!(machines[PEER]["cpu_busy_bps"], 10000);
 }

@@ -17,11 +17,14 @@ import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 import http.client
 import json
 import os
 import re
 import signal
+import socket
+import stat
 import sys
 import time
 
@@ -36,9 +39,13 @@ if not globals().get("READY"):
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
+CUT_SHORT = "The quota response was cut short. Check your connection and try again."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
+# Every fetch of this process shares one context.
+trust = lru_cache(maxsize=None)(trust)
 
 
 class QuotaError(ValueError):
@@ -65,6 +72,15 @@ def windows_fetch(timeout):
         for connection in connections:
             connection.close()
         raise
+
+
+def alarm_in_use():
+    if signal.getsignal(signal.SIGALRM) != signal.SIG_DFL:
+        return True
+    try:
+        return signal.getitimer(signal.ITIMER_REAL) != (0, 0)
+    except (AttributeError, OSError):
+        return True
 
 
 def refuse(status):
@@ -100,12 +116,10 @@ def fetch(connections=None):
         try:
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
-            raw = None
-        if raw is None or (size is not None and len(raw) != size):
+            raise QuotaError(CUT_SHORT)
+        if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
-            raise QuotaError(
-                "The quota response was cut short. Check your connection and try again."
-            )
+            raise QuotaError(CUT_SHORT)
         if not raw:
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
@@ -151,6 +165,7 @@ DECODER = json.JSONDecoder(
     parse_float=Real,
     parse_constant=constant,
 )
+ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
 def limits(raw):
@@ -158,14 +173,18 @@ def limits(raw):
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict))
-    require("code" in data or "success" in data)
+    require(isinstance(data, dict) and ("code" in data or "success" in data))
     if "code" in data:
-        require(type(data["code"]) is int)
-        refuse(data["code"])
-        if data["code"] not in (0, 200):
+        code = data["code"]
+        require(type(code) is int)
+        refuse(code)
+        if code not in (0, 200):
             raise QuotaError(NO_READING)
-    require("error" not in data and data.get("success", True) is True)
+    if data.get("success") is False:
+        raise QuotaError(NO_READING)
+    if "error" in data:
+        raise QuotaError("The quota service reported an error. Try again later.")
+    require(data.get("success", True) is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and len(rows) <= 32)
     return rows
@@ -222,9 +241,6 @@ def readings(rows, now, *, summary=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
-        if remaining == 10000 and row.get("nextResetTime") is None and not summary:
-            # Its time starts with the first use. This stands in until the next reading.
-            reset = now + 900
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(row, used, reset, now, period)
@@ -237,7 +253,10 @@ def readings(rows, now, *, summary=False):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise QuotaError("Use --summary for display or --map PERIOD=WINDOW for collection.")
+        raise QuotaError(
+            "Arguments were not accepted. Use standard input or --fetch for a fresh response. "
+            "Use --summary for display or --map PERIOD=WINDOW for collection."
+        )
 
 
 def _parser():
@@ -264,7 +283,7 @@ def observe(argv):
         if (
             period not in DURATIONS
             or period in mappings
-            or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target)
+            or not WINDOW_NAME.fullmatch(target)
             or target in mappings.values()
         ):
             raise QuotaError(
@@ -274,40 +293,39 @@ def observe(argv):
             )
         mappings[period] = target
 
-    if args.fetch and WINDOWS:
+    if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
     elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
-        previous = signal.signal(signal.SIGALRM, deadline)
         try:
-            signal.alarm(10)
-            raw = fetch()
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
+            previous = signal.signal(signal.SIGALRM, deadline)
+        except ValueError:
+            raw = windows_fetch(10)
+        else:
+            try:
+                signal.alarm(10)
+                raw = fetch()
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
     else:
+        suffix = " Pipe in a fresh response or add --fetch."
         try:
-            is_tty = sys.stdin.isatty()
-            is_file = False if is_tty else os.path.isfile(sys.stdin.fileno())
-            raw = b"" if is_tty or is_file else sys.stdin.buffer.read(MAX_BYTES + 1)
-        except (OSError, ValueError):
-            raise QuotaError(
-                "Could not read standard input. Pipe in a fresh response or add --fetch."
-            )
-        if is_tty:
-            raise QuotaError(
-                "Standard input is a terminal, not a quota response. "
-                "Pipe in a fresh response or add --fetch."
-            )
-        if is_file:
-            raise QuotaError(
-                "Standard input is a saved file, not a fresh quota response. "
-                "Pipe in a fresh response or add --fetch."
-            )
-        if not raw:
-            raise QuotaError(
-                "No quota response arrived on stdin. Pipe in a fresh response or add --fetch."
-            )
+            if sys.stdin.isatty():
+                problem = "Standard input is a terminal, not a quota response."
+            elif stat.S_ISREG(os.fstat(sys.stdin.fileno()).st_mode):
+                problem = "Standard input is a saved file, not a fresh quota response."
+            else:
+                try:
+                    raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                except FutureTimeout:
+                    # An idle pipe must not hold the one-shot process open, as with --fetch.
+                    raw = b""
+                problem = None if raw else "No quota response arrived on stdin."
+        except (AttributeError, OSError, ValueError):
+            raise QuotaError("Could not read standard input." + suffix)
+        if problem:
+            raise QuotaError(problem + suffix)
     now = int(time.time())
     windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}
@@ -332,18 +350,20 @@ def observe(argv):
 
 def main(argv):
     try:
-        print(json.dumps(observe(argv), separators=(",", ":")))
+        print(ENCODER.encode(observe(argv)))
         return 0
     except QuotaError as error:
         reason = str(error)
-    except (TimeoutError, FutureTimeout):
+    except (TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        reason = "The quota response is not valid JSON."
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     # Spool shows this to the person.
-    print(json.dumps({"version": 1, "reason": reason}))
+    print(ENCODER.encode({"version": 1, "reason": reason}))
     return 1
 
 

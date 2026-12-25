@@ -7,7 +7,6 @@ See docs/team.md for the supported export subset and review steps.
 
 import argparse
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -32,7 +31,8 @@ REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|xox[baprs]-|AIza|AKIA|ASIA|glpat-|xai-)[a-z0-9_-]{10,}"
+    r"|\b(?:sk-(?:ant-|proj-)?|github_pat_|gh[pousr]_|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|AIza|AKIA|ASIA|glpat-|xai-)[a-z0-9_-]{10,}"
+    r"|\b[0-9]{8,10}:[a-z0-9_-]{35}(?![a-z0-9_-])"
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|[a-z][a-z0-9+.-]{1,20}://[^\s/]*:[^\s/]+@"
@@ -45,10 +45,10 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+|\*{1,2})?"
-    r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|grok|instinct|you(?=[ \t]+said))"
+    r"^[ \t]*(?:#{1,6}[ \t]+|[*_]{1,2})?"
+    r"(?:user|assistant|system|developer|human|tool|chatgpt|claude|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
-    r"(?:\*{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"(?:[*_]{1,2})?(?:[ \t]*:|[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -80,23 +80,25 @@ def decode(raw):
         require(len(result) == len(items), "duplicate_fields")
         return result
 
-    def invalid(_):
-        raise Refused("unsupported_format")
-
     try:
-        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique,
+                          parse_constant=lambda _: require(False))
+    except (UnicodeDecodeError, ValueError):
         raise Refused("unsupported_format")
 
 
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
-    require(all(c in "\t\n\r" or " " <= c <= "~"
-            or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
-            "control_characters")
+    size = 0
+    for c in text:
+        require(c in "\t\n\r" or " " <= c <= "~"
+                or unicodedata.category(c) not in ("Cc", "Cf", "Cs"),
+                "control_characters")
+        size += (1 if ord(c) < 128 else 2 if ord(c) < 2048
+                 else 3 if ord(c) < 65536 else 4)
     require(text.strip(), "select_nonempty_note")
-    require(len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
+    require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
@@ -111,15 +113,25 @@ def resolve_exact(path, reason):
         raise Refused(reason)
 
 
-def source_file(path, limit):
+def open_source(path, limit):
     resolve_exact(path, "source_path")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
     require(0 < info.st_size <= limit, "source_size")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    stream = os.fdopen(os.open(path, flags), "rb")
+    try:
         current = os.fstat(stream.fileno())
         require(os.path.samestat(info, current) and current.st_nlink == 1, "source_changed")
+    except BaseException:
+        stream.close()
+        raise
+    return stream, info
+
+
+def source_file(path, limit):
+    stream, info = open_source(path, limit)
+    with stream:
         raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
     require(len(raw) == info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
@@ -127,14 +139,61 @@ def source_file(path, limit):
     return raw
 
 
-def archive_member(raw, name, limit):
-    # Read one regular member in memory. Never unpack, open a nested ZIP,
-    # follow a link or interpret member names as local paths.
+def archive_entries(stream):
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    width = min(size, 65535 + 22)
+    stream.seek(size - width)
+    tail = stream.read(width)
+    start, span = 0, size
+    end = len(tail)
+    while end:
+        pos = tail.rfind(b"PK\x05\x06", 0, end)
+        if pos < 0:
+            break
+        if pos + 22 <= len(tail):
+            directory = int.from_bytes(tail[pos + 12:pos + 16], "little")
+            offset = int.from_bytes(tail[pos + 16:pos + 20], "little")
+            comment = int.from_bytes(tail[pos + 20:pos + 22], "little")
+            if (pos + 22 + comment == len(tail)
+                    and offset + directory == size - width + pos):
+                start, span = offset, directory
+                break
+        end = pos
+    seen, carry = 0, b""
+    stream.seek(start)
+    while span:
+        chunk = stream.read(min(65536, span))
+        if not chunk:
+            break
+        span -= len(chunk)
+        data = carry + chunk
+        seen += data.count(b"PK\x01\x02")
+        require(seen <= 4096, "archive_size")
+        carry = data[-3:]
+
+
+def archive_file(path, name, limit):
+    stream, info = open_source(path, ARCHIVE_LIMIT)
+    with stream:
+        data = archive_member(stream, name, limit)
+        after = os.fstat(stream.fileno())
+    require(info.st_size == after.st_size and info.st_mtime_ns == after.st_mtime_ns,
+            "source_changed")
+    return data
+
+
+def valid_member(name):
     require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
             and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
+
+
+def archive_member(stream, name, limit):
+    # Read one regular member in memory. Never unpack, open a nested ZIP,
+    # follow a link or interpret member names as local paths.
     # Cap directory entries before constructing Python ZipInfo objects.
-    require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+    archive_entries(stream)
+    with zipfile.ZipFile(stream) as archive:
         item = only([entry for entry in archive.infolist() if entry.filename == name], "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
@@ -154,7 +213,9 @@ def read_source(args):
     archive = path.suffix.lower() == ".zip"
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
-    require(archive == bool(args.member), "select_one_member")
+    require(bool(args.member) if archive else args.member is None, "select_one_member")
+    if archive:
+        valid_member(args.member)
     name = args.member.split("/")[-1] if archive else path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
@@ -163,20 +224,18 @@ def read_source(args):
     else:
         allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
         require(Path(name).suffix.lower() in allowed, "text_file")
-    data = source_file(path, ARCHIVE_LIMIT if archive else limit)
     if not archive:
-        return data
+        return source_file(path, limit)
     try:
-        return archive_member(data, args.member, limit)
-    except (zipfile.BadZipFile, zlib.error):
+        return archive_file(path, args.member, limit)
+    # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
+    except (zipfile.BadZipFile, zlib.error, ValueError):
         raise Refused("unsupported_format")
 
 
 def chatgpt(raw, args):
     # Support the exported conversation mapping, never HTML, archived
     # assistant state, tool payloads, hidden branches or session stores.
-    require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
-            "select_conversation_and_message")
     rows = decode(raw)
     require(isinstance(rows, list) and 0 < len(rows) <= 8192 and all(isinstance(r, dict) for r in rows))
     row = only([r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))],
@@ -225,12 +284,12 @@ def section(lines, title):
     fence = None
     for i, line in enumerate(lines):
         stripped = line.lstrip(" ")
-        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line) if stripped.startswith(("\x60\x60\x60", "~~~")) else None
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(("```", "~~~")) else None
         if marker:
             mark = marker[1]
             if fence is None:
                 # Backticks closed on the same line are inline code, not a fence.
-                if mark[0] == "~" or "\x60" not in marker[2]:
+                if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
             elif mark.startswith(fence) and not marker[2].strip():
                 fence = None
@@ -238,27 +297,51 @@ def section(lines, title):
         if fence is not None:
             continue
         if stripped.startswith("#"):
-            match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line)
+            match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
-                headings.append((i, len(match[1]), label))
+                label = re.sub(r"(?:^|[ \t])#+$", "", (match[2] or "").strip()).rstrip()
+                headings.append((i, len(match[1]), label or None))
         elif i and stripped.startswith(("=", "-")):
             # An underlined heading also ends a section, but has no selectable title.
             underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|\x60{3}|~{3})[^ \t]"
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|`{3}|~{3})[^ \t]"
             if underline and re.match(text, lines[i - 1]):
-                headings.append((i - 1, 1 if underline[1][0] == "=" else 2, None))
+                first = i - 1
+                while first and re.match(text, lines[first - 1]):
+                    first -= 1
+                headings.append((first, 1 if underline[1][0] == "=" else 2, None))
     start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]
+
+
+def line_bounds(spec):
+    bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", spec)
+    require(bounds, "invalid_lines")
+    start, end = int(bounds[1]), int(bounds[2])
+    require(start <= end, "invalid_lines")
+    return start, end
+
+
+def check_selection(args):
+    if args.source == "chatgpt":
+        require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
+                "select_conversation_and_message")
+        require(args.project is None or (isinstance(args.project, str) and REFERENCE.fullmatch(args.project)),
+                "project_mismatch")
+    else:
+        require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
+    if args.lines is not None:
+        line_bounds(args.lines)
+    elif args.heading is not None:
+        require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading")
 
 
 def selected_text(args, raw):
     if args.source == "chatgpt":
         source, text = chatgpt(raw, args)
     else:
-        require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
         source = args.source
         if source == "project":
             source += "-" + Path(args.input).stem.lower()
@@ -271,15 +354,15 @@ def selected_text(args, raw):
     if args.lines is None and args.heading is None:
         # Only a line or heading selector needs each line.
         note = text.strip(" \t\r\n")
+    elif args.lines is not None:
+        start, end = line_bounds(args.lines)
+        # Stop splitting once the selected range ends.
+        lines = text.split("\n", end)
+        # A final newline ends the last line; it does not start another one.
+        require(end <= len(lines) - (not lines[-1]), "invalid_lines")
+        note = "\n".join(lines[start - 1:end]).strip(" \t\r\n")
     else:
-        lines = text.split("\n")
-        if args.lines is not None:
-            bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
-            require(bounds and int(bounds[1]) <= int(bounds[2]) <= len(lines), "invalid_lines")
-            lines = lines[int(bounds[1]) - 1:int(bounds[2])]
-        else:
-            lines = section(lines, args.heading)
-        note = "\n".join(lines).strip(" \t\r\n")
+        note = "\n".join(section(text.split("\n"), args.heading)).strip(" \t\r\n")
     safe_text(note)
     return source, note
 
@@ -324,6 +407,7 @@ def convert(args):
         check_output(Path(args.out))
         # An existing packet can never be replaced, so do not read the source again.
         require(not os.path.lexists(args.out), "output_exists_choose_new_path")
+    check_selection(args)
     raw = read_source(args)
     source, text = selected_text(args, raw)
     # The contributor supplies a stable public topic. Re-importing a changed
@@ -339,11 +423,12 @@ def convert(args):
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",
                                                "message", "heading", "lines")}
     checksum = digest(encode(["spool-context-v1", digest(raw), selection, packet]))
+    encoded = text.encode()
     result = dict(version=1, status="preview", preview_sha256=checksum,
-                  memories=[dict(id=key, source=source, author=args.author, bytes=len(text.encode()),
-                                 sha256=digest(text.encode()))])
+                  memories=[dict(id=key, source=source, author=args.author, bytes=len(encoded),
+                                 sha256=digest(encoded))])
     if args.expect is not None:
-        require(args.expect == checksum, "changed")
+        require(args.expect == checksum, "changed_since_preview_review_again")
         write_packet(Path(args.out), packet)
         result["status"] = "written"
     return result

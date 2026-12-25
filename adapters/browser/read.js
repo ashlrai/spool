@@ -4,6 +4,9 @@ function readDashboard(source, account, labels, offers) {
   const dialog = '[role="dialog"]';
   const meter = 'div[role="meter"]';
   const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
+  const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+  const busy = '[aria-busy="true"]';
+  const group = 'div[role="group"]';
   const names = ["This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"];
   const clean = text => text.trim().replace(/\s+/g, " ");
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
@@ -13,9 +16,11 @@ function readDashboard(source, account, labels, offers) {
   // caching both visible and hidden subtrees from the top down.
   const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
   const visible = new Map();
+  const outcomes = new Map();
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
+    if (outcomes.has(el)) return outcomes.get(el);
     const path = [];
     let p = el;
     for (; p && !visible.has(p); p = p.parentElement) path.push(p);
@@ -33,9 +38,14 @@ function readDashboard(source, account, labels, offers) {
       }
       visible.set(node, ok);
     }
-    if (!ok) return false;
+    if (!ok) {
+      outcomes.set(el, false);
+      return false;
+    }
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    const result = r.width > 0 && r.height > 0;
+    outcomes.set(el, result);
+    return result;
   }
 
   // Check the displayed grammar here. The native normalizer owns calendar,
@@ -50,10 +60,15 @@ function readDashboard(source, account, labels, offers) {
 
   // Read fixed labels, never the dialog body. A weekly reset row and a
   // matching banner are two views of the same benefit.
-  function bonus(panel, rows) {
-    const groups = title => [...panel.querySelectorAll('div[role="group"]')].filter(g =>
-      g.getAttribute("aria-label") === title && g.closest(dialog) === panel && rendered(g) && !g.querySelector(unsafe));
-    const item = groups("Weekly reset"), promos = groups("2x usage and a free reset");
+  function bonus(panel, rows, nodes, under) {
+    const item = [], promos = [];
+    for (const g of nodes) {
+      if (!g.matches(group)) continue;
+      const title = g.getAttribute("aria-label");
+      const target = title === "Weekly reset" ? item :
+        title === "2x usage and a free reset" ? promos : null;
+      if (target && g.closest(dialog) === panel && rendered(g) && !under.has(g) && (!under.size || !g.closest(unsafe))) target.push(g);
+    }
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
@@ -78,18 +93,31 @@ function readDashboard(source, account, labels, offers) {
         !requested.every(label => names.includes(label))) return null;
     if (offers) labels = [...new Set([...requested, "This week"])];
     // Never examine chat text, including on /new. Start only at an open dialog.
-    const matches = [...document.querySelectorAll(dialog)].filter(d =>
-      rendered(d) && [...d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].some(h =>
-        rendered(h) && h.closest(dialog) === d && !h.querySelector(unsafe) && text(h) === "Usage"));
-    if (matches.length !== 1 || matches[0].closest('[aria-busy="true"]') ||
-        matches[0].querySelector('[aria-busy="true"]')) return null;
-    const panel = matches[0];
-    const meters = panel.querySelectorAll(meter);
+    // One pass per dialog finds every node the read may look at. The ancestors
+    // of an unsafe control are kept, so no meter climbs with a search of its own.
+    const pass = [heading, busy, meter, unsafe, group].join(",");
+    const looks = [...document.querySelectorAll(dialog)].filter(d => rendered(d) && !d.closest(unsafe)).map(d => {
+      const nodes = [...d.querySelectorAll(pass)];
+      const under = new Set();
+      for (const u of nodes) {
+        if (u.matches(unsafe)) for (let p = u; p && p !== d; p = p.parentElement) under.add(p);
+      }
+      return { d, nodes, under };
+    });
+    const matches = looks.filter(({ d, nodes, under }) => nodes.some(h =>
+      h.matches(heading) && rendered(h) && h.closest(dialog) === d &&
+      !under.has(h) && (!under.size || !h.closest(unsafe)) && text(h) === "Usage"));
+    if (matches.length !== 1 || matches[0].d.closest(busy) || matches[0].nodes.some(n => n.matches(busy))) return null;
+    const { d: panel, nodes, under } = matches[0];
+    const meters = nodes.filter(n => n.matches(meter));
     if (meters.length > 32) return null;
     // Count meters per ancestor once so unrequested cards do not rescan shared containers.
     const counts = new Map();
     for (const bar of meters) {
-      for (let p = bar.parentElement; p && p !== panel; p = p.parentElement) {
+      let p = bar;
+      for (let depth = 0; depth < 5; depth++) {
+        p = p.parentElement;
+        if (!p || p === panel) break;
         const n = counts.get(p) || 0;
         if (n > 1) break;
         counts.set(p, n + 1);
@@ -97,11 +125,11 @@ function readDashboard(source, account, labels, offers) {
     }
     const found = new Map();
     for (const bar of meters) {
-      if (!rendered(bar) || bar.closest(dialog) !== panel) continue;
+      if (!rendered(bar) || bar.closest(dialog) !== panel || (under.size && bar.closest(unsafe))) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || counts.get(p) !== 1 || p.querySelector(unsafe)) break;
+        if (!p || p === panel || counts.get(p) !== 1 || under.has(p)) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
@@ -124,32 +152,53 @@ function readDashboard(source, account, labels, offers) {
     if (found.size !== labels.length) return null;
     const rows = requested.map(label => found.get(label));
     if (!offers) return rows;
-    const offer = bonus(panel, labels.map(label => found.get(label)));
+    const offer = bonus(panel, labels.map(label => found.get(label)), nodes, under);
     return offer && { rows, offer };
   }
 
-  function turnsPage(b) {
-    return [text(b), clean(b.getAttribute("aria-label") || "")].some(v =>
+  function turnsPage(b, label = text(b)) {
+    return [label, clean(b.getAttribute("aria-label") || "")].some(v =>
       /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
-  function matchesAccount(checkPages) {
-    if (typeof account !== "string" || !valid(clean(account)) || clean(account).length > 128) return false;
-    const wanted = clean(account);
-    const controls = document.querySelectorAll('button,[role="button"]');
+  function matchesAccount(tableButtons) {
+    const wanted = typeof account === "string" ? clean(account) : "";
+    if (!valid(wanted) || wanted.length > 128) return false;
+    const button = 'button,[role="button"]';
+    const controls = document.querySelectorAll(tableButtons ? button + ",a[href]" : button);
     if (controls.length > 64) return false;
     let count = 0;
+    const owners = new Map();
     for (const b of controls) {
       if (!rendered(b)) continue;
-      if (checkPages && !b.closest("table") && turnsPage(b)) return false;
-      if (b.closest("form,table") || b.querySelector(unsafe)) continue;
-      if (text(b) === wanted) count++;
+      const container = b.closest("form,table");
+      if (!container) {
+        const label = text(b);
+        if (tableButtons && turnsPage(b, label)) return false;
+        if ((!tableButtons || b.matches(button)) && !b.querySelector(unsafe) && label === wanted) count++;
+      } else if (tableButtons) {
+        let tables = owners.get(container);
+        if (tables === undefined) {
+          tables = [];
+          for (let p = container; p; p = p.parentElement) {
+            if (p.matches("form")) {
+              tables = null;
+              break;
+            }
+            if (p.matches("table")) tables.push(p);
+          }
+          owners.set(container, tables);
+        }
+        if (tables) {
+          for (const t of tables) tableButtons.push([t, b]);
+        } else if (turnsPage(b)) return false;
+      }
     }
     return count === 1;
   }
 
   function weekly() {
-    if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(false)) return null;
+    if (labels.length !== 1 || labels[0] !== "weekly" || !matchesAccount(null)) return null;
     const label = "Weekly included usage";
     const sections = [...document.querySelectorAll('div[role="region"]')].filter(el =>
       el.getAttribute("aria-label") === label && rendered(el));
@@ -169,7 +218,8 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function grants() {
-    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(true)) return null;
+    const tableButtons = [];
+    if ((labels.length && (labels.length !== 1 || labels[0] !== "credit")) || !matchesAccount(tableButtons)) return null;
     const openai = source === "openai";
     const headers = openai ? ["Received", "State", "Balance", "Expires"] :
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
@@ -177,16 +227,18 @@ function readDashboard(source, account, labels, offers) {
       if (!rendered(table) || table.tHead?.rows.length !== 1) return false;
       const cells = [...table.tHead.rows[0].cells];
       return cells.length === headers.length && cells.every((cell, i) =>
-        rendered(cell) && !cell.querySelector(unsafe) && (headers[i] === null ?
+        rendered(cell) && cell.colSpan === 1 && cell.rowSpan === 1 &&
+        !cell.querySelector(unsafe) && (headers[i] === null ?
           /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell)) : text(cell) === headers[i]));
     });
     if (tables.length !== 1) return null;
     const table = tables[0];
-    if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
-        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]')].some(rendered)) return null;
-    // The account check skips tables. This one may load more rows from its footer.
-    if ([...table.querySelectorAll('button,[role="button"]')].some(b =>
-      rendered(b) && !b.closest("tbody") && turnsPage(b))) return null;
+    const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
+    if (table.closest('[aria-busy="true"]') ||
+        table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
+        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
+          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
+        tableButtons.some(([owner, b]) => owner === table && turnsPage(b))) return null;
     const rows = [];
     const deadlines = new Set();
     let positive = false;

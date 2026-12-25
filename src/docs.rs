@@ -194,7 +194,9 @@ fn list() -> (Value, String) {
 /// A page, or one part of it with everything below its heading.
 fn open(pages: &[Page], typed: &str) -> Result<(Value, String)> {
     // Links in the pages, files and addresses of the website name the same thing.
-    let name = typed.rsplit('/').next().unwrap_or_default();
+    // Every name is in small letters, so capitals cannot mean another one.
+    let name = typed.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let name = name.as_str();
     let (page, part) = name.split_once('#').unwrap_or((name, ""));
     let page = page.trim_end_matches(".md");
     let mut all = parts(pages);
@@ -646,7 +648,15 @@ fn releases() -> Vec<Release> {
 /// Versions in their order, which is not that of their letters.
 fn number(version: &str) -> Option<Vec<u32>> {
     let numbers = version.strip_prefix('v').unwrap_or(version).split('.');
-    numbers.map(|number| number.parse().ok()).collect()
+    numbers
+        .map(|number| {
+            let valid = number.bytes().all(|b| b.is_ascii_digit())
+                && (number.len() == 1 || !number.starts_with('0'));
+            valid
+                .then_some(number)
+                .and_then(|number| number.parse().ok())
+        })
+        .collect()
 }
 
 /// What is new in the version asked for, or since the one that worked here
@@ -724,10 +734,17 @@ impl Versions {
     /// nobody knows which version worked here before, and `spool changelog` says so.
     fn load() -> (Self, Option<PathBuf>) {
         let file = Self::file().ok();
-        let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
+        let meta = file.as_ref().and_then(|file| file.symlink_metadata().ok());
+        let link = meta
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink());
+        let said = file
+            .as_ref()
+            .filter(|_| !link)
+            .and_then(|file| read::<Self>(file).ok());
         // No file is a first start. One that is there and cannot be read
         // lost the version that worked here.
-        let unreadable = file.filter(|file| file.symlink_metadata().is_ok() && said.is_none());
+        let unreadable = file.filter(|_| meta.is_some() && (link || said.is_none()));
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);
@@ -746,10 +763,11 @@ impl Versions {
 /// Writes down that this version works here. Work never waits for this and
 /// never fails with it.
 pub(crate) fn seen() {
-    if let Ok(file) = Versions::file()
-        && read::<Versions>(&file).map_or(true, |last| last.now != VERSION)
-    {
-        let _ = save(&file, &Versions::load().0);
+    if let Ok(file) = Versions::file() {
+        let link = file.is_symlink();
+        if !link && read::<Versions>(&file).map_or(true, |last| last.now != VERSION) {
+            let _ = save(&file, &Versions::load().0);
+        }
     }
 }
 

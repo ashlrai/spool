@@ -137,21 +137,17 @@ fn check(
         )
     };
     let meta = fs::metadata(path).with_context(cannot_open)?;
-    ensure!(
-        !meta.is_dir(),
-        "{} is a folder, not a pool file. Pass the pool file with --pool",
-        path.display()
-    );
-    ensure!(
-        meta.is_file(),
-        "{} is not a regular file. Pass the pool file with --pool",
-        path.display()
-    );
-    ensure!(
-        meta.len() <= 1024 * 1024,
-        "{} is too large to be a pool file. Pass the pool file with --pool",
-        path.display()
-    );
+    for (ok, problem) in [
+        (!meta.is_dir(), "is a folder, not a pool file"),
+        (meta.is_file(), "is not a regular file"),
+        (meta.len() <= 1024 * 1024, "is too large to be a pool file"),
+    ] {
+        ensure!(
+            ok,
+            "{} {problem}. Pass the pool file with --pool",
+            path.display()
+        );
+    }
     let raw = fs::read(path).with_context(cannot_open)?;
     ensure!(
         !raw.iter().all(u8::is_ascii_whitespace),

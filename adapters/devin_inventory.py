@@ -29,11 +29,23 @@ NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
-SWE = re.compile(r"swe-([0-9]{1,3})(?:-([0-9]{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
+SWE = re.compile(r"swe-([0-9]{1,3})(?:-([0-9]{1,3}))?((?:-flash)?(?:-(?:low|medium|high|xhigh|max))?)")
 SWE_FAMILY = re.compile(r"swe(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?")
 
 
 class MissingCLI(ValueError):
+    pass
+
+
+class MissingEnvironment(ValueError):
+    pass
+
+
+class UnusableCatalog(ValueError):
+    pass
+
+
+class FailedCommand(ValueError):
     pass
 
 
@@ -47,26 +59,40 @@ def unique(pairs):
 
 
 def parse_plan(text):
-    plain = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))", "", text)
-    lines = plain.splitlines()
+    plain = re.sub(
+        r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|$)|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|(?=\x1b)|$)|\x1b[ -/]*[@-~]",
+        "",
+        text,
+    )
+    lines = re.split(r"\r\n?|\n", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
-    plans = [
-        line.strip()[5:].strip().lower()
-        for line in lines
-        if re.match(r"\s*plan\s*:", line, re.I)
-    ]
-    positive = any(
-        re.match(r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b", line, re.I)
-        for line in lines
-    )
+    plans, malformed, positive = [], False, False
+    for line in lines:
+        head = line.lstrip(" \t✓✔")[:1].casefold()
+        if head not in ("p", "s", "l"):
+            continue
+        match = re.match(
+            r"([ \t]*plan[ \t]*:)|([ \t]*plan\b(?![ \t]*:))|"
+            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b)",
+            line,
+            re.I,
+        )
+        if not match:
+            continue
+        if match[1]:
+            plans.append(line.strip()[5:].strip().lower())
+        elif match[2]:
+            malformed = True
+        else:
+            positive = True
     negative = re.search(
         r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
         r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",
         plain,
         re.I,
     )
-    if len(plans) != 1 or plans[0] not in PLANS or not positive or negative:
+    if malformed or len(plans) != 1 or plans[0] not in PLANS or not positive or negative:
         return "unknown"
     return plans[0]
 
@@ -75,6 +101,10 @@ def included(plan, uid, tier):
     # Paid priority and ultrafast variants can share the same family.
     # Require the plan, literal UID and the CLI's *current* cost tier.
     return plan in INCLUDED_PLANS and tier == "free" and bool(SWE.fullmatch(uid))
+
+
+class Projection(dict):
+    pass
 
 
 def project(raw, plan):
@@ -86,6 +116,8 @@ def project(raw, plan):
     families = field(json.loads(raw, object_pairs_hook=unique), "families", list)
     require(0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
+    free = {}
+    latest = {}
     for f in families:
         name, models = field(f, "slug", str), field(f, "variants", list)
         require(len(models) <= 8192 and name not in seen)
@@ -102,12 +134,25 @@ def project(raw, plan):
                     cost = item.get("cost_tier")
                     price = PRICE.get(cost, "unknown") if isinstance(cost, str) else "unknown"
                     tiers.setdefault(price, []).append(uid)
+                    if price == "free":
+                        free[uid] = name
+                        match = SWE.fullmatch(uid)
+                        if match:
+                            key = (int(match[1]), int(match[2] or 0))
+                            if match[3] not in latest or key > latest[match[3]][0]:
+                                latest[match[3]] = (key, uid)
                     continue
+            require(hidden < 8192)
             hidden += 1
         if tiers:
             rows.append({"id": name, "tiers": tiers})
-    require(rows and hidden <= 8192)
-    return dict(version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden)
+    require(rows)
+    report = Projection(
+        version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden
+    )
+    report._free = free
+    report._latest = latest
+    return report
 
 
 def preview_uid(uid):
@@ -127,40 +172,57 @@ def eligible(report, uid, preview):
             return False
     elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
         return False
-    matches = [
-        (family["id"], tier)
-        for family in report["families"]
-        for tier, names in family["tiers"].items()
-        if uid in names
-    ]
-    if len(matches) != 1 or matches[0][1] != "free":
-        return False
-    return preview is None or not re.match(r"swe(?:$|[._-])", matches[0][0])
+    free = getattr(report, "_free", None)
+    if free is not None:
+        family = free.get(uid)
+        if family is None:
+            return False
+    else:
+        matches = [
+            (family["id"], tier)
+            for family in report["families"]
+            for tier, names in family["tiers"].items()
+            if uid in names
+        ]
+        if len(matches) != 1 or matches[0][1] != "free":
+            return False
+        family = matches[0][0]
+    return preview is None or not re.match(r"swe(?:$|[._-])", family)
 
 
 def inventory(included_only=False):
-    home = os.getenv("HOME") or os.getenv("USERPROFILE")
-    require(home and Path(home).is_absolute())
+    home = next(
+        (v for v in (os.getenv("HOME"), os.getenv("USERPROFILE")) if v and Path(v).is_absolute()),
+        None,
+    )
+    if not home:
+        var = "USERPROFILE" if os.name == "nt" else "HOME"
+        raise MissingEnvironment(
+            f"{var} must be set to an absolute path; set {var} and try again"
+        )
     entries = [
         entry
         for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
         if entry and Path(entry).is_absolute()
     ]
-    if os.name != "nt":
-        entries = [*entries, str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
-    path = os.pathsep.join(entries)
-    env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
+    env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
         systemroot = os.getenv("SYSTEMROOT")
-        require(systemroot and Path(systemroot).is_absolute())
+        if not (systemroot and Path(systemroot).is_absolute()):
+            raise MissingEnvironment(
+                "SYSTEMROOT must be set to an absolute path; set SYSTEMROOT and try again"
+            )
         env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
-    name = "devin.exe" if os.name == "nt" else "devin"
-    binary = shutil.which(name, path=path)
+    else:
+        if os.pathsep not in home:
+            entries.append(str(Path(home) / ".local/bin"))
+        entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
+    env["PATH"] = path = os.pathsep.join(entries)
+    # Windows adds no fallback entry, and which() would search the current directory.
+    binary = shutil.which("devin.exe" if os.name == "nt" else "devin", path=path) if path else None
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
-    require(Path(binary).is_absolute())
-    if os.name == "nt":
-        require(binary.lower().endswith(".exe"))
+    require(Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe")))
     deadline = time.monotonic() + 20
     with tempfile.TemporaryDirectory(prefix="spool-devin-") as tmp:
 
@@ -179,7 +241,11 @@ def inventory(included_only=False):
                     timeout=remaining,
                 )
                 # An old version can end its help with an error. That is no reason to stop.
-                require(result.returncode == 0 or args == ("--help",))
+                if result.returncode != 0 and args != ("--help",):
+                    raise FailedCommand(
+                        f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
+                        "check the sign-in and connection and try again"
+                    )
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 require(0 < len(raw) <= LIMIT)
@@ -190,7 +256,16 @@ def inventory(included_only=False):
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
         require(not included_only or plan in INCLUDED_PLANS)
-        report = project(call("models", "list", "--format", "json", *mode), plan)
+        try:
+            catalog = call("models", "list", "--format", "json", *mode)
+            report = project(catalog, plan)
+        except FailedCommand:
+            raise
+        except ValueError as err:
+            raise UnusableCatalog(
+                "Devin returned an unusable model catalog; "
+                "update the Devin CLI and try again"
+            ) from err
         return report, modern
 
 
@@ -199,15 +274,23 @@ def newest(report, name):
     if not SWE_FAMILY.fullmatch(name):
         return name
     suffix = name[3:]
+    latest = getattr(report, "_latest", None)
+    if latest is not None:
+        best = latest.get(suffix)
+        return best[1] if best else name
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
-    same = (m for m in swe if (m[3] or "") + (f"-{m[4]}" if m[4] else "") == suffix)
+    same = (m for m in swe if m[3] == suffix)
     best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
     return best[0] if best else name
 
 
 def permit(uid, preview=None):
     """The model that may be used now, and how this version of the CLI is started."""
+    if preview is None:
+        require(SWE.fullmatch(uid) or SWE_FAMILY.fullmatch(uid))
+    else:
+        require(uid == preview and preview_uid(uid))
     report, modern = inventory(included_only=True)
     uid = newest(report, uid)
     require(eligible(report, uid, preview))
@@ -215,12 +298,13 @@ def permit(uid, preview=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        sys.exit("Devin inventory takes no arguments; run python3 -I -S devin_inventory.py")
     try:
-        require(not sys.argv[1:])
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
-    except MissingCLI as err:
+    except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:
         sys.exit("Devin inventory unavailable")

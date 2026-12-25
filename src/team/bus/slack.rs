@@ -95,7 +95,10 @@ impl Action {
                     args.push("--replay");
                 }
                 if let Some(after) = after {
-                    ensure!(timestamp(after), "invalid Slack cursor");
+                    ensure!(
+                        timestamp(after),
+                        "invalid Slack cursor; copy the exact after value from a prior replies receipt, such as 1800000000.000100"
+                    );
                     args.extend(["--after", after]);
                 }
                 return Ok(args);
@@ -114,7 +117,7 @@ impl Action {
         };
         ensure!(
             delivery::slack(&review.sender, b"UW"),
-            "invalid Slack sender"
+            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID check"
         );
         ensure!(
             delivery::digest_ok(&review.expect),
@@ -311,8 +314,10 @@ fn accepted(
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
             let committed = delivered(pool, state, scope, &opts.id)
-                && delivery::thread(pool, state, &opts.id)
-                    .is_ok_and(|t| *replay || order(t["after"].as_str()) >= next);
+                && delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
+                    (*replay || order(t["after"].as_str()) >= next)
+                        && (next.is_some() || t["after"].is_null())
+                });
             if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
                 false
             } else if *matched == 0 {
@@ -360,49 +365,141 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let scope = scope.context(
         "Slack needs --expect-pool SHA between bus and slack; copy pool_sha256 from bus status",
     )?;
-    ensure!(key(&opts.id), "invalid local message ID");
+    ensure!(
+        key(&opts.id),
+        "invalid local message ID; copy id from bus status"
+    );
     let args = opts.action.args()?;
-    let Some(token) = env::var(TOKEN)
-        .ok()
-        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()))
-    else {
-        return Ok(hold("missing_oauth"));
-    };
-    // The bridge calls this same binary several times. Keep idle software
-    // replacement out of the interval between a claim and its receipt.
     let state = path
         .parent()
         .context("missing pool directory")?
         .join(".spool");
-    if !state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Ok(hold("invalid_paths"));
-    }
-    let _lease = crate::upkeep::using_tools(&state)?;
-    // A claimed message can never be posted again, nor checked for a first
-    // post. A pending check requires an unresolved attempt, and a reconcile
-    // requires an attempt. Do not start an interpreter only to learn that
-    // from the same ledger.
+    let valid_paths = state.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let token = env::var(TOKEN)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && v.len() < 2048 && v.bytes().all(|b| b.is_ascii_graphic()));
     let unclaimed_only = matches!(
         opts.action,
         Action::Post(_) | Action::Check { pending: false, .. }
     );
+    if token.is_none() && valid_paths && unclaimed_only {
+        if load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.pool_sha256 == scope && t.bus.deliveries.contains_key(opts.id.as_str())
+        }) {
+            return Ok(hold("local_hold"));
+        }
+        if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
+            && let Action::Post(ref review) = opts.action
+            && preview["expect"] != review.expect
+        {
+            return Ok(hold("preview_changed"));
+        }
+    }
+    if token.is_none()
+        && valid_paths
+        && let Action::Reconcile {
+            ref review,
+            ref timestamp,
+            ..
+        } = opts.action
+        && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
+    {
+        if pending["sender_sha256"].as_str().is_none() {
+            return Ok(hold("sender_unbound"));
+        }
+        if pending["expect"] != review.expect {
+            return Ok(hold("preview_changed"));
+        }
+        if timestamp
+            .split_once('.')
+            .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+            .zip(pending["service_time"].as_u64())
+            .is_some_and(|(at, start)| at < start)
+        {
+            return Ok(hold("invalid_receipt"));
+        }
+    }
+    if token.is_none()
+        && valid_paths
+        && matches!(
+            opts.action,
+            Action::Reconcile { .. } | Action::Check { pending: true, .. }
+        )
+        && delivered(pool, &state, scope, &opts.id)
+    {
+        return Ok(hold("local_hold"));
+    }
+    let Some(token) = token else {
+        return Ok(hold("missing_oauth"));
+    };
+    if !valid_paths {
+        return Ok(hold("invalid_paths"));
+    }
+    // A claimed message can never be posted again, nor checked for a first
+    // post. A pending check requires an unresolved attempt, and a reconcile
+    // requires an attempt. Do not start an interpreter only to learn that
+    // from the same ledger.
     let held = if unclaimed_only {
-        load(pool, &state)
-            .ok()
-            .flatten()
-            .is_some_and(|t| t.bus.outgoing(&opts.id))
-    } else if matches!(opts.action, Action::Reconcile { .. }) {
-        load(pool, &state)
-            .ok()
-            .flatten()
-            .is_some_and(|t| !t.bus.outgoing(&opts.id))
+        match delivery::preview(pool, &state, opts.id.clone()) {
+            Ok(preview) => {
+                if let Action::Post(ref review) = opts.action
+                    && preview["expect"] != review.expect
+                {
+                    return Ok(hold("preview_changed"));
+                }
+                false
+            }
+            Err(_) => true,
+        }
+    } else if let Action::Reconcile {
+        review, timestamp, ..
+    } = &opts.action
+    {
+        if let Ok(pending) = delivery::pending(pool, &state, &opts.id) {
+            if pending["sender_sha256"].as_str().is_none() {
+                return Ok(hold("sender_unbound"));
+            }
+            if pending["expect"] != review.expect {
+                return Ok(hold("preview_changed"));
+            }
+            if timestamp
+                .split_once('.')
+                .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+                .zip(pending["service_time"].as_u64())
+                .is_some_and(|(at, start)| at < start)
+            {
+                return Ok(hold("invalid_receipt"));
+            }
+        }
+        load(pool, &state).ok().flatten().is_some_and(|t| {
+            t.bus
+                .deliveries
+                .get(opts.id.as_str())
+                .is_none_or(|record| record.delivered.is_some())
+        })
+    } else if matches!(opts.action, Action::Check { pending: true, .. }) {
+        match delivery::pending(pool, &state, &opts.id) {
+            Ok(pending) => {
+                if pending["sender_sha256"].as_str().is_none() {
+                    return Ok(hold("sender_unbound"));
+                }
+                false
+            }
+            Err(_) => true,
+        }
+    } else if matches!(opts.action, Action::Replies { .. }) {
+        !delivered(pool, &state, scope, &opts.id)
     } else {
-        matches!(opts.action, Action::Check { pending: true, .. })
-            && delivery::pending(pool, &state, &opts.id).is_err()
+        false
     };
     if held {
         return Ok(hold("local_hold"));
     }
+    // The bridge calls this same binary several times. Keep idle software
+    // replacement out of the interval between a claim and its receipt. A
+    // local hold claims nothing, so it never waits for that lease.
+    let _lease = crate::upkeep::using_tools(&state)?;
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)

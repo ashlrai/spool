@@ -41,10 +41,10 @@ class Refused(Exception):
 
 def repository(remote):
     found = re.fullmatch(
-        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
         remote,
     )
-    if not found:
+    if not found or any(part in (".", "..") for part in found[1].split("/")):
         raise Refused("The project is not on github.com, where the session would look for it.")
     return found[1]
 
@@ -53,14 +53,22 @@ def codex_log(job):
     return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
-def codex_events(lines):
+def codex_mark(path):
+    return path.with_name(path.name + ".seen")
+
+
+def codex_events(lines, *kinds):
+    need = tuple(kind.encode() for kind in kinds)
     for line in lines:
-        try:
-            event = json.loads(line.decode("utf-8", "replace"))
-        except ValueError:
+        if need and not any(part in line for part in need):
             continue
-        if isinstance(event, dict):
-            yield event
+        for part in line.decode("utf-8", "replace").splitlines():
+            try:
+                event = json.loads(part)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and (not kinds or event.get("type") in kinds):
+                yield event
 
 
 def codex_start(args, job):
@@ -68,19 +76,21 @@ def codex_start(args, job):
     itself, and what it says is read from a file."""
     path = codex_log(job)
     path.parent.mkdir(parents=True, exist_ok=True)
-    argv = [shutil.which("codex"), "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
+    argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
         with path.open("rb") as old:
-            for event in codex_events(old):
-                if event.get("type") == "thread.started":
-                    return started("codex", event["thread_id"])
+            for event in codex_events(old, "thread.started"):
+                return started("codex", event["thread_id"])
         raise
     with log:
         try:
-            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True,
+            codex_mark(path).unlink(missing_ok=True)
+            env = {key: value for key, value in os.environ.items()
+                   if key not in (CLAUDE_KEY, DEVIN_KEY, GROK_KEY)}
+            run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
                                    stdin=subprocess.PIPE, stdout=log, stderr=log)
         except OSError as failed:
             run = failed
@@ -95,7 +105,7 @@ def codex_start(args, job):
     end = time.monotonic() + args.seconds
     over, pending, signed_out, last = False, b"", False, "nothing"
     with path.open("rb") as log:
-        while time.monotonic() < end:
+        while True:
             over = run.poll() is not None
             while True:
                 chunk = log.read(1 << 16)
@@ -110,14 +120,16 @@ def codex_start(args, job):
                     if line.strip():
                         last = line.decode("utf-8", "replace").strip()
                         break
-                for event in codex_events(lines):
-                    if event.get("type") == "thread.started":
-                        return started("codex", event["thread_id"])
+                for event in codex_events(lines, "thread.started"):
+                    return started("codex", event["thread_id"])
                 if not chunk:
                     break
-            if over:
+                over = run.poll() is not None
+                if not over and time.monotonic() >= end:
+                    break
+            if over or time.monotonic() >= end:
                 break
-            time.sleep(0.2)
+            time.sleep(min(0.2, max(0, end - time.monotonic())))
     if over:
         path.unlink()
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
@@ -127,11 +139,57 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
-    # How a turn ended is said last, so a long log need not be read again at every look.
-    with codex_log(job).open("rb") as log:
-        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
-        said = {event.get("type") for event in codex_events(log.read().splitlines())}
-    return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
+    # The log is only added to. An unfinished line is read again only when
+    # its end arrives.
+    path = codex_log(job)
+    mark = codex_mark(path)
+    try:
+        old = json.loads(mark.read_text())
+        at, ended = old["at"], old["end"]
+        if type(at) is not int or at < 0 or type(ended) is not bool:
+            raise ValueError
+        if ended:
+            return dict(state="ended")
+        seen = old.get("seen")
+        if type(seen) is not int or seen < at:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        at, ended, seen = None, False, None
+    size = path.stat().st_size
+    if size == seen:
+        return dict(state="working")
+    if at is None or at > size or seen is None or seen > size or size - at > (1 << 16):
+        at = max(0, size - (1 << 16))
+        seen = at
+    last = seen
+    fresh = b""
+    if last < size:
+        with path.open("rb") as log:
+            log.seek(last)
+            fresh = log.read()
+    if not fresh or fresh.splitlines() == [fresh]:
+        seen = last + len(fresh)
+        try:
+            mark.write_text(json.dumps(dict(at=at, end=False, seen=seen)))
+        except OSError:
+            pass
+        return dict(state="working")
+    data = fresh
+    if at < last:
+        with path.open("rb") as log:
+            log.seek(at)
+            data = log.read(last - at) + fresh
+    seen = last + len(fresh)
+    lines = data.splitlines(True)
+    said = {event.get("type") for event in codex_events(lines, "turn.completed", "turn.failed")}
+    ended = bool(said)
+    if lines and not lines[-1].endswith((b"\n", b"\r")):
+        data = data[:-len(lines[-1])]
+    try:
+        mark.write_text(json.dumps(dict(at=at + len(data), end=ended, seen=seen)))
+    except OSError:
+        pass
+    return dict(state="ended" if ended else "working")
 
 
 def identity(text):
@@ -169,12 +227,19 @@ def api(host, name, method, path, body=None, headers=None):
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
-    return json.loads(raw or b"{}")
+    return json.loads(raw.strip() or b"{}")
 
 
-def pull_request(links):
-    links = (link for link in links if isinstance(link, str))
-    return next((link for link in links if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", link)), None)
+def pull_request(items, field, remote):
+    if not isinstance(items, list) or not items:
+        return
+    own = repository(remote)
+    for item in items:
+        link = item.get(field) if isinstance(item, dict) else None
+        found = isinstance(link, str) and re.fullmatch(
+            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
+        if found and own.isascii() and found[1].casefold() == own.casefold():
+            return link
 
 
 def started(maker, session_id, link=None):
@@ -205,10 +270,17 @@ def devin_start(args, job):
 
 def devin_look(args, job):
     now = devin(args, "GET", "/" + identity(job["id"]))
-    detail = now.get("status_detail") or ""
-    over = now["status"] in ("exit", "error", "suspended") or detail == "finished"
+    status = now["status"]
+    if not isinstance(status, str):
+        raise ValueError("odd status")
+    over = status in ("exit", "error", "suspended")
+    if not over and status not in ("new", "claimed", "running", "resuming"):
+        raise ValueError("odd status")
+    detail = now.get("status_detail")
+    detail = detail if isinstance(detail, str) else ""
+    over = over or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request(p.get("pr_url") for p in now.get("pull_requests") or []))
+                pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
 
 
 def devin_stop(args, job):
@@ -238,9 +310,15 @@ def grok_run(job):
 
 def grok_look(args, job):
     now = grok("GET", grok_run(job))
-    works = now["status"] in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
-    branches = (now.get("git") or {}).get("branches") or []
-    return dict(state="working" if works else "ended", pull_request=pull_request(b.get("prUrl") for b in branches))
+    status = now["status"]
+    if not isinstance(status, str):
+        raise ValueError("odd status")
+    works = status in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK")
+    if not works and status not in ("FINISHED", "FAILED"):
+        raise ValueError("odd status")
+    git = now.get("git")
+    return dict(state="working" if works else "ended",
+                pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))
 
 
 def grok_stop(args, job):
@@ -273,8 +351,11 @@ def missing_settings(args):
 def lacks(args):
     """What is missing for a start. A missing sign-in shows only there, because
     to ask for it can take longer than a probe may."""
-    if args.maker == "codex" and not shutil.which(args.maker):
-        return "cli_missing"
+    if args.maker == "codex":
+        found = shutil.which(args.maker)
+        if not found:
+            return "cli_missing"
+        args.cli = os.path.abspath(found)
     return "settings_missing" if missing_settings(args) else None
 
 

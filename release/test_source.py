@@ -210,6 +210,20 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    def test_a_cache_path_below_a_regular_file_is_skipped(self):
+        home = self.root / "operator"
+        home.mkdir()
+        (home / ".cargo").write_bytes(b"file")
+        blocked = home / ".cargo/config.toml"
+        Builder.copy_cache(blocked, self.output / "config.toml")
+        cached = home / "cached.tar"
+        cached.write_bytes(b"cache")
+        error = NotADirectoryError("not a directory")
+        with patch("shutil.copyfile", side_effect=error):
+            Builder.copy_cache(cached, self.output / "cached.tar")
+        self.assertFalse((self.output / "config.toml").exists())
+        self.assertFalse((self.output / "cached.tar").exists())
+
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
         home.mkdir()
@@ -519,6 +533,49 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(list(self.root.glob("output.*.tmp")), [])
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_unwritable_destination_directory_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        unlink = Path.unlink
+
+        def refuse_staged(file, *args, **kwargs):
+            if file.parent == self.root and file.name.startswith(self.output.name + "."):
+                raise PermissionError(13, "Permission denied")
+            return unlink(file, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch("shutil.copyfile", side_effect=PermissionError(13, "Permission denied")), \
+                patch.object(Path, "unlink", refuse_staged), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_full_disk_during_checkout_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        opening = Path.open
+
+        def full_disk(file, *args, **kwargs):
+            if file.name == "main.rs" and "xb" in args:
+                raise OSError(28, "No space left on device")
+            return opening(file, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Path, "open", full_disk), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
         children = []
@@ -557,6 +614,27 @@ class SourceTests(unittest.TestCase):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
         self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_the_checker_options_are_read_once_per_build(self):
+        self.prepare_targets()
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                self.assertIn("--release", argv)  # The private targets were used.
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch.object(Builder, "bundle_flags", wraps=Builder.bundle_flags) as options:
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(options.call_count, 1)
+        self.assertEqual(self.output.read_bytes(), package)
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_targets_hold_a_private_lease_and_leave_sources_profiles_and_final_packages_isolated(self):
@@ -682,6 +760,17 @@ class SourceTests(unittest.TestCase):
                     self.assertIsNone(source._BUILD_LEASE.get())
                 failed.assert_called_once()
                 self.assertEqual(list(cache.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_an_interrupted_lease_setup_propagates_without_deleting_the_target(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        cache = self.root / "Library/Application Support/Spool/build-cache/v1"
+        with patch("fcntl.flock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            with Builder.targets(self.root, self.output, {"sha": SHA, "tag": TAG}):
+                pass
+        self.assertIsNone(source._BUILD_LEASE.get())
+        self.assertEqual(len(list(cache.iterdir())), 1)
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_moved_target_parent_is_reported_as_unsafe_and_leaves_nothing(self):

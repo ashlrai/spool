@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,10 +36,14 @@ IDENTITIES = {
     "devin": rf"devin {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
-# Exclude relative and empty entries even on Windows, where which() can
-# otherwise resolve a file from the current checkout before PATH.
+def local_path(path):
+    return path.is_absolute() and not str(path).startswith(("\\\\", "//"))
+
+
+# Exclude relative, empty and double-slash entries even on Windows, where
+# which() can otherwise resolve a file from the current checkout before PATH.
 SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
-               if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+               if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
 @lru_cache(maxsize=1)
@@ -49,6 +54,17 @@ def search_entries(entries):
 @lru_cache(maxsize=1)
 def search_path(entries):
     return os.pathsep.join(map(str, search_entries(entries)))
+
+
+@lru_cache(maxsize=64)
+def folder_entries(folder, windows):
+    try:
+        names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return frozenset()
+    except OSError:
+        return None
+    return frozenset(name.casefold() if windows else name for name in names)
 
 
 @lru_cache(maxsize=1)
@@ -69,11 +85,21 @@ def require(ok):
 
 
 def executable(name):
-    suffixes = (".exe", ".cmd") if WINDOWS else ("",)
-    for parent in search_entries(SEARCH):
+    return executable_in(name, SEARCH, WINDOWS)
+
+
+@lru_cache(maxsize=16)
+def executable_in(name, entries, windows):
+    suffixes = (".exe", ".cmd") if windows else ("",)
+    for parent in search_entries(entries):
+        names = folder_entries(parent, windows)
         for suffix in suffixes:
+            filename = name + suffix
+            key = filename.casefold() if windows else filename
+            if names is not None and key not in names:
+                continue
             try:
-                candidate = parent / (name + suffix)
+                candidate = parent / filename
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     return candidate
             except OSError:
@@ -81,6 +107,7 @@ def executable(name):
     return None
 
 
+@lru_cache(maxsize=16)
 def present(path):
     try:
         return path.is_file()
@@ -98,7 +125,7 @@ def computer_use():
         roots = [Path("/Applications")]
         try:
             home = Path.home()
-            if home.is_absolute():
+            if local_path(home):
                 roots.append(home / "Applications")
         except RuntimeError:
             pass
@@ -110,8 +137,7 @@ def computer_use():
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
-        local_ok = local.is_absolute() and not str(local).startswith(("\\\\", "//"))
-        chatgpt = executable("ChatGPT") is not None or (local_ok and any(
+        chatgpt = executable("ChatGPT") is not None or (local_path(local) and any(
             present(local / name) for name in
             ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
@@ -129,12 +155,14 @@ def system_root():
     return validated_system_root(os.environ.get("SystemRoot", ""))
 
 
+@lru_cache(maxsize=8)
 def environment(folder):
+    # A tool's starts share one disposable folder: build its settings once.
+    # Copy the shared mapping to add to it; never write into it.
     home = str(folder)
-    clean = {key: home for key in (
-        "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
-        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
-    )}
+    clean = dict.fromkeys(
+        "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
+        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
     if WINDOWS and system_root():
         clean["SystemRoot"] = os.environ["SystemRoot"]
     clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
@@ -153,7 +181,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         # operator's default Claude directory. HOME and cwd stay disposable.
         require(args == ["agents", "--json", "--setting-sources", ""])
         profile = Path(profile).resolve()
-        env["CLAUDE_CONFIG_DIR"] = str(profile)
+        env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
@@ -215,18 +243,21 @@ def help_fields(text, usage):
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = re.escape(" " + rest[0]) if rest else ""
     require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[]|$)", plain))
-    headings = {"commands:", "subcommands:"}
-    if usage == "devin":
-        headings.add("sessions:")
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
+        if not line.strip():
+            section = False
         if line and not line[0].isspace():
-            section = line.strip().lower() in headings
+            # Cobra and the like qualify the table, e.g. "Available Commands:".
+            heading = line.strip().lower()
+            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
+                       or (usage == "devin" and heading == "sessions:"))
         if section:
-            match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+[\[<]|$)", line, re.I)
+            match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
+                             r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
-                commands.add(match[1].lower())
+                commands.update(name.strip().lower() for name in match[1].split(","))
     return flags, commands
 
 
@@ -259,7 +290,7 @@ def empty(state):
 def inspect(tool, exe, folder, deadline):
     prefix = ["--no-auto-update"] if tool == "grok" else []
     # The first start after an install or reboot can be slow; later ones are not.
-    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512, wait=8).strip()
+    version = run(exe, [*prefix, "--version"], folder, deadline, limit=512, wait=DEADLINE).strip()
     identity = re.fullmatch(IDENTITIES[tool], version)
     require(identity)
     version = identity[1]
@@ -275,7 +306,7 @@ def inspect(tool, exe, folder, deadline):
         try:
             if path[0] in commands:
                 return help_for(*path)
-        except (Invalid, OSError, FutureTimeout, ValueError, subprocess.SubprocessError):
+        except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         return set(), set()
 
@@ -305,7 +336,7 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = Path.home() / ".claude"
-                if not profile.is_symlink() and profile.is_dir():
+                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
@@ -347,9 +378,17 @@ def probe(tool, deadline):
 
 def report():
     deadline = time.monotonic() + DEADLINE
-    work = {tool: background(probe, tool, deadline - CLEANUP) for tool in IDENTITIES}
+    work = {}
+    for tool in IDENTITIES:
+        try:
+            work[tool] = background(probe, tool, deadline - CLEANUP)
+        except Exception:
+            work[tool] = None
     providers = {}
     for tool, task in work.items():
+        if task is None:
+            providers[tool] = empty("failed")
+            continue
         try:
             providers[tool] = task.result(timeout=max(0, deadline - time.monotonic()))
         except Exception:
@@ -361,4 +400,11 @@ def report():
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("cloud inventory takes no arguments; run it again without any")
-    print(json.dumps(report(), separators=(",", ":")))
+    try:
+        print(json.dumps(report(), separators=(",", ":")))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit("cloud inventory could not write its report; run it again with an open stdout")

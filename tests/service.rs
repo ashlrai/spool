@@ -938,6 +938,47 @@ fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
 }
 
 #[test]
+fn a_quiet_round_is_not_read_again_and_again() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let reads = finished["record_reads"].as_u64().unwrap();
+    assert!(reads <= 5, "{finished}");
+    assert_eq!(finished["stop_checks"], json!(0));
+    place.end();
+}
+
+#[test]
+fn a_paused_command_is_not_checked_for_queue_stops() {
+    let place = Place::new();
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    let next_at = book["commands"]["improve"]["next_at"].as_u64().unwrap();
+    book["commands"]["improve"]["next_at"] = json!(next_at + 60);
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    place.system("sign-in");
+    place.until("next supervisor", || place.events("began").len() == 2);
+    thread::sleep(Duration::from_secs(2));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    assert_eq!(finished["stop_checks"], json!(0), "{finished}");
+    place.end();
+}
+
+#[test]
 fn stop_does_not_list_a_stopping_command_as_kept_going() {
     let place = Place::new();
     place.hold();
@@ -951,6 +992,24 @@ fn stop_does_not_list_a_stopping_command_as_kept_going() {
     fs::remove_file(place.at("hold")).unwrap();
     place.until("end of the queue", || place.kept().is_empty());
     place.end();
+}
+
+#[test]
+fn a_repeated_stop_says_what_was_already_stopped() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],"stopped":true},
+        "remote":{"args":["remote","serve","--port","0"]}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let answer = place.json(&["service", "stop", "improve"]);
+
+    assert_eq!(answer["stopped"], json!([]));
+    assert_eq!(answer["already"], json!(["improve"]));
+    assert_eq!(answer["summary"], "Already stopped: improve");
+    assert!(place.record()["commands"]["remote"].is_object());
 }
 
 #[test]
@@ -1014,10 +1073,19 @@ fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
 #[test]
 fn a_failed_command_says_how_to_try_again_now() {
     let place = Place::new();
-    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "70",
+        "missing.json",
+    ]);
     assert_eq!(out.status.code(), Some(1));
     let row: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let hint = "To try now: spool service start --name improve improve run missing.json";
+    let hint =
+        "To try now: spool service start --name improve improve run missing.json --for-seconds 70";
     assert!(says(&row, "summary", hint), "{row}");
     let status = place.status();
     assert!(says(&status, "summary", hint), "{status}");
@@ -1084,4 +1152,270 @@ exec "$here/real" "$@"
     let last = place.events("upkeep").pop().unwrap();
     assert!(says(&last, "error", "disk full"), "{last}");
     place.end();
+}
+
+#[test]
+fn a_silent_system_failure_reports_its_exit_status() {
+    let place = Place::new();
+    fs::write(place.0.path().join("refuses"), "").unwrap();
+    let error = place.error(&["service", "start", "queue", "work", "--live"]);
+    assert!(error.contains("ended with"), "{error}");
+    assert!(place.entries().is_empty() && !place.at(".spool/service.json").exists());
+}
+
+#[test]
+fn for_seconds_stays_before_positional_arguments() {
+    let place = Place::new();
+    let out = place.run(&[
+        "service",
+        "start",
+        "improve",
+        "run",
+        "--for-seconds",
+        "1",
+        "--",
+        "--for-seconds=9",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["command"], "spool improve run -- --for-seconds=9");
+    assert!(says(&row, "error", "cannot find --for-seconds=9"), "{row}");
+    place.end();
+}
+
+#[test]
+fn a_rotated_log_stays_whole_for_whoever_was_reading_it() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let row = format!("{}\n", json!({"old":" ".repeat(90)}));
+    fs::write(&log, row.repeat((1 << 20) / row.len() + 1)).unwrap();
+    let reading = place.at(".spool/reading");
+    fs::hard_link(&log, &reading).unwrap();
+    let before = fs::read(&reading).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read(&reading).unwrap(), before);
+    place.end();
+}
+
+#[test]
+fn stopping_with_an_unreadable_record_says_how_to_begin_again() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+
+    let answer = place.json(&["service", "stop"]);
+
+    assert!(
+        says(&answer, "summary", "The record cannot be read"),
+        "{answer}"
+    );
+    assert!(says(&answer, "summary", "spool service start"), "{answer}");
+    assert!(!place.at(".spool/service.json").exists());
+}
+
+#[test]
+fn an_unreadable_record_is_not_mistaken_for_an_empty_one() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let record = place.at(".spool/service.json");
+    let before = fs::read(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    let error = place.error(&["service", "stop"]);
+    assert!(error.contains("service.json"), "{error}");
+    assert_eq!(place.entries().len(), 1);
+
+    fs::remove_dir(&record).unwrap();
+    fs::write(&record, before).unwrap();
+    place.end();
+}
+
+#[test]
+fn a_named_stop_keeps_other_stopped_commands_in_the_record() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.start("remote serve --port 0");
+    place.start("usage --watch 60");
+    place.until("worker", || place.at("started").exists());
+
+    place.json(&["service", "stop", "queue"]);
+    place.system("power-off");
+    let answer = place.json(&["service", "stop", "remote"]);
+    assert_eq!(answer["stopped"], json!(["remote"]));
+    assert_eq!(answer["finishing"], json!([]));
+
+    let commands = place.record()["commands"].take();
+    assert_eq!(commands["queue"]["stopped"], json!(true));
+    assert_eq!(commands["remote"], Value::Null);
+    assert_eq!(commands["usage"]["stopped"], json!(false));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.end();
+}
+
+#[test]
+fn the_log_does_not_write_through_a_link() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let target = place.at("target");
+    fs::write(&target, "untouched\n").unwrap();
+    symlink(&target, place.at(".spool/service.log")).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched\n");
+    place.end();
+}
+
+#[test]
+fn a_rotated_log_drops_a_line_that_was_not_finished() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let row = format!("{}\n", json!({"old":" ".repeat(90)}));
+    let mut text = row.repeat((1 << 20) / row.len() + 1);
+    text.push_str(&row[..row.len() - 2]);
+    fs::write(&log, text).unwrap();
+
+    place.start("usage --watch 60");
+
+    let text = fs::read_to_string(&log).unwrap();
+    let rows = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert_eq!(rows.filter(|row| row["event"] == "began").count(), 1);
+    place.end();
+}
+
+#[test]
+fn an_unreadable_record_is_written_to_the_log() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::create_dir(place.at(".spool/service.json")).unwrap();
+
+    let error = place.error(&["service", "run"]);
+
+    assert!(error.contains("service.json"), "{error}");
+    let rows = place.events("unreadable");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(says(&rows[0], "error", "service.json"), "{rows:?}");
+}
+
+#[test]
+fn upkeep_does_not_take_flags_from_another_pool() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let other = "--pool other.json service start queue work --live --all-in --for-seconds 1";
+    place.json(&other.split(' ').collect::<Vec<_>>());
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let args = &place.calls(" upkeep ")[0][4];
+    assert!(
+        !args.contains("--all-in") && !args.contains("--live"),
+        "{args}"
+    );
+    place.end();
+}
+
+#[test]
+fn upkeep_does_not_take_path_from_another_pool() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let other = "--pool other.json service start queue work --live --for-seconds 1";
+    let args: Vec<_> = other.split(' ').collect();
+    let root = place.0.path();
+    let extra = format!(
+        "{}:{}:{}:{}",
+        root.join("bin").display(),
+        root.join("other-path").display(),
+        root.join("agents").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = place
+        .command(&place.program(), &args)
+        .env("PATH", extra)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let path = &place.calls(" upkeep ")[0][3];
+    assert!(!path.contains("other-path"), "{path}");
+    assert!(path.contains("/agents:"), "{path}");
+    place.end();
+}
+
+#[test]
+fn a_deleted_pool_found_through_a_link_is_not_waited_for() {
+    let place = Place::new();
+    let link = place.0.path().join("link");
+    symlink(place.pool(), &link).unwrap();
+    let pool = link.join("pool.json");
+    fs::rename(place.pool(), place.0.path().join("home/away")).unwrap();
+    let args = ["--pool", pool.to_str().unwrap(), "service", "run"];
+    let mut command = place.command(&place.program(), &args);
+    let mut run = command
+        .current_dir("/")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut done = run.try_wait().unwrap();
+    while done.is_none() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(50));
+        done = run.try_wait().unwrap();
+    }
+    if done.is_none() {
+        let _ = run.kill();
+    }
+    let status = run.wait().unwrap();
+    assert!(done.is_some(), "service run is still waiting");
+    assert!(status.success());
+}
+
+#[test]
+fn a_deleted_pool_found_through_a_relative_link_is_not_waited_for() {
+    let place = Place::new();
+    let outside = place.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let link = outside.join("link");
+    let target = Path::new("../home").join(place.pool().file_name().unwrap());
+    symlink(&target, &link).unwrap();
+    let pool = link.join("pool.json");
+    fs::rename(place.pool(), place.0.path().join("home/away")).unwrap();
+    let args = ["--pool", pool.to_str().unwrap(), "service", "run"];
+    let mut command = place.command(&place.program(), &args);
+    let mut run = command
+        .current_dir("/")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut done = run.try_wait().unwrap();
+    while done.is_none() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(50));
+        done = run.try_wait().unwrap();
+    }
+    if done.is_none() {
+        let _ = run.kill();
+    }
+    let status = run.wait().unwrap();
+    assert!(done.is_some(), "service run is still waiting");
+    assert!(status.success());
 }

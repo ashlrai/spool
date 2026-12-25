@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -76,9 +77,12 @@ def packet(args, action, reviewed=None):
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
     check(isinstance(body, str) and len(body) <= 4096 and body.strip()
-          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body)
-          and not any(unicodedata.category(char) == "Cf" for char in body)
-          and len(body.encode("utf-8")) <= 4096)
+          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body))
+    if not body.isascii():
+        # Printable characters need no category lookup; the rest are looked up once each.
+        check(len(body.encode("utf-8")) <= 4096
+              and not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn")
+                          for char in set(body) if not char.isascii()))
     return row
 
 
@@ -99,7 +103,13 @@ def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
-        check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+        try:
+            info = os.lstat(path)
+            valid = (path.is_absolute() and stat.S_ISREG(info.st_mode)
+                     and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+        except (OSError, ValueError):
+            valid = False
+        check(valid, "invalid_paths")
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
@@ -146,27 +156,44 @@ def main(argv=None):
         code, result = bridge(args)
     except Hold as reason:
         code, result = 2, {"state": "held", "reason": str(reason), "check_local_receipt": True}
-        if str(reason) == "local_hold":
-            result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
-                              "bus --expect-pool POOL_SHA256 preview --id ID")
-        if str(reason) == "engine_unavailable":
-            result["next"] = ("The engine could not be started or did not answer in time, so this run "
-                              "wrote no claim and sent nothing. Confirm that the trusted spool binary "
-                              "runs, then retry.")
-        if str(reason) == "review_required":
-            result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
-                              "Run preview again, then pass its expect digest as --expect "
-                              "and its target as --confirm.")
-        if str(reason) == "preview_changed":
-            result["next"] = ("The queued message no longer matches --expect, so this run wrote "
-                              "no claim and sent nothing. Run preview again, review the current "
-                              "message, and submit with the new expect digest.")
-        if str(reason) == "shortcuts_unavailable":
-            result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
-                              "written and nothing was sent. This bridge requires macOS. Confirm "
-                              "that /usr/bin/shortcuts list completes and prints a line exactly "
-                              "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
-                              "then submit again." % args.target)
+        guidance = {
+            "local_hold": ("The engine refused and this run sent nothing. To see why, run the trusted "
+                           "binary given as --spool: SPOOL --pool POOL bus --expect-pool "
+                           "POOL_SHA256 preview --id ID"),
+            "engine_unavailable": ("The engine could not be started or did not answer in time, so this run "
+                                   "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                                   "runs, then retry."),
+            "review_required": ("The reviewed values were not confirmed, so this run sent nothing. "
+                                "Run preview again, then pass its expect digest as --expect "
+                                "and its target as --confirm."),
+            "preview_changed": ("The queued message no longer matches --expect, so this run wrote "
+                                "no claim and sent nothing. Run preview again, review the current "
+                                "message, and submit with the new expect digest."),
+            "shortcuts_unavailable": ("The Shortcut could not be verified before claiming, so no claim was "
+                                      "written and nothing was sent. This bridge requires macOS. Confirm "
+                                      "that /usr/bin/shortcuts list completes and prints exactly one line "
+                                      "equal to 'Spool iMessage - %s'; create or rename one if needed, "
+                                      "remove or rename any duplicates, then submit again." % args.target),
+            "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
+                              "not symlinks or writable by everyone, so this run wrote no claim "
+                              "and sent nothing. Resolve both paths to real files, then retry."),
+            "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
+                               "run wrote no claim and sent nothing. Point --spool at that file, "
+                               "make it executable if needed, then retry."),
+            "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this "
+                              "run wrote no claim and sent nothing. Pass a valid message ID, a "
+                              "64-character lowercase hex pool_sha256, and a lowercase local alias "
+                              "as --target, then retry."),
+            "route_changed": ("The queued message no longer matches the pinned local iMessage route, "
+                              "so this run wrote no claim and sent nothing. Verify the message's "
+                              "binding and --expect-pool, --id, and --target, then retry."),
+            "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this "
+                               "run wrote no claim and sent nothing. Confirm that --spool is a "
+                               "compatible spool binary and that the queued message is non-empty text "
+                               "within 4096 UTF-8 bytes without control or invisible characters, then retry.")
+        }
+        if str(reason) in guidance:
+            result["next"] = guidance[str(reason)]
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:

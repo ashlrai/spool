@@ -10,7 +10,12 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
@@ -69,28 +74,42 @@ impl Snapshot for Access {
                         | ("signed_out", "status", None, _)
                         | ("unknown", "unsupported" | "unavailable", None, None)
                         | ("missing", "missing", None, None)
-                ) && s
-                    .version
-                    .as_ref()
-                    .is_none_or(|version| version.len() <= 20
-                        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))),
+                ) && s.version.as_ref().is_none_or(|version| {
+                    version.len() <= 20
+                        && version.split('.').all(|part| {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                        })
+                })),
             "invalid sign-in report"
         );
         Ok(())
     }
 }
 
+fn cache_path(pool: &Pool, state: &Path, host: &str, pool_sha256: Option<&str>) -> Result<PathBuf> {
+    if let Some(pool_sha256) = pool_sha256 {
+        fleet::allowed(pool, host)?;
+        return Ok(Access::place(state, pool_sha256, host));
+    }
+    Access::path(state, pool, host)
+}
+
 // Record the last report's observation time before the scan. Failure leaves
 // that marker behind, so the same report cannot become fresh again. An
 // unreadable report records the top of the range. A file written after that
 // marker still counts when clearing it was interrupted.
-fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option<String>)> {
-    let path = Access::path(state, pool, host)?;
+fn refresh_host(
+    pool: &Pool,
+    state: &Path,
+    host: &str,
+    pool_sha256: Option<&str>,
+) -> Result<(Access, Option<String>)> {
+    let path = cache_path(pool, state, host, pool_sha256)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let _scan = lock(&path.with_extension("scan.lock"))?;
     let failed = path.with_extension("failed");
     // An unreadable report must not look newer than this scan.
-    let previous = match Access::cached(state, pool, host) {
+    let previous = match Access::open(&path) {
         Ok(Some(row)) => row.observed_at,
         Ok(None) => 0,
         Err(_) => u64::MAX,
@@ -100,7 +119,7 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
         .map(|(_, name)| name.to_owned())
         .collect();
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
-    let cache_error = match row.store(state, pool, host) {
+    let cache_error = match row.store_at(&path) {
         Ok(()) => None,
         Err(error) => {
             row.validate()?;
@@ -108,15 +127,17 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
                 now().abs_diff(row.observed_at) <= 300,
                 "machine clock mismatch"
             );
-            Some(error.to_string())
+            let next = format!("run access --host {host} --refresh to try again");
+            Some(format!(
+                "sign-in report could not be saved: {error}; {next}"
+            ))
         }
     };
     if cache_error.is_none() {
         // Snapshot::store ignores an out-of-order result. Never use that result
         // to clear a failure for a newer observation.
         ensure!(
-            Access::cached(state, pool, host)?
-                .is_some_and(|stored| stored.observed_at == row.observed_at),
+            Access::open(&path)?.is_some_and(|stored| stored.observed_at == row.observed_at),
             "sign-in check superseded"
         );
         fs::remove_file(failed)?;
@@ -142,10 +163,30 @@ pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
 }
 
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
+    let wanted: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
+    let pool_sha256 = hash(pool).ok();
+    let mut by_host: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
+    for (worker, w) in &pool.resources {
+        let host = w.host.as_deref().unwrap_or(LOCAL);
+        if w.disabled || w.target.is_some() || !wanted.contains(host) {
+            continue;
+        }
+        if let ("cli", Some(id)) = integrations::adapter(w, &pool.groups[&w.group].billing) {
+            by_host
+                .entry(host)
+                .or_default()
+                .entry(id)
+                .or_default()
+                .push(worker.as_str());
+        }
+    }
     fleet::parallel(hosts, |host| {
-        let cached = || Access::cached(state, pool, host);
+        let cached = || {
+            cache_path(pool, state, host, pool_sha256.as_deref())
+                .and_then(|path| Access::open(&path))
+        };
         let (view, cache_error, reason) = if refresh {
-            match refresh_host(pool, state, host) {
+            match refresh_host(pool, state, host, pool_sha256.as_deref()) {
                 Ok((row, cache_error)) => (Some(row), cache_error, None),
                 Err(error) => {
                     let reason = format!("sign-in scan failed: {error}");
@@ -155,18 +196,18 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
         } else {
             // Read the marker first so a successful replacement cannot
             // accidentally clear a failure for an older row already in hand.
-            Access::path(state, pool, host)
+            cache_path(pool, state, host, pool_sha256.as_deref())
                 .and_then(|path| {
                     let failed = path.with_extension("failed");
                     if !failed.try_exists()? {
-                        return Ok((cached()?, true));
+                        return Ok((Access::open(&path)?, true));
                     }
                     // The marker stores the observation time the scan started
                     // with. A newer saved report means removal was interrupted.
                     let started = fs::read_to_string(&failed)
                         .ok()
                         .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
-                    let row = cached()?;
+                    let row = Access::open(&path)?;
                     let finished = match (&row, started) {
                         (Some(saved), Some(prior)) if prior < u64::MAX => saved.observed_at > prior,
                         // The unreadable sentinel is above every observation time. The replacement
@@ -209,19 +250,12 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     && at.saturating_sub(row.observed_at) < FRESH_FOR
             );
         }
+        let by_provider = by_host.get(host);
         for (id, program) in agents::programs() {
-            let workers: Vec<_> = pool
-                .resources
-                .iter()
-                .filter_map(|(worker, w)| {
-                    let provider = integrations::adapter(w, &pool.groups[&w.group].billing);
-                    (!w.disabled
-                        && w.target.is_none()
-                        && w.host.as_deref().unwrap_or(LOCAL) == host
-                        && provider == ("cli", Some(id)))
-                        .then_some(worker)
-                })
-                .collect();
+            let workers = by_provider
+                .and_then(|providers| providers.get(id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let mut info = view
                 .as_ref()
                 .and_then(|v| v.providers.get(program))

@@ -9,10 +9,12 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 import argparse
 import contextlib
 from datetime import datetime, timedelta
+import fcntl
 from fractions import Fraction
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -38,13 +40,13 @@ def dollars(value):
             value,
         )
     )
-    return int(Fraction(value[1:].replace(",", "")) * 100)
+    whole, _, cents = value[1:].partition(".")
+    return int(whole.replace(",", "")) * 100 + int(cents or "0")
 
 
 def cents_pair(text, separator):
-    left, right = text.split(separator)
-    a, b = dollars(left), dollars(right)
-    require(a <= b and b > 0)
+    a, b = map(dollars, text.split(separator))
+    require(a <= b > 0)
     return a, b
 
 
@@ -114,18 +116,17 @@ def next_reset(line, zone, now):
                     continue
             else:
                 lo, hi = min(bounds), max(bounds)
+                base = datetime.fromtimestamp(lo, zone).utcoffset()
                 while hi - lo > 1:
                     mid = (lo + hi) // 2
-                    same = (
-                        datetime.fromtimestamp(mid, zone).utcoffset()
-                        == datetime.fromtimestamp(lo, zone).utcoffset()
-                    )
+                    same = datetime.fromtimestamp(mid, zone).utcoffset() == base
                     lo, hi = (mid, hi) if same else (lo, mid)
                 if hi // 60 <= now // 60:
                     continue
         reset = timestamp(local, zone)
         # A minute-only label cannot distinguish a pending reset from a stale one.
-        require(reset // 60 != now // 60)
+        if reset // 60 == now // 60:
+            raise ResetDue()
         if reset > now:
             return reset
     raise ValueError()
@@ -135,8 +136,9 @@ def claude_meter(value):
     if value.endswith("% used"):
         used = value[:-6]
         require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
-        require(Fraction(used) <= 100)
-        return int(10000 - Fraction(used) * 100)
+        left = 10000 - Fraction(used) * 100
+        require(0 <= left <= 10000)
+        return int(left)
     require(value.endswith(" USD used"))
     used, total = cents_pair(value[:-9], " / ")
     return (total - used) * 10000 // total
@@ -156,6 +158,26 @@ def fingerprint(data):
     return hashlib.sha256(raw).hexdigest()
 
 
+@contextlib.contextmanager
+def discard_output():
+    copies = {}
+    try:
+        for fd in (1, 2):
+            try:
+                copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            except OSError:
+                pass
+        with open(os.devnull, "wb") as null:
+            for fd in copies:
+                os.dup2(null.fileno(), fd)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                yield
+    finally:
+        for fd, copy in copies.items():
+            os.dup2(copy, fd)
+            os.close(copy)
+
+
 class InvalidCommand(ValueError):
     """The command can never succeed as written, whatever the page shows."""
 
@@ -164,8 +186,20 @@ class ReaderUnavailable(ValueError):
     """The page reader beside this file is missing or damaged."""
 
 
+class MeterMissing(ValueError):
+    """A mapped meter label does not appear on the focused page."""
+
+
+class ResetDue(ValueError):
+    """A meter resets this minute, so its reading may be from either window."""
+
+
 class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
+
+
+class ObservationUnwritten(ValueError):
+    """The completed observation could not be written to standard output."""
 
 
 def grants(source, rows, zone, now, grant, *, evidence=None):
@@ -178,6 +212,21 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     matched = False
     active = {}
     issued = {}
+    times = {}
+    amounts = {}
+
+    def when(value):
+        instant = times.get(value)
+        if instant is None:
+            instant = times[value] = date_time(value, zone)
+        return instant
+
+    def cents(text, separator):
+        pair = amounts.get(text)
+        if pair is None:
+            pair = amounts[text] = cents_pair(text, separator)
+        return pair
+
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
         row = tuple(row)
@@ -187,7 +236,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
-            left, total = cents_pair(balance, " of ")
+            left, total = cents(balance, " of ")
             if name != grant:
                 continue
             scopes = [part.strip() for part in scope.split(",")]
@@ -197,21 +246,21 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             matched = True
         else:
             received, state, balance, expires = row
-            left, total = cents_pair(balance, " / ")
+            left, total = cents(balance, " / ")
             if state in ("Inactive", "Expired"):
                 # Some providers omit the expiration of an inactive or expired award.
-                start = date_time(received, zone)
+                start = when(received)
                 require(start <= now)
                 if expires != "-":
-                    end = date_time(expires, zone)
+                    end = when(expires)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True
                 continue
             require(state == "Active")
             matched = True
             scopes = ["API"]
-        start = date_time(received, zone)
-        end = date_time(expires, zone)
+        start = when(received)
+        end = when(expires)
         require(start <= now and start < end)
         if end <= now:
             continue
@@ -257,40 +306,46 @@ def destinations(source, mappings):
     return found
 
 
-def normalize(source, rows, zone, now, mappings, grant=None, account=None):
+def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, mapped=None):
     windows = {}
     require(rows)
-    mapped = destinations(source, mappings)
-    by_label = {}
-    if source == "claude":
+    if mapped is None:
+        mapped = destinations(source, mappings)
+    if source in ("claude", "grok"):
+        by_label = {}
+        resets = {}
         require(isinstance(rows, (list, tuple)))
         for row in rows:
-            meter_row(row)
-            label = row[0]
+            label = meter_row(row)[0]
             if label in mapped:
+                if source == "grok":
+                    require(label not in by_label)
                 by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
-        if source == "claude":
-            row = by_label.get(key)
+        if source in ("claude", "grok"):
+            if key not in by_label:
+                raise MeterMissing(key)
+            row = by_label[key]
             require(row is not None)
             _, value, reset = row
-            bps, end = claude_meter(value), next_reset(reset, zone, now)
-            if key == "24-hour limit":
-                require(end <= now + 86400)
-        elif source == "grok":
-            require(isinstance(rows, (list, tuple)) and len(rows) == 1)
-            label, value, reset = meter_row(rows[0])
-            require(label == "weekly" and value.endswith("% used"))
-            match = re.fullmatch(
-                r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
-            )
-            require(match)
-            end = date_time(match[1], ZoneInfo("UTC"))
-            require(now < end <= now + 7 * 86400)
-            bps = claude_meter(value)
+            if source == "claude":
+                bps = claude_meter(value)
+                end = resets.get(reset)
+                if end is None:
+                    end = resets[reset] = next_reset(reset, zone, now)
+                if key == "24-hour limit":
+                    require(end <= now + 86400)
+            else:
+                require(value.endswith("% used"))
+                match = re.fullmatch(
+                    r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
+                )
+                require(match)
+                end = date_time(match[1], ZoneInfo("UTC"))
+                require(now < end <= now + 7 * 86400)
+                bps = claude_meter(value)
         else:
-            require(source in ("openai", "anthropic"))
             if account is not None:
                 require_text(account, compact=True)
                 evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}
@@ -308,7 +363,7 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     cli = Parser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("source", choices=("claude", "anthropic", "openai"))
+    cli.add_argument("source", choices=("claude", "grok", "anthropic", "openai"))
     cli.add_argument("--browser", required=True, choices=("chrome", "safari"))
     cli.add_argument("--timezone", required=True)
     cli.add_argument("--account", help="exact organization button label for API grants")
@@ -318,13 +373,13 @@ def main():
         action="append",
         required=True,
         metavar="LABEL=WINDOW",
-        help="meter label=window (use credit=WINDOW for anthropic and openai); "
+        help="meter label=window (use weekly=WINDOW for grok, credit=WINDOW for anthropic and openai); "
         "WINDOW is 1-96 letters, digits, '_' or '-',"
     )
     args = cli.parse_args()
-    if (args.account is not None) != (args.source != "claude"):
+    if (args.account is not None) != (args.source in ("anthropic", "openai")):
         raise InvalidCommand(
-            "--account is required for anthropic and openai and not allowed for claude"
+            "--account is required for anthropic and openai and not allowed for claude or grok"
         )
     if (args.grant is not None) != (args.source == "anthropic"):
         raise InvalidCommand(
@@ -340,6 +395,7 @@ def main():
             except ValueError:
                 raise InvalidCommand(message)
     try:
+        require(re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", args.timezone))
         zone = ZoneInfo(args.timezone)
     except Exception:
         raise InvalidCommand(
@@ -347,28 +403,33 @@ def main():
         )
     try:
         # A mapping that can never be accepted must not cost a capture on every run.
-        destinations(args.source, args.map)
+        mapped = destinations(args.source, args.map)
     except Exception:
         raise InvalidCommand(
             "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
-            "digits, '_' or '-' (credit=WINDOW for anthropic and openai)"
+            "digits, '_' or '-' (weekly=WINDOW for grok, credit=WINDOW for anthropic and openai)"
         )
     try:
-        capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
-            "capture_dashboard"
-        ]
+        with discard_output():
+            capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
+                "capture_dashboard"
+            ]
         require(callable(capture))
     except Exception:
         raise ReaderUnavailable()
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    with contextlib.redirect_stdout(io.StringIO()):
+    with discard_output():
         rows = capture(args.browser, args.source, args.account)
-    print(
-        json.dumps(
-            normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
-        )
+    observation = json.dumps(
+        normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
     )
+    try:
+        # print() silently does nothing when standard output was closed at startup.
+        require(sys.stdout is not None)
+        print(observation, flush=True)
+    except (OSError, ValueError):
+        raise ObservationUnwritten()
 
 
 if __name__ == "__main__":
@@ -389,9 +450,25 @@ if __name__ == "__main__":
             "No observation. The page was not read because visible.py could not be loaded. "
             "Restore it beside dashboard.py."
         )
+    except MeterMissing as error:
+        sys.exit(
+            f"No observation. The page was read, but no meter labeled "
+            f"{str(error)!r} is visible. Focus the provider's usage page or correct "
+            "the LABEL in --map."
+        )
+    except ResetDue:
+        sys.exit(
+            "No observation. The page was read, but a meter resets this minute. "
+            "Refresh the page after a minute and run again."
+        )
     except NoEligibleGrant:
         sys.exit(
             "No observation. The grant table was read, but every matching grant is spent, inactive or expired."
+        )
+    except ObservationUnwritten:
+        sys.exit(
+            "No observation. The page was read, but the completed observation "
+            "could not be written to standard output."
         )
     except Exception:
         sys.exit(

@@ -1234,6 +1234,27 @@ sys.exit(1)
 }
 
 #[test]
+fn usage_table_escapes_literal_backslashes_in_collector_reasons() {
+    let mut f = Fixture::new();
+    let script = r#"
+import json, sys
+print(json.dumps({"version": 1, "reason": "literal\\n"}))
+sys.exit(1)
+"#;
+    f.pool["collectors"]["provider"]["command"] = json!(["python3", "-I", "-S", "-c", script]);
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+    assert!(stdout.contains(r"literal\\n"), "{stdout:?}");
+}
+
+#[test]
 fn usage_snapshot_builds_collected_window_set_once() {
     let f = Fixture::new();
     let usage = f.usage();
@@ -1253,5 +1274,85 @@ fn usage_snapshot_builds_collected_window_set_once() {
         snapshot_fn.matches("collected(pool,").count(),
         0,
         "{snapshot_fn}"
+    );
+}
+
+#[test]
+fn usage_table_scans_the_account_list_once() {
+    let source = include_str!("../src/report.rs");
+    assert_eq!(source.matches(r#"report["accounts"]"#).count(), 1);
+}
+
+#[test]
+fn usage_table_explains_an_early_reset_in_doubt_and_how_to_confirm_it() {
+    let f = Fixture::new();
+    let root = f.dir.path();
+    let (old, new) = (now() + 3600, now() + 5 * 86_400);
+    let write_sample = |bps: u64, end: u64| {
+        let mut sample = f.sample.clone();
+        sample["observed_at"] = json!(now());
+        sample["windows"]["account"] = json!({"remaining_bps": bps, "reset_at": end});
+        fs::write(root.join("sample"), sample.to_string()).unwrap();
+    };
+    let table = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+        stdout
+    };
+    write_sample(0, old);
+    f.cli(&["usage", "--refresh"], "", 0);
+    write_sample(10_000, new);
+    let doubted = table();
+    assert!(
+        doubted.contains("Early reset reported for account."),
+        "{doubted}"
+    );
+    assert!(
+        doubted.contains("Run spool usage --refresh in a minute."),
+        "{doubted}"
+    );
+    age(&f, 35);
+    let confirmed = table();
+    assert!(!confirmed.contains("Early reset reported"), "{confirmed}");
+}
+
+#[test]
+fn usage_table_joins_refresh_and_observe_for_mixed_doubted_windows() {
+    let f = Fixture::new();
+    let root = f.dir.path();
+    let (old, new) = (now() + 3600, now() + 5 * 86_400);
+    let write_sample = |bps: u64, end: u64| {
+        let mut sample = f.sample.clone();
+        sample["observed_at"] = json!(now());
+        sample["windows"]["account"] = json!({"remaining_bps": bps, "reset_at": end});
+        fs::write(root.join("sample"), sample.to_string()).unwrap();
+    };
+    write_sample(0, old);
+    f.cli(&["usage", "--refresh"], "", 0);
+    write_sample(10_000, new);
+    f.cli(&["usage", "--refresh"], "", 0);
+    let file = root.join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let doubt = ledger["usage"]["account"].clone();
+    ledger["usage"]["other"] = doubt;
+    fs::write(&file, ledger.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+    assert!(stdout.contains("Early reset reported for"), "{stdout}");
+    assert!(
+        stdout.contains("Run spool usage --refresh and spool observe in a minute."),
+        "{stdout}"
     );
 }

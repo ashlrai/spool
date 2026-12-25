@@ -37,6 +37,7 @@ ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with code
 # usage.py prints this and exits when main() raises. Kept here so a direct call
 # still produces the same stderr the process would.
 OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
+ARGUMENTS = "No observation. The command line is invalid. Check it with --help."
 _DIRECT = threading.Lock()
 
 
@@ -97,6 +98,9 @@ class UsageTests(unittest.TestCase):
                     usage.main()
                 except usage.Reason as why:
                     code = usage.refuse(why)
+                except usage.Arguments:
+                    print(ARGUMENTS, file=sys.stderr)
+                    code = 1
                 except Exception:
                     print(OBSERVATION, file=sys.stderr)
                     code = 1
@@ -271,6 +275,7 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         expired = {"usedPercent": 37, "resetsAtMs": 1_700_000_060_000}
         for bad in (
             {"observedAtMs": 1_700_000_000_000, "window": expired},
+            {"observedAtMs": (int(time.time()) + 10) * 1000, "window": fresh},
             {"observedAtMs": 0, "window": fresh},
             {"observedAtMs": 999, "window": fresh},
             {"observedAtMs": -1000, "window": {"usedPercent": 37, "resetsAtMs": 0}},
@@ -342,6 +347,82 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
+    def test_agy_models_drops_a_list_from_a_cli_that_does_not_exit(self):
+        # The read has no timeout, so a CLI that keeps stdout open is ended instead.
+        home = self.fake_cli(
+            "agy", 'print("gemini-4-neon-low\\tGemini Neon (Low)", flush=True)\\ntime.sleep(30)'
+        )
+        soon = lambda seconds, expire: threading.Timer(0.5, expire)
+        with _DIRECT, patch.object(usage, "Timer", soon):
+            with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
+                usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
+
+    def test_agy_models_ends_a_descendant_holding_stdout_open(self):
+        # The descendant inherits stdout, so ending only the CLI leaves the read open.
+        home = self.fake_cli(
+            "agy",
+            """
+import subprocess
+print("gemini-4-neon-low Gemini Neon (Low)", flush=True)
+subprocess.Popen([
+    sys.executable, "-I", "-S", "-c",
+    "import sys,time;time.sleep(3);open(sys.argv[1],'w').close()",
+    str(home / "helper"),
+])
+time.sleep(5)
+""",
+        )
+        soon = lambda seconds, expire: threading.Timer(0.5, expire)
+        with _DIRECT, patch.object(usage, "Timer", soon):
+            with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
+                usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
+        self.assertFalse((home / "helper").exists())
+
+    def test_a_late_model_list_ends_the_fetch_at_the_deadline(self):
+        # The list is optional, so its failure is quiet. Being late is not.
+        self.fake_cli(
+            "agy",
+            """
+if sys.argv[1:] == ["models"]:
+    time.sleep(10)
+print(json.dumps(%r))
+"""
+            % agy(),
+        )
+        self.env["SPOOL_MODELS"] = "1"
+        self.assertEqual(self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE), 75)
+
+    def test_agy_models_uses_remaining_fetch_deadline(self):
+        seen = []
+        child = Mock(
+            pid=1234,
+            stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())),
+            wait=Mock(return_value=0),
+        )
+        env = dict(HOME="home", PATH="path", SPOOL_MODELS="1", SYSTEMROOT="root", USERPROFILE="home")
+        installed = str(FILTER.resolve().with_name("agy.exe"))
+
+        def fake_models(binary, cwd, model_env, timeout=10):
+            seen.append(timeout)
+            return {}
+
+        for elapsed, expected in ((2.5, [2.5]), (5.0, [])):
+            seen.clear()
+            times = iter([100.0, 100.0 + elapsed])
+            with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=True,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=installed)),
+                spawn=Mock(return_value=child),
+                stop=Mock(),
+                Timer=Mock(),
+                agy_models=fake_models,
+                time=Mock(monotonic=lambda: next(times)),
+            ):
+                usage.fetch("agy", 5)
+            self.assertEqual(seen, expected)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (
@@ -352,14 +433,49 @@ print(json.dumps(%r))
             ("--timeout", "31"),
         ):
             self.reject(PRIVATE, *CODEX, "--fetch", *extra)
-        self.reject(PRIVATE, *CLAUDE, "--fetch")
-        self.reject(PRIVATE, *GOOGLE, "--fetch")
         self.reject(PRIVATE, *CODEX)
         self.reject({}, "codex", "--inventory", "--limit-id", PRIVATE, "--fetch")
         self.reject({}, *CODEX_INVENTORY, "--require-complete", "--fetch")
         self.reject({}, "codex", "--map", "secondary=week", "--require-complete", "--fetch")
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
+
+    def test_invalid_arguments_say_what_happened_and_what_to_do(self):
+        cases = (
+            (*CLAUDE, "--timeout", "soon"),
+            (*CLAUDE, "--limit-id", PRIVATE),
+            (*CLAUDE, "--map", "seven_day=../" + PRIVATE),
+            (*CODEX_INVENTORY, "--require-complete"),
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                result = self.invoke(PRIVATE, *args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(PRIVATE.encode(), result.stderr)
+                self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
+
+    def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
+        why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
+               "on standard input without --fetch.")
+        for args in (CLAUDE, GOOGLE):
+            self.assertEqual(self.reject(PRIVATE, *args, "--fetch", why=why), 1)
+
+    def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
+        env = dict(HOME="home", PATH=".")
+        installed = str(FILTER.resolve().with_name("codex"))
+        for found, error in (("./codex", ValueError), (installed, RuntimeError)):
+            launch = Mock(side_effect=RuntimeError)
+            with self.subTest(found=found), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=False,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=found)),
+                subprocess=Mock(Popen=launch),
+            ):
+                with self.assertRaises(error):
+                    usage.fetch("codex", 1)
+                self.assertEqual(launch.called, found == installed)
 
     def test_windows_fetch_never_launches_a_cli_from_the_current_folder(self):
         env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
@@ -469,6 +585,35 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
             usage.stop(child)
         self.assertEqual(child.wait.call_count, 1)
 
+    def test_stop_still_reaps_child_when_closing_pipes_raises_oserror(self):
+        for stream in ("stdin", "stdout"):
+            child = Mock(pid=1234)
+            getattr(child, stream).close.side_effect = OSError("closed")
+            with self.subTest(stream=stream), _DIRECT, patch.multiple(
+                usage, WINDOWS=False, os=Mock(killpg=Mock(side_effect=ProcessLookupError))
+            ):
+                usage.stop(child)
+            child.stdout.close.assert_called_once_with()
+            child.wait.assert_called_once_with(timeout=0.5)
+
+    def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
+        child = Mock(pid=1234)
+        child.wait.side_effect = [subprocess.TimeoutExpired("cli", 0.5), 0]
+        child.kill.side_effect = PermissionError("exited")
+        with _DIRECT, patch.object(usage, "WINDOWS", True):
+            usage.stop(child)
+        self.assertEqual(child.wait.call_count, 2)
+
+        stuck = Mock(pid=1234)
+        stuck.wait.side_effect = [
+            subprocess.TimeoutExpired("cli", 0.5),
+            subprocess.TimeoutExpired("cli", 1),
+        ]
+        with _DIRECT, patch.object(usage, "WINDOWS", True):
+            usage.stop(stuck)
+        stuck.kill.assert_called_once_with()
+        self.assertEqual(stuck.wait.call_count, 2)
+
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
         self.reject({}, *AGY, "--fetch", why=NO_READING)
@@ -507,6 +652,22 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
             why = "Codex is signed out, or signed in with an API key. Sign in to your plan with codex login."
             for args in (CODEX, CODEX_INVENTORY):
                 self.assertEqual(self.reject({}, *args, "--fetch", why=why), 1)
+
+    def test_muse_auth_error_never_blames_codex(self):
+        refused = {"code": -32600, "message": "muse authentication required to read rate limits"}
+        self.fake_cli(
+            "muse",
+            """
+input()
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}), flush=True)
+input(); input()
+print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
+"""
+            % refused,
+        )
+        self.assertEqual(
+            self.reject({}, "muse", "--map", "window=short", "--fetch", why=NO_READING), 1
+        )
 
     def test_fetch_says_when_the_cli_gives_no_usable_reading(self):
         refusal = {"id": 1, "error": {"message": PRIVATE}}
@@ -852,6 +1013,22 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
         self.check({"quota": {"bucket": bucket}}, *GOOGLE, short=10000)
 
+    def test_reset_seconds_reuses_compiled_timestamp_pattern(self):
+        with _DIRECT, patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            readings = [usage.reset_seconds(STAMP) for _ in range(64)]
+        self.assertEqual(readings, [RESET] * 64)
+        self.assertEqual(fullmatch.call_count, 0)
+
+    def test_reset_seconds_reuses_timestamp_conversion(self):
+        clear = getattr(usage.reset_seconds, "cache_clear", None)
+        parse = Mock(side_effect=usage.datetime.fromisoformat)
+        with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
+            if clear:
+                clear()
+            readings = [usage.reset_seconds(STAMP) for _ in range(64)]
+        self.assertEqual(readings, [RESET] * 64)
+        self.assertEqual(parse.call_count, 1)
+
     def test_agy_exact_named_group_and_window(self):
         data = agy()
         self.check(data, *AGY, "--map", "weekly=week", short=9876, week=100)
@@ -918,6 +1095,16 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         data["command"]["data"]["groups"] = data["command"]["data"]["groups"][-1:]
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
+
+    def test_agy_inventory_reuses_compiled_group_pattern(self):
+        data = agy()
+        data["command"]["data"]["groups"] = [
+            {"name": f"Group {i}", "buckets": []} for i in range(32)
+        ]
+        with _DIRECT, patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            report = usage.agy_inventory(data, RESET - 60)
+        self.assertEqual(len(report["groups"]), 32)
+        self.assertEqual(fullmatch.call_count, 0)
 
     def inventory(self, data, *args):
         before = int(time.time())
@@ -1060,6 +1247,7 @@ assert sys.stdin.read() == ""
             [dict(groups[0], name="A" * 97)],
             [dict(groups[0], name="a\n" + PRIVATE)],
             [dict(groups[0], name="a@example.org")],
+            [dict(groups[0], name="a/../" + PRIVATE)],
             [dict(groups[0], name="other"), groups[0]],
             [dict(groups[0], disabled=0)],
             [dict(groups[0], buckets=groups[0]["buckets"] * 2)],
@@ -1189,6 +1377,130 @@ assert sys.stdin.read() == ""
         self.assertEqual(len(parsed), 64)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_read_codex_reuses_compiled_model_and_effort_patterns(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level} for level in ("low", "medium", "high", "max")
+                ],
+            }
+            for i in range(20)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage.re, "fullmatch", wraps=usage.re.fullmatch) as fullmatch:
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 21)
+        self.assertEqual(fullmatch.call_count, 0)
+
+    def test_read_codex_never_validates_efforts_it_drops(self):
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level} for level in ("low", "ultra", "persistent")
+                ],
+            }
+            for i in range(8)
+        ]
+        checked = []
+        pattern = usage._EFFORT
+
+        class Efforts:
+            def fullmatch(self, value):
+                checked.append(value)
+                return pattern.fullmatch(value)
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ), patch.object(usage, "_EFFORT", Efforts()):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 9)
+        self.assertEqual(checked, ["medium", "low"] * 8)
+
+    def test_agy_models_reuses_compiled_model_pattern(self):
+        payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
+        child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ), patch.object(usage.re, "findall", wraps=usage.re.findall) as findall:
+            models = [usage.agy_models("agy", ".", {}) for _ in range(64)]
+        expected = {
+            "gemini-4-neon-low": {"model": "gemini-4-neon-low", "place": 0},
+            "gemini-helium-high": {"model": "gemini-helium-high", "place": 1},
+        }
+        self.assertEqual(models, [expected] * 64)
+        self.assertEqual(findall.call_count, 0)
+
+    def test_agy_models_joins_timer_before_reaping_child(self):
+        events = []
+        child = Mock(
+            pid=1234,
+            stdout=Mock(read=Mock(return_value=b"gemini-4-neon-low\tGemini Neon (Low)\n")),
+            wait=Mock(return_value=0),
+        )
+        timer = Mock()
+        timer.cancel.side_effect = lambda: events.append("cancel")
+        timer.join.side_effect = lambda: events.append("join")
+        stop = Mock(side_effect=lambda _: events.append("stop"))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=stop, Timer=Mock(return_value=timer)
+        ):
+            usage.agy_models("agy", ".", {})
+        self.assertEqual(events, ["cancel", "join", "stop"])
+
+    def test_read_codex_rejects_a_model_named_default(self):
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        rows = [valid, dict(valid, model="default", isDefault=False)]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(models, {})
+
+    def test_read_codex_rejects_unsupported_default_reasoning_effort(self):
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        for effort in ("ultra", "persistent"):
+            rows = [
+                valid,
+                dict(valid, model="gpt-6.2-sol", isDefault=False, defaultReasoningEffort=effort),
+            ]
+
+            def ask(method, request_id, params):
+                return {"data": rows} if method == "model/list" else {}
+
+            with self.subTest(effort=effort), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
+                _, models = usage.read_codex(Mock())
+            self.assertEqual(models, {})
+
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         process = subprocess.Popen(
@@ -1232,6 +1544,28 @@ assert sys.stdin.read() == ""
                 process.wait()
         stderr = process.stderr.read()
         self.assertEqual(code, 1)
+        self.assertEqual(
+            stderr.strip(), b"No observation. Writing to standard output failed."
+        )
+
+    def test_closed_stdout_keeps_the_exit_code_of_a_late_fetch(self):
+        self.fake_cli("agy", "time.sleep(10)")
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-S", FILTER, *AGY, "--fetch", "--timeout", "1"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+        )
+        process.stdout.close()
+        try:
+            code = process.wait(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        stderr = process.stderr.read()
+        self.assertEqual(code, 75)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
         )

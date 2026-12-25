@@ -166,6 +166,24 @@ fn an_invalid_preview_digest_explains_where_to_find_it() {
 }
 
 #[test]
+fn an_invalid_slack_sender_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!("post --sender C0000000000 --expect {}", f.digest))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("copy sender from the connected receipt"),
+        "{error}"
+    );
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
     let f = Fixture::setup();
     for action in [
@@ -216,6 +234,21 @@ fn command_and_review_must_be_exact_even_before_a_token_is_present() {
 }
 
 #[test]
+fn an_invalid_reply_cursor_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f.slack("replies --after 123").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("copy the exact after value from a prior replies receipt"),
+        "{error}"
+    );
+    assert!(error.contains("1800000000.000100"), "{error}");
+    f.unclaimed();
+}
+
+#[test]
 fn a_message_link_timestamp_explains_the_form_reconcile_needs() {
     let f = Fixture::setup();
     let output = f
@@ -230,6 +263,21 @@ fn a_message_link_timestamp_explains_the_form_reconcile_needs() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("dot before the last six digits"), "{error}");
     assert!(error.contains("1800000000.000100"), "{error}");
+    f.unclaimed();
+}
+
+#[test]
+fn an_invalid_local_message_id_explains_where_to_find_one() {
+    let f = Fixture::setup();
+    let output = f.slack_for("invalid/id", "check").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("copy id from bus status"), "{error}");
+    // Following the message gets past this check.
+    let status = f.get("bus status");
+    let id = status["outbox"][0]["id"].as_str().unwrap();
+    assert_eq!(receipt(f.slack_for(id, "check"), 1), hold("missing_oauth"));
     f.unclaimed();
 }
 
@@ -301,6 +349,71 @@ fn idle_maintenance_and_external_submission_are_mutually_exclusive() {
         // It goes on, as far as this computer without a runtime lets it.
         assert_eq!(post.join().unwrap(), hold("unavailable"));
     });
+}
+
+#[test]
+fn a_local_hold_does_not_wait_for_idle_maintenance() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let path = f.root.path().join(".spool/software.lock");
+    let writer = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    writer.try_lock().unwrap();
+    let mut cmd = f.slack(&f.post());
+    cmd.env(TOKEN, FAKE);
+    std::thread::scope(|s| {
+        let held = s.spawn(|| receipt(cmd, 1));
+        // The ledger alone holds a claimed message. Allow time to read it,
+        // never the time idle maintenance could take.
+        let mut left = 250;
+        while !held.is_finished() && left > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            left -= 1;
+        }
+        let finished = held.is_finished();
+        drop(writer);
+        assert!(finished, "a local hold waited for the software lease");
+        assert_eq!(held.join().unwrap(), hold("local_hold"));
+    });
+}
+
+#[test]
+fn a_claimed_post_reports_its_hold_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("local_hold"));
+    assert_eq!(receipt(f.slack("check"), 1), hold("local_hold"));
+    assert_eq!(
+        receipt(f.slack("check --pending"), 1),
+        hold("missing_oauth")
+    );
+}
+
+#[test]
+fn an_unbound_reconcile_reports_sender_before_slack_authorization() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let pending = f.get("bus pending --id handoff");
+    let ts = format!("{}.001234", pending["submitted"]);
+    let reconcile = format!(
+        "reconcile --sender {SENDER} --expect {} --timestamp {ts}",
+        f.digest
+    );
+    assert_eq!(receipt(f.slack(&reconcile), 1), hold("sender_unbound"));
+}
+
+#[test]
+fn a_mismatched_post_reports_preview_change_before_slack_authorization() {
+    let f = Fixture::setup();
+    let wrong = f.post().replace(&f.digest, &"0".repeat(64));
+    assert_eq!(receipt(f.slack(&wrong), 1), hold("preview_changed"));
+    assert_eq!(receipt(f.slack(&f.post()), 1), hold("missing_oauth"));
+    f.unclaimed();
 }
 
 #[test]
@@ -440,7 +553,7 @@ def api(auth, method, params):
         other = dict(sent,ts=stamp[:-6]+'100002',user='U1111111111')
         if mode=='older':
             assert 'oldest' not in params
-            return dict(messages=[older],has_more=True)
+            return dict(messages=[dict(ts=stamp),older],has_more=True)
         if mode=='batch':
             return dict(messages=[other,sent])
         if mode=='other' or mode.startswith('other:'):
@@ -520,6 +633,19 @@ sys.exit(code)
                 .unwrap()
                 .to_owned()
         }
+    }
+
+    #[test]
+    fn a_token_with_a_trailing_line_break_still_authorizes_slack() {
+        let f = Fixture::simulated();
+        fs::write(f.root.path().join("runtime/mode"), "ok").unwrap();
+        let mut cmd = f.slack("check");
+        cmd.env(TOKEN, format!("{FAKE}\r\n")).stdin(Stdio::null());
+        assert_eq!(
+            receipt(cmd, 0),
+            json!({"state":"connected","sender":SENDER})
+        );
+        f.unclaimed();
     }
 
     #[test]
@@ -664,6 +790,7 @@ sys.exit(code)
             ),
             hold("sender_unbound")
         );
+        assert!(!f.root.path().join("runtime/starts").exists());
         assert!(!f.root.path().join("runtime/methods").exists());
         assert_eq!(f.get("bus pending --id handoff"), pending);
     }
@@ -851,6 +978,15 @@ sys.exit(code)
     }
 
     #[test]
+    fn an_empty_reply_scan_cannot_discard_the_saved_cursor() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        let scan = f.call("replies", "ok", 0);
+        assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        assert_eq!(f.get("bus thread --id handoff")["after"], scan["after"]);
+    }
+
+    #[test]
     fn a_claimed_message_is_held_without_starting_the_adapter_again() {
         for (mode, code) in [("ok", 0), ("lost", 1)] {
             let f = Fixture::simulated();
@@ -926,6 +1062,113 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_confirmed_reconcile_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "ok", 0)["state"], "delivered");
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
+        assert_eq!(count(), starts);
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn a_confirmed_delivery_holds_reconcile_and_pending_check_before_slack_authorization() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(receipt(f.slack(&reconcile), 1), hold("local_hold"));
+        assert_eq!(receipt(f.slack("check --pending"), 1), hold("local_hold"));
+        assert_eq!(receipt(f.slack("replies"), 1), hold("missing_oauth"));
+    }
+
+    #[test]
+    fn a_mismatched_reconcile_digest_reports_preview_change_before_slack_authorization() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let wrong = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            "0".repeat(64)
+        );
+        assert_eq!(receipt(f.slack(&wrong), 1), hold("preview_changed"));
+        let right = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(receipt(f.slack(&right), 1), hold("missing_oauth"));
+    }
+
+    #[test]
+    fn a_wrong_reconcile_digest_is_held_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        let wrong = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            "0".repeat(64)
+        );
+        assert_eq!(f.call(&wrong, "ok", 1), hold("preview_changed"));
+        assert_eq!(count(), starts);
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
+    fn an_impossible_reconcile_timestamp_reports_before_slack_authorization() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let early = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1700000000.000100",
+            f.digest
+        );
+        assert_eq!(receipt(f.slack(&early), 1), hold("invalid_receipt"));
+    }
+
+    #[test]
+    fn a_reconcile_timestamp_before_the_attempt_does_not_start_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let count = || {
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let starts = count();
+        let early = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp 1700000000.000100",
+            f.digest
+        );
+        assert_eq!(f.call(&early, "ok", 1), hold("invalid_receipt"));
+        assert_eq!(count(), starts);
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn a_recorded_reconcile_is_delivered_even_when_the_adapter_stops_early() {
         let f = Fixture::simulated();
         assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
@@ -939,7 +1182,7 @@ sys.exit(code)
             json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"})
         );
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
-        assert_eq!(f.call(&reconcile, "stopped", 1), hold("unavailable"));
+        assert_eq!(f.call(&reconcile, "stopped", 1), hold("local_hold"));
         assert_eq!(f.attempts(), 1);
     }
 
@@ -994,13 +1237,14 @@ sys.exit(code)
         for m in ["unknown", "malformed", "large"] {
             assert_eq!(f.call("check", m, 1), hold("unavailable"));
         }
+        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
+        f.unclaimed();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
         assert_eq!(f.call("replies", "fabricated", 1), hold("unavailable"));
         assert_eq!(
             f.call("replies --after 1800000000.000003", "stale", 1),
             hold("unavailable")
         );
-        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
-        f.unclaimed();
     }
 
     #[test]
@@ -1012,18 +1256,47 @@ sys.exit(code)
             "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
             f.digest
         );
-        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("unavailable"));
+        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("local_hold"));
         assert_eq!(f.attempts(), 1);
     }
 
     #[test]
     fn a_reply_receipt_requires_a_delivered_thread_in_the_local_ledger() {
         let f = Fixture::simulated();
-        assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        assert_eq!(f.call("replies", "fake_checked", 1), hold("local_hold"));
         assert_eq!(
             f.call("replies --replay", "fake_checked", 1),
-            hold("unavailable")
+            hold("local_hold")
         );
+        assert!(!f.root.path().join("runtime/starts").exists());
         f.unclaimed();
+    }
+
+    #[test]
+    fn an_unpreviewable_or_mismatched_post_holds_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call_for("missing", "check", "ok", 1), hold("local_hold"));
+        assert_eq!(
+            f.call_for("missing", &f.post(), "ok", 1),
+            hold("local_hold")
+        );
+        assert_eq!(
+            f.call(&f.post().replace(&f.digest, &"0".repeat(64)), "ok", 1),
+            hold("preview_changed")
+        );
+        assert!(!f.root.path().join("runtime/starts").exists());
+        f.unclaimed();
+    }
+
+    #[test]
+    fn an_unresolved_post_is_not_scanned_for_replies_by_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts")).unwrap();
+        assert_eq!(f.call("replies", "ok", 1), hold("local_hold"));
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("runtime/starts")).unwrap(),
+            starts
+        );
     }
 }

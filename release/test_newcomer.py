@@ -1,6 +1,7 @@
 """What a new person meets, and what the one issue about it says. Nothing here reaches GitHub."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import newcomer  # noqa: E402
@@ -63,6 +65,13 @@ class IssueTests(unittest.TestCase):
         self.assertEqual((method, route), ("POST", "issues/3/comments"))
         self.assertIn(DEBIAN, comment["body"])
 
+    def test_extra_issues_are_closed_while_the_first_one_reports_a_failure(self):
+        bad = results(Fedora={"demo": "no Python"})
+        ((_, _, issue),) = self.decide(bad)
+        said = [issue["body"]]
+        calls = self.decide(bad, (3, said), (4, said))
+        self.assertEqual(calls, [("PATCH", "issues/4", {"state": "closed", "state_reason": "duplicate"})])
+
     def test_an_issue_about_something_else_is_left_alone(self):
         other = (2, ["A release failed.", "    <!-- newcomer {} -->"])
         self.assertEqual(self.decide(results(), other), [])
@@ -112,7 +121,7 @@ class IssueTests(unittest.TestCase):
                 return ""
             self.assertIn('.user.login == "github-actions[bot]"', options[-1])
             body = newcomer.describe({FEDORA: {"demo": ""}}, LINK)
-            return json.dumps({"number": 3, "body": body}) + "\n" if route.startswith("issues?") else ""
+            return json.dumps({"number": 3, "body": body, "comments": 0}) + "\n" if route.startswith("issues?") else ""
 
         with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
                 patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
@@ -150,8 +159,96 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_a_result_file_that_cannot_be_read_does_not_silence_the_report(self):
+        calls, log = [], io.StringIO()
+
+        def github(route, *options, **more):
+            if "input" in more:
+                calls.append((route, json.loads(more["input"])))
+            return ""
+
+        with tempfile.TemporaryDirectory() as room, \
+                patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                contextlib.redirect_stdout(log):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                if row["system"] == FEDORA:
+                    (folder / "result.json").mkdir()
+                else:
+                    (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+            ((route, issue),) = calls
+            self.assertEqual(route, "issues")
+            self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+            self.assertEqual(issue["body"].count("### "), 1)
+            self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
+    def test_a_result_symlink_pointing_outside_the_folder_is_not_read(self):
+        calls, log = [], io.StringIO()
+
+        def github(route, *options, **more):
+            if "input" in more:
+                calls.append((route, json.loads(more["input"])))
+            return ""
+
+        with tempfile.TemporaryDirectory() as room, tempfile.TemporaryDirectory() as other, \
+                patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                contextlib.redirect_stdout(log):
+            outside = Path(other) / "result.json"
+            outside.write_text(json.dumps({"system": FEDORA, "failed": {}}), encoding="utf-8")
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                if row["system"] == FEDORA:
+                    (folder / "result.json").symlink_to(outside)
+                else:
+                    (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+            ((route, issue),) = calls
+            self.assertEqual(route, "issues")
+            self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+            self.assertEqual(issue["body"].count("### "), 1)
+            self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
+    def test_a_result_symlink_loop_does_not_silence_the_report(self):
+        calls, log = [], io.StringIO()
+
+        def github(route, *options, **more):
+            if "input" in more:
+                calls.append((route, json.loads(more["input"])))
+            return ""
+
+        with tempfile.TemporaryDirectory() as room, \
+                patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                contextlib.redirect_stdout(log):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                if row["system"] == FEDORA:
+                    loop = folder / "result.json"
+                    loop.symlink_to("result.json")
+                else:
+                    (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            real_resolve = Path.resolve
+
+            def resolve(path, *args, **kwargs):
+                if path == loop:
+                    raise RuntimeError(f"Symlink loop from {path!r}")
+                return real_resolve(path, *args, **kwargs)
+
+            with patch.object(Path, "resolve", resolve):
+                newcomer.main(["report", room])
+            ((route, issue),) = calls
+            self.assertEqual(route, "issues")
+            self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+            self.assertEqual(issue["body"].count("### "), 1)
+            self.assertIn(f"Cannot read {loop}", log.getvalue())
+
     def test_a_malformed_result_file_does_not_silence_the_report(self):
-        for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]})): 
+        for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]}),
+                    json.dumps({"system": FEDORA, "failed": {"invented": "log"}}),
+                    json.dumps({"system": FEDORA, "failed": {"demo": None}})): 
             calls, log = [], io.StringIO()
 
             def github(route, *options, **more):
@@ -182,7 +279,8 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(newcomer.written("issues?"), expected)
 
     def test_threads_after_the_issue_in_use_are_not_read(self):
-        rows = ((2, "<!-- newcomer {} -->"), (3, "A release failed."))
+        rows = [(2, "<!-- newcomer {} -->"), (3, "A release failed.")]
+        rows += [(number, "<!-- newcomer {} -->") for number in range(4, 15)]
         calls = []
 
         def github(route, *options, **more):
@@ -204,6 +302,7 @@ class IssueTests(unittest.TestCase):
             newcomer.main(["report", room])
         self.assertEqual(calls.count("issues/2/comments?per_page=100"), 1)
         self.assertEqual(calls.count("issues/3/comments?per_page=100"), 0)
+        self.assertEqual(sum(route.endswith("/comments?per_page=100") for route in calls), 1)
 
     def test_threads_of_issues_about_something_else_are_not_read(self):
         rows = [{"number": number, "body": "A release failed."} for number in (2, 3, 4)]
@@ -261,8 +360,10 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
 
-    def test_comments_are_not_read_when_closing_issues(self):
+    def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
+        empty = newcomer.state({})
+        comment = f"<!-- newcomer {empty} -->\nEverything works again."
         issues = [{"number": n, "body": f"<!-- newcomer {old} -->", "comments": 900} for n in (3, 4)]
         comment_reads, sent = [], []
 
@@ -273,6 +374,8 @@ class IssueTests(unittest.TestCase):
             if route.startswith("issues?"):
                 return "\n".join(map(json.dumps, issues))
             comment_reads.append(route)
+            if route.endswith("comments?page=9&per_page=100"):
+                return json.dumps({"body": comment}) + "\n"
             return ""
 
         with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
@@ -282,8 +385,41 @@ class IssueTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             newcomer.main(["report", room])
-        self.assertEqual(comment_reads, [])
-        self.assertEqual(sent, ["issues/3/comments", "issues/3", "issues/4/comments", "issues/4"])
+        self.assertEqual(comment_reads, ["issues/3/comments?page=9&per_page=100",
+                                         "issues/4/comments?page=9&per_page=100"])
+        self.assertEqual(sent, ["issues/3", "issues/4"])
+
+    def test_open_issues_from_others_are_filtered_on_github(self):
+        old = newcomer.state({FEDORA: {"demo": ""}})
+        issue = {"number": 3, "body": f"<!-- newcomer {old} -->", "comments": 0}
+        pages, read, sent = 0, 0, []
+
+        def github(route, *options, **more):
+            nonlocal pages, read
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                query = parse_qs(urlsplit(route).query)
+                if query.get("creator") == [newcomer.BOT]:
+                    pages += 1
+                    read += 1
+                else:
+                    pages += 11
+                    read += 1001
+                return json.dumps(issue) + "\n"
+            self.fail(route)
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(pages, 1)
+        self.assertEqual(read, 1)
+        self.assertEqual(sent, ["issues/3/comments", "issues/3"])
 
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []
@@ -295,6 +431,40 @@ class IssueTests(unittest.TestCase):
         with patch.object(newcomer, "github", github):
             self.assertEqual(newcomer.written("issues?state=open&direction=asc&"), [])
         self.assertIn(".pull_request == null", seen[0])
+
+    def test_report_explains_when_github_run_id_is_missing(self):
+        for env in ({}, {"GITHUB_RUN_ID": ""}):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
+                message = newcomer.main(["report", room])
+                self.assertIn("GITHUB_RUN_ID", message)
+                self.assertIn("GitHub Actions run ID", message)
+
+    def test_report_explains_when_folder_is_not_a_directory(self):
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
+            file = Path(room) / "result.json"
+            file.write_text("{}", encoding="utf-8")
+            for bad in (Path(room) / "missing", file):
+                with self.subTest(bad=bad):
+                    message = newcomer.main(["report", str(bad)])
+                    self.assertIn(str(bad), message)
+                    self.assertIn("not a directory", message)
+
+    def test_report_explains_when_github_cannot_be_reached(self):
+        errors = (
+            FileNotFoundError(2, "No such file or directory", "gh"),
+            newcomer.subprocess.TimeoutExpired(["gh"], 60),
+            newcomer.subprocess.CalledProcessError(1, ["gh"]),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    patch.object(newcomer, "github", side_effect=error):
+                message = newcomer.main(["report", room])
+                self.assertIn("Cannot reach GitHub:", message)
+                self.assertIn(str(error), message)
 
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
@@ -371,6 +541,23 @@ class PersonTests(unittest.TestCase):
         self.assertIn("Cannot get ready", failed["result"])
         self.assertIn("No such file or directory", failed["result"])
 
+    def test_a_process_left_running_does_not_fail_a_finished_command(self):
+        script = ("import subprocess, sys; "
+                  "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']); print('done')")
+        with patch.object(newcomer, "SECONDS", 4), contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start(sys.executable, "-c", script)
+        self.assertEqual((code, out.strip()), (0, "done"))
+        self.assertNotIn("It took more than", log)
+
+    def test_command_output_cannot_run_github_actions_workflow_commands(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _, _, log = newcomer.start(sys.executable, "-c", 'print("::error::bad\n  ::add-mask::secret\nx ##[add-mask]old")')
+        self.assertIn("::error::bad", log)
+        self.assertNotIn("::", out.getvalue())
+        self.assertIn("##[add-mask]old", log)
+        self.assertNotIn("##[", out.getvalue())
+
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
         self.assertIn("no room", self.tried()["install"])
@@ -383,6 +570,24 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(list(failed), ["install"])
         self.assertIn("It exited 0, and nothing is at ~/.local/bin/spool", failed["install"])
         self.assertIn("The line has to put the program there.", failed["install"])
+
+    def test_a_failed_install_is_not_read(self):
+        self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool; exit 1'
+        reads = []
+        real_start = newcomer.start
+
+        def counted(*argv, **options):
+            if newcomer.LOOK in argv:
+                reads.append(argv)
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", counted):
+            self.assertEqual(list(self.tried()), ["install"])
+        self.assertEqual(len(reads), 0)
+
+    def test_an_installer_that_leaves_a_directory_is_an_install_failure(self):
+        self.installer = "mkdir -p ~/.local/bin; mkdir ~/.local/bin/spool"
+        self.assertEqual(list(self.tried()), ["install"])
 
     def test_what_is_installed_gets_no_token_and_cannot_steer_the_job(self):
         steers = self.root / "steers"
@@ -423,6 +628,57 @@ class PersonTests(unittest.TestCase):
                 failed = self.tried()
                 self.assertEqual(list(failed), ["app"])
                 self.assertIn(says, failed["app"])
+
+    def test_a_failed_app_install_is_not_read(self):
+        self.app = f"{APP}; exit 1"
+        reads = []
+        real_start = newcomer.start
+
+        def counted(*argv, **options):
+            if newcomer.LOOK in argv and newcomer.MAC in argv:
+                reads.append(argv)
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", counted):
+            self.assertEqual(list(self.tried()), ["app"])
+        self.assertEqual(len(reads), 0)
+
+
+class LookTests(unittest.TestCase):
+    def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
+        data = bytes(11 * 2**16 + 1)
+        with tempfile.TemporaryDirectory() as room:
+            path = Path(room) / "spool"
+            path.write_bytes(data)
+            sizes = []
+            real_open = open
+
+            class Counted:
+                def __init__(self, opened):
+                    self.opened = opened
+
+                def read(self, size=-1):
+                    sizes.append(size)
+                    return self.opened.read(size)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    self.opened.close()
+
+            def opening(file, mode="r", *args, **kwargs):
+                opened = real_open(file, mode, *args, **kwargs)
+                return Counted(opened) if str(file) == str(path) and mode == "rb" else opened
+
+            out = io.StringIO()
+            with patch("builtins.open", opening), patch.object(sys, "argv", ["look", str(path)]), \
+                    contextlib.redirect_stdout(out):
+                exec(newcomer.LOOK, {})
+            told = json.loads(out.getvalue())
+        self.assertEqual(told[2], hashlib.sha256(data).hexdigest())
+        self.assertGreater(len(data), 10 * 2**16)
+        self.assertEqual([size for size in sizes if not 0 < size <= 2**16], [])
 
 
 class WorkflowTests(unittest.TestCase):

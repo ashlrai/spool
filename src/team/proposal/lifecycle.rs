@@ -318,7 +318,7 @@ impl Hub<'_> {
         ensure_ready(p.status, ready)?;
         ensure!(
             expected.is_none() || p.review_sha256.as_deref() == expected,
-            "a verified, current proposal is required"
+            "review_sha256 does not match; run proposal review and pass its review_sha256"
         );
         let sub = p.submission.as_ref().context("missing edits")?;
         let review = review::inspect(self.pool, self.state, &offer.mission_path, offer, sub)?;
@@ -372,12 +372,15 @@ impl Hub<'_> {
     }
 
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
-        ensure!(pin(expected), "review required or already attempted");
+        ensure!(
+            pin(expected),
+            "review_sha256 does not match; run proposal review and pass its review_sha256"
+        );
         ensure!(key(id), "invalid proposal ID");
         let (before, review) = self.inspect(id, &[Status::Submitted], None)?;
         ensure!(
             review.digest() == expected,
-            "review required or already attempted"
+            "review_sha256 does not match; run proposal review and pass its review_sha256"
         );
         let _tools = crate::upkeep::using_tools(self.state)?;
         let _lease = self.lease(id)?;

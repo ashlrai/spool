@@ -154,8 +154,7 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
             let raw = value.as_ref().and_then(|v| v.get("name"));
             let name = raw
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty() && fits(name))
+                .filter(|name| !name.trim().is_empty() && fits(name))
                 .map(str::to_owned);
             if check && raw.is_some_and(|v| !v.is_null() && !v.is_string()) {
                 let _ = write(&file, &pool, None);

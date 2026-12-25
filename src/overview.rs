@@ -196,6 +196,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                     || windows.all(|id| {
                         let window = &usage["windows"][id];
                         window["observed_remaining_bps"] != 0
+                            && window["doubt"].is_null()
                             && window["recovery"]["state"] != "pending"
                     }))
         }),

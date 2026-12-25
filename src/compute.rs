@@ -63,8 +63,8 @@ pub(crate) enum Pressure {
     Unknown,
 }
 
-fn plain_label(value: &Option<String>) -> bool {
-    value.as_deref().is_none_or(|text| {
+fn plain_label(value: Option<&str>) -> bool {
+    value.is_none_or(|text| {
         let lower = text.to_ascii_lowercase();
         !text.is_empty()
             && text.len() <= 80
@@ -182,9 +182,12 @@ impl Sample {
                 .as_deref()
                 .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             && self.model_servers.len() <= 16
-            && self.model_servers.iter().all(|s| s.name.len() <= 64)
-            && plain_label(&self.model)
-            && plain_label(&self.processor)
+            && self
+                .model_servers
+                .iter()
+                .all(|s| s.name.len() <= 64 && plain_label(Some(s.name.as_str())))
+            && plain_label(self.model.as_deref())
+            && plain_label(self.processor.as_deref())
     }
     pub(crate) fn live_metrics(&self, at: u64) -> Option<serde_json::Map<String, Value>> {
         if !self.fresh(at) {
@@ -212,6 +215,24 @@ impl Sample {
         at.checked_sub(self.observed_at)
             .is_some_and(|age| age <= FRESH)
     }
+
+    fn recent(&self, at: u64) -> bool {
+        at.checked_sub(self.observed_at)
+            .is_some_and(|age| age <= 120)
+    }
+
+    fn crowded(&self, at: u64) -> bool {
+        self.recent(at)
+            && (self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
+                || self
+                    .load_1m
+                    .is_some_and(|load| load > f64::from(self.cpu_threads))
+                || matches!(
+                    self.memory_pressure,
+                    Pressure::Elevated | Pressure::Critical
+                )
+                || self.on_battery == Some(true))
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -228,8 +249,9 @@ impl Machine {
     }
     /// Not older than two rounds of a shift, which takes a sample every minute.
     fn recent(&self, at: u64) -> Option<&Sample> {
-        let last = self.trend.last().filter(|_| !self.scan_failed);
-        last.filter(|s| at.saturating_sub(s.observed_at) <= 120)
+        self.trend
+            .last()
+            .filter(|s| !self.scan_failed && s.recent(at))
     }
     fn receive(&mut self, reading: Option<Sample>, at: u64) {
         self.scan_failed = true;
@@ -308,8 +330,71 @@ impl Machine {
         let full_at = (hourly > 0)
             .then(|| left * 3600 / hourly)
             .filter(|ahead| *ahead < 7 * 86_400)
-            .map(|ahead| last.observed_at + ahead as u64);
+            .and_then(|ahead| last.observed_at.checked_add(ahead as u64));
         Some(json!({"bytes_per_hour":i64::try_from(hourly).ok()?,"full_at":full_at}))
+    }
+}
+
+/// The newest sample of each computer, so routing does not read the whole trend.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Routing {
+    #[serde(deserialize_with = "unique_map")]
+    machines: Map<Sample>,
+}
+impl Routing {
+    fn file_for(history: &Path) -> Option<PathBuf> {
+        let name = history.file_name()?.to_str()?;
+        let hash = name.strip_prefix("compute-")?.strip_suffix(".json")?;
+        Some(history.with_file_name(format!("routing-{hash}.json")))
+    }
+    fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
+        let history = History::path(state, pool)?;
+        Self::file_for(&history).ok_or_else(|| anyhow!("invalid machine history path"))
+    }
+    fn load(file: &Path) -> Result<Self> {
+        let meta = match fs::symlink_metadata(file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            meta.is_file() && meta.len() <= 256 * 1024,
+            "invalid routing cache"
+        );
+        let data: Self = read(file).map_err(|_| anyhow!("invalid routing cache"))?;
+        ensure!(
+            data.machines.len() <= 65 && data.machines.values().all(Sample::valid),
+            "invalid routing cache"
+        );
+        Ok(data)
+    }
+    fn save(file: &Path, history: &History) -> Result<()> {
+        let machines = history
+            .machines
+            .iter()
+            .filter_map(|(host, machine)| {
+                machine
+                    .trend
+                    .last()
+                    .map(|sample| (host.clone(), sample.clone()))
+            })
+            .collect();
+        let routing = Self { machines };
+        let current = Self::load(file)
+            .ok()
+            .and_then(|saved| serde_json::to_vec(&saved).ok());
+        if Some(serde_json::to_vec(&routing)?) != current {
+            save(file, &routing)?;
+        }
+        Ok(())
+    }
+    fn crowded(&self, host: &str, at: u64) -> bool {
+        self.machines
+            .get(host)
+            .is_some_and(|sample| sample.crowded(at))
     }
 }
 
@@ -365,6 +450,16 @@ impl History {
     }
     /// The computers that had no room for more work a moment ago.
     pub(crate) fn all_crowded(state: &Path, pool: &Pool, at: u64) -> BTreeSet<String> {
+        let routing = Routing::path(state, pool).ok().and_then(|file| {
+            fs::symlink_metadata(&file)
+                .ok()
+                .filter(|meta| meta.is_file())
+                .and_then(|_| Routing::load(&file).ok())
+        });
+        if let Some(seen) = routing {
+            let hosts = seen.machines.keys().filter(|host| seen.crowded(host, at));
+            return hosts.cloned().collect();
+        }
         let seen = Self::for_route(state, pool).unwrap_or_default();
         let hosts = seen.machines.keys().filter(|host| seen.crowded(host, at));
         hosts.cloned().collect()
@@ -374,14 +469,7 @@ impl History {
     /// every minute.
     fn crowded(&self, host: &str, at: u64) -> bool {
         let last = self.machines.get(host).and_then(|m| m.trend.last());
-        let last = last.filter(|s| at.saturating_sub(s.observed_at) <= 120);
-        last.is_some_and(|s| {
-            s.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
-                || s.load_1m
-                    .is_some_and(|load| load > f64::from(s.cpu_threads))
-                || matches!(s.memory_pressure, Pressure::Elevated | Pressure::Critical)
-                || s.on_battery == Some(true)
-        })
+        last.is_some_and(|s| s.crowded(at))
     }
     /// The most that the only model server of a computer lately held in memory. With
     /// several, nobody can tell which one has the model.
@@ -418,13 +506,35 @@ pub(crate) fn here() -> Option<Sample> {
 
 /// A new sample of each computer, with the time when it arrived.
 type Readings = Map<(Option<Sample>, u64)>;
-fn measure(pool: &Pool, hosts: &[String]) -> Readings {
-    fleet::parallel(hosts, |host| {
-        let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
+fn sample_hosts(pool: &Pool, hosts: &[String]) -> (Readings, Map<String>) {
+    let raw = fleet::parallel(hosts, |host| {
+        let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000);
         // `spool upkeep` knows more about these, and an older Spool could not
         // read it back.
         (s.map(|s| Sample { spool: None, ..s }), now())
-    })
+    });
+    let mut readings = Map::new();
+    let mut errors = Map::new();
+    for (host, (result, at)) in raw {
+        let sample = match result {
+            Ok(sample) if sample.current(at) => Some(sample),
+            Ok(sample) => {
+                let reason = if sample.valid() {
+                    "machine clock is out of range"
+                } else {
+                    "invalid machine sample"
+                };
+                errors.insert(host.clone(), reason.to_owned());
+                None
+            }
+            Err(error) => {
+                errors.insert(host.clone(), format!("{error:#}"));
+                None
+            }
+        };
+        readings.insert(host, (sample, at));
+    }
+    (readings, errors)
 }
 // The lock is held only here. A shift, the app and a person sample side by side.
 fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
@@ -440,16 +550,19 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
         if serde_json::to_vec(&h).ok() != before {
             save(file, &h)?;
         }
+        if let Some(routing) = Routing::file_for(file) {
+            let _ = Routing::save(&routing, &h);
+        }
         Ok(())
     });
     (h, saved.err().map(|e| format!("{e:#}")))
 }
 /// One new sample. It counts also when a full disk has no room to keep it.
 pub(crate) fn reading(pool: &Pool, state: &Path, host: &str) -> Option<Sample> {
-    let readings = measure(pool, &[host.to_owned()]);
-    let (sample, at) = readings.get(host).cloned()?;
+    let readings = sample_hosts(pool, &[host.to_owned()]).0;
+    let sample = readings.get(host).cloned()?.0;
     let _ = History::path(state, pool).map(|file| keep(&file, readings));
-    sample.filter(|s| s.current(at))
+    sample
 }
 
 pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
@@ -529,15 +642,24 @@ fn lent(there: &There, named: bool, last: Option<&Sample>) -> Value {
     json!({"does":does,"could_take":could_take,"last_hour":last_hour})
 }
 
+fn refresh_hint(host: &str) -> String {
+    match host {
+        fleet::LOCAL => "run compute --refresh".to_owned(),
+        _ => format!("run compute --host {host} --refresh"),
+    }
+}
+
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
-    let (mut history, unsaved) = if refresh {
+    let (mut history, unsaved, errors) = if refresh {
         // A full disk has no room to keep them, but they are still true.
-        keep(&file, measure(pool, &hosts))
+        let (readings, errors) = sample_hosts(pool, &hosts);
+        let (history, unsaved) = keep(&file, readings);
+        (history, unsaved, errors)
     } else {
         let h = History::load(&file)
             .map_err(|error| anyhow!("{error:#}; run compute --refresh to start a new history"))?;
-        (h, None)
+        (h, None, Map::new())
     };
     let at = now();
     let helpers = fleet::checkers(pool);
@@ -561,6 +683,14 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         share["cpu_busy_bps"] = json!(m.recent(at).and_then(|s| s.cpu_busy_bps));
         let mut row = json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
             "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()});
+        if m.scan_failed {
+            let next = refresh_hint(&host);
+            let reason = match errors.get(&host) {
+                Some(reason) => format!("machine scan failed: {reason}; {next}"),
+                None => format!("last machine scan did not finish; {next}"),
+            };
+            row["scan_error"] = json!(reason);
+        }
         if let Some((row, share)) = row.as_object_mut().zip(share.as_object_mut()) {
             row.append(share);
         }
@@ -569,7 +699,9 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
     let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines,
         "spool":cores::report()});
     if let Some(error) = unsaved {
-        view["history_error"] = json!(error);
+        view["history_error"] = json!(format!(
+            "machine history could not be saved: {error}; refresh results were not kept; after the cause is fixed, run the same command again"
+        ));
     }
     Ok(view)
 }

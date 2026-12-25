@@ -4,6 +4,7 @@ Input comes from the scoped Usage dialog. This process never changes an
 account or reads a browser profile. Meter arithmetic lives in dashboard.py.
 """
 import json
+import os
 import re
 import runpy
 import sys
@@ -17,7 +18,12 @@ ROOT = Path(__file__).resolve().parent
 METER = runpy.run_path(str(ROOT / "dashboard.py"))
 require = METER["require"]
 
+MONTHS = {name: number for number, name in enumerate(
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
 
+
+@lru_cache(maxsize=64)
 def plain_spaces(text):
     """Browsers may show a no-break space, such as before AM or PM."""
     return re.sub("[\u00a0\u202f]", " ", text)
@@ -29,12 +35,18 @@ def _claude_meter(text):
 
 
 @lru_cache(maxsize=64)
-def _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific):
+def _zone(name):
+    return ZoneInfo(name)
+
+
+@lru_cache(maxsize=64)
+def _resolve_year(year, stamp, tz, zone):
     try:
-        local = datetime.strptime(
-            f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
-        )
-        if not pacific and tz not in METER["zone_names"](local, zone):
+        month = MONTHS.get(stamp[:3], 0)
+        local = datetime.strptime(f"{year} {month} {stamp[4:-3]}", "%Y %m %d %I:%M")
+        hour = local.hour % 12 + (12 if stamp.endswith("PM") else 0)
+        local = local.replace(hour=hour)
+        if tz and tz not in METER["zone_names"](local, zone):
             return None
         return METER["timestamp"](local, zone)
     except ValueError:
@@ -52,20 +64,25 @@ def end_time(label, zone, now, *, pacific=False):
     day, hour, minutes, am_pm, tz = parts.groups()
     if pacific:
         require(tz == "PT")
-        zone = ZoneInfo("America/Los_Angeles")
+        zone, tz = _zone("America/Los_Angeles"), None
     else:
         require(minutes is not None)
+    stamp = f"{day} {hour}{minutes or ':00'} {am_pm}"
     first = datetime.fromtimestamp(now, zone)
     resolved = True
     passed = False
     for year in [first.year, first.year + 1]:
-        end = _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific)
+        end = _resolve_year(year, stamp, tz, zone)
         if end is None:
             resolved = False
         elif now < end <= now + 100 * 86400:
             return end
-        elif end <= now:
+        elif now < end:
+            break
+        else:
             passed = True
+    if day == "Feb 29" and not (resolved or passed):
+        resolved = _resolve_year(2024, stamp, tz, zone) is not None
     require(resolved or passed)
     raise ValueError("date not within 100 days")
 
@@ -73,11 +90,13 @@ def end_time(label, zone, now, *, pacific=False):
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
-    require(type(panel["timezone"]) is str and 1 <= len(panel["timezone"]) <= 96)
-    require(panel["timezone"].isprintable())
-    # ZoneInfo's own path check lets "../_/name" leave the time zone folder.
-    require(".." not in panel["timezone"] and "\\" not in panel["timezone"])
-    zone = ZoneInfo(panel["timezone"])
+    tz = panel["timezone"]
+    require(type(tz) is str and 1 <= len(tz) <= 96 and tz.isprintable())
+    # ZoneInfo's own path check lets "../_/name" leave the time zone folder, and
+    # "." or empty parts, as in "./America/New_York", open a zone under another name.
+    # Drive syntax such as "C:/name" can leave the folder on Windows.
+    require(all(tz.split("/")) and "." not in tz and "\\" not in tz and ":" not in tz)
+    zone = _zone(tz)
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)
     keys = {}
@@ -129,16 +148,40 @@ def parse(panel, now):
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) > 1:
+            sys.exit("adapters/offers.py reads JSON from standard input and takes no arguments. "
+                     "Pipe the Usage dialog labels to stdin.")
         raw = sys.stdin.buffer.read(8193)
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
-        print(json.dumps(parse(json.loads(raw), int(time.time())), separators=(",", ":")))
+        offer = json.loads(raw)
+        if not isinstance(offer, dict):
+            sys.exit("Claude offer labels were not a JSON object. "
+                     "Pipe the Usage dialog object itself to standard input.")
+        output = json.dumps(parse(offer, int(time.time())), separators=(",", ":"))
+        try:
+            print(output)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            raise
+        except OSError:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+            sys.exit("Claude offer output could not be written. "
+                     "Check the output destination and run the command again.")
     except (json.JSONDecodeError, UnicodeDecodeError):
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit("Claude offer output could not be written because the output reader closed. "
+                 "Run the command again.")
     except Exception as exc:
         if exc.args == ("date not within 100 days",):
             sys.exit("A Claude offer date is not within the next 100 days in this time zone. "

@@ -721,6 +721,24 @@ fn mix_does_not_save_a_shared_balance_for_a_spent_consumer() {
 }
 
 #[test]
+fn mix_does_not_save_a_shared_balance_for_a_team_over_its_slots() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":100}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+    f.pool["resources"]["c"] = f.pool["resources"]["b"].clone();
+    f.pool["resources"]["d"] = f.pool["resources"]["b"].clone();
+    f.pool["actions"]["b"] = json!({"readers":["c","d"],"writer":"b"});
+    let report = f.cli(&["usage", "--pace"]);
+    let mix = &report["pace"]["mix"];
+    assert_eq!(mix["windows"]["week"], json!({"budget":100,"planned":100}));
+    assert_eq!(mix["calls"], json!({"a":100}));
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn mix_does_not_save_a_shared_balance_for_a_team_that_loses_a_reader() {
     let mut f = Fleet::new();
     f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":100}});

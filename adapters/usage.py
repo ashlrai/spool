@@ -13,6 +13,7 @@ from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 import time
 
 
@@ -39,7 +41,11 @@ class Reason(Exception):
     it never holds anything that a provider sent."""
 
 
-def emit(text):
+class Arguments(ValueError):
+    """The command line is invalid. Never repeat it: it may hold private data."""
+
+
+def emit(text, code=1):
     """Write the one line of output. A reader that stopped waiting, as Spool
     may after a late CLI, gets neither shutdown noise nor another exit code."""
     try:
@@ -49,17 +55,23 @@ def emit(text):
             devnull = os.open(os.devnull, os.O_WRONLY)
             os.dup2(devnull, sys.stdout.fileno())
             os.close(devnull)
-        sys.exit("No observation. Writing to standard output failed.")
+        print("No observation. Writing to standard output failed.", file=sys.stderr)
+        sys.exit(code)
 
 
 def refuse(reason, code=1):
-    emit(json.dumps({"version": 1, "reason": str(reason)}))
+    emit(json.dumps({"version": 1, "reason": str(reason)}), code)
     return code
 
 
 def require(condition):
     if not condition:
         raise ValueError()
+
+
+def require_args(condition):
+    if not condition:
+        raise Arguments()
 
 
 def unique(pairs):
@@ -94,14 +106,17 @@ def remaining_bps(value, *, fraction=False):
     return int(exact * 10000 if fraction else 10000 - exact * 100)
 
 
+_STAMP = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:\.[0-9]{1,9})?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+@lru_cache(maxsize=64)
 def reset_seconds(text):
     # Absolute RFC 3339 timestamps only. A countdown in an old snapshot
     # would incorrectly extend the window if added to the current time.
-    match = re.fullmatch(
-        r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
-        r"(?:\.[0-9]{1,9})?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
-        text,
-    )
+    match = _STAMP.fullmatch(text)
     require(match)
     date, clock, offset = match.groups()
     if offset[0] in "Zz":
@@ -270,13 +285,16 @@ def agy_reading(bucket, disabled, now):
     return result
 
 
+_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
+
+
 def agy_inventory(data, now):
     groups = agy_groups(data)
     require(1 <= len(groups) <= 32)
     rows = []
     for group in groups:
         name = group["name"]
-        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&/-]{0,95}", name))
+        require(_GROUP.fullmatch(name))
         require(name == name.strip())
         disabled = group.get("disabled", False)
         require(type(disabled) is bool)
@@ -304,12 +322,12 @@ def mappings_for(provider, mappings):
     targets = set()
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
-        require(source and source.isprintable() and source not in result)
-        require(_TARGET.fullmatch(target) and target not in targets)
-        require(allowed is None or source in allowed)
+        require_args(source and source.isprintable() and source not in result)
+        require_args(_TARGET.fullmatch(target) and target not in targets)
+        require_args(allowed is None or source in allowed)
         result[source] = target
         targets.add(target)
-    require(result)
+    require_args(result)
     return result
 
 
@@ -332,8 +350,8 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         require(isinstance(limits, dict))
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
-        observed = min(now, limits["observedAtMs"] // 1000)
-        require(observed > 0)
+        observed = limits["observedAtMs"] // 1000
+        require(0 < observed <= now)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
     require(isinstance(limits, dict))
@@ -377,11 +395,11 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     return result
 
 
-def reply(raw):
+def reply(raw, *, codex=True):
     frame = decode(raw)
     require(isinstance(frame, dict))
     error = frame.get("error")
-    if isinstance(error, dict) and str(error.get("message")).endswith(
+    if codex and isinstance(error, dict) and str(error.get("message")).endswith(
         "authentication required to read rate limits"
     ):
         raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
@@ -394,11 +412,15 @@ def read_muse(child):
     """What is left of Meta's plan, which costs no prompt. Asking for it is an
     experimental part of Meta's protocol, so the client has to say that it knows."""
     send, ask = rpc_client(
-        child, MAX_BYTES, reply, require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
+        child, MAX_BYTES, lambda raw: reply(raw, codex=False), require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
     )
     ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
     send("initialized")
     return ask("usage/refresh", 2, {}), {}
+
+
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+_EFFORT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 
 
 def read_codex(child, *, want_models=True):
@@ -419,15 +441,16 @@ def read_codex(child, *, want_models=True):
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
-                require(isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", model))
-                require(isinstance(effort, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", effort))
+                require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
-                require(all(isinstance(level, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", level) for level in levels))
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours.
-                uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
+                efforts = [level for level in levels if level not in ("ultra", "persistent")]
+                require(effort not in ("ultra", "persistent"))
+                require(all(isinstance(level, str) and _EFFORT.fullmatch(level) for level in (effort, *efforts)))
+                uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
                 if row.get("isDefault") is True:
@@ -436,30 +459,46 @@ def read_codex(child, *, want_models=True):
     return limits, models
 
 
-def agy_models(binary, cwd, env):
-    """The models in the group that Spool reads the limits of. Others of Antigravity
-    draw from a group of their own. The effort is a part of each name."""
-    child = subprocess.Popen(
-        [binary, "models"],
+def spawn(command, cwd, env, *, pipe=False):
+    return subprocess.Popen(
+        command,
         cwd=cwd,
         env=env,
         start_new_session=not WINDOWS,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
+
+
+_AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+
+
+def agy_models(binary, cwd, env, timeout=10):
+    """The models in the group that Spool reads the limits of. Others of Antigravity
+    draw from a group of their own. The effort is a part of each name."""
+    child = spawn([binary, "models"], cwd, env)
+
+    def expire():
+        # A read has no timeout of its own, so after ten seconds end the CLI instead.
+        with suppress(OSError):
+            if WINDOWS:
+                child.kill()
+            else:
+                os.killpg(child.pid, signal.SIGKILL)
+
+    timer = Timer(timeout, expire)
+    timer.start()
     try:
         said = child.stdout.read(MAX_BYTES + 1)
-        require(len(said) <= MAX_BYTES and child.wait(timeout=10) == 0)
+        require(len(said) <= MAX_BYTES and child.wait() == 0)
     finally:
+        timer.cancel()
+        timer.join()
         stop(child)
-    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said.decode())
+    names = _AGY_MODEL.findall(said.decode())
     names = [name for name in names if "orchestrator" not in name]
     return {name: {"model": name, "place": place} for place, name in enumerate(names)}
-
-
-def deadline(*_):
-    raise TimeoutError()
 
 
 def not_started(name):
@@ -470,15 +509,18 @@ def stop(child):
     # Let app-server shut down on EOF before escalating. A hung process
     # may have children holding a pipe, so signal the private process group.
     if child.stdin:
-        with suppress(BrokenPipeError):
+        with suppress(OSError):
             child.stdin.close()
-    child.stdout.close()
+    with suppress(OSError):
+        child.stdout.close()
     if WINDOWS:
         try:
             child.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=1)
+            with suppress(OSError):
+                child.kill()
+            with suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=1)
         return
     def group_exists():
         child.poll()
@@ -512,50 +554,43 @@ def fetch(provider, timeout, *, want_models=True):
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
     if not env["PATH"]:
         not_started(provider)
+    # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
+    binary = shutil.which(command[0] + (".exe" if WINDOWS else ""), path=env["PATH"])
+    if binary is None:
+        not_started(provider)
+    # A relative lookup can resolve into an untrusted folder.
+    require(os.path.isabs(binary) and (not WINDOWS or binary.lower().endswith(".exe")))
+    command[0] = binary
     if WINDOWS:
-        # Keep shell launchers out of the trusted native command path.
-        binary = shutil.which(command[0] + ".exe")
-        if binary is None:
-            not_started(provider)
-        # The lookup tries the current folder first, which may be untrusted.
-        require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
-        command[0] = binary
         env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
         env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
     if not env["HOME"]:
         raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
     if WINDOWS and not env["SYSTEMROOT"]:
         raise Reason("SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI.")
-    require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         try:
-            child = subprocess.Popen(
-                command,
-                env=env,
-                cwd=cwd,
-                start_new_session=not WINDOWS,
-                stdin=subprocess.PIPE if read else subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
+            child = spawn(command, cwd, env, pipe=bool(read))
         except OSError:
             not_started(provider)
         # One deadline for the entire exchange, including slow output.
         # Spool's Windows job also supervises the CLI's descendants.
+        deadline = time.monotonic() + timeout
+        expired = []
         if WINDOWS:
-            from threading import Event, Timer
-
-            expired = Event()
-
             def expire():
-                expired.set()
+                expired.append(1)
                 with suppress(OSError):
                     child.kill()
 
             timer = Timer(timeout, expire)
             timer.start()
         else:
-            signal.signal(signal.SIGALRM, deadline)
+            def expire(*_):
+                expired.append(1)
+                raise TimeoutError()
+
+            signal.signal(signal.SIGALRM, expire)
             signal.alarm(timeout)
         try:
             if read:
@@ -563,8 +598,10 @@ def fetch(provider, timeout, *, want_models=True):
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
             if want_models and os.environ.get("SPOOL_MODELS"):
-                with suppress(Exception):  # The limits count without it.
-                    models = agy_models(command[0], cwd, env)
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    with suppress(Exception):  # The limits count without it.
+                        models = agy_models(command[0], cwd, env, min(10, remaining))
             return result, models
         except (Reason, TimeoutError):
             raise
@@ -579,14 +616,15 @@ def fetch(provider, timeout, *, want_models=True):
             else:
                 signal.alarm(0)
             stop(child)
-            if WINDOWS and expired.is_set():
-                deadline()
+            # A model list may swallow the deadline's error. Late is still late.
+            if expired:
+                raise TimeoutError()
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # Never echo unrecognized arguments, which may contain private data.
-        raise ValueError()
+        raise Arguments()
 
 
 def main():
@@ -602,18 +640,21 @@ def main():
     parser.add_argument("--fetch", action="store_true", help="contact Codex, agy or Muse Code for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-30, default 30)")
     args = parser.parse_args()
-    require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
-    require(not args.inventory or args.provider in ("codex", "agy"))
-    require(not args.inventory or args.limit_id in (None, ["codex"]))
-    require((args.group is not None) == (args.provider == "agy" and not args.inventory))
-    require(not args.group or len(args.group) == 1)
-    require(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
+    if args.fetch and args.provider not in ("codex", "agy", "muse"):
+        raise Reason("--fetch works only with codex, agy or muse. Feed this provider's "
+                     "snapshot on standard input without --fetch.")
+    require_args(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
+    require_args(not args.inventory or args.provider in ("codex", "agy"))
+    require_args(not args.inventory or args.limit_id in (None, ["codex"]))
+    require_args((args.group is not None) == (args.provider == "agy" and not args.inventory))
+    require_args(not args.group or len(args.group) == 1)
+    require_args(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
     selected = args.limit_id[0] if args.limit_id else None
     group = args.group[0] if args.group else None
-    require(all(name and name.isprintable() for name in (selected, group) if name is not None))
+    require_args(all(name and name.isprintable() for name in (selected, group) if name is not None))
     mappings = None if args.inventory else mappings_for(args.provider, args.map)
     if args.require_complete:
-        require(args.provider == "codex" and mappings and "primary" in mappings)
+        require_args(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
         data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
@@ -639,6 +680,8 @@ if __name__ == "__main__":
         main()
     except Reason as why:
         sys.exit(refuse(why))
+    except Arguments:
+        sys.exit("No observation. The command line is invalid. Check it with --help.")
     except TimeoutError:
         # With 75 Spool goes on with the last reading until that is too old.
         sys.exit(refuse("The CLI did not answer before the deadline. Check that it is "

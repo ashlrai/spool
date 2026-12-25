@@ -158,6 +158,20 @@ fn portable_path(name: &str) -> bool {
     well_formed && !name.chars().any(char::is_control) && review::visible(name)
 }
 
+fn writable_program(mission: &Mission) -> bool {
+    std::iter::once(&mission.verify)
+        .chain(mission.guards.iter().map(|guard| &guard.verify))
+        .filter_map(|arguments| arguments.first())
+        .filter(|command| command.contains('/'))
+        .any(|command| {
+            let mut command = command.as_str();
+            while let Some(rest) = command.strip_prefix("./") {
+                command = rest;
+            }
+            mission.writable.iter().any(|file| file.as_str() == command)
+        })
+}
+
 fn signature(team: &Team, agent: &str) -> Result<String> {
     ensure!(
         key(agent) && !matches!(agent, OPERATOR | LEADER),
@@ -256,6 +270,10 @@ impl Offer {
         ensure!(
             regular(mission, spec::MAX)? == raw && mission.canonicalize()? == mission_path,
             "mission changed during capture"
+        );
+        ensure!(
+            !writable_program(&snapshot.mission),
+            "a writable file cannot be the verifier program"
         );
         let mut offer = Self {
             id,

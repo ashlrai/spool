@@ -31,6 +31,7 @@ import tarfile
 import tempfile
 from threading import Lock
 import time
+import unicodedata
 from urllib.parse import unquote, urlsplit
 
 
@@ -109,9 +110,12 @@ def version(tool, value):
 
 
 def number(value):
-    parts = [int(part) for part in value.split("-")[0].replace("+", ".").split(".")]
-    while len(parts) > 1 and parts[-1] == 0:
-        parts.pop()
+    base, plus, build = value.split("-")[0].partition("+")
+    parts = [int(part) for part in base.split(".")]
+    while len(parts) < 4:
+        parts.append(0)
+    if plus:
+        parts.append(int(build))
     return tuple(parts)
 
 
@@ -130,10 +134,6 @@ def bounded(path):
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
     return data
-
-
-def read_bounded(stream):
-    return read_upto(stream, LIMIT)
 
 
 def online(step, *args, **options):
@@ -155,7 +155,7 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
-        raw = online(read_bounded, response)
+        raw = online(read_upto, response, LIMIT)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
         return raw
@@ -202,7 +202,7 @@ def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=Fals
 
     try:
         deadline = time.monotonic() + timeout
-        data = b"" if mutate else background(read_bounded, child.stdout).result(timeout=timeout)
+        data = b"" if mutate else background(read_upto, child.stdout, LIMIT).result(timeout=timeout)
         require(
             len(data) <= LIMIT and child.wait(timeout=max(0, deadline - time.monotonic())) == 0,
             "command_failed",
@@ -269,15 +269,23 @@ def brew_version(tool, raw):
     return version(tool, label)
 
 
+def bundle_info(path, tool):
+    try:
+        info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+    except Exception as exc:
+        raise Refusal("invalid_metadata") from exc
+    require(isinstance(info, dict), "invalid_metadata")
+    require(info.get("CFBundleIdentifier") == APPS[tool][1])
+    return info, version(tool, info.get("CFBundleShortVersionString"))
+
+
 def mac_app(tool):
-    title, bundle, _, token = APPS[tool]
+    title, _, _, token = APPS[tool]
     path = MAC_APPS / (title + ".app")
     if not path.exists():
         return None
     require(path.is_dir() and not path.is_symlink())
-    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
-    require(info.get("CFBundleIdentifier") == bundle)
-    current = version(tool, info.get("CFBundleShortVersionString"))
+    _, current = bundle_info(path, tool)
     if token:
         for prefix in BREW_ROOTS:
             folder = prefix / "Caskroom" / token
@@ -294,9 +302,9 @@ def downloaded(install):
     bundle = APPS[install.tool][1]
     caches = HOME / "Library/Caches"
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
+    sparkle = caches / bundle / "org.sparkle-project.Sparkle/Installation"
     # Sparkle unpacks the app. Squirrel also writes down which one it replaces.
-    apps = [(app, app.parent) for app in
-            (caches / bundle / "org.sparkle-project.Sparkle/Installation").glob("*/*/*.app")]
+    apps = [(app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app")]
     with suppress(Exception):
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
@@ -305,17 +313,27 @@ def downloaded(install):
             all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
         )
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
-        if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
-            apps.append((app, order))
+        if (
+            macos_key(str(goal)) == macos_key(str(install.path))
+            and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
+        ):
+            apps.append((app, order, order.parent))
     ready = []
-    for app, mark in apps:
+    roots = {}
+    installed = None
+    with suppress(Exception):
+        installed = number(install.current)
+    for root in dict.fromkeys(root for _, _, root in apps):
+        with suppress(Exception):
+            roots[root] = root.resolve(strict=True)
+    for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            info = plistlib.loads(bounded(app / "Contents/Info.plist"))
-            require(info.get("CFBundleIdentifier") == bundle)
-            new = version(install.tool, info.get("CFBundleShortVersionString"))
-            if number(new) > number(install.current):
-                ready.append((number(new), new, int(mark.stat().st_mtime)))
+            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
+            _, new = bundle_info(app, install.tool)
+            newer = number(new)
+            if installed is not None and newer > installed:
+                ready.append((newer, new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
 
 
@@ -324,13 +342,14 @@ def downloaded(install):
 QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
 function run([id, now]) {
   const all = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id)
-  if (Number(all.count) !== 1) return 'not_open_once'
+  if (Number(all.count) === 0) return 'open_app_before_retry'
+  if (Number(all.count) !== 1) return 'close_extra_instances_before_retry'
   const front = $.NSWorkspace.sharedWorkspace.frontmostApplication, app = all.objectAtIndex(0)
   if (!now) {
     if ($.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF) < 300) return 'person_at_work'
     if (!front.isNil() && ObjC.unwrap(front.bundleIdentifier) === id) return 'app_in_front'
   }
-  app.terminate
+  app.terminate()
   return String(app.processIdentifier)
 }"""
 
@@ -343,10 +362,21 @@ def alive(pid):
         return False
 
 
+def macos_key(value):
+    return value.lower() if value.isascii() else unicodedata.normalize("NFD", value).casefold()
+
+
+def path_key(value):
+    value = os.path.normcase(os.path.normpath(value))
+    if PLATFORM != "macos":
+        return value
+    return macos_key(value)
+
+
 def quiet(install, cwd, now):
     """Refuse while something works in an app. Whatever works there starts a program now
     and then. In an app that rests, the same ones run for hours."""
-    root = os.path.normpath(str(install.path))
+    root = path_key(str(install.path))
     prefix = root.rstrip(os.sep) + os.sep
     rows = {}
     children = {}
@@ -355,7 +385,7 @@ def quiet(install, cwd, now):
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
         young = "-" not in age and not hours and minutes < 15
-        norm = os.path.normpath(image)
+        norm = path_key(image)
         pid_num, parent_num = int(pid), int(parent)
         rows[pid_num] = young, norm == root or norm.startswith(prefix)
         children.setdefault(parent_num, []).append(pid_num)
@@ -383,7 +413,12 @@ def restart(install, target, now):
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
             said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
-            if said in {"not_open_once", "person_at_work", "app_in_front"}:
+            if said in {
+                "open_app_before_retry",
+                "close_extra_instances_before_retry",
+                "person_at_work",
+                "app_in_front",
+            }:
                 asked = False
                 raise Refusal(said)
             require(said.isdecimal(), "restart_failed")
@@ -399,12 +434,12 @@ def restart(install, target, now):
                 if time.monotonic() > deadline:
                     break
                 time.sleep(0.5)
-            if observed != install:
-                # The new one has to be by the same maker. If not, it stays closed.
-                verify(observed, cwd)
+            # What is there now has to be by the same maker, even if it reads as before.
+            # If not, it stays closed.
+            verify(observed, cwd)
+            require(observed == install or observed.current == target, "update_unconfirmed")
             command(["/usr/bin/open", "-g", install.path], cwd)
             require(observed != install, "restart_brought_nothing")
-            require(observed.current == target, "update_unconfirmed")
             return report("updated", "verified", observed, target)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Refusal) else "restart_failed"
@@ -556,6 +591,14 @@ def catalog(install):
     meta = decode(public("formulae.brew.sh", f"/api/{kind}/{token}.json"))
     require(meta.get(key) == token and meta.get("tap") == tap)
     require(not any(meta.get(k) for k in ("disabled", "deprecated", "pinned")), "unsupported_package")
+    if formula:
+        versions = meta.get("versions")
+        require(
+            isinstance(versions, dict) and isinstance(versions.get("stable"), str),
+            "invalid_metadata",
+        )
+    else:
+        require(isinstance(meta.get("version"), str), "invalid_metadata")
     return meta
 
 
@@ -688,15 +731,14 @@ def ensure_stopped(install, cwd, scan=None):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
     sep = os.sep
-    exact = {os.path.normcase(str(path)) for path in (*paths, *roots)}
-    prefixes = tuple(os.path.normcase(str(root).rstrip(sep) + sep) for root in roots)
-    shipit = os.path.normcase(APPS[install.tool][1] + ".ShipIt") if install.app else None
-    if PLATFORM == "windows":
-        aliases = {os.path.normcase(alias) for alias in aliases}
+    exact = {path_key(str(path)) for path in (*paths, *roots)}
+    prefixes = tuple(path_key(str(root)).rstrip(sep) + sep for root in roots)
+    shipit = path_key(APPS[install.tool][1] + ".ShipIt") if install.app else None
+    aliases = {path_key(alias) for alias in aliases}
     images = (scan or process_images)(cwd)
     require(images, "process_state_unavailable")
     for image in images:
-        norm = os.path.normcase(os.path.normpath(image.strip()))
+        norm = path_key(image.strip())
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
         if os.path.isabs(norm):
@@ -810,19 +852,13 @@ def validate_cask(install, cask, target):
     require(cask.get("installed") == install.receipt, "plan_changed")
     checksum = cask.get("sha256")
     require(isinstance(checksum, str) and re.fullmatch("[a-f0-9]{64}", checksum), "unpinned_package")
-    require(not set(cask.get("depends_on", {})) - {"arch", "macos"}, "unexpected_package")
+    require(set(cask.get("depends_on", {})) <= {"arch", "macos"}, "unexpected_package")
     found = 0
     for item in cask["artifacts"]:
         require(
-            not set(item)
-            - {
-                "app",
-                "binary",
-                "command_wrapper",
-                "target",
-                "zap",
-                "uninstall",
-                "generate_completions_from_executable",
+            set(item) <= {
+                "app", "binary", "command_wrapper", "target", "zap",
+                "uninstall", "generate_completions_from_executable",
             },
             "unsupported_plan",
         )
@@ -924,7 +960,7 @@ def package_source(install, target, meta):
     arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
     require(arch, "unsupported_platform")
     requirements = meta.get("depends_on", {})
-    require(not set(requirements) - {"arch", "macos"}, "unsupported_package")
+    require(set(requirements) <= {"arch", "macos"}, "unsupported_package")
     if requirements.get("macos"):
         minimum = requirements["macos"]
         require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
@@ -972,13 +1008,15 @@ def fetch_package(source, output, deadline):
         length = int(header)
         require(0 < length <= MAX_ARCHIVE, "unsupported_package")
         digest = hashlib.sha256()
+        written = 0
         with output.open("xb") as package:
-            while package.tell() < length:
+            while written < length:
                 require(time.monotonic() < deadline, "preflight_timeout")
-                block = online(response.read, min(LIMIT, length - package.tell()))
+                block = online(response.read, min(LIMIT, length - written))
                 require(block, "release_unavailable")
                 digest.update(block)
                 package.write(block)
+                written += len(block)
         require(digest.hexdigest() == expected, "checksum_mismatch")
 
 
@@ -1051,8 +1089,9 @@ def extract_cursor(archive, staged):
     cursor_files(staged)
 
 
-def mac_policy(install, cwd):
-    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
+def mac_policy(install, cwd, *, allow_disabled=False):
+    if not allow_disabled:
+        require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     # Leave centrally managed software with IT. No profile payload or
     # application preferences are read.
     lines = command(["/usr/bin/profiles", "status", "-type", "enrollment"], cwd).splitlines()
@@ -1079,7 +1118,6 @@ def mac_policy(install, cwd):
 
 def validate_zip(archive, expected):
     import posixpath
-    import unicodedata
     import zipfile
 
     # Preserve the vendor's framework symlinks with ditto. Validate every
@@ -1091,7 +1129,7 @@ def validate_zip(archive, expected):
         for item in z.infolist():
             name = item.filename.rstrip("/")
             # macOS volumes usually ignore case and Unicode composition in names.
-            key = unicodedata.normalize("NFD", name).casefold()
+            key = macos_key(name)
             parts = name.split("/")
             total += item.file_size
             require(
@@ -1116,11 +1154,15 @@ def validate_zip(archive, expected):
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")
     if links:
+        checked = set()
         for name in names:
             parent = name
             while "/" in parent:
                 parent = parent.rsplit("/", 1)[0]
+                if parent in checked:
+                    break
                 require(parent not in links, "unsupported_package")
+                checked.add(parent)
 
 
 def stage_app(install, archive, stage, cwd):
@@ -1166,14 +1208,13 @@ def stage_app(install, archive, stage, cwd):
 
 def check_bundle(path, tool, target, cwd):
     current_user(path, directory=True)
-    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
-    _, bundle, team, _ = APPS[tool]
-    require(info.get("CFBundleIdentifier") == bundle and info.get("CFBundleShortVersionString") == target)
+    info, current = bundle_info(path, tool)
+    require(current == target)
     program = info["CFBundleExecutable"]
     require(re.fullmatch(r"[A-Za-z0-9 _.-]+", program) and program not in {".", ".."})
     executable = path / "Contents/MacOS" / program
     current_user(executable)
-    signed(path, bundle, team, cwd)
+    signed(path, *APPS[tool][1:3], cwd)
     command(["/usr/bin/codesign", "--verify", "--deep", "--strict", path], cwd, timeout=25)
     # A first Gatekeeper assessment of a universal app can take over 25s
     # on a low-power Mac. Keep the assessment mandatory and bounded.
@@ -1185,7 +1226,11 @@ def check_bundle(path, tool, target, cwd):
     require(platform.machine() in archs, "unsupported_platform")
     minimum = info.get("LSMinimumSystemVersion")
     if minimum:
-        require(number(platform.mac_ver()[0]) >= number(version(tool, minimum)), "unsupported_platform")
+        require(
+            isinstance(minimum, str) and re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum),
+            "unsupported_platform",
+        )
+        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
 
 
 def rename_macos(src, dst, *, swap):
@@ -1351,7 +1396,6 @@ def validate_pair(install, target):
     if tool in {"claude", "grok", "codex", "gemini"}:
         major = {"claude": 2, "grok": 1, "codex": 0, "gemini": 0}[tool]
         require(number(install.current)[0] == number(target)[0] == major, "unsupported_major")
-    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     if number(target) < number(install.current):
         raise Refusal("installed_newer")
     require(target == install.current or number(target) > number(install.current), "ambiguous_version")
@@ -1360,6 +1404,7 @@ def validate_pair(install, target):
 def prepare(install, target, cwd):
     require(supported(install), "unsupported_manager")
     validate_pair(install, target)
+    require(not os.environ.get("DISABLE_UPDATES"), "updates_disabled")
     require(number(target) > number(install.current), "plan_changed")
     if install.manager == "npm":
         return npm_command(install, target, cwd)
@@ -1451,7 +1496,7 @@ def inspect(tool, args, scan):
                 return install, report("manual", "use_vendor_updater", install, target)
             ensure_stopped(install, cwd, scan)
             if native_package(install):
-                mac_policy(install, cwd)
+                mac_policy(install, cwd, allow_disabled=not args.apply)
                 if install.app:
                     verify(install, cwd)
             return install, report("available", "newer_release", install, target)

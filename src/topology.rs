@@ -340,7 +340,7 @@ impl Graph {
                         let s = self.add(
                             &key,
                             &format!("Pending reservation {}", index + 1),
-                            "active",
+                            "reserved",
                             None,
                         );
                         s.evidence = vec!["Unsettled reservation".into()];

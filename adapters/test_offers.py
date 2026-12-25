@@ -1,5 +1,6 @@
 import datetime
 import json
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -27,6 +28,14 @@ def labels():
         "boost_until": "Jan 3, 4 PM PT",
         "claim_by": "Dec 25, 2:59 AM EST",
     }
+
+
+def current():
+    """The same with dates that are still ahead, for a program that asks the clock."""
+    now = datetime.datetime.now(ZoneInfo("America/New_York"))
+    soon, later = (now + datetime.timedelta(days=days) for days in (2, 9))
+    ends = f"{soon:%b} {soon.day}, 2:59 AM {soon.tzname()}"
+    return dict(labels(), weekly_reset=ends, claim_by=ends, boost_until=f"{later:%b} {later.day}, 4 PM PT")
 
 
 class OfferReaderTests(unittest.TestCase):
@@ -138,6 +147,46 @@ class OfferReaderTests(unittest.TestCase):
                              first["remaining_bps"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_reuse_normalized_spaces(self):
+        calls = 0
+        re_module = D["parse"].__globals__["re"]
+        original = re_module.sub
+
+        def counted(pattern, replacement, text, *args, **kwargs):
+            nonlocal calls
+            if pattern == "[\u00a0\u202f]" and replacement == " ":
+                calls += 1
+            return original(pattern, replacement, text, *args, **kwargs)
+
+        re_module.sub = counted
+        self.addCleanup(re_module.__setattr__, "sub", original)
+        panel = labels()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
+                             first["weekly_expires_at"])
+        self.assertLessEqual(calls, 11)
+
+    def test_repeated_parses_reuse_time_zones(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["ZoneInfo"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        parse_globals["ZoneInfo"] = counted
+        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
+        panel = dict(labels(), timezone="America/Chicago",
+                     weekly_reset="Dec 25, 1:59 AM CST", claim_by="Dec 25, 1:59 AM CST")
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
+                             first["weekly_expires_at"])
+        self.assertLessEqual(calls, 2)
+
     def test_matching_claim_by_reuses_parsed_weekly_reset(self):
         calls = 0
         parse_globals = D["parse"].__globals__
@@ -237,6 +286,23 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
 
+    def test_offer_date_does_not_depend_on_the_computers_locale(self):
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["datetime"]
+
+        class LocaleDatetime(original):
+            @classmethod
+            def strptime(cls, text, format):
+                if "%b" in format or "%p" in format:
+                    raise ValueError("locale has no English month or meridiem names")
+                return original.strptime(text, format)
+
+        parse_globals["datetime"] = LocaleDatetime
+        self.addCleanup(parse_globals.__setitem__, "datetime", original)
+        panel = dict(labels(), weekly_reset="Dec 27, 2:59 AM EST",
+                     claim_by="Dec 27, 2:59 AM EST", boost_until="Jan 5, 4 PM PT")
+        self.assertTrue(D["parse"](panel, START)["holiday_weekly"])
+
     def test_clock_change_in_another_year_does_not_reject_deadline(self):
         utc = datetime.timezone.utc
         now = int(datetime.datetime(2025, 10, 12, 19, 0, tzinfo=utc).timestamp())
@@ -281,6 +347,45 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"longer than 8192 bytes", bad.stderr)
         self.assertIn(b"Usage dialog", bad.stderr)
 
+    def test_closed_output_pipe_says_the_output_reader_closed(self):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=json.dumps(current()).encode(), stdout=write_fd,
+                                 stderr=subprocess.PIPE, timeout=10)
+        finally:
+            os.close(write_fd)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn(b"output reader closed", bad.stderr)
+        self.assertNotIn(b"BrokenPipeError", bad.stderr)
+
+    def test_unwritable_output_says_the_output_could_not_be_written(self):
+        output = os.open(os.devnull, os.O_RDONLY)
+        try:
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=json.dumps(current()).encode(), stdout=output,
+                                 stderr=subprocess.PIPE, timeout=10)
+        finally:
+            os.close(output)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn(b"output could not be written", bad.stderr)
+        self.assertNotIn(b"Could not confirm", bad.stderr)
+        self.assertNotIn(b"OSError", bad.stderr)
+
+    def test_time_zone_cannot_open_a_drive_path(self):
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["ZoneInfo"]
+
+        def opened(name):
+            raise AssertionError("time zone opened")
+
+        parse_globals["ZoneInfo"] = opened
+        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
+        for alias in ("C:/Outside", "C:Outside"):
+            with self.subTest(timezone=alias), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=alias), START)
+
     def test_time_zone_cannot_name_a_file_outside_the_zone_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             inside, outside = Path(folder, "zoneinfo"), Path(folder, "_")
@@ -298,6 +403,25 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](dict(labels(), timezone="America\\New_York"), START)
 
+    def test_time_zone_rejects_empty_leading_and_trailing_parts(self):
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["ZoneInfo"]
+
+        def opened(name):
+            raise AssertionError("time zone opened")
+
+        parse_globals["ZoneInfo"] = opened
+        self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
+        for alias in ("/America/New_York", "America/New_York/"):
+            with self.subTest(timezone=alias), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=alias), START)
+
+    def test_time_zone_cannot_alias_a_zone_under_another_name(self):
+        for alias in ("./America/New_York", "America//New_York", "America/./New_York",
+                      "America/New_York.", "America/New_York/."):
+            with self.subTest(timezone=alias), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=alias), START)
+
     def test_time_zone_rejects_control_characters(self):
         for bad in ("America/New_York\n", "America/New_York\x1b"):
             with self.subTest(timezone=bad), self.assertRaises(ValueError):
@@ -312,6 +436,15 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"time zone was not found", bad.stderr)
         self.assertIn(b"America/New_York", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
+
+    def test_non_object_input_says_to_pipe_the_usage_dialog_object(self):
+        payload = json.dumps([labels()]).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"not a JSON object", bad.stderr)
+        self.assertIn(b"Usage dialog object itself", bad.stderr)
 
     def test_interrupted_input_is_distinct_from_unconfirmed_labels(self):
         whole = json.dumps(dict(labels(), extra="PRIVATE")).encode()
@@ -365,6 +498,13 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
                 self.assertNotIn(b"not within the next 100 days", bad.stderr)
 
+    def test_clock_change_in_a_later_year_does_not_reject_a_distant_date(self):
+        utc = datetime.timezone.utc
+        now = int(datetime.datetime(2025, 1, 1, 19, 0, tzinfo=utc).timestamp())
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), now)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
     def test_ambiguous_clock_change_date_is_not_reported_as_out_of_range(self):
         with self.assertRaises(ValueError) as exc:
             D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
@@ -376,6 +516,27 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError) as exc:
             D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), now)
         self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
+    def test_distant_leap_day_offer_date_is_reported_as_out_of_range(self):
+        utc = datetime.timezone.utc
+        now = int(datetime.datetime(2027, 6, 1, 19, 0, tzinfo=utc).timestamp())
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), now)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
+    def test_leap_day_in_two_common_years_is_reported_as_out_of_range(self):
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), START)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
+
+    def test_unexpected_arguments_say_to_pipe_json_to_stdin(self):
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT, "PRIVATE.json"],
+                             input=json.dumps(labels()).encode(), capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"standard input", bad.stderr)
+        self.assertIn(b"takes no arguments", bad.stderr)
+        self.assertNotIn(b"PRIVATE", bad.stderr)
 
 
 if __name__ == "__main__":

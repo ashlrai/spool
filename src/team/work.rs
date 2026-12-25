@@ -199,7 +199,7 @@ fn drain(
     let (done, results) = std::sync::mpsc::channel();
     let limit = usize::from(opts.limit);
     let dir = state::directory(state, pool, false)?;
-    let mut active = Map::<(String, &str)>::new();
+    let mut active = Map::<&str>::new();
     let mut ready = BTreeSet::<&str>::new();
     thread::scope(|scope| -> Result<()> {
         loop {
@@ -217,9 +217,13 @@ fn drain(
                             .get(r.key)
                             .is_none_or(|m| m.acknowledged_at.is_some())
                     });
+                    let room = state::MAX_MESSAGES.saturating_sub(current.messages.len());
+                    if room == 0 {
+                        report.hold_if(queue, "mailbox_full", |_| true);
+                    }
                     let cap = usize::from(opts.jobs)
                         .min(limit - report.attempted)
-                        .min(state::MAX_MESSAGES.saturating_sub(current.messages.len()));
+                        .min(room);
                     // A worker in flight may already own a ledger reservation.
                     // Count it exactly once and leave open slots available for
                     // independent accounts without waiting for a slow peer.
@@ -234,7 +238,11 @@ fn drain(
                         .iter()
                         .filter(|(id, _)| !active.contains_key(*id))
                         .flat_map(|(_, r)| &r.groups);
-                    for group in active.values().map(|(group, _)| group).chain(others) {
+                    for group in active
+                        .values()
+                        .map(|w| &pool.resources[*w].group)
+                        .chain(others)
+                    {
                         *slots.entry(group.clone()).or_default() += 1;
                     }
                     while active.len() < cap {
@@ -243,9 +251,7 @@ fn drain(
                             slots.get(group).copied().unwrap_or(0) < pool.groups[group].slots
                                 && !pool.waits(r.worker, &slots)
                                 && (ready.contains(r.worker.as_str())
-                                    || !active
-                                        .values()
-                                        .any(|(_, worker)| *worker == r.worker.as_str()))
+                                    || !active.values().any(|w| *w == r.worker.as_str()))
                         }) else {
                             break;
                         };
@@ -263,9 +269,10 @@ fn drain(
                             report.record(request.hold(reason), false);
                             continue;
                         }
-                        let group = pool.resources[request.worker].group.clone();
-                        *slots.entry(group.clone()).or_default() += 1;
-                        active.insert(request.run.clone(), (group, request.worker.as_str()));
+                        *slots
+                            .entry(pool.resources[request.worker].group.clone())
+                            .or_default() += 1;
+                        active.insert(request.run.clone(), request.worker.as_str());
                         let done = done.clone();
                         scope.spawn(move || {
                             let row = std::panic::catch_unwind(|| {
@@ -376,10 +383,7 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             _ if team.messages.contains_key(&reply) => request.hold("reply_conflict"),
             Ok(Prior::Held(reason)) => request.hold(reason),
             // A damaged receipt stays pending. It must not use up the allowance.
-            Ok(Prior::Receipt) if report.restored < limit => {
-                request.attempt(pool, state, &opts, true)
-            }
-            Ok(Prior::Receipt) => request.hold("recovery_limit"),
+            Ok(Prior::Receipt) => request.attempt(pool, state, &opts, true),
             Ok(Prior::Fresh) => {
                 if let Some(reason) = request.unavailable(pool, &ledger, &opts) {
                     request.hold(reason)

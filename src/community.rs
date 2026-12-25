@@ -241,7 +241,7 @@ impl Packet {
 
     fn diff(&self) -> Result<Vec<u8>> {
         let mut data = catalog()?;
-        let before = Map::from([(CASES.into(), render(&data))]);
+        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
         let c = challenge(&self.challenge)?;
         require_open(&data, c)?;
         data.insert(c, Some(self.values));
@@ -342,8 +342,16 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
     let path = filename(c);
+    let meta = fs::symlink_metadata(&path);
+    if meta
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return Ok(json!({"status":"failed"}));
+    }
+    let meta = meta?;
     ensure!(
-        !fs::symlink_metadata(&path)?.file_type().is_symlink(),
+        !meta.file_type().is_symlink(),
         "expected a regular case file"
     );
     // One byte over the limit is enough for `numbers` to refuse the file.
@@ -399,6 +407,31 @@ pub(crate) fn practice(pool: &Pool) -> bool {
     })
 }
 
+// A directory we cannot create will never hold a mission. Check it before
+// reading a pool, which grows every time a resource is added.
+fn fresh(dir: &Path) -> Result<()> {
+    if dir.file_name().is_none() || dir.symlink_metadata().is_ok() {
+        bail!("choose a new directory for this challenge");
+    }
+    let parent = folder(dir);
+    match parent.metadata() {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && !parent
+                    .ancestors()
+                    .any(|p| p.is_symlink() && p.metadata().is_err())
+                && !parent.ancestors().any(|p| {
+                    p.components().next_back() == Some(std::path::Component::ParentDir)
+                        && !p.is_dir()
+                }) =>
+        {
+            Ok(())
+        }
+        _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
+    }
+}
+
 fn prepare(
     c: Challenge,
     dir: &Path,
@@ -406,6 +439,12 @@ fn prepare(
     budget: u32,
     source: &Path,
 ) -> Result<Prepared> {
+    fresh(dir)?;
+    ensure!(
+        resources.iter().all(|k| !k.is_empty())
+            && resources.iter().collect::<BTreeSet<_>>().len() == resources.len(),
+        "select distinct, enabled resources from --pool"
+    );
     let exe = std::env::current_exe()?;
     let offline = resources.is_empty();
     let pool: Pool = if offline {
@@ -423,10 +462,8 @@ fn prepare(
     pool.validate()?;
     let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        keys.len() == resources.len()
-            && keys
-                .iter()
-                .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        keys.iter()
+            .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
         "select distinct, enabled resources from --pool"
     );
     ensure!(
@@ -475,10 +512,11 @@ fn prepare(
 }
 
 fn demo(selected: Option<String>) -> Result<Packet> {
+    let cases = catalog()?;
     let c = match selected {
         Some(id) => challenge(&id)?,
         None => {
-            *catalog()?
+            *cases
                 .iter()
                 .min_by_key(|(_, values)| values.is_some())
                 .context("empty community catalog")?

@@ -1,9 +1,13 @@
+import ast
 import contextlib
 import datetime
+from fractions import Fraction
 import io
 import json
+import os
 from pathlib import Path
 import runpy
+import tempfile
 import tracemalloc
 import unittest
 from unittest import mock
@@ -25,6 +29,23 @@ class Dashboard(unittest.TestCase):
             D["next_reset"]("Resets Tuesday 12:00 PM", ZONE, NOW + 60),
             NOW + 7 * 86400,
         )
+
+    def test_command_says_when_a_meter_resets_this_minute(self):
+        rows = [["This week", "100% used", "Resets Tuesday 12:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("a meter resets this minute", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_finished_dst_transition_does_not_block_next_valid_reset(self):
         for month, day, hour, minute, clock in (
@@ -60,6 +81,44 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["next_reset"]("Resets at 2:30 AM", ZONE, int(pending.timestamp()))
 
+    def test_meter_numbers_do_not_build_fraction_objects(self):
+        calls = []
+
+        def counted(value):
+            calls.append(value)
+            return Fraction(value)
+
+        rows = [
+            [
+                f"Meter {i}",
+                "$3.48 / $15 USD used",
+                "Resets Thursday 6:00 PM",
+            ]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        with mock.patch.dict(D["normalize"].__globals__, {"Fraction": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 7680)
+        self.assertEqual(calls, [])
+
+    def test_claude_meter_keeps_fraction_subtraction_expression(self):
+        tree = ast.parse(Path(__file__).with_name("dashboard.py").read_text())
+        fn = next(
+            n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "claude_meter"
+        )
+        matches = [
+            n for n in ast.walk(fn)
+            if isinstance(n, ast.BinOp)
+            and isinstance(n.op, ast.Sub)
+            and ast.unparse(n.right) == "Fraction(used) * 100"
+        ]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(D["claude_meter"]("36.123% used"), 6387)
+        self.assertEqual(D["claude_meter"]("100% used"), 0)
+
     def test_claude_daily_reset_never_borrows_a_weekly_deadline(self):
         def read(key, label):
             rows = [[key, "0% used", label]]
@@ -90,6 +149,34 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
 
+    def test_grok_reads_the_mapped_meter_beside_unmapped_meters(self):
+        rows = [
+            ["5-hour limit", "100% used", "Resets Jan 2, 2030 (UTC)"],
+            ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"],
+        ]
+        result = D["normalize"]("grok", rows, ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(result["windows"]["plan"]["remaining_bps"], 9900)
+        with self.assertRaises(D["MeterMissing"]):
+            D["normalize"]("grok", [rows[0]], ZONE, NOW, ["weekly=plan"])
+        with self.assertRaises(ValueError):
+            D["normalize"]("grok", rows + [rows[1]], ZONE, NOW, ["weekly=plan"])
+
+    def test_grok_included_plan_is_a_command_line_source(self):
+        rows = [["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]]
+        argv = [
+            "dashboard.py", "grok", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "weekly=plan",
+        ]
+        visible = {"capture_dashboard": lambda *args: rows}
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["plan"]["remaining_bps"], 9900)
+
     def test_slow_capture_never_moves_old_usage_past_a_reset(self):
         clock = [NOW - 1]
 
@@ -111,6 +198,31 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["observed_at"], NOW - 1)
         self.assertEqual(result["windows"]["main"], {"remaining_bps": 0, "reset_at": NOW})
 
+    def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def load(path):
+            print(f"import noise: {rows[0][0]}")
+            print(f"import secret: {rows[0][0]}", file=D["sys"].stderr)
+            return {"capture_dashboard": lambda *args: rows}
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        errors = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", side_effect=load), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+        self.assertNotIn("import noise", output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
     def test_page_reader_output_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
@@ -130,6 +242,67 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         result = json.loads(output.getvalue())
         self.assertNotIn("page noise", output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
+    def test_page_reader_stderr_never_reaches_the_log(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def capture(browser, source, account):
+            print(f"page secret: {rows[0][0]}", file=D["sys"].stderr)
+            return rows
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        errors = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
+    def test_page_reader_file_descriptor_noise_never_reaches_output_or_log(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def capture(browser, source, account):
+            os.write(1, rows[0][0].encode() + b"\n")
+            os.write(2, rows[0][0].encode() + b"\n")
+            return rows
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        errors = io.StringIO()
+        with tempfile.TemporaryFile() as noise, tempfile.TemporaryFile() as secrets:
+            saved = []
+            try:
+                for fd, target in ((1, noise), (2, secrets)):
+                    saved.append((fd, os.dup(fd)))
+                    os.dup2(target.fileno(), fd)
+                with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                        mock.patch.object(D["time"], "time", lambda: NOW), \
+                        mock.patch.object(D["sys"], "argv", argv), \
+                        contextlib.redirect_stdout(output), \
+                        contextlib.redirect_stderr(errors):
+                    D["main"]()
+            finally:
+                for fd, copy in saved:
+                    os.dup2(copy, fd)
+                    os.close(copy)
+            noise.seek(0)
+            secrets.seek(0)
+            self.assertEqual(noise.read(), b"")
+            self.assertEqual(secrets.read(), b"")
+        result = json.loads(output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
 
     def test_unusable_mappings_never_capture_the_page(self):
@@ -276,6 +449,30 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(scans, 1)
 
+    def test_shared_grant_balances_are_scanned_once_per_table(self):
+        scans = 0
+        real_fullmatch = D["re"].fullmatch
+
+        def counted(pattern, value):
+            nonlocal scans
+            if value.startswith("$"):
+                scans += 1
+            return real_fullmatch(pattern, value)
+
+        class Regex:
+            @staticmethod
+            def fullmatch(pattern, value):
+                return counted(pattern, value)
+
+        rows = [
+            [f"Nov {day}, 2029", "Inactive", "$0.00 / $120.00", "-"]
+            for day in range(1, 21)
+        ]
+        with mock.patch.dict(D["dollars"].__globals__, {"re": Regex}), \
+                self.assertRaises(D["NoEligibleGrant"]):
+            D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(scans, 2)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [
@@ -412,6 +609,66 @@ class Dashboard(unittest.TestCase):
                     D["grants"]("openai", table, ZONE, NOW, None)
                 self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_command_names_a_mapped_meter_missing_from_the_page(self):
+        rows = [["Unmapped meter", "0% used", "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("no meter labeled 'This week' is visible", raised.exception.code)
+        self.assertIn("correct the LABEL in --map", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
+    def test_stdout_write_failure_is_reported_before_success(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        class Closing:
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                raise BrokenPipeError()
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", Closing()), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("could not be written to standard output", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
+    def test_closed_stdout_is_never_reported_as_success(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", None), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("could not be written to standard output", raised.exception.code)
+
     def test_command_says_when_the_page_reader_cannot_be_loaded(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
@@ -450,6 +707,33 @@ class Dashboard(unittest.TestCase):
                 self.assertIn("the command is invalid", raised.exception.code)
                 capture.assert_not_called()
 
+    def test_timezone_keys_cannot_reach_files_outside_the_zone_database(self):
+        keys = []
+
+        def load(key):
+            keys.append(key)
+            raise ValueError()
+
+        for key in (
+            "../Outside",
+            "/outside",
+            "America//New_York",
+            "America/../New_York",
+            "America/New_York/",
+        ):
+            keys.clear()
+            argv = [
+                "dashboard.py", "claude", "--browser", "safari",
+                "--timezone", key, "--map", "This week=main",
+            ]
+            with self.subTest(key=key), \
+                    mock.patch.dict(D["main"].__globals__, {"ZoneInfo": load}), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(D["InvalidCommand"]) as raised:
+                D["main"]()
+            self.assertIn("not a valid IANA time zone", str(raised.exception))
+            self.assertEqual(keys, [])
+
     def test_help_explains_credit_mapping_for_api_grants(self):
         output = io.StringIO()
         with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
@@ -458,6 +742,37 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         self.assertEqual(raised.exception.code, 0)
         self.assertIn("credit=WINDOW", output.getvalue())
+
+    def test_command_parses_each_valid_mapping_once(self):
+        splits = 0
+
+        class Mapping(str):
+            def split(self, sep=None, maxsplit=-1):
+                nonlocal splits
+                splits += 1
+                return super().split(sep, maxsplit)
+
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(20)]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York",
+        ]
+        for mapping in mappings:
+            argv += ["--map", mapping]
+        output = io.StringIO()
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(splits, 20)
 
     def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
         scans = 0
@@ -484,6 +799,37 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(set(result["windows"]), {"main", "duet", "day"})
         self.assertEqual(scans, 1)
+
+    def test_claude_normalize_resolves_a_shared_reset_once(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.conversions = 0
+
+            def utcoffset(self, dt):
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                self.conversions += 1
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        zone = CountedZone(ZONE)
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        result = D["normalize"]("claude", rows, zone, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertLessEqual(zone.conversions, 4)
 
     def test_invalid_command_names_the_failing_option(self):
         run = runpy.run_path
@@ -622,3 +968,151 @@ class Dashboard(unittest.TestCase):
         for source in ("unknown", "", None):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 D["destinations"](source, ["credit=main"])
+
+    def test_spring_forward_search_reads_lower_bound_offset_once(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.offsets = 0
+
+            def utcoffset(self, dt):
+                self.offsets += 1
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        zone = CountedZone(ZONE)
+        now = int(datetime.datetime(2030, 3, 10, 3, 15, tzinfo=ZONE).timestamp())
+        self.assertEqual(
+            D["next_reset"]("Resets at 2:30 AM", zone, now),
+            int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp()),
+        )
+        self.assertLessEqual(zone.offsets, 22)
+
+    def test_grants_resolves_shared_timestamps_once(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.conversions = 0
+
+            def utcoffset(self, dt):
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                self.conversions += 1
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        zone = CountedZone(ZONE)
+        rows = [
+            ["Dec 1, 2029, 12:00 PM EST", "Inactive", f"${i} / $100", "Jan 5, 2030, 2:23 PM EST"]
+            for i in range(1, 20)
+        ] + [
+            ["Dec 1, 2029, 12:00 PM EST", "Active", "$40 / $100", "Jan 5, 2030, 2:23 PM EST"]
+        ]
+        result = D["grants"]("openai", rows, zone, NOW, None)
+        self.assertEqual(
+            result,
+            (4000, int(datetime.datetime(2030, 1, 5, 14, 23, tzinfo=ZONE).timestamp())),
+        )
+        self.assertEqual(zone.conversions, 2)
+
+    def test_map_error_and_help_explain_weekly_mapping_for_grok(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "grok", "--browser", "safari", "--timezone",
+            "America/New_York", "--map", "This week=plan",
+        ]
+        with mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("weekly=WINDOW for grok", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as raised:
+            D["main"]()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("weekly=WINDOWforgrok", "".join(output.getvalue().split()))
+
+    def test_grok_validation_order_rejects_duplicates_and_bad_resets_first(self):
+        weekly = ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]
+        seen = []
+        real_meter_row = D["meter_row"]
+
+        def counted_row(row):
+            seen.append(row)
+            return real_meter_row(row)
+
+        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": counted_row}):
+            with self.assertRaises(ValueError):
+                D["normalize"]("grok", [weekly, weekly, None], ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(len(seen), 2)
+
+        meter_calls = []
+
+        def counted_meter(value):
+            meter_calls.append(value)
+            return D["claude_meter"](value)
+
+        with mock.patch.dict(D["normalize"].__globals__, {"claude_meter": counted_meter}):
+            with self.assertRaises(ValueError):
+                D["normalize"]("grok", [["weekly", "bad% used", "soon"]], ZONE, NOW, ["weekly=plan"])
+        self.assertEqual(meter_calls, [])
+
+    def test_discard_output_handles_closed_standard_descriptors(self):
+        saved = {fd: os.dup(fd) for fd in (1, 2)}
+        try:
+            os.close(1)
+            os.close(2)
+            with D["discard_output"]():
+                pass
+            for fd in (1, 2):
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+        finally:
+            for fd, copy in saved.items():
+                os.dup2(copy, fd)
+                os.close(copy)
+
+    def test_discard_output_preserves_open_and_closed_standard_descriptors(self):
+        saved = {fd: os.dup(fd) for fd in (1, 2)}
+        try:
+            for open_fd, closed_fd in ((1, 2), (2, 1)):
+                with self.subTest(open_fd=open_fd, closed_fd=closed_fd), \
+                        tempfile.TemporaryFile() as target:
+                    os.dup2(target.fileno(), open_fd)
+                    os.close(closed_fd)
+                    with D["discard_output"]():
+                        os.write(open_fd, b"noise")
+                        try:
+                            os.write(closed_fd, b"leak")
+                        except OSError:
+                            pass
+                    with self.assertRaises(OSError):
+                        os.fstat(closed_fd)
+                    os.write(open_fd, b"ok")
+                    target.seek(0)
+                    self.assertEqual(target.read(), b"ok")
+        finally:
+            for fd, copy in saved.items():
+                os.dup2(copy, fd)
+                os.close(copy)

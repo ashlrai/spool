@@ -120,20 +120,23 @@ pub fn deliver<T: DeserializeOwned>(
         cmd.extend_from_slice(args);
         (
             cmd,
-            vec![
-                "HOME".into(),
-                "USERPROFILE".into(),
-                "XDG_CACHE_HOME".into(),
-                // Where somebody keeps local models, for storage.py.
-                "OLLAMA_MODELS".into(),
-                "HF_HOME".into(),
-                "HF_HUB_CACHE".into(),
-                "LOCALAPPDATA".into(),
-                "APPDATA".into(),
-                "TEMP".into(),
-                "TMP".into(),
-                "DISABLE_UPDATES".into(),
-            ],
+            Vec::from(
+                [
+                    "HOME",
+                    "USERPROFILE",
+                    "XDG_CACHE_HOME",
+                    // Where somebody keeps local models, for storage.py.
+                    "OLLAMA_MODELS",
+                    "HF_HOME",
+                    "HF_HUB_CACHE",
+                    "LOCALAPPDATA",
+                    "APPDATA",
+                    "TEMP",
+                    "TMP",
+                    "DISABLE_UPDATES",
+                ]
+                .map(String::from),
+            ),
         )
     } else {
         // Python reads a script from its input to the end. With files behind the
@@ -155,6 +158,8 @@ pub fn deliver<T: DeserializeOwned>(
                 "-T".into(),
                 "-oBatchMode=yes".into(),
                 "-oForwardAgent=no".into(),
+                "-oClearAllForwardings=yes".into(),
+                "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
                 "-oConnectTimeout=8".into(),
                 "--".into(),
@@ -207,21 +212,24 @@ pub trait Snapshot: Serialize + DeserializeOwned {
         row.validate()?;
         Ok(Some(row))
     }
-    fn store(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
+    fn store_at(&self, path: &Path) -> Result<()> {
         self.validate()?;
         ensure!(
             now().abs_diff(self.observed_at()) <= 300,
             "machine clock mismatch"
         );
-        let path = Self::path(state, pool, host)?;
         fs::create_dir_all(path.parent().unwrap())?;
         let _lock = lock(&path.with_extension("lock"))?;
-        if let Ok(Some(prev)) = Self::cached(state, pool, host)
+        if let Ok(Some(prev)) = Self::open(path)
             && prev.observed_at() > self.observed_at()
             && prev.observed_at().saturating_sub(now()) <= 300
         {
             return Ok(());
         }
-        save(&path, self)
+        save(path, self)
+    }
+    fn store(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
+        let path = Self::path(state, pool, host)?;
+        self.store_at(&path)
     }
 }

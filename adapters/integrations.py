@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import site
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -148,25 +149,33 @@ def source(state):
     return dict(state=state, items=[], other=0)
 
 
+def merge(known, record):
+    key = record["id"]
+    if not key:
+        return 1
+    if key not in known:
+        known[key] = record
+    else:
+        # Multiple scopes may disagree. Never mix positive evidence from
+        # distinct installations to invent a single working connection.
+        for field, value in record.items():
+            if known[key][field] != value:
+                known[key][field] = "unknown" if field == "auth" else None
+    return 0
+
+
+def finish(known, other):
+    require(len(known) <= MAX_ITEMS)
+    return dict(state="ok", items=[known[key] for key in sorted(known)], other=other)
+
+
 def collect(rows, project):
     require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
     known, other = {}, 0
     for row in rows:
         require(isinstance(row, dict))
-        record = project(row)
-        key = record["id"]
-        if not key:
-            other += 1
-        elif key not in known:
-            known[key] = record
-        else:
-            # Multiple scopes may disagree. Never mix positive evidence from
-            # distinct installations to invent a single working connection.
-            for field, value in record.items():
-                if known[key][field] != value:
-                    known[key][field] = "unknown" if field == "auth" else None
-    require(len(known) <= MAX_ITEMS)
-    return dict(state="ok", items=[known[key] for key in sorted(known)], other=other)
+        other += merge(known, project(row))
+    return finish(known, other)
 
 
 def app(row):
@@ -197,34 +206,54 @@ def mcp(row):
     )
 
 
+def plugin(name, row):
+    key = label(name)
+    if key is None:
+        return item(None)
+    require(type(row.get("enabled")) is bool)
+    return item(key, enabled=row["enabled"])
+
+
 def claude_plugins(raw):
     def project(row):
         require(isinstance(row["id"], str))
-        name, _, _market = row["id"].partition("@")
-        return item(label(name), enabled=row.get("enabled"))
+        return plugin(row["id"].partition("@")[0], row)
 
     return collect(decode(raw), project)
 
 
 def codex_plugins(result):
-    require(result.get("marketplaceLoadErrors", []) == [])
+    require(result.get("marketplaceLoadErrors") in (None, []))
     require(isinstance(result["marketplaces"], list) and len(result["marketplaces"]) <= MAX_ROWS)
     rows = []
     for market in result["marketplaces"]:
-        require(isinstance(market["plugins"], list))
-        rows.extend(market["plugins"])
-        require(len(rows) <= MAX_ROWS)
+        plugins = market["plugins"]
+        require(isinstance(plugins, list) and len(rows) + len(plugins) <= MAX_ROWS)
+        rows.extend(plugins)
 
     def project(row):
-        require(row["installed"] is True)
-        require(isinstance(row["name"], str) and type(row["enabled"]) is bool)
-        return item(label(row["name"]), enabled=row["enabled"])
+        require(row["installed"] is True and isinstance(row["name"], str))
+        return plugin(row["name"], row)
 
     return collect(rows, project)
 
 
 def sdks(labels):
     return dict(state="ok", items=[item(name) for name in sorted(set(labels))], other=0)
+
+
+def real_directory(path):
+    try:
+        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def real_file(path):
+    try:
+        return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
 
 
 def python_sdks():
@@ -241,12 +270,20 @@ def python_sdks():
         if root and os.path.isabs(root)
         for path in Path(root).glob("*-[0-9]*.dist-info")
         for name, _, version in [path.name.lower().partition("-")]
-        if name in PYTHON and "0" <= version[:1] <= "9" and path.is_dir()
+        if name in PYTHON and "0" <= version[:1] <= "9" and real_directory(path)
     )
 
 
-def executable(name):
-    path = shutil.which(name + (".exe" if WINDOWS else ""))
+def search_path():
+    path = os.environ.get("PATH")
+    if path is not None:
+        unique = dict.fromkeys(path.split(os.pathsep))
+        path = os.pathsep.join(p for p in unique if os.path.isabs(p))
+    return path or os.defpath
+
+
+def executable(name, path=None):
+    path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
     if path and os.path.isabs(path):
         if WINDOWS:
             path = os.path.realpath(path)
@@ -256,8 +293,8 @@ def executable(name):
     return None
 
 
-def node_sdks():
-    binary = executable("node")
+def node_sdks(path=None):
+    binary = executable("node", path)
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
@@ -267,11 +304,13 @@ def node_sdks():
         if appdata and os.path.isabs(appdata):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
+    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
     return sdks(
         label
-        for root in roots
+        for directory in dirs
+        if os.path.isdir(directory)
         for package, label in NODE.items()
-        if ((root if WINDOWS else root.parent) / prefix / package / "package.json").is_file()
+        if real_file(directory / package / "package.json")
     )
 
 
@@ -327,16 +366,18 @@ def server(child, found):
                 found[key] = source("failed")
 
     params = dict(detail="toolsAndAuthOnly", limit=160)
-    rows, seen = [], set()
+    known, other, total, seen = {}, 0, 0, set()
     for _ in range(MAX_PAGES):
         page = request("mcpServerStatus/list", params)
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
-        require(len(rows) + len(page["data"]) <= MAX_ROWS)
+        total += len(page["data"])
+        require(total <= MAX_ROWS)
         # One bad row fails the whole listing, so check before asking for more.
-        rows.extend(map(mcp, page["data"]))
+        for row in page["data"]:
+            other += merge(known, mcp(row))
         cursor = page["nextCursor"]
         if cursor is None:
-            found["codex_mcp"] = collect(rows, dict)
+            found["codex_mcp"] = finish(known, other)
             return
         require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
@@ -367,51 +408,47 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
             return raw
 
+    def kill():
+        with suppress(OSError):
+            if not WINDOWS:
+                os.killpg(child.pid, signal.SIGKILL)
+            elif not exited.done():
+                child.kill()
+
     exited = background(child.wait)
     job = background(read)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
-        timeout = max(0, deadline - time.monotonic())
-        wait([job, exited], timeout=timeout, return_when=FIRST_COMPLETED)
-        if not WINDOWS and exited.done() and not job.done():
-            with suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
+        wait([job, exited], timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+        if exited.done() and not job.done():
+            kill()
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
         if job.done() and job.exception() is None and not exited.done():
             with suppress(FutureTimeout):
                 exited.result(timeout=0.5)
-        if not WINDOWS:
-            # Helpers can outlive a CLI that has answered and exited cleanly.
-            with suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
-        elif not exited.done():
-            with suppress(OSError):
-                child.kill()
+        # Helpers can outlive a CLI that has answered and exited cleanly.
+        kill()
         exited.result(timeout=1)
         wait([job], timeout=0.25)
 
 
-def scan(cli, binary, keys, deadline):
+def scan(cli, binary, keys, deadline, path=None):
     rpc = cli == "codex"
     found, fallback = {}, "failed"
     try:
         # Background services may start without HOME; use the account's own.
-        home = (
-            os.environ.get("HOME")
-            or os.path.expanduser("~")
-            or (os.environ.get("USERPROFILE") if WINDOWS else None)
-        )
-        if not home and not WINDOWS:
-            import pwd
+        home = os.environ.get("HOME", os.path.expanduser("~"))
+        if not home or not os.path.isabs(home):
+            if WINDOWS:
+                home = os.environ.get("USERPROFILE")
+            else:
+                import pwd
 
-            home = pwd.getpwuid(os.getuid()).pw_dir
+                home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
         # Relative or empty entries resolve against the scratch directory below.
-        path = os.environ.get("PATH")
-        if path is not None:
-            path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
-        env = {"HOME": home, "PATH": path or os.defpath}
+        env = {"HOME": home, "PATH": path or search_path()}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
@@ -420,7 +457,7 @@ def scan(cli, binary, keys, deadline):
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
             command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-            if not re.search(rb"(?m)^[ \t]+" + command + rb"[ \t]+\S", help_text):
+            if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
                 raise Unsupported()
             if rpc:
                 run_cli([binary, "app-server"], cwd, env, deadline, found)
@@ -428,7 +465,8 @@ def scan(cli, binary, keys, deadline):
                 cmd = [binary, "plugin", "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                    found[keys[0]] = claude_plugins(raw)
+                except FileNotFoundError:
+                    raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without
                     # --json from a broken one. Each start of the CLI is the slow step.
@@ -436,8 +474,11 @@ def scan(cli, binary, keys, deadline):
                     if not re.search(rb"(?m)^[ \t]+--json(?:[ \t]|\r?$)", help_text):
                         raise Unsupported()
                     raise
+                found[keys[0]] = claude_plugins(raw)
     except Unsupported:
         fallback = "unsupported"
+    except FileNotFoundError:
+        fallback = "missing"
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass
@@ -446,18 +487,19 @@ def scan(cli, binary, keys, deadline):
 
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
+    path = search_path()
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
-        ("node_sdks",): background(lambda: {"node_sdks": node_sdks()}),
+        ("node_sdks",): background(lambda: {"node_sdks": node_sdks(path)}),
     }
     for cli, keys in (
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli)
+        binary = executable(cli, path)
         if refresh and binary:
-            jobs[keys] = background(scan, cli, binary, keys, deadline)
+            jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
             for key in keys:
                 sources[key] = source("offline" if binary else "missing")
@@ -473,13 +515,21 @@ def inventory(refresh):
 
 def main(args):
     if args not in ([], ["--refresh"]):
-        print("usage: integrations.py [--refresh]", file=sys.stderr)
-        return 1
+        print(
+            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         print(json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True))
         return 0
     except Exception:
-        print("Integration inventory unavailable.", file=sys.stderr)
+        hint = (
+            "Retry without --refresh to check local SDKs only."
+            if args
+            else "Check local environment and retry."
+        )
+        print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1
 
 

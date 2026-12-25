@@ -147,15 +147,15 @@ class SourceBuild:
         # Missing cross-platform optional dependencies are fine. npm ci and
         # cargo metadata must resolve the actual host with networking disabled.
         try:
-            info = source.lstat()
-        except FileNotFoundError:
+            info = os.stat(source, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
             return
         cls.check(source.parent.resolve() / source.name == source and stat.S_ISREG(info.st_mode)
                   and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             shutil.copyfile(source, dest)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return
         if checksum:
             digest = hashlib.new(algorithm)
@@ -299,13 +299,13 @@ class SourceBuild:
 
     @classmethod
     @contextmanager
-    def targets(cls, home, root, row):
+    def targets(cls, home, root, row, flags=None):
         # Only direct compiler targets into a private, disposable tree.
         # Keep Cargo discovery, the unpacked checkout, profiles, package
         # verification and the final archive inside the isolated workspace.
         if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
                 or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
-                or b"--release" not in cls.bundle_flags(root)):
+                or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))):
             yield None
             return
         import fcntl
@@ -364,7 +364,7 @@ class SourceBuild:
                     json.dump(receipt, out)
                     out.flush()
                     os.fsync(lease)
-            except BaseException as error:
+            except (OSError, SourceError) as error:
                 # A cache without locks or free space is not suitable either.
                 shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
                 if isinstance(error, OSError):
@@ -390,12 +390,17 @@ class SourceBuild:
             work = Path(tmp).resolve()
             fresh, root, checked = work / "profile", work / "checkout", work / "tested"
             fresh.mkdir(mode=0o700)
-            cls.unpack(source, row["tag"], row["sha"], root)
+            try:
+                cls.unpack(source, row["tag"], row["sha"], root)
+            except OSError as error:
+                raise SourceError("source_build_failed") from error
             env = cls.env(home, fresh)
             cls.preflight(root, home, fresh, env)
             # Ask Tauri to sign ONLY the new local build for local use. No
             # downloaded executable or previously installed app is re-signed.
-            with cls.targets(home, root, row) as targets:
+            # The private targets and the smoke checks share one read of the options.
+            flags = cls.bundle_flags(root)
+            with cls.targets(home, root, row, flags) as targets:
                 local = dict(env, APPLE_SIGNING_IDENTITY="-")
                 extra = []
                 engine = "target/desktop-engine/release/spool"
@@ -406,7 +411,6 @@ class SourceBuild:
                     engine = targets / "engine/release/spool"
                 # Older archives still run both smoke tests. Only pass the
                 # extra header checks to versions of the checker that accept them.
-                flags = cls.bundle_flags(root)
                 if b"--target" in flags:
                     extra.extend(["--target", "aarch64-apple-darwin"])
                 if b"--standalone" in flags:
@@ -435,9 +439,11 @@ class SourceBuild:
                               "digest_mismatch")
                 os.replace(staged, destination)
             except OSError as error:
-                staged.unlink(missing_ok=True)
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
                 raise SourceError("source_build_failed") from error
             except BaseException:
-                staged.unlink(missing_ok=True)
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
                 raise
             return checksum

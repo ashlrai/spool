@@ -185,6 +185,41 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_disabling_updates_still_allows_read_only_checks(self):
+        with (
+            patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "release", return_value="2.1.346"),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+        ):
+            row = self.cli("--check", "--tool", "claude")["claude"]
+        self.assertEqual(
+            (row["state"], row["available"], row["detail"]),
+            ("available", "2.1.346", "newer_release"),
+        )
+
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_disabling_updates_still_allows_read_only_native_package_checks(self):
+        app = self.bundle(u.MAC_APPS / "Claude.app", "claude-desktop", "19.1.0")
+        app.parent.chmod(0o755)
+        app.chmod(0o755)
+        with (
+            patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
+            patch.object(u, "release", return_value="19.2.0"),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"),
+            patch.object(u, "verify"),
+            patch.object(u, "apply") as update,
+        ):
+            checked = self.cli("--check", "--tool", "claude-desktop")["claude-desktop"]
+            applied = self.cli("--apply", "--tool", "claude-desktop")["claude-desktop"]
+        self.assertEqual(
+            (checked["state"], checked["available"], checked["detail"]),
+            ("available", "19.2.0", "newer_release"),
+        )
+        self.assertEqual((applied["state"], applied["detail"]), ("blocked", "updates_disabled"))
+        update.assert_not_called()
+
     def test_claude_release_version_is_read_to_end(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value
@@ -471,6 +506,31 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.ensure_stopped(self.claude, self.root)
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    @patch.object(u, "PLATFORM", "macos")
+    def test_process_paths_match_as_macos_spells_names(self):
+        install = u.Install("claude", "2.1.345", "native", self.bin / "cl\u00e9")
+        variants = (self.bin / "CL\u00c9", self.bin / "cle\u0301")
+        for image in variants:
+            with (
+                self.subTest(image=image),
+                patch.object(u, "process_images", return_value=[str(image)]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(install, self.root)
+            raw = f"10 1 00:20 {image}\n".encode()
+            with (
+                patch.object(u, "command", return_value=raw),
+                self.assertRaisesRegex(u.Refusal, "busy_inside"),
+            ):
+                u.quiet(install, self.root, False)
+
+    def test_macos_path_key_ignores_case_and_unicode_composition(self):
+        install = self.bin / "cl\u00e9"
+        for variant in (self.bin / "CL\u00c9", self.bin / "cle\u0301"):
+            with self.subTest(variant=variant):
+                self.assertEqual(u.macos_key(str(variant)), u.macos_key(str(install)))
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"
@@ -513,6 +573,18 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(receipt.manager, "homebrew-cask")
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
+
+    def test_missing_or_malformed_bundle_metadata_is_named(self):
+        app = u.MAC_APPS / "Claude Duet.app"
+        folder = app / "Contents"
+        folder.mkdir(parents=True)
+        plist = folder / "Info.plist"
+        row = self.cli("--check", "--tool", "claude-duet")["claude-duet"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
+        for raw in (b"<plist", plistlib.dumps(["PRIVATE"])):
+            plist.write_bytes(raw)
+            row = self.cli("--check", "--tool", "claude-duet")["claude-duet"]
+            self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
 
     def bundle(self, app, tool, version):
         (app / "Contents").mkdir(parents=True)
@@ -558,6 +630,49 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    def test_downloaded_resolves_a_shared_cache_root_once(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        for index in range(30):
+            self.bundle(sparkle / f"{index}/x/Aibo.app", "claude-duet", f"1.{261215 + index}")
+        install = u.mac_app("claude-duet")
+        calls = []
+        resolve = Path.resolve
+
+        def counted(path, *args, **kwargs):
+            if path == sparkle:
+                calls.append(path)
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", counted):
+            self.assertEqual(u.downloaded(install)[0], "1.261244")
+        self.assertEqual(calls, [sparkle])
+
+    def test_downloaded_converts_the_installed_version_once(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        for index in range(30):
+            self.bundle(sparkle / f"{index}/x/Aibo.app", "claude-duet", f"1.{261215 + index}")
+        install = u.mac_app("claude-duet")
+        calls = []
+        convert = u.number
+
+        def counted(value):
+            if value == install.current:
+                calls.append(value)
+            return convert(value)
+
+        with patch.object(u, "number", counted):
+            self.assertEqual(u.downloaded(install)[0], "1.261244")
+        self.assertEqual(calls, [install.current])
+
+    def test_downloaded_ignores_an_unreadable_installed_version(self):
+        install = u.Install("claude-duet", None, "app", u.MAC_APPS / "Claude Duet.app")
+        self.assertIsNone(u.downloaded(install))
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
+        self.assertIsNone(u.downloaded(install))
+
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
@@ -566,6 +681,36 @@ class UpkeepTests(unittest.TestCase):
         order.write_bytes(plistlib.dumps(said))
         os.utime(order, (1000, 1000))
         self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
+
+    def test_shipit_target_url_matches_as_macos_spells_names(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        target = bot.with_name("grok bot.app")
+        said = {"targetBundleURL": target.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
+        order.write_bytes(plistlib.dumps(said))
+        os.utime(order, (1000, 1000))
+        with patch.object(u, "PLATFORM", "linux"):
+            self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_rejects_staged_updates_linking_outside_cache(self):
+        outside = self.bundle(self.root / "outside/Grok Bot.app", "grok-bot", "1.15.0")
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        staged = order.parent / "update.x1/Grok Bot.app"
+        staged.mkdir(parents=True)
+        (staged / "Contents").symlink_to(outside / "Contents")
+        said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": staged.as_uri() + "/"}
+        order.write_text(json.dumps(said))
+        self.assertIsNone(u.downloaded(u.mac_app("grok-bot")))
+
+        duet_out = self.bundle(self.root / "outside/Aibo.app", "claude-duet", "1.261220")
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation/a/b"
+        sparkle.mkdir(parents=True)
+        (sparkle / "Aibo.app").symlink_to(duet_out)
+        self.assertIsNone(u.downloaded(u.mac_app("claude-duet")))
 
     def test_an_app_restarts_for_its_update_only_while_nothing_works_in_it(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
@@ -613,7 +758,12 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
             table = rests
-            for said in ("person_at_work", "app_in_front", "not_open_once"):
+            for said in (
+                "person_at_work",
+                "app_in_front",
+                "open_app_before_retry",
+                "close_extra_instances_before_retry",
+            ):
                 self.assertEqual(go(), ("available", said))
                 self.assertEqual(calls, [words])
             said = "PRIVATE"
@@ -625,11 +775,20 @@ class UpkeepTests(unittest.TestCase):
             # Its updater did nothing. The app comes back as it was.
             stays, brings = False, "1.14.0"
             self.assertEqual(go(), ("failed", "restart_brought_nothing"))
-            self.assertEqual(calls, [words, "open"])
+            self.assertEqual(calls, [words, "codesign", "open"])
+            maker = False
+            self.assertEqual(go(), ("failed", "signature_mismatch"))
+            self.assertEqual(calls, [words, "codesign"], "an unchanged version is checked too")
+            maker = True
             brings, maker = "1.15.0", False
             self.assertEqual(go(), ("failed", "signature_mismatch"))
             self.assertEqual(calls, [words, "codesign"], "nobody opens what somebody else signed")
             version("1.14.0")
+            brings, maker = "1.15.1", True
+            self.assertEqual(go(), ("failed", "update_unconfirmed"))
+            self.assertEqual(calls, [words, "codesign"], "nobody opens an unconfirmed version")
+            version("1.14.0")
+            brings = "1.15.0"
             # A person decides about what works in it.
             maker, table = True, [*rests, (13, 12, "00:01", "/bin/sh")]
             self.assertEqual(go("--now"), ("updated", "verified"))
@@ -637,6 +796,19 @@ class UpkeepTests(unittest.TestCase):
             version("1.14.0")
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
+
+    def test_restart_script_names_the_way_to_retry(self):
+        self.assertIn("if (Number(all.count) === 0) return 'open_app_before_retry'", u.QUIT)
+        self.assertIn(
+            "if (Number(all.count) !== 1) return 'close_extra_instances_before_retry'", u.QUIT
+        )
+
+    def test_restart_script_invokes_terminate(self):
+        self.assertIn("app.terminate()", u.QUIT)
+        self.assertLess(
+            u.QUIT.index("app.terminate()"),
+            u.QUIT.index("return String(app.processIdentifier)"),
+        )
 
     def test_quiet_checks_process_table_without_building_paths(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
@@ -900,6 +1072,23 @@ class UpkeepTests(unittest.TestCase):
                 [sys.executable, "-I", "-S", "-c", "import time;time.sleep(15)"], self.root, timeout=0.1
             )
 
+    def test_incomplete_homebrew_release_metadata_is_named(self):
+        formula = u.Install("gemini", "0.73.0", "homebrew-formula", self.bin / "gemini", self.brew, "0.73.0")
+        cask = u.Install("devin", "3000.12.32", "homebrew-cask", self.brew / "bin/devin", self.brew, "3000.12.32")
+        cases = (
+            (formula, {"name": "gemini-cli", "tap": "homebrew/core"}),
+            (formula, {"name": "gemini-cli", "tap": "homebrew/core", "versions": []}),
+            (formula, {"name": "gemini-cli", "tap": "homebrew/core", "versions": {"stable": None}}),
+            (cask, {"token": "devin-cli", "tap": "homebrew/cask"}),
+        )
+        for install, meta in cases:
+            with (
+                self.subTest(meta=meta),
+                patch.object(u, "public", return_value=json.dumps(meta).encode()),
+                self.assertRaisesRegex(u.Refusal, "invalid_metadata"),
+            ):
+                u.release(install, "latest", self.root)
+
     def test_malformed_metadata_fails_closed(self):
         for data in (b'{"a":1,"a":2}', b'{"error":"PRIVATE"}', b"[]", b"x" * (u.LIMIT + 1)):
             with self.assertRaises(u.Refusal):
@@ -971,6 +1160,21 @@ class UpkeepTests(unittest.TestCase):
             ):
                 u.package_source(app, "1.14.0", meta)
 
+    def test_lmstudio_zero_build_orders_after_the_same_version(self):
+        current = u.Install("lm-studio", "0.3.9", "app", u.MAC_APPS / "LM Studio.app")
+        newer = u.Install("lm-studio", "0.3.9+0", "app", u.MAC_APPS / "LM Studio.app")
+        u.validate_pair(current, "0.3.9+0")
+        with self.assertRaisesRegex(u.Refusal, "installed_newer"):
+            u.validate_pair(newer, "0.3.9")
+
+    def test_lmstudio_build_on_zero_patch_orders_below_higher_patch(self):
+        for current in ("0.3.0+1", "0.3.0+2"):
+            installed = u.Install("lm-studio", current, "app", u.MAC_APPS / "LM Studio.app")
+            u.validate_pair(installed, "0.3.1")
+        newer = u.Install("lm-studio", "0.3.1", "app", u.MAC_APPS / "LM Studio.app")
+        with self.assertRaisesRegex(u.Refusal, "installed_newer"):
+            u.validate_pair(newer, "0.3.0+2")
+
     def test_fetch_rejects_wrong_digest_redirect_or_unbounded_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
         for i, (code, size) in enumerate([(200, 3), (302, 3), (200, u.MAX_ARCHIVE + 1), (200, 0)]):
@@ -996,6 +1200,49 @@ class UpkeepTests(unittest.TestCase):
                     u.fetch_package(source, self.root / f"malformed-{i}", u.time.monotonic() + 10)
                 response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
+
+    def test_fetch_package_tracks_written_bytes_without_polling_file_position(self):
+        chunks = [b"chunk"] * 50
+        payload = b"".join(chunks)
+        digest = u.hashlib.sha256(payload).hexdigest()
+        source = ("downloads.claude.ai", "/fake.zip", digest)
+        target = self.root / "package.zip"
+        calls = 0
+        original = Path.open
+
+        class CountedFile:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._inner.__exit__(*args)
+
+            def write(self, data):
+                return self._inner.write(data)
+
+            def tell(self):
+                nonlocal calls
+                calls += 1
+                return self._inner.tell()
+
+        def tracked_open(path, *args, **kwargs):
+            return CountedFile(original(path, *args, **kwargs))
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(Path, "open", tracked_open),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = str(len(payload))
+            response.read.side_effect = chunks
+            u.fetch_package(source, target, u.time.monotonic() + 10)
+        self.assertEqual(calls, 0)
+        self.assertEqual(target.read_bytes(), payload)
 
     def test_rejects_archive_escape_or_writes_through_links(self):
         import zipfile
@@ -1101,6 +1348,37 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u, "Path", wraps=Path) as path:
             u.validate_zip(archive, "Claude.app")
         self.assertEqual(path.call_count, 0)
+
+    def test_validate_zip_skips_unicode_normalization_for_ascii_names(self):
+        import unicodedata
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            for i in range(50):
+                file = zipfile.ZipInfo(f"Claude.app/Contents/Resources/File-{i}")
+                file.external_attr = 0o100644 << 16
+                z.writestr(file, b"data")
+        with patch.object(unicodedata, "normalize", wraps=unicodedata.normalize) as normalize:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(normalize.call_count, 0)
+
+    def test_validate_zip_checks_each_ancestor_directory_once(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        prefix = "Claude.app/Contents/" + "/".join(f"d{i}" for i in range(24))
+        with zipfile.ZipFile(archive, "w") as z:
+            link = zipfile.ZipInfo("Claude.app/Contents/link")
+            link.external_attr = 0o120777 << 16
+            z.writestr(link, "inside")
+            for i in range(50):
+                file = zipfile.ZipInfo(f"{prefix}/file-{i}")
+                file.external_attr = 0o100644 << 16
+                z.writestr(file, b"data")
+        with patch.object(u, "require", wraps=u.require) as check:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(check.call_count, 130)
 
     def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
         stage = self.root / "stage"
@@ -1342,6 +1620,34 @@ class UpkeepTests(unittest.TestCase):
                 u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
             self.assertEqual(command.call_args.args[0][0], "/usr/sbin/spctl")
             self.assertEqual(command.call_args.kwargs["timeout"], 75)
+
+    @unittest.skipIf(os.name == "nt", "macOS app layout")
+    def test_bundle_minimum_system_version_accepts_major_only(self):
+        app = u.MAC_APPS / "Claude.app"
+        executable = app / "Contents/MacOS/Claude"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"fixture")
+        (app / "Contents/Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleExecutable": "Claude",
+                    "CFBundleShortVersionString": "19.1.0",
+                    "CFBundleIdentifier": u.APPS["claude-desktop"][1],
+                    "LSMinimumSystemVersion": "14",
+                }
+            )
+        )
+        with (
+            patch.object(u, "command", return_value=b"arm64"),
+            patch.object(u.platform, "machine", return_value="arm64"),
+        ):
+            with patch.object(u.platform, "mac_ver", return_value=("14.2", ("", "", ""), "")):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+            with (
+                patch.object(u.platform, "mac_ver", return_value=("13.9", ("", "", ""), "")),
+                self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
+            ):
+                u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX directory permissions")
     def test_private_stage_inherits_only_installed_group_and_rechecks_identity(self):

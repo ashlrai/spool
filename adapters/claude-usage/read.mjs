@@ -42,24 +42,25 @@ function remainingBps(percent) {
 }
 
 function reading(row, now) {
+  const { percent, resets_at } = row;
   // A limit that nobody has used yet starts with the next message and has no
   // reset until then. Count this reading for its five minutes, or Spool could
   // never send that message.
-  if (row.percent === 0 && row.resets_at === null) {
+  if (percent === 0 && resets_at === null) {
     return { remaining_bps: 10000, reset_at: now + 300 };
   }
   // Date.parse accepts 24:00 as tomorrow. Require an actual clock time.
   check(
-    typeof row.resets_at === "string" &&
+    typeof resets_at === "string" &&
       /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
-        row.resets_at,
+        resets_at,
       ),
   );
-  const day = row.resets_at.slice(0, 10);
+  const day = resets_at.slice(0, 10);
   check(new Date(day).toISOString().slice(0, 10) === day);
-  const reset = Math.floor(Date.parse(row.resets_at) / 1000);
+  const reset = Math.floor(Date.parse(resets_at) / 1000);
   check(reset > now && reset <= 253402300799);
-  return { remaining_bps: remainingBps(row.percent), reset_at: reset };
+  return { remaining_bps: remainingBps(percent), reset_at: reset };
 }
 
 export function observation(report, options, now) {
@@ -71,16 +72,22 @@ export function observation(report, options, now) {
       session.total_lines_removed === 0 &&
       empty(session.model_usage),
   );
-  if (!rates) throw told(NO_PLAN);
+  if (rates === null) throw told(NO_PLAN);
+  check(rates);
   if (rates.extra_usage?.is_enabled === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
         "Claude account, then try again.",
     );
   }
-  check(rates.extra_usage == null || rates.extra_usage.is_enabled === false);
+  check(rates.extra_usage?.is_enabled === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
-  if (rates.limits === null) throw late("Claude Code could not fetch your limits just now.");
+  if (rates.limits === null) {
+    throw late(
+      "Claude Code could not fetch your limits just now. Run spool usage --refresh again in a few " +
+        "minutes. Until then the last reading counts while it is fresh.",
+    );
+  }
   check(Array.isArray(rates.limits) && rates.limits.length <= 32);
   const windows = {};
   for (const row of rates.limits) {
@@ -97,7 +104,6 @@ export function observation(report, options, now) {
     ) {
       // The default CLI template is pinned to Sonnet. A separate Fable
       // action shares the account window and must also fit its own cap.
-      if (!options.fable) continue;
       id = "fable";
     } else {
       // Refuse unknown limits.
@@ -120,12 +126,13 @@ export function observation(report, options, now) {
   if (options.fable && !windows.fable) {
     throw told(`Your plan has no limit of its own for Fable. ${AGAIN} without fable.`);
   }
+  if (!options.fable) delete windows.fable;
   return { version: 1, observed_at: now, windows };
 }
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-const EFFORTS = ["low", "medium", "high", "max"];
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 function efforts(row) {
   const levels = row?.supportedEffortLevels;
@@ -138,7 +145,7 @@ function efforts(row) {
 
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
-  const places = new Map();
+  const groups = new Map();
   const seen = new Map();
   const order = ["opus", "sonnet", "fable", "haiku", "default"];
   const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
@@ -146,27 +153,28 @@ function inventory(rows) {
     const { value, resolvedModel } = row;
     check(typeof value === "string");
     const key = value.replace(/\[1m\]$/, "");
-    const alias = order.includes(key);
-    if (!alias && !exact.test(key)) continue;
+    if (!order.includes(key) && !exact.test(key)) continue;
     const id = (resolvedModel ?? key).replace(/\[1m\]$/, "");
     const match = id.length <= 128 && exact.exec(id);
     if (!match) continue;
-    check(alias ? (key === "default" || key === match[1]) : key === id);
+    check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);
-    if (prev) {
-      check(prev.model === id);
-      continue;
+    if (prev === id) continue;
+    check(!prev);
+    let group = groups.get(id);
+    if (!group) {
+      group = { place: groups.size, entries: {}, family: match[1] };
+      groups.set(id, group);
     }
-    if (!places.has(id)) places.set(id, places.size);
-    seen.set(key, { model: id, place: places.get(id), efforts: efforts(row) });
+    seen.set(key, id);
+    group.entries[key] = { model: id, place: group.place, efforts: efforts(row) };
   }
-  check(places.size > 0);
+  check(groups.size > 0);
   const models = {};
-  for (const id of places.keys()) {
-    for (const name of [...order, id]) {
-      const entry = seen.get(name);
-      if (entry?.model === id) models[name] = entry;
-    }
+  for (const [id, { entries, family }] of groups) {
+    if (entries[family]) models[family] = entries[family];
+    if (entries.default) models.default = entries.default;
+    if (entries[id]) models[id] = entries[id];
   }
   return models;
 }
@@ -182,11 +190,39 @@ async function aliases(stream) {
 }
 
 // New versions of Claude Code add lines for a display, even before the first event.
-// A report, an answer or a cost never comes in one, so all others are still checked.
+// A report, an answer, a cost or a side effect never comes in one, so all others are still checked.
+const SYSTEM_EVENTS = new Set([
+  "init",
+  "api_retry",
+  "hook_started",
+  "hook_progress",
+  "hook_response",
+  "files_persisted",
+  "task_started",
+  "task_progress",
+  "task_notification",
+]);
+const CHECKED_EVENTS = new Set([
+  "assistant",
+  "user",
+  "result",
+  "rate_limit_event",
+  "tool_progress",
+  "tool_use_summary",
+  "stream_event",
+]);
+
 function showsOnly({ type, subtype }) {
-  if (type === "system") return subtype && !["init", "api_retry"].includes(subtype);
-  return type && !["assistant", "user", "result", "rate_limit_event"].includes(type);
+  if (type === "system") {
+    return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
+  }
+  return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
 }
+
+const namesUsage = (value) => {
+  check(typeof value === "string");
+  return value.trim().replace(/^\/+/, "").toLowerCase() === "usage";
+};
 
 export async function collect(query, options, config) {
   let approve;
@@ -218,12 +254,21 @@ export async function collect(query, options, config) {
   let timer;
   const run = async () => {
     const commands = await stream.supportedCommands();
-    const matches = commands.filter(
-      (item) => item.name === "usage" || item.aliases?.includes("usage"),
-    );
-    if (!matches.length) throw told(NO_PLAN);
-    check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
-    const names = options.names && (await aliases(stream));
+    check(Array.isArray(commands));
+    let usage;
+    for (const item of commands) {
+      const name = item.name;
+      const list = item.aliases ?? [];
+      check(Array.isArray(list));
+      if (!namesUsage(name)) {
+        for (const alias of list) check(!namesUsage(alias));
+        continue;
+      }
+      check(!usage && name === "usage" && item.builtin === true);
+      usage = true;
+    }
+    if (!usage) throw told(NO_PLAN);
+    const names = options.names ? aliases(stream) : undefined;
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",
@@ -238,8 +283,12 @@ export async function collect(query, options, config) {
     let answered;
     let report;
     let observed;
+    let skipped = 0;
     for await (const event of stream) {
-      if (showsOnly(event)) continue;
+      if (showsOnly(event)) {
+        check(++skipped <= 256);
+        continue;
+      }
       if (!session) {
         check(
           typeof event.session_id === "string" &&
@@ -282,7 +331,8 @@ export async function collect(query, options, config) {
       );
       if (!report) throw told(NO_PLAN);
       const sample = observation(report, options, observed);
-      return names ? { ...sample, models: { claude: names } } : sample;
+      const models = names && (await Promise.race([names, undefined]));
+      return models ? { ...sample, models: { claude: models } } : sample;
     }
     throw new Error("Missing result");
   };
@@ -326,7 +376,13 @@ export function executable(directories, windows) {
 
 async function main() {
   const args = process.argv.slice(2);
-  check(args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length);
+  const known = args.every((a) => a === "--dual" || a === "--fable");
+  if (!known || new Set(args).size !== args.length) {
+    throw told(
+      "An argument for the Claude usage collector is unknown or repeated. Use only --dual and --fable, " +
+        "each at most once.",
+    );
+  }
   const windows = process.platform === "win32";
   const { PATH, SYSTEMROOT } = process.env;
   const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
@@ -351,7 +407,12 @@ async function main() {
   if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
   const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
   if (windows) {
-    check(SYSTEMROOT && isAbsolute(SYSTEMROOT));
+    if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
+      throw told(
+        "Claude Code needs a full path in SYSTEMROOT to run on Windows. " +
+          "Include SYSTEMROOT in env for this collector in pool.json.",
+      );
+    }
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
   }
   const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {

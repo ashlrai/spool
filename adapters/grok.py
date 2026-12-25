@@ -29,6 +29,9 @@ KEY = "GROK_BUILD_API_KEY"
 LIMIT = 1024 * 1024
 WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
+TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
+TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
+PLAN_WORD = re.compile(rb"\bplan\b", re.IGNORECASE).search
 
 
 class Problem(Exception):
@@ -73,52 +76,86 @@ def plan_step(byte, at):
 
 
 class UsageScan:
+    # One help line: indented WORD, a column gap, then text that contains "plan" as a word.
+    # A column gap is a tab or two spaces. One space is prose, not a command.
     WORD = b"usage"
 
     def __init__(self):
-        self.state = 0
-        self.at = 0
-        self.plan = 0
-        self.gap = False
+        self.reset()
         self.found = False
+
+    def reset(self):
+        self.state = self.at = self.plan = 0
+        self.gap = 0
 
     def feed(self, chunk):
         if self.found:
             return
-        for byte in chunk:
+        pos = 0
+        fast = isinstance(chunk, bytes)
+        while pos < len(chunk):
+            if self.state == 5:
+                # The rest of this line cannot matter. Jump to its end.
+                pos = chunk.find(10, pos)
+                if pos < 0:
+                    return
+            if fast and self.state == 4 and self.plan in (0, 6):
+                newline = chunk.find(10, pos)
+                limit = newline if newline >= 0 else len(chunk)
+                if newline >= 0 or limit - pos > 5:
+                    at = pos
+                    while True:
+                        match = PLAN_WORD(chunk, at, limit)
+                        if match is None:
+                            self.plan = 0
+                            pos = newline if newline >= 0 else limit - 5
+                            break
+                        if match.start() != 0 or self.plan == 0:
+                            if match.end() < len(chunk):
+                                self.found = True
+                                return
+                            self.plan = 4
+                            return
+                        at = match.end()
+                if self.plan == 6:
+                    finish = TOKEN_END(chunk, pos)
+                    if finish is None:
+                        return
+                    self.plan = 0
+                    pos = finish.start()
+                if chunk[pos] != 10:
+                    start = TOKEN_START(chunk, pos)
+                    if start is None:
+                        return
+                    pos = start.start()
+            byte = chunk[pos]
+            pos += 1
             if byte == 10:
                 if self.plan == 4:
                     self.found = True
                     return
-                self.state = 0
-                self.at = 0
-                self.plan = 0
-                self.gap = False
-                continue
-            if self.state == 5:
+                self.reset()
                 continue
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5
             elif self.state == 1:
-                if byte in b" \t":
-                    pass
-                elif byte == self.WORD[0]:
+                if byte == self.WORD[0]:
                     self.state = 2
                     self.at = 1
-                else:
+                elif byte not in b" \t":
                     self.state = 5
             elif self.state == 2:
                 if byte == self.WORD[self.at]:
                     self.at += 1
                     if self.at == len(self.WORD):
                         self.state = 3
-                        self.gap = False
+                        self.gap = 0
                 else:
                     self.state = 5
             elif self.state == 3:
                 if byte in b" \t":
-                    self.gap = True
-                elif self.gap:
+                    self.gap += 2 if byte == 9 else 1
+                elif self.gap >= 2:
                     self.state = 4
                     self.plan = plan_step(byte, 0)
                 else:
@@ -136,82 +173,25 @@ class UsageScan:
         return self.found
 
 
-class JsonScan:
+# The --json flag's help line has the same shape.
+class JsonScan(UsageScan):
     WORD = b"--json"
-
-    def __init__(self):
-        self.state = 0
-        self.at = 0
-        self.plan = 0
-        self.has_plan = False
-        self.found = False
-
-    def feed(self, chunk):
-        if self.found and self.has_plan:
-            return
-        for byte in chunk:
-            if not self.has_plan:
-                self.plan = plan_step(byte, self.plan)
-                self.has_plan = self.plan == 5
-                if self.found and self.has_plan:
-                    return
-            if byte == 10:
-                if self.state in (3, 4):
-                    self.found = True
-                    if self.has_plan:
-                        return
-                self.state = 0
-                self.at = 0
-                continue
-            if self.found or self.state == 5:
-                continue
-            if self.state == 0:
-                self.state = 1 if byte in b" \t" else 5
-            elif self.state == 1:
-                if byte in b" \t":
-                    pass
-                elif byte == self.WORD[0]:
-                    self.state = 2
-                    self.at = 1
-                else:
-                    self.state = 5
-            elif self.state == 2:
-                if byte == self.WORD[self.at]:
-                    self.at += 1
-                    if self.at == len(self.WORD):
-                        self.state = 3
-                else:
-                    self.state = 5
-            elif self.state == 3:
-                if byte in b" \t":
-                    self.found = True
-                    if self.has_plan:
-                        return
-                elif byte == 13:
-                    self.state = 4
-                else:
-                    self.state = 5
-            else:
-                self.state = 5
-
-    def end(self):
-        return (self.found or self.state in (3, 4)) and (self.has_plan or self.plan == 4)
-
-    def done(self):
-        return self.found and self.has_plan
 
 
 def local_process(binary, args, cwd, env, deadline, consume):
     require(time.monotonic() < deadline)
-    child = subprocess.Popen(
-        [binary, "--no-auto-update", *args],
-        env=env,
-        cwd=cwd,
-        start_new_session=not WINDOWS,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        child = subprocess.Popen(
+            [binary, "--no-auto-update", *args],
+            env=env,
+            cwd=cwd,
+            start_new_session=not WINDOWS,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        raise Problem("missing") from None
 
     def read():
         with child.stdout:
@@ -227,7 +207,7 @@ def local_process(binary, args, cwd, env, deadline, consume):
 def local_command(binary, args, cwd, env, deadline):
     def consume(child):
         raw = child.stdout.read(128 * 1024 + 1)
-        require(len(raw) <= 128 * 1024)
+        require(len(raw) <= 128 * 1024, "oversized")
         require(child.wait(timeout=1) == 0)
         return raw
 
@@ -238,7 +218,7 @@ def local_scan(binary, args, cwd, env, deadline, scan):
     def consume(child):
         left = 128 * 1024 + 1
         while left:
-            chunk = child.stdout.read(min(4096, left))
+            chunk = child.stdout.read1(min(4096, left))
             if not chunk:
                 break
             left -= len(chunk)
@@ -280,7 +260,7 @@ def inventory(usage):
     try:
         entries = [
             entry
-            for entry in os.environ.get("PATH", "").split(os.pathsep)
+            for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
             if os.path.isabs(entry)
         ]
         name = "grok.exe" if WINDOWS else "grok"
@@ -296,7 +276,9 @@ def inventory(usage):
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
             env = {"HOME": cwd, "PATH": os.pathsep.join(entries)}
             if WINDOWS:
-                env.update(USERPROFILE=cwd, SYSTEMROOT=os.environ["SYSTEMROOT"])
+                systemroot = os.environ.get("SYSTEMROOT")
+                require(systemroot and os.path.isabs(systemroot))
+                env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot)
 
             def run(*args):
                 return local_command(binary, args, cwd, env, deadline)
@@ -319,15 +301,26 @@ def inventory(usage):
                 if not local_scan(binary, args, cwd, env, deadline, scan()):
                     info["usage"] = "unsupported"
                     return info
-            home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
-            require(home and os.path.isabs(home))
+            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
+            home = next((path for path in homes if path and os.path.isabs(path)), None)
+            require(home)
             env["HOME"] = home
             if WINDOWS:
                 env["USERPROFILE"] = home
             # This installed CLI advertises JSON but no stable weekly field
             # schema is documented. Only a confirmed plan shape may fund work.
-            decode(run("usage", "--json"))
+            raw = run("usage", "--json")
+            try:
+                decode(raw)
+            except (Problem, ValueError):
+                info["usage"] = "invalid_response"
+                return info
             info["usage"] = "unrecognized"
+    except Problem as exc:
+        if str(exc) == "missing":
+            return unavailable("missing")
+        if str(exc) == "oversized" and info["cli"] == "ok":
+            info["usage"] = "invalid_response"
     except Exception:
         pass
     return info
@@ -361,7 +354,10 @@ def exchange(path):
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(LIMIT + 1)
             require(size is None or size == len(raw))
-            return decode(raw)
+            try:
+                return decode(raw)
+            except ValueError:
+                raise Problem("invalid_response") from None
         finally:
             conn.close()
 
@@ -383,7 +379,7 @@ def cloud():
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if re.fullmatch(MODEL, model):
+            if model not in found and re.fullmatch(MODEL, model):
                 found.add(model)
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))

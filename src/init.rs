@@ -102,11 +102,16 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
 ];
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
-pub(crate) const CHECK: &str = r#"from pathlib import Path
+pub(crate) const CHECK: &str = r#"import os
+from pathlib import Path
 
 expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
+path = Path("slots.py")
+if path.is_symlink():
+    raise SystemExit(1)
 try:
-    actual = Path("slots.py").read_bytes()
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as file:
+        actual = file.read()
 except OSError:
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
@@ -165,12 +170,62 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
         );
         ensure!(
             hosts.insert(host.to_ascii_lowercase()),
-            "duplicate SSH alias"
+            "duplicate SSH alias {host}; remove or rename one --peer"
         );
         validate_model(model, port)?;
         peers.push(Peer { host, model, port });
     }
     Ok(peers)
+}
+
+fn action(writer: &str, readers: Vec<String>) -> Action {
+    Action {
+        max_attempts: None,
+        readers,
+        writer: writer.into(),
+    }
+}
+
+fn group(billing: &str, limit: u64) -> Group {
+    Group {
+        name: None,
+        windows: vec![],
+        slots: 1,
+        limit,
+        billing: billing.into(),
+        expires_at: None,
+        spare: None,
+        shared: false,
+    }
+}
+
+fn resource(
+    group: &str,
+    host: Option<&str>,
+    entry: [&str; 2],
+    args: &[&str],
+    env: &[&str],
+) -> Resource {
+    Resource {
+        target: None,
+        _follow: (),
+        windows: vec![],
+        group: group.into(),
+        command: [entry[0], "-I", entry[1]]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect(),
+        env: env.iter().copied().map(String::from).collect(),
+        units: 1,
+        context_bytes: 32_768,
+        host: host.map(String::from),
+        capabilities: vec!["python".into()],
+        apps: vec![],
+        probe: true,
+        pick: None,
+        disabled: true,
+    }
 }
 
 fn starter_pool(
@@ -193,16 +248,7 @@ fn starter_pool(
         for name in names {
             groups.insert(
                 (*name).into(),
-                Group {
-                    name: None,
-                    windows: vec![],
-                    slots: 1,
-                    limit: if billing == "local" { 100 } else { 5 },
-                    billing: billing.into(),
-                    expires_at: None,
-                    spare: None,
-                    shared: false,
-                },
+                group(billing, if billing == "local" { 100 } else { 5 }),
             );
         }
     }
@@ -210,44 +256,13 @@ fn starter_pool(
     let mut resources = Map::new();
     let mut actions = Map::new();
     let mut add = |id: &str, group: &str, host: Option<&str>, args: &[&str], env: &[&str]| {
-        let path = if host.is_some() {
-            "spool-home/worker.py"
+        let entry = if host.is_some() {
+            ["python3", "spool-home/worker.py"]
         } else {
-            worker
+            [PYTHON, worker]
         };
-        let python = if host.is_some() { "python3" } else { PYTHON };
-        let command = [python, "-I", path]
-            .into_iter()
-            .chain(args.iter().copied())
-            .map(String::from)
-            .collect();
-        resources.insert(
-            id.into(),
-            Resource {
-                target: None,
-                _follow: (),
-                windows: vec![],
-                group: group.into(),
-                command,
-                env: env.iter().copied().map(String::from).collect(),
-                units: 1,
-                context_bytes: 32_768,
-                host: host.map(String::from),
-                capabilities: vec!["python".into()],
-                apps: vec![],
-                probe: true,
-                pick: None,
-                disabled: true,
-            },
-        );
-        actions.insert(
-            id.into(),
-            Action {
-                max_attempts: None,
-                readers: vec![],
-                writer: id.into(),
-            },
-        );
+        resources.insert(id.into(), resource(group, host, entry, args, env));
+        actions.insert(id.into(), action(id, vec![]));
     };
 
     let writer = if port.is_some() { "local" } else { "ollama" };
@@ -371,28 +386,14 @@ fn starter_pool(
         for id in &readers {
             resources.get_mut(id).unwrap().disabled = false;
         }
-        actions.insert(
-            "team".into(),
-            Action {
-                max_attempts: None,
-                readers,
-                writer: writer.into(),
-            },
-        );
+        actions.insert("team".into(), action(writer, readers));
     }
 
     for (name, a, b) in [
         ("three-macs", "mini-ollama", "studio-ollama"),
         ("peer-review", "mini-codex", "studio-claude"),
     ] {
-        actions.insert(
-            name.into(),
-            Action {
-                max_attempts: None,
-                readers: vec![a.into(), b.into()],
-                writer: "ollama".into(),
-            },
-        );
+        actions.insert(name.into(), action("ollama", vec![a.into(), b.into()]));
     }
     Pool {
         version: 1,
@@ -499,7 +500,13 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str) -> Result<()> {
+fn console_worker(
+    pool: &mut Pool,
+    worker: [&str; 2],
+    folder: &Path,
+    model: &str,
+    all_in: bool,
+) -> Result<()> {
     ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
     ensure!(
         crate::providers::public_id(model)
@@ -514,17 +521,14 @@ fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str
         "{CONSOLE} is already in the pool"
     );
     let folder = folder.to_str().context("expected a UTF-8 sign-in folder")?;
-    let group = pool.groups.entry("anthropic".into()).or_insert(Group {
-        name: None,
-        windows: vec![],
-        slots: 1,
-        limit: 5,
-        billing: "credit".into(),
-        expires_at: None,
-        spare: None,
-        shared: false,
-    });
+    let group = pool
+        .groups
+        .entry("anthropic".into())
+        .or_insert_with(|| group("credit", 5));
     ensure!(group.billing == "credit", "anthropic needs credit billing");
+    if all_in {
+        group.limit = crate::spec::unlimited();
+    }
     if group.windows.is_empty() {
         group.windows.push("anthropic-grant".into());
     }
@@ -532,7 +536,7 @@ fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str
         pool.windows
             .entry("anthropic-grant".into())
             .or_insert(crate::quota::Window::Observed {
-                limit: 100,
+                limit: if all_in { 10_000 } else { 100 },
                 max_age_seconds: 300,
                 estimate: false,
             });
@@ -545,47 +549,24 @@ fn console_worker(pool: &mut Pool, worker: [&str; 2], folder: &Path, model: &str
         }),
         "anthropic needs a credit window you can enter"
     );
-    let [python, script] = worker;
-    pool.resources.insert(
-        CONSOLE.into(),
-        Resource {
-            target: None,
-            _follow: (),
-            windows: vec![],
-            group: "anthropic".into(),
-            command: [
-                python,
-                "-I",
-                script,
-                "claude",
-                "--console",
-                folder,
-                "--model",
-                model,
-                "--allow-remote",
-                "--replace",
-            ]
-            .map(String::from)
-            .to_vec(),
-            env: vec!["HOME".into()],
-            units: 1,
-            context_bytes: 65_536,
-            host: None,
-            capabilities: vec!["python".into()],
-            apps: vec![],
-            probe: true,
-            disabled: false,
-            pick: None,
-        },
+    let mut r = resource(
+        "anthropic",
+        None,
+        worker,
+        &[
+            "claude",
+            "--console",
+            folder,
+            "--model",
+            model,
+            "--allow-remote",
+        ],
+        &["HOME"],
     );
-    pool.actions.insert(
-        CONSOLE.into(),
-        Action {
-            max_attempts: None,
-            readers: vec![],
-            writer: CONSOLE.into(),
-        },
-    );
+    r.context_bytes = 65_536;
+    r.disabled = false;
+    pool.resources.insert(CONSOLE.into(), r);
+    pool.actions.insert(CONSOLE.into(), action(CONSOLE, vec![]));
     Ok(())
 }
 
@@ -619,7 +600,13 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             _ => None,
         })
         .context("the pool has no worker.py of this computer")?;
-    console_worker(&mut pool, [&python, &script], &state.join(CONSOLE), model)?;
+    console_worker(
+        &mut pool,
+        [&python, &script],
+        &state.join(CONSOLE),
+        model,
+        false,
+    )?;
     pool.validate()?;
     let mut original: Value = crate::spec::read(path)?;
     let configured = pool.file()?;
@@ -826,11 +813,12 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let console = connect.iter().any(|id| id == CONSOLE);
     ensure!(
-        !console
-            || (anthropic_model.is_some()
-                && !connect.iter().any(|id| id == "anthropic")
-                && connect.iter().filter(|id| *id == CONSOLE).count() == 1),
+        !console || (anthropic_model.is_some() && !connect.iter().any(|id| id == "anthropic")),
         "use --connect {CONSOLE} and --anthropic-model MODEL for sign-in instead of --connect anthropic"
+    );
+    ensure!(
+        connect.iter().filter(|id| *id == CONSOLE).count() <= 1,
+        "duplicate connected account: {CONSOLE}"
     );
     let grants = [
         ("openai", openai_model),
@@ -896,34 +884,64 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let peers = parse_peers(&peers)?;
     // Resolve only the existing parent so parameter errors leave no partial kit.
+    let name = dir.file_name().context("choose a new directory")?;
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let root = find(parent)?.join(dir.file_name().context("choose a new directory")?);
+    let parent_dir = find(parent).with_context(|| {
+        format!(
+            "parent directory {} does not exist or cannot be accessed",
+            parent.display()
+        )
+    })?;
+    ensure!(
+        parent_dir.is_dir(),
+        "parent {} is not a directory",
+        parent.display()
+    );
+    let root = parent_dir.join(name);
     // A trailing slash or dot would make the symlink check follow the link.
     let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
     let devin_workspace = if let Some(path) = &devin_workspace {
         ensure!(
-            path.is_absolute()
-                && !path.is_symlink()
-                && path.is_dir()
-                && fs::read_dir(path)?.next().is_none()
-                && !root.starts_with(path.canonicalize()?),
-            "choose an absolute, empty, pre-trusted Devin directory outside the kit"
+            path.is_absolute(),
+            "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
         );
-        Some(path.to_str().context("expected a UTF-8 Devin workspace")?)
+        ensure!(
+            !path.is_symlink(),
+            "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
+        );
+        ensure!(
+            path.is_dir(),
+            "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
+        );
+        let real = path.canonicalize()?;
+        ensure!(
+            fs::read_dir(&real)?.next().is_none(),
+            "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
+        );
+        ensure!(
+            !root.starts_with(&real),
+            "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
+        );
+        Some(
+            real.to_str()
+                .context("expected a UTF-8 Devin workspace")?
+                .to_owned(),
+        )
     } else {
         None
     };
     let script = root.join("worker.py");
+    let script_text = script.to_str().context("expected a UTF-8 path")?;
     let mut pool = starter_pool(
-        script.to_str().context("expected a UTF-8 path")?,
+        script_text,
         model.as_deref(),
         port,
         &peers,
         glm_model.as_deref(),
-        devin_workspace,
+        devin_workspace.as_deref(),
     );
     crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
     let claude_cli = pool.collectors.contains_key("claude");
@@ -973,21 +991,15 @@ pub fn init(options: Options) -> Result<Value> {
             }
         }
     }
-    if replace {
-        for worker in pool.resources.values_mut() {
-            worker.command.push("--replace".into());
-        }
-    }
     let mut told = String::new();
     if let Some(project) = &project {
         ensure!(
             !described.is_empty(),
             "--project is for agents without --track"
         );
-        let script = script.to_str().context("expected a UTF-8 path")?;
         told = agents::connect(
             &mut pool,
-            [PYTHON, script],
+            [PYTHON, script_text],
             project,
             &described,
             may_cost_money,
@@ -1058,10 +1070,16 @@ pub fn init(options: Options) -> Result<Value> {
     if console {
         console_worker(
             &mut pool,
-            [PYTHON, script.to_str().context("expected a UTF-8 path")?],
+            [PYTHON, script_text],
             &root.join(".spool").join(CONSOLE),
             anthropic_model.as_deref().unwrap(),
+            all_in,
         )?;
+    }
+    if replace {
+        for worker in pool.resources.values_mut() {
+            worker.command.push("--replace".into());
+        }
     }
     pool.validate()?;
     let team = pool.actions.get("team");
@@ -1100,10 +1118,7 @@ pub fn init(options: Options) -> Result<Value> {
         }
     }
     let mut scripts = kit::SCRIPTS.to_vec();
-    scripts.retain(|(name, _)| match *name {
-        kit::CLAUDE => claude_cli,
-        _ => true,
-    });
+    scripts.retain(|(name, _)| claude_cli || *name != kit::CLAUDE);
     kit::put(&root, &scripts, Map::new())?;
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
@@ -1128,7 +1143,7 @@ pub fn init(options: Options) -> Result<Value> {
             })
         })
         .collect();
-    let steps = setup_steps(&root, &pool, !own.is_empty());
+    let steps = setup_steps(&root, &pool, all_in && (!own.is_empty() || console));
     let enabled: Vec<_> = pool
         .resources
         .iter()

@@ -83,13 +83,32 @@ def folders(path):
         return []
 
 
+def empty(path):
+    with contextlib.suppress(OSError):
+        return not os.listdir(path)
+    return False
+
+
+def real(path, own=False):
+    """A real file open for reading. No link leads there."""
+    if os.path.realpath(path) != os.path.abspath(path):
+        raise FileNotFoundError(path)
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or (own and not ours(info)):
+        raise FileNotFoundError(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    file = os.fdopen(os.open(path, flags), "rb")
+    if key(os.fstat(file.fileno())) != key(info):
+        file.close()
+        raise FileNotFoundError(path)
+    return file
+
+
 def start(path, size):
     """How a file begins, if it is a real file of this user."""
     try:
-        info = os.lstat(path)
-        if stat.S_ISREG(info.st_mode) and ours(info):
-            with open(path, "rb") as file:
-                return file.read(size)
+        with real(path, True) as file:
+            return file.read(size)
     except OSError:
         pass
     return b""
@@ -248,7 +267,7 @@ def weigh(path):
 def told(path):
     """A file of settings. Empty when there is none."""
     try:
-        with open(path, encoding="utf-8") as file:
+        with real(path) as file:
             return json.load(file)
     except FileNotFoundError:
         return {}
@@ -309,9 +328,13 @@ class Models:
                     for part in (host, "library/"):
                         name = name[len(part):] if name.startswith(part) else name
                     name = ":".join(name.rsplit("/", 1))
-                    layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
-                    more = sum(layers[digest] for digest in layers.keys() - owner.keys())
-                    row = owner.get(max(layers, key=layers.get))
+                    try:
+                        layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
+                        more = sum(layers[digest] for digest in layers.keys() - owner.keys())
+                        row = owner.get(max(layers, key=layers.get))
+                    except (OSError, KeyError, TypeError, ValueError):
+                        self.refused["~/.ollama"] = "keeps its models in a way that Spool does not know"
+                        continue
                     if not row:
                         row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)
                     elif ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
@@ -344,11 +367,13 @@ class Models:
 
     def omlx(self, base):
         settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")
-        if os.path.exists(usage):
+        if os.path.exists(usage) and os.path.realpath(usage) == os.path.abspath(usage):
             with contextlib.suppress(ImportError):
                 import sqlite3  # Not every Python has it.
-                with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
-                    last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+                # Half written, locked or not to be opened. The models are still listed, only not when each was last used.
+                with contextlib.suppress(sqlite3.Error):
+                    with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
+                        last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
         for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
@@ -398,7 +423,7 @@ class Storage:
         row.bytes = top.st_size if WINDOWS else top.st_blocks * 512
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
-        if row.build and row.quiet and not moved:
+        if row.build and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
         if moved and (row.active or since is not None and row.used > since):
@@ -415,13 +440,14 @@ class Storage:
                         raise PermissionError(item.path)
                     if folder and row.stays and item.name == "built":
                         continue  # Its builds are rows of their own.
-                    if folder and ours(s):
+                    checkout = row.kind == "caches" and item.name == ".git"
+                    if folder and ours(s) and not checkout:
                         stack.append(item.path)
                     if not folder and LOCK.fullmatch(item.name):
                         row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
                         # Somebody works in a checkout there, and that is no cache.
-                        row.active = row.active or item.name == ".git"
+                        row.active = row.active or checkout
                         if not folder and item.name != TAG:
                             row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
@@ -464,8 +490,10 @@ class Storage:
         """Folders made for one program. The lock of one is free when its maker is gone."""
         for base in {os.path.realpath(path) for path in (GIVEN["WORK"] or "/tmp", GIVEN["TEMP"] or TEMPS[0])}:
             for item in folders(base):
-                if (item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path):
-                    yield Row("work", item.path, noted, quiet=600, dead=True)
+                own = item.name.startswith("spool-")
+                aside = bool(ASIDE.fullmatch(item.name))
+                if (own and noted(item.path)) or (aside and (noted(item.path) or empty(item.path))):
+                    yield Row("work", item.path, noted if own else None, quiet=600 if own else 0, dead=True)
 
     def checks(self):
         """The caches of `spool check`: a whole one when its repository is gone,
@@ -485,12 +513,12 @@ class Storage:
                 yield from self.builds(cache.path)
                 yield Row("checks", cache.path, stays=True)
 
-    def builds(self, cache, quiet=0):
+    def builds(self, cache, quiet=0, ascii_only=False):
         for group in folders(os.path.join(cache, "built")):
             for build in folders(group.path):
                 if ASIDE.fullmatch(build.name):
                     yield Row("checks", build.path, dead=True)
-                elif re.fullmatch("[0-9]+", build.name):
+                elif build.name.isdigit() and (not ascii_only or build.name.isascii()):
                     # Several were in use at once. The first is enough again.
                     dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
                     yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
@@ -499,12 +527,11 @@ class Storage:
         """Only builds, not the rest of what a peer keeps for checks."""
         for cache in folders(self.peer_base):
             if re.fullmatch("[0-9a-fA-F]{16}", cache.name):
-                yield from self.builds(cache.path, PEER_BUILD_AGE)
+                yield from self.builds(cache.path, PEER_BUILD_AGE, ascii_only=True)
 
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
-        found = {}
-        seen = set()
+        found, seen, roots = {}, set(), {}
         # The last is what an interrupted build of Spool itself leaves.
         for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
             root = os.path.normpath(self.home + given[1:] if given.startswith("~/") else given)
@@ -512,16 +539,22 @@ class Storage:
             if marker in seen:
                 continue
             seen.add(marker)
-            why = None
             if not os.path.isdir(root):
                 why = "is not there"
             elif os.path.realpath(root) != root:
-                why = "is a link to " + os.path.realpath(root)
+                why = ("is a link to " + os.path.realpath(root) if os.path.isabs(root)
+                       else "is not an absolute path, list its full path instead")
             elif (self.home + os.sep).startswith(root.rstrip(os.sep) + os.sep):
                 why = "holds a whole home folder"
-            if why:
-                if given in (GIVEN["CACHES"] or []):
-                    self.refused[given] = why
+            else:
+                roots[marker] = root
+                continue
+            if given in (GIVEN["CACHES"] or []):
+                self.refused[given] = why
+        unseen = set(roots)
+        model_paths = {os.path.normcase(model) for model in models.found if isinstance(model, str)}
+        for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
+            if marker not in unseen:
                 continue
             disk, stack = os.lstat(root).st_dev, [root]
             while stack:
@@ -529,21 +562,24 @@ class Storage:
                     self.complete = False
                     break
                 path = stack.pop()
+                marker = os.path.normcase(path)
+                unseen.discard(marker)
                 try:
                     with os.scandir(path) as items:
                         items = list(items)
                 except OSError:
                     continue
                 names = {item.name for item in items}
+                # What is on its way out is Spool's by its name alone. Its tag may be gone already.
+                half = bool(ASIDE.fullmatch(os.path.basename(path)))
                 # Not in a virtual environment, and not in what counts as another kind.
-                if path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path):
+                if not half and (path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path)):
                     continue
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
-                if TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
+                if not half and TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
                     continue
-                if path != root and TAG in names and tagged(path):
-                    half = bool(ASIDE.fullmatch(os.path.basename(path)))
-                    row = self.look(Row("caches", path, tagged, 0 if half else 3 * HOUR, dead=half))
+                if marker not in roots and (half or TAG in names and tagged(path)):
+                    row = self.look(Row("caches", path, None if half else tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
                         found[path] = row
                     if row and (row.idle or row.bytes < 10 * MB):
@@ -555,7 +591,8 @@ class Storage:
                         except OSError:
                             continue  # A build took it away since it was listed.
                         if ours(info) and info.st_dev == disk:
-                            stack.append(item.path)
+                            if not model_paths or os.path.normcase(item.path) not in model_paths:
+                                stack.append(item.path)
         for path, row in found.items():
             row.within = any(path.startswith(other + os.sep) for other in found)
         return found.values()
@@ -564,7 +601,9 @@ class Storage:
         """What lies in the temp folder. Only what is large and was left alone
         for half a day can go."""
         base = os.path.realpath(GIVEN["TEMP"] or TEMPS[0])
-        if (self.home + os.sep).startswith(base + os.sep):
+        if os.path.dirname(base) == base:
+            return  # That would be a filesystem root.
+        if (self.home + os.sep).startswith(base.rstrip(os.sep) + os.sep):
             return  # That would be somebody's home.
         if not WINDOWS and not any((base + "/").startswith(os.path.realpath(temp) + "/") for temp in TEMPS):
             return
@@ -572,7 +611,9 @@ class Storage:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
                         if not item.is_symlink()
-                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))]
+                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
+                        and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
+                                 and empty(item.path))]
         except OSError as error:
             # What went before this still has to be reported.
             self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"
@@ -599,7 +640,7 @@ class Storage:
                 held.append(hold(name + lock, name))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
-            if row.build and row.quiet and laid(name) > was[1]:
+            if row.build and laid(name) > was[1]:
                 return 0
             patiently(os.rename, name, aside)
             try:
@@ -678,7 +719,7 @@ def main():
             if (row.dead or not enough) and time.monotonic() < storage.end:
                 done = storage.remove(row)
                 kinds[row.kind]["freed"] += done
-                freed += done
+                freed += done if row.key[0] == disk else 0
 
     models = Models(storage.home)  # Before the sweep, which leaves what holds a model.
     own = [*storage.work(), *storage.checks(), *storage.peer_builds()]

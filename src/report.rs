@@ -116,7 +116,8 @@ fn escape(text: &str) -> String {
         if c.is_control()
             || matches!(
                 c,
-                '\u{061c}'
+                '\\'
+                    | '\u{061c}'
                     | '\u{200e}'
                     | '\u{200f}'
                     | '\u{2028}'..='\u{202e}'
@@ -168,6 +169,9 @@ pub fn table(report: &Value) -> String {
         .is_some_and(|c| c.values().any(|ok| *ok == false));
     let mut unread = false;
     let mut unobserved = vec![];
+    let mut doubted = vec![];
+    let mut doubted_refresh = false;
+    let mut doubted_observe = false;
     let width = rows.iter().map(|(id, _)| id.len()).fold(12, usize::max);
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
@@ -207,6 +211,12 @@ pub fn table(report: &Value) -> String {
                 .unwrap_or(e)
                 .to_owned()
         } else if row["doubt"] == true {
+            doubted.push(id.as_str());
+            if row["reads"] == true {
+                doubted_refresh = true;
+            } else {
+                doubted_observe = true;
+            }
             "reading it once more".to_owned()
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
@@ -250,6 +260,22 @@ pub fn table(report: &Value) -> String {
         )
         .unwrap();
     }
+    if !doubted.is_empty() {
+        let mut how = Vec::new();
+        if doubted_refresh {
+            how.push("spool usage --refresh");
+        }
+        if doubted_observe {
+            how.push("spool observe");
+        }
+        let how = how.join(" and ");
+        write!(
+            text,
+            "\nEarly reset reported for {}. No units are offered until a second reading confirms it. Run {how} in a minute.",
+            doubted.join(", ")
+        )
+        .unwrap();
+    }
     if let Some(groups) = report["groups"].as_object() {
         for (id, group) in groups {
             if let Some(until) = group["paused_until"].as_u64() {
@@ -286,13 +312,25 @@ pub fn table(report: &Value) -> String {
         }
     }
     // What a job takes, where somebody knows it.
-    let known: Vec<_> = report["accounts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| a["cost"]["jobs"].is_u64())
-        .filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)))
-        .collect();
+    let mut known = Vec::new();
+    let mut chosen = Vec::new();
+    for a in report["accounts"].as_array().into_iter().flatten() {
+        let Some(name) = a["name"].as_str() else {
+            continue;
+        };
+        if a["cost"]["jobs"].is_u64()
+            && let Some(says) = a["cost"]["says"].as_str()
+        {
+            known.push((name, says));
+        }
+        // An account that nobody connected gives nothing in any case.
+        if a["workers"].as_array().is_none_or(|w| !w.is_empty())
+            && a["may_use"]["how"].as_str().is_some_and(|how| how != "all")
+            && let Some(says) = a["may_use"]["says"].as_str()
+        {
+            chosen.push((name, says));
+        }
+    }
     let width = known
         .iter()
         .map(|(name, _)| name.chars().count())
@@ -302,12 +340,6 @@ pub fn table(report: &Value) -> String {
     for (name, says) in known {
         write!(takes, "\n{name:width$}  {says}").unwrap();
     }
-    let accounts = report["accounts"].as_array().into_iter().flatten();
-    // An account that nobody connected gives nothing in any case.
-    let accounts = accounts.filter(|a| a["workers"].as_array().is_none_or(|w| !w.is_empty()));
-    let chosen = accounts.filter(|a| a["may_use"]["how"].as_str().is_some_and(|how| how != "all"));
-    let chosen = chosen.filter_map(|a| Some((a["name"].as_str()?, a["may_use"]["says"].as_str()?)));
-    let chosen: Vec<_> = chosen.collect();
     let width = chosen.iter().map(|(name, _)| name.chars().count()).max();
     let width = width.unwrap_or(0);
     let mut uses = String::new();

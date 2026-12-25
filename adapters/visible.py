@@ -48,25 +48,30 @@ _PREAMBLE = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const concealed = new Map();
+    const concealed = new Map(), blank = new Map(), invisible = new Map();
     const hidden = el => {
+        if (invisible.get(el)) return true;
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
-                EXTRA_HIDDEN) { result = true; break; }
+            if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
+            if (p === el && invisible.get(p)) return true;
+            if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
+            blank.set(p, [style.color, style.webkitTextFillColor].some(
+                c => c && c.startsWith('rgba(') && c.endsWith(', 0)')));
         }
         for (const p of path) concealed.set(p, result);
-        return result;
+        return invisible.get(el) || result;
     };
 """
 
 # Text whose own fill is fully transparent shows nothing, whatever its color.
-_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN",
-    "[style.color, style.webkitTextFillColor].some(c => c && c.startsWith('rgba(') && c.endsWith(', 0)'))") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address is committed before the body arrives; a TreeWalker rejects a null root.
+    if (!document.body) return '';
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [];
     const range = document.createRange();
     let previous = null, count = 0, node;
@@ -74,6 +79,10 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN",
         if (++count > 3000) return '';
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
+        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        const usable = match || /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(line.replace(/:$/, ''));
+        // With no label waiting, other text changes nothing and needs no layout read.
+        if (!usable && !previous) continue;
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;
@@ -81,15 +90,15 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN",
         // is wrapped, covered or faded and cannot be read itself.
         const prior = previous;
         previous = null;
+        if (!usable) continue;
         if (rects.length > 1 || node.length > 160 ||
             el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) continue;
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el)) continue;
+        if (hidden(el) || blank.get(el)) continue;
         const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
         if (hit !== el) continue;
-        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         if (!match) {
             previous = {text:line.replace(/:$/, ''), el:el, rect:r};
             continue;
@@ -120,7 +129,7 @@ _PROFILES = {
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        if (hidden(el)) return false;
+        if (hidden(el) || blank.get(el)) return false;
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
@@ -134,8 +143,8 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     let accounts = [];
     COLLECT_ROWS
     if (!focused() || !rows.length || rows.length > 32 ||
-        rows.some(row => row.some(s => s.length > 256))) return '';
-    return JSON.stringify({rows:rows, accounts:accounts});
+        rows.some(row => row.some(s => Array.from(s).length > 256))) return '';
+    return JSON.stringify({rows, accounts});
 })()
 """
 
@@ -171,14 +180,18 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     for (const b of Array.from(document.querySelectorAll('button,[role="button"]'))) {
-        if (!visible(b) || b.closest('form') ||
+        if (b.closest('form') ||
             b.querySelector('input,textarea,select,[contenteditable]')) continue;
         const name = text(b);
-        if ([name, b.getAttribute('aria-label') || ''].some(v =>
-            /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return '';
+        const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
+            /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
-        if (name && name.length <= 128 &&
-            !b.closest('table,[role="menu"],[role="listbox"]')) accounts.push(name);
+        const candidate = name && Array.from(name).length <= 128 &&
+            !b.closest('table,[role="menu"],[role="listbox"]');
+        if (!paging && !candidate) continue;
+        if (!visible(b)) continue;
+        if (paging) return '';
+        accounts.push(name);
         if (accounts.length > 64) return '';
     }
 """
@@ -186,13 +199,13 @@ _BUTTONS = r"""
 _METERS = r"""
     const labels = ALLOWED_LABELS;
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
-        visible(d) && Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => visible(h) && h.closest('[role="dialog"]') === d && text(h) === 'Usage'));
+        Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
+            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
     if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
-        if (!visible(meter) || meter.closest('[role="dialog"]') !== dialog) continue;
+        if (meter.closest('[role="dialog"]') !== dialog || !visible(meter)) continue;
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
@@ -235,7 +248,7 @@ function run(argv) {
         if (!tab) return null;
         const url = tab.url();
         if (!foreground() || !urls.includes(url)) return null;
-        return {tab:tab, url:url, window:win.id(), index:chrome ? tab.id() : tab.index()};
+        return {tab, url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
     const before = current();
     if (!before) return '';
@@ -244,20 +257,21 @@ function run(argv) {
     const after = current();
     if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
         typeof text !== 'string' || !text || text.length > 8192) return '';
-    const data = JSON.parse(text);
+    let data;
+    try { data = JSON.parse(text); } catch (_) { return ''; }
     PROJECT_RESULT
 }
 """
 
 _MATCH = r"""
-    const rows = data;
-    if (!Array.isArray(rows) || rows.length > 32) return '';
-    const matches = rows.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
+    if (!Array.isArray(data) || data.length > 32) return '';
+    const matches = data.filter(row => Array.isArray(row) && row.length === 2 && row[0] === label);
     if (matches.length !== 1 || typeof matches[0][1] !== 'string' ||
         !/^[0-9$%,. ]{1,32}(?:used|remaining)?$/.test(matches[0][1])) return '';
     return matches[0][1];
 """
 _ROWS = r"""
+    if (!data || typeof data !== 'object' || !Array.isArray(data.rows)) return '';
     if (argv.length === 3 && (!Array.isArray(data.accounts) ||
         data.accounts.filter(name => name === label).length !== 1)) return '';
     return JSON.stringify(data.rows);
@@ -270,15 +284,13 @@ _SCRIPT = _JXA.replace("PROJECT_RESULT", _MATCH).replace("FIXED_PROGRAMS", json.
 def _fixed_programs():
     programs = {}
     for source, (url, _) in _PROFILES.items():
+        headers = (["Received", "State", "Balance", "Expires"] if source == "openai"
+                   else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
+        body = _METERS if source == "claude" else _TABLE.replace(
+            "HEADERS", json.dumps(headers))
         for account in ([False] if source == "claude" else [False, True]):
-            if source == "claude":
-                body = _METERS
-            else:
-                headers = (["Received", "State", "Balance", "Expires"] if source == "openai"
-                           else ["Name", "Remaining balance", None, "Expires on", "Date granted"])
-                body = _TABLE.replace("HEADERS", json.dumps(headers))
-                body = body.replace("ACCOUNT_CHECK", _BUTTONS if account else "")
-            page = _DASHBOARD.replace("COLLECT_ROWS", body)
+            page = _DASHBOARD.replace("COLLECT_ROWS", body.replace(
+                "ACCOUNT_CHECK", _BUTTONS if account else ""))
             programs[source, account] = _JXA.replace("PROJECT_RESULT", _ROWS).replace(
                 "FIXED_PROGRAMS", json.dumps(
                     {u: page.replace("EXPECTED_URL", json.dumps(u)) for u in url.split()}))
@@ -304,6 +316,10 @@ class _UnsupportedPlatform(ValueError):
     pass
 
 
+class _InvalidOptions(ValueError):
+    pass
+
+
 def _problem(error, target, fallback):
     if isinstance(error, _UnsupportedPlatform):
         return "Reading the browser directly is only supported on macOS."
@@ -319,6 +335,16 @@ def _problem(error, target, fallback):
 def require(ok):
     if not ok:
         raise ValueError()
+
+
+def require_option(ok):
+    if not ok:
+        raise _InvalidOptions()
+
+
+def _valid_label(label):
+    return (isinstance(label, str) and label == label.strip() and
+            bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
 
 
 def _read(browser, script, url, limit, *extra):
@@ -339,10 +365,7 @@ def _read(browser, script, url, limit, *extra):
                 raise
             data = b""
             stream = process.stdout.fileno()
-            while len(data) <= limit:
-                chunk = os.read(stream, limit + 1 - len(data))
-                if not chunk:
-                    break
+            while len(data) <= limit and (chunk := os.read(stream, limit + 1 - len(data))):
                 data += chunk
     except OSError:
         raise _ReadFailed() from None
@@ -352,6 +375,7 @@ def _read(browser, script, url, limit, *extra):
 
 def read_visible(browser, url, label):
     require(url in PAGES)
+    require(_valid_label(label))
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -365,8 +389,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     if browser not in ("chrome", "safari"):
         raise ValueError("Unsupported browser. Use 'chrome' or 'safari'.")
     if source not in _PROFILES:
-        sources = ", ".join(sorted(_PROFILES))
-        raise ValueError(f"Unsupported dashboard source. Use one of: {sources}.")
+        raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
     extra = []
@@ -387,9 +410,13 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                 require(row[0] in _LABELS and row[2].startswith("Resets "))
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
                 require(match and Fraction(match[1] + (match[2] or "")) <= 100)
+        if source == "claude":
+            require(len({row[0] for row in rows}) == len(rows))
         return rows
     except Exception as error:
-        message = _problem(error, "usage dashboard", "No matching visible usage dashboard.")
+        message = _problem(error, "usage dashboard",
+                           "No matching visible usage dashboard. Open the usage dashboard in the "
+                           "front tab, check the account, wait for it to finish loading, and retry.")
         raise ValueError(message) from None
 
 
@@ -409,13 +436,13 @@ def remaining(value, args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError()
+        raise _InvalidOptions()
 
 
 def observe(argv):
     # Reject a second URL, limit or direction instead of silently replacing it.
     flags = [word.partition("=")[0] for word in argv if word.startswith("--")]
-    require(len(flags) == len(set(flags)))
+    require_option(len(flags) == len(set(flags)))
     parser = Parser(description=__doc__, allow_abbrev=False,
                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--browser", choices=("chrome", "safari"), required=True)
@@ -428,10 +455,9 @@ def observe(argv):
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", args.label))
-    require(args.label == args.label.strip())
-    require(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
+    require_option(_valid_label(args.label))
+    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     now = int(time.time())
     if args.reset_at > 253402300799:
         raise _ResetOutOfRange()
@@ -457,6 +483,9 @@ def main(argv):
     except _ResetOutOfRange:
         problem = ("The reset time is out of range. Set --reset-at to a future Unix "
                    "timestamp in seconds and retry.")
+    except _InvalidOptions:
+        problem = ("The options are invalid, so the browser was not read. Run this program "
+                   "with --help, correct them, and retry.")
     except Exception as error:
         problem = _problem(error, "--url page",
                            "No observation. Check the focused usage page, label and options.")

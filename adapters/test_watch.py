@@ -194,6 +194,47 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(first["event"], "queued")
         self.assertEqual(self.calls.read_text().count("add"), 1)
 
+    def test_touch_during_inspection_settles_without_rehashing(self):
+        self.mock_spool(after="if action == 'inspect': source.touch()")
+        ticks = iter(range(1, 5))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch.hashlib, "sha256", wraps=watch.hashlib.sha256
+            ) as digest:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 5 startup fingerprints + 1 content hash + 1 post-touch fingerprint + 1 job id.
+        self.assertEqual(digest.call_count, 8)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_touch_during_inspection_retries_add_on_next_tick(self):
+        self.mock_spool(after="if action == 'inspect': source.touch()")
+        real = subprocess.run
+        # Let inspect succeed (touching source), fail the first add, then let the retry succeed.
+        blocked = iter([False, True, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["add_failed", "queued"],
+        )
+
     def test_drift_stops_submission(self):
         for path in (self.guard, self.pool, self.mission, self.controller):
             with self.subTest(path=path.name):
@@ -243,6 +284,76 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_unreadable_startup_input_is_named(self):
+        for path, kind in (
+            (self.controller, "spool"),
+            (self.pool, "pool"),
+            (self.mission, "mission"),
+            (self.guard, "verify_file"),
+        ):
+            with self.subTest(kind=kind):
+                mode = path.stat().st_mode & 0o777
+                path.chmod(0o000)
+                try:
+                    (refusal,) = self.once(code=2)
+                finally:
+                    path.chmod(mode)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="unreadable",
+                        component=kind,
+                        action="make it readable or correct its path, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
+    def test_unreadable_pool_after_startup_is_named(self):
+        mode = self.pool.stat().st_mode & 0o777
+        self.mock_spool(
+            after="if action == 'inspect': (root / 'pool.json').chmod(0o000)"
+        )
+        try:
+            (refusal,) = self.once(code=2)
+        finally:
+            self.pool.chmod(mode)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="unreadable",
+                component="pool",
+                action="make it readable or correct its path, then restart watch",
+            ),
+        )
+        self.assertNotIn("add ", self.calls.read_text())
+
+    def test_unresolvable_startup_input_is_named(self):
+        loop = self.root / "loop"
+        loop.symlink_to(loop)
+        for bad in (loop, self.pool / "child"):
+            for option, kind in (
+                ("--spool", "spool"),
+                ("--pool", "pool"),
+                ("--mission", "mission"),
+            ):
+                with self.subTest(bad=bad, kind=kind):
+                    (refusal,) = self.once(option, bad, code=2)
+                    self.assertEqual(
+                        refusal,
+                        dict(
+                            version=1,
+                            event="refused",
+                            reason="missing",
+                            component=kind,
+                            action="restore it or correct its path, then restart watch",
+                        ),
+                    )
+        self.assertFalse(self.calls.exists())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)
@@ -274,6 +385,24 @@ class WatchTests(unittest.TestCase):
             ),
         )
         self.assertNotIn("add ", self.calls.read_text())
+
+    def test_unrunnable_spool_is_named(self):
+        for content in ("not an executable\n", "#!/nonexistent/spool-interpreter\n"):
+            with self.subTest(content=content):
+                self.controller.write_text(content)
+                self.controller.chmod(0o700)
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="not_executable",
+                        component="spool",
+                        action="make it executable or point --spool at a spool executable, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
 
     def test_invalid_options_are_explained(self):
         for more in (("--interval", "0"), ("--interval", "PRIVATE"), ("--PRIVATE",)):
@@ -399,6 +528,26 @@ class WatchTests(unittest.TestCase):
         self.mock_spool(after="if action == 'add': reply['duplicate'] = 1")
         self.assertEqual(self.once(code=2)[0]["event"], "refused")
 
+    def test_reply_spool_rejected_is_not_resent(self):
+        # The first inspect hashes a half-written file; the next sees it whole.
+        self.mock_spool(
+            after="if action == 'inspect' and not (root / 'partial').exists():\n"
+            "    (root / 'partial').touch()\n"
+            "    reply['input_sha256'] = '0' * 64"
+        )
+        ticks = iter(range(1, 5))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["add_failed", "queued"],
+        )
+
     def test_invalid_spool_reply_is_explained(self):
         for after in (
             "reply['input_sha256'] = 'PRIVATE'",
@@ -499,9 +648,85 @@ class WatchTests(unittest.TestCase):
             with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
                 with self.assertRaises(StopIteration):
                     watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 1)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["inspect_failed", "add_failed", "queued"],
+        )
+
+    def test_process_limit_failure_is_explained(self):
+        real = subprocess.run
+        blocked = iter([True, False, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        first, second = [json.loads(x) for x in output.getvalue().splitlines()]
+        self.assertEqual(
+            first,
+            dict(
+                version=1,
+                event="inspect_failed",
+                mission=1,
+                code=watch.EX_TEMPFAIL,
+                reason="resource_limit",
+                action="watch retries on the next tick",
+            ),
+        )
+        self.assertEqual(second["event"], "queued")
+
+    def test_once_failure_does_not_promise_automatic_retry(self):
+        self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
+        (failure,) = self.once(code=17)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="add_failed",
+                mission=1,
+                code=17,
+                reason="spool_exit",
+                action="run watch again",
+            ),
+        )
+
+    def test_process_limit_is_retried_without_ex_tempfail(self):
+        real = subprocess.run
+        real_os = watch.os
+
+        class MissingTempfail:
+            def __getattr__(self, name):
+                if name == "EX_TEMPFAIL":
+                    raise AttributeError(name)
+                return getattr(real_os, name)
+
+        blocked = iter([True, False, False])
+
+        def run(*args, **kwargs):
+            if next(blocked):
+                raise BlockingIOError()
+            return real(*args, **kwargs)
+
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with patch.object(watch, "os", MissingTempfail()):
+                    with self.assertRaises(StopIteration):
+                        watch.main()
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["inspect_failed", "queued"],
         )
 
     def test_memory_and_descriptor_limits_are_retried(self):
@@ -531,6 +756,25 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
+
+    def test_spool_path_drops_relative_command_directories(self):
+        real = subprocess.run
+        paths = []
+
+        def run(*args, **kwargs):
+            paths.append(kwargs["env"]["PATH"])
+            return real(*args, **kwargs)
+
+        path = os.pathsep.join(("relative", str(self.root), ""))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch.os, "defpath", path), patch.object(
+                subprocess, "run", run
+            ):
+                self.assertEqual(watch.main(), 0)
+        self.assertTrue(paths)
+        for value in paths:
+            self.assertEqual(value.split(os.pathsep), [str(self.root)])
 
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()
@@ -617,10 +861,10 @@ class WatchTests(unittest.TestCase):
         real_check = watch.Pins.check
         checks = 0
 
-        def count(pins):
+        def count(pins, *args):
             nonlocal checks
             checks += 1
-            return real_check(pins)
+            return real_check(pins, *args)
 
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
@@ -631,6 +875,149 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
+
+    def test_submission_checks_only_the_missions_own_pins(self):
+        extra = []
+        for i in range(49):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        hashes = dict(zip(watch.FIELDS, ("0" * 64, "1" * 64, "2" * 64)))
+
+        def run(argv, **kwargs):
+            reply = dict(version=1, **hashes)
+            if argv[2] == "add":
+                reply.update(
+                    id=argv[argv.index("--id") + 1], accepted=True, duplicate=False
+                )
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(reply).encode()
+            )
+
+        real_unchanged = watch.unchanged
+        checked = 0
+
+        def count(path, before):
+            nonlocal checked
+            checked += 1
+            return real_unchanged(path, before)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once", *extra)), contextlib.redirect_stdout(
+            output
+        ):
+            with patch.object(subprocess, "run", run), patch.object(
+                watch, "unchanged", count
+            ):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(checked, 453)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["queued"] * 50,
+        )
+
+    def test_idle_ticks_do_not_resolve_pinned_paths(self):
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        ticks = iter(range(1, 101))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(Path, "resolve", count):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 8 startup resolves. Every tick used to add 5: spool, pool, mission, guard and root.
+        self.assertEqual(resolves, 8)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_touched_pin_is_not_statted_twice_before_rehashing(self):
+        ticks = iter(range(1, 11))
+
+        def touch(_):
+            count = next(ticks)
+            if count > 1:
+                os.utime(self.pool, (count, count))
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=touch)), patch.object(
+                watch, "stamp", wraps=watch.stamp
+            ) as stat:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 2 startup stamps + 3 on submit tick + 3 per touched tick across 9 touched ticks.
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.pool), 32)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_source_parent_chain_stops_at_the_source_root(self):
+        real_lstat = Path.lstat
+        outside = []
+
+        def count(path):
+            if path == self.root:
+                outside.append(path)
+            return real_lstat(path)
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            io.StringIO()
+        ):
+            with patch.object(Path, "lstat", count):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(outside, [])
+
+    def test_replaced_source_root_is_followed_and_retargeted_one_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        ticks = iter(range(2))
+
+        def edit(_):
+            count = next(ticks)
+            self.source.parent.rename(self.root / f"moved-{count}")
+            if count:
+                self.source.parent.symlink_to(outside)
+            else:
+                self.source.parent.mkdir()
+                self.source.write_text("PRIVATE text")
+
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertFalse(self.calls.exists())
+
+    def test_retargeted_root_symlink_cannot_hide_a_replacement(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, root="link")))
+        link = self.root / "link"
+        moved = self.root / "moved"
+        link.symlink_to(self.source.parent)
+        ticks = iter(range(2))
+
+        def edit(_):
+            if next(ticks) == 0:
+                self.source.parent.rename(moved)
+                link.unlink()
+                link.symlink_to(moved)
+                self.source.parent.mkdir()
+                self.source.write_text("replaced")
+
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertFalse(self.calls.exists())
 
     def test_sampling_many_sources_avoids_per_file_resolve(self):
         pkg = self.source.parent / "pkg"
@@ -653,8 +1040,8 @@ class WatchTests(unittest.TestCase):
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
             with patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        # 8 startup resolves + 5 per Pins.check() (tick, after inspect, after add); none per source.
-        self.assertEqual(resolves, 23)
+        # 8 startup resolves; no Pins.check() (tick, after inspect, after add) or source resolves.
+        self.assertEqual(resolves, 8)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
@@ -662,6 +1049,16 @@ class WatchTests(unittest.TestCase):
         pkg.rename(outside)
         pkg.symlink_to(outside)
         self.assertEqual(self.once(code=1)[0]["event"], "unstable")
+
+    def test_source_hardlink_cannot_reach_git_metadata(self):
+        git = self.root / ".git"
+        git.mkdir()
+        secret = git / "config"
+        secret.write_text("PRIVATE")
+        self.source.unlink()
+        os.link(secret, self.source)
+        self.assertEqual(self.once(code=1)[0]["event"], "unstable")
+        self.assertFalse(self.calls.exists())
 
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
@@ -676,7 +1073,17 @@ class WatchTests(unittest.TestCase):
 
     def test_invalid_mission_file_path_is_named(self):
         spec = json.loads(self.mission.read_text())
-        for name in ("../guard.py", ".git/index", str(self.guard), "./a b", "a//b"):
+        for name in (
+            "../guard.py",
+            ".git/index",
+            str(self.guard),
+            "C:/project/src/file.py",
+            "C:file.py",
+            "..\\guard.py",
+            ".git\\index",
+            "./a b",
+            "a//b",
+        ):
             with self.subTest(name=name):
                 self.mission.write_text(json.dumps(dict(spec, files=[name])))
                 (refusal,) = self.once(code=2)
@@ -701,6 +1108,28 @@ class WatchTests(unittest.TestCase):
         for root in (".git", "src/../.git", "link"):
             with self.subTest(root=root):
                 self.mission.write_text(json.dumps(dict(spec, root=root, files=["config"])))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
+    def test_verify_files_cannot_reach_git_metadata(self):
+        spec = json.loads(self.mission.read_text())
+        git = self.root / ".git"
+        git.mkdir()
+        (git / "config").write_text("PRIVATE")
+        (self.root / "link").symlink_to(git)
+        for check in (".git/config", "src/../.git/config", "link/config"):
+            with self.subTest(check=check):
+                self.mission.write_text(json.dumps(dict(spec, verify_files=[check])))
                 (refusal,) = self.once(code=2)
                 self.assertEqual(
                     refusal,
@@ -754,6 +1183,62 @@ class WatchTests(unittest.TestCase):
             self.mission.write_text(json.dumps(dict(spec, **patch_spec)))
             self.assertEqual(self.once(code=2), [dict(version=1, event="refused")])
         self.assertFalse(self.calls.exists())
+
+    def test_posix_open_flags_are_optional(self):
+        real_os = watch.os
+
+        class MissingFlags:
+            def __getattr__(self, name):
+                if name in ("O_NOFOLLOW", "O_NONBLOCK"):
+                    raise AttributeError(name)
+                return getattr(real_os, name)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            output
+        ):
+            with patch.object(watch, "os", MissingFlags()):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
+    def test_open_flags_include_o_binary_when_present(self):
+        fake_os = SimpleNamespace(O_RDONLY=0, O_BINARY=0x8000)
+        with patch.object(watch, "os", fake_os):
+            self.assertEqual(watch.open_flags(), 0x8000)
+
+    def test_fingerprint_counts_bytes_without_seeking(self):
+        self.source.write_bytes(b"a" * (131072 * 3))
+        real_fdopen = os.fdopen
+        tells = 0
+
+        class CountingStream:
+            def __init__(self, stream):
+                self._stream = stream
+
+            def __enter__(self):
+                self._stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._stream.__exit__(*args)
+
+            def read(self, size=-1):
+                return self._stream.read(size)
+
+            def tell(self):
+                nonlocal tells
+                tells += 1
+                return self._stream.tell()
+
+        with patch.object(
+            watch.os, "fdopen", lambda fd, mode: CountingStream(real_fdopen(fd, mode))
+        ):
+            mark, digest = watch.fingerprint(self.source)
+        self.assertEqual(tells, 0)
+        self.assertEqual(mark[2], 131072 * 3)
+        self.assertEqual(len(digest), 32)
 
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"

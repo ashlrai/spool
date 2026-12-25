@@ -78,6 +78,7 @@ struct Task<'a> {
     run: String,
     engine: Engine<'a>,
     input: String,
+    input_bytes: usize,
 }
 
 impl Task<'_> {
@@ -168,11 +169,6 @@ impl Task<'_> {
 }
 
 fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &str) -> Value {
-    let mut status = if options.plan {
-        "planned"
-    } else {
-        "already_passing"
-    };
     let mut units = 0;
     let mut projected = 0;
     for (job, v) in batch.jobs.iter().zip(results.iter_mut()) {
@@ -180,19 +176,23 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         units += v["units"].as_u64().unwrap_or(0);
         projected += v["projected_units"].as_u64().unwrap_or(0);
     }
-    for verdict in [
-        "verified",
-        "blocked",
-        "paused",
-        "held",
-        "failed",
-        "abandoned",
+    // The most severe verdict of any job names the batch.
+    let status = [
         "uncertain",
-    ] {
-        if results.iter().any(|v| v["status"] == verdict) {
-            status = verdict;
-        }
-    }
+        "abandoned",
+        "failed",
+        "held",
+        "paused",
+        "blocked",
+        "verified",
+    ]
+    .into_iter()
+    .find(|&word| results.iter().any(|v| v["status"] == word))
+    .unwrap_or(if options.plan {
+        "planned"
+    } else {
+        "already_passing"
+    });
     let mut out = json!({"version":1,"batch":options.id,"batch_sha256":binding,"all_in":options.permissions.all_in,
         "status":status,"jobs":results,"units":units});
     if options.plan {
@@ -200,6 +200,13 @@ fn summary(batch: &Batch, options: &Options, results: &mut [Value], binding: &st
         out["dispatched"] = json!(false);
     }
     out
+}
+
+fn save_report(path: &Path, report: &Value) -> Result<()> {
+    if read::<Value>(path).ok().as_ref() != Some(report) {
+        save(path, report)?;
+    }
+    Ok(())
 }
 
 fn fits(pool: &Pool, ledger: &Ledger, (readers, writer): (&[String], &String), at: u64) -> bool {
@@ -250,17 +257,38 @@ fn wait_for_capacity<'a>(
 
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     identifier(&options.id)?;
-    let batch: Batch = read(&options.file)?;
+    let batch: Batch = read(&options.file)
+        .with_context(|| format!("cannot read the batch file {}", options.file.display()))?;
     ensure!(
-        batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
-        "expected batch v1 with 1 to 128 jobs"
+        batch.version == 1,
+        "batch file {} is version {}, use version 1",
+        options.file.display(),
+        batch.version
+    );
+    ensure!(
+        !batch.jobs.is_empty(),
+        "batch file {} has no jobs, add at least one job",
+        options.file.display()
+    );
+    ensure!(
+        batch.jobs.len() <= 128,
+        "batch file {} has {} jobs, split it into batches of at most 128",
+        options.file.display(),
+        batch.jobs.len()
     );
     let all_in = options.permissions.all_in;
     ensure!(
         !all_in || (options.policy.is_none() && batch.jobs.iter().all(|job| job.action.is_none())),
         "--all-in requires automatic routing without --policy or job action pins"
     );
-    let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
+    let pool_sha256 = hash(pool)?;
+    let policy: Option<Policy> = options
+        .policy
+        .as_deref()
+        .map(|path| {
+            read(path).with_context(|| format!("cannot read the batch policy {}", path.display()))
+        })
+        .transpose()?;
     if let Some(p) = &policy {
         ensure!(
             p.version == 1,
@@ -268,7 +296,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             p.version
         );
         ensure!(
-            p.pool_sha256 == hash(pool)?,
+            p.pool_sha256 == pool_sha256,
             "batch policy does not match the current pool"
         );
         for (family, action) in &p.routes {
@@ -318,7 +346,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&real)?;
+        let mission: Mission =
+            read(&real).with_context(|| format!("cannot read the mission of job {}", job.id))?;
         let dir = real.parent().context("invalid mission path")?;
         let root = dir
             .join(&mission.root)
@@ -336,8 +365,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut bytes = 0;
     for (job, (mission, path)) in batch.jobs.iter().zip(&missions) {
         let dir = path.parent().context("invalid mission path")?;
-        let files = mission.snapshot(dir)?;
-        bytes += files.values().map(String::len).sum::<usize>();
+        let files = mission
+            .snapshot(dir)
+            .with_context(|| format!("cannot read the mission files of job {}", job.id))?;
+        let input_bytes = files.values().map(String::len).sum::<usize>();
+        bytes += input_bytes;
         ensure!(bytes <= 64 * 1024 * 1024, "batch inputs exceed 64 MiB");
         let engine = Engine {
             pool,
@@ -351,6 +383,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         tasks.push(Task {
             run: format!("{}-{}", options.id, job.id),
             input: engine.input_hash()?,
+            input_bytes,
             engine,
         });
     }
@@ -358,7 +391,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut binding = hash(&(
         &options.id,
         &batch,
-        hash(pool)?,
+        &pool_sha256,
         &policy,
         options.permissions.live,
         inputs,
@@ -379,7 +412,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     // A crash before the first save leaves a directory without a manifest.
     // Nothing was dispatched yet, and any existing run is refused below.
     let mut manifest = if options.resume && path.try_exists()? {
-        let prior: Manifest = read(&path)?;
+        let prior: Manifest = read(&path)
+            .with_context(|| format!("cannot read the batch manifest {}", path.display()))?;
         ensure!(
             prior.binding == binding,
             "batch inputs changed, resume with the original jobs, missions, files, pool, \
@@ -416,7 +450,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         } else {
             ensure!(
                 !run_dir(state, &t.run)?.try_exists()? && !initial.pending.contains_key(&t.run),
-                "run id {} already exists",
+                "run id {} already exists, inspect it or use another --id",
                 t.run
             );
             remaining.insert(i);
@@ -431,11 +465,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         fs::create_dir(&dir)?;
     }
     let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
-    if new || (options.resume && !path.try_exists()?) {
+    if !options.plan && !path.try_exists()? {
         save(&path, &manifest)?;
     }
     let refresh = !options.plan && (options.refresh || all_in);
-    let mut refreshed: Option<Instant> = None;
+    let refresh_path = state.join("refresh.json");
+    let mut refreshed = read::<(u64, String)>(&refresh_path)
+        .ok()
+        .and_then(|(at, digest)| (digest == pool_sha256).then_some(at));
     let mut projection = initial;
     let preview_time = now();
     let mut wave = 0;
@@ -460,16 +497,21 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             attempted_at = now();
         }
         for i in std::mem::take(&mut resuming) {
+            let had_paused = !paused.is_empty();
             results[i] = tasks[i].execute(None, &manifest)?;
             if results[i]["status"] == "paused" {
                 paused.insert(i);
+            } else if had_paused {
+                siblings_finished = true;
             }
         }
         if !options.plan {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
-        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let due = refresh
+            && refreshed
+                .is_none_or(|last| now().saturating_sub(last) >= REFRESH_INTERVAL.as_secs());
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
@@ -501,6 +543,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
         }
         let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
+            let basis = before.as_ref().unwrap_or(&projection);
             let pending: Vec<_> = pool
                 .actions
                 .iter()
@@ -517,9 +560,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         !chosen.iter().any(|(j, _)| *j == i)
                             && pin.is_none_or(|id| name == id)
                             && action.funded_attempts(pool, &missions[i].0) > 0
+                            && action.readers.iter().all(|reader| {
+                                tasks[i].input_bytes as u128
+                                    <= pool.resources[reader].context_bytes as u128
+                            })
+                            && tasks[i].input_bytes as u128
+                                <= pool.resources[&action.writer].context_bytes as u128
                             && keys.clone().all(|key| allowed(i, key))
                     });
-                    (keys.clone().all(granted) && requested && !fits(pool, &projection, pair, at))
+                    (keys.clone().all(granted) && requested && !fits(pool, basis, pair, at))
                         .then_some(pair)
                 })
                 .collect();
@@ -553,22 +602,18 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         };
         if let Some(before) = before
             && chosen.len() < usize::from(options.jobs)
-            && (!pending.is_empty() || !handoffs.is_empty())
+            && (!pending.is_empty() || handoffs.iter().any(|&a| !fits(pool, &before, a, at)))
         {
             projection = before;
             crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
+            let at = now();
+            save(&refresh_path, &(at, &pool_sha256))?;
+            refreshed = Some(at);
             resuming = std::mem::take(&mut paused);
+            siblings_finished = false;
             continue;
         }
         if chosen.is_empty() {
-            // Waiting cannot help when no remaining or paused job has a granted
-            // action or resource within its mission's allowed resources.
-            if waiting.is_zero() || (pending.is_empty() && handoffs.is_empty()) {
-                break;
-            }
-            let snapshot = summary(&batch, options, &mut results, &manifest.binding);
-            save(&dir.join("report.json"), &snapshot)?;
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
@@ -579,12 +624,25 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             });
             // A sibling may also have released a slot before this snapshot.
             // Recheck once, then wait for a capacity transition.
-            let interval = if just_reset || (siblings_finished && !paused.is_empty()) {
+            let retry_now = just_reset || (siblings_finished && !paused.is_empty());
+            let blocked =
+                !pending.is_empty() || handoffs.iter().any(|&a| !fits(pool, &projection, a, at));
+            // Waiting cannot help when no remaining or paused job has a blocked
+            // granted action or resource within its mission's allowed resources.
+            if waiting.is_zero() || (!retry_now && !blocked) {
+                break;
+            }
+            let snapshot = summary(&batch, options, &mut results, &manifest.binding);
+            save_report(&dir.join("report.json"), &snapshot)?;
+            let interval = if retry_now {
                 Duration::ZERO
             } else if let Some(last) = refreshed {
-                REFRESH_INTERVAL
-                    .saturating_sub(last.elapsed())
-                    .max(CAPACITY_INTERVAL)
+                Duration::from_secs(
+                    REFRESH_INTERVAL
+                        .as_secs()
+                        .saturating_sub(now().saturating_sub(last)),
+                )
+                .max(CAPACITY_INTERVAL)
             } else {
                 REFRESH_INTERVAL
             };
@@ -638,9 +696,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
-    let report_path = dir.join("report.json");
-    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
-        save(&report_path, &report)?;
+    if !options.plan {
+        save_report(&dir.join("report.json"), &report)?;
     }
     Ok(report)
 }
