@@ -1885,6 +1885,10 @@ fn a_command_from_status_can_be_given_to_start_with_its_leading_spool() {
     assert_eq!(row["command"], "spool usage --watch 60");
     assert_eq!(place.kept(), ["usage"]);
 
-    assert!(place.error(&["service", "start", "spool"]).contains("spool"));
+    assert!(
+        place
+            .error(&["service", "start", "spool"])
+            .contains("spool")
+    );
     place.end();
 }
