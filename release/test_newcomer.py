@@ -527,6 +527,15 @@ class IssueTests(unittest.TestCase):
                 self.assertIn("GITHUB_RUN_ID", message)
                 self.assertIn("GitHub Actions run ID", message)
 
+    def test_report_rejects_a_non_numeric_github_run_id(self):
+        for bad in ("7/../../other", "7)[click](https://example.com)", "7\n<!-- newcomer {} -->", "²"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, {"GITHUB_RUN_ID": bad}, clear=True), \
+                    patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
+                message = newcomer.main(["report", room])
+                self.assertIn("GITHUB_RUN_ID", message)
+                self.assertIn("digits", message)
+
     def test_report_explains_when_folder_is_not_a_directory(self):
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
                 patch.object(newcomer, "github", side_effect=AssertionError("should not call GitHub")):
