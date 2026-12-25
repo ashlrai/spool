@@ -332,6 +332,28 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
         self.assertEqual(Text.encodings, 1)
 
+    def test_convert_encodes_a_selected_note_once(self):
+        class Text(str):
+            encodings = 0
+
+            def encode(self, encoding="utf-8", errors="strict"):
+                Text.encodings += 1
+                return str.encode(self, encoding, errors)
+
+            def strip(self, chars=None):
+                stripped = str.strip(self, chars)
+                return self if stripped == self else Text(stripped)
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(bytes.decode(self, encoding, errors))
+
+        args = converter.parse(self.args("markdown", self.note))
+        with mock.patch.object(converter, "read_source", return_value=Raw(ANS.encode())):
+            result = converter.convert(args)
+        self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertEqual(Text.encodings, 1)
+
     def test_whole_note_is_not_split_into_lines(self):
         class Text(str):
             splits = 0

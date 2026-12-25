@@ -91,11 +91,15 @@ def decode(raw):
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
-    require(all(c in "\t\n\r" or " " <= c <= "~"
-            or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
-            "control_characters")
+    size = 0
+    for c in text:
+        require(c in "\t\n\r" or " " <= c <= "~"
+                or unicodedata.category(c) not in ("Cc", "Cf", "Cs"),
+                "control_characters")
+        size += (1 if ord(c) < 128 else 2 if ord(c) < 2048
+                 else 3 if ord(c) < 65536 else 4)
     require(text.strip(), "select_nonempty_note")
-    require(len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
+    require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
     require(len(SPEAKER.findall(normalized)) < 2, "select_one_note")
