@@ -97,7 +97,8 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         guard let n = todo.popLast() else { return out }
         let r = role(n)
         let kind = r == "AXGroup" ? subrole(n) : r
-        if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea","AXWebArea"].contains(kind) {
+        let frame = r == "AXWebArea"
+        if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"].contains(kind) || (frame && !permitted(n)) {
             continue
         }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
@@ -106,7 +107,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
             if findDialogs {out.append(n)} else {continue}
         }
         if !findDialogs {out.append(n)}
-        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || dialog {
+        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || frame || dialog {
             let items=try children(n)
             for item in items {knownParents[item]=n}
             todo.append(contentsOf:items)

@@ -839,6 +839,21 @@ for untouched in [chatList,chat,draft,fakeDialog,formMeter,navItem] {
 }
 precondition(valueReads[dialogField] == nil && valueReads[dialogArea] == nil)
 extraPages = []
+// Usage can be inside the page's own nested frame, unlike a foreign frame.
+let nestedMeter = card(week[0],week[1],week[2])
+let nestedDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
+    node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],[nestedMeter])])
+let ownFrame = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[nestedDialog])
+let foreignDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
+    node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],[card(week[0],week[1],week[2])])])
+let foreignFrame = node("AXWebArea",["AXURL":URL(string:"https://example.com")!],[foreignDialog])
+let frameMain = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[ownFrame,foreignFrame])
+page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[frameMain])
+childReads = [:]
+reads = [:]
+precondition((try? View())?.rows == [week])
+precondition(childReads[foreignFrame] == nil)
+precondition(reads[foreignDialog] == nil && childReads[foreignDialog] == nil)
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
