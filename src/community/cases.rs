@@ -479,7 +479,7 @@ impl Rule {
 }
 
 impl Challenge {
-    /// Construct one example directly without scanning the input space.
+    /// The one example that some kinds can build without a search.
     fn direct(self) -> Option<Numbers> {
         let n = u8::try_from(self.n).ok()?;
         match self.rule {
@@ -500,34 +500,38 @@ impl Challenge {
             Pause if n.is_multiple_of(2) => Some([5, 2, n / 2, 6]),
             Pause => Some([3, 2, n, 4]),
             Tie => Some([1, 2, n.checked_mul(2)?, n.checked_mul(4)?]),
-            Turn => {
-                for c in 1..=8_u8 {
-                    for d in 1..=8_u8 {
-                        let [cu, du] = [c, d].map(u64::from);
-                        let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
-                        let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
-                        let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
-                            continue;
-                        };
-                        let b = (p * self.n) / diff + 1;
-                        if diff * b < p * (self.n + 1)
-                            && let Some(a) = b.checked_add(self.n)
-                            && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
-                            && self.rule.covers([a, b, c, d])
-                        {
-                            return Some([a, b, c, d]);
-                        }
-                    }
-                }
-                None
-            }
             Weekly => Some([2, 1, 2, n.checked_mul(2)?.checked_add(4)?]),
+            Turn => None,
         }
     }
 
     fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
-        let values = self.direct()?;
-        (self.rule.covers(values) && check(values)).then_some(values)
+        if let Some(values) = self.direct() {
+            return (self.rule.covers(values) && check(values)).then_some(values);
+        }
+        if self.rule == Turn {
+            for c in 1..=8_u8 {
+                for d in 1..=8_u8 {
+                    let [cu, du] = [c, d].map(u64::from);
+                    let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
+                    let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
+                    let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
+                        continue;
+                    };
+                    let b = (p * self.n) / diff + 1;
+                    if diff * b < p * (self.n + 1)
+                        && let Some(a) = b.checked_add(self.n)
+                        && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
+                    {
+                        let values = [a, b, c, d];
+                        if self.rule.covers(values) && check(values) {
+                            return Some(values);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     // The bundled offline worker searches the public input space. It never
@@ -950,5 +954,17 @@ mod tests {
             assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
             assert_eq!(found, Some(c.example().unwrap()));
         }
+    }
+
+    #[test]
+    fn turn_search_keeps_scanning_when_the_first_candidate_is_rejected() {
+        let c = Challenge { rule: Turn, n: 4 };
+        let first = c.example().unwrap();
+        let later = c
+            .search(|v| v != first && c.rule.expected(v).is_some_and(|(size, _)| size == c.n))
+            .expect("expected a later Turn candidate");
+        assert_ne!(later, first);
+        assert!(c.rule.covers(later));
+        assert_eq!(c.rule.expected(later).map(|(size, _)| size), Some(c.n));
     }
 }

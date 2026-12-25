@@ -1499,3 +1499,21 @@ fn next_worker_replay_builds_the_engine_once() {
     assert_eq!(per_replay, 1, "called job {per_replay} times before loop");
     assert_eq!(per_side, 0, "called job {per_side} times per side");
 }
+
+#[test]
+fn slower_worker_search_keeps_scanning_after_a_rejected_candidate() {
+    let source = include_str!("../src/community/cases.rs");
+    let search = source
+        .split_once("fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    // The bundled offline worker")
+        .unwrap()
+        .0;
+    let turn = search
+        .split_once("if self.rule == Turn {")
+        .expect("Turn search loop missing from Challenge::search")
+        .1;
+    assert!(turn.contains("for c in 1..=8_u8"), "{turn}");
+    assert!(turn.contains("check(values)"), "{turn}");
+}
