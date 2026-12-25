@@ -287,6 +287,16 @@ fn folder(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// Whether `path` ends in a `.` segment, which `Path::file_name` and `Path::parent` strip.
+fn current_dir_leaf(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(std::path::is_separator);
+    trimmed == "."
+        || trimmed
+            .strip_suffix('.')
+            .is_some_and(|head| head.ends_with(std::path::is_separator))
+}
+
 fn filename(c: Challenge) -> String {
     format!("case-{}.json", c.id())
 }
@@ -410,7 +420,7 @@ pub(crate) fn practice(pool: &Pool) -> bool {
 // A directory we cannot create will never hold a mission. Check it before
 // reading a pool, which grows every time a resource is added.
 fn fresh(dir: &Path) -> Result<()> {
-    if dir.file_name().is_none() || dir.symlink_metadata().is_ok() {
+    if dir.file_name().is_none() || current_dir_leaf(dir) || dir.symlink_metadata().is_ok() {
         bail!("choose a new directory for this challenge");
     }
     let parent = folder(dir);
@@ -560,9 +570,11 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        // A trailing separator names a directory, so no file can be saved there.
+        // A trailing separator or `.` segment names a directory, so no file can be saved there.
         ensure!(
-            !path.to_string_lossy().ends_with(std::path::is_separator) && folder(path).is_dir(),
+            !path.to_string_lossy().ends_with(std::path::is_separator)
+                && !current_dir_leaf(path)
+                && folder(path).is_dir(),
             OUTPUT_FAILED
         );
     }
