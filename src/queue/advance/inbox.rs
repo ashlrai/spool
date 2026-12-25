@@ -283,9 +283,7 @@ fn open_subdir(dir: &OwnedFd, name: &str) -> Result<Option<OwnedFd>> {
 fn open_subdir_os(dir: &OwnedFd, name: &OsStr) -> Result<Option<OwnedFd>> {
     match sys::open_dir_in(dir, name) {
         Ok(fd) => Ok(Some(fd)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound || sys::is_not_real_dir(&e) => {
-            Ok(None)
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || sys::is_not_real_dir(&e) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
@@ -664,14 +662,13 @@ fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
         Some(open) => open,
         None => {
             let _edit = q.edit()?;
-            let dir = open_registered_dir(q, true)?
-                .context("invalid plan registration directory")?;
+            let dir =
+                open_registered_dir(q, true)?.context("invalid plan registration directory")?;
             match open_subdir(&dir, "open-v2")? {
                 Some(open) => open,
                 None => {
                     rebuild_open_in(&dir)?;
-                    open_subdir(&dir, "open-v2")?
-                        .context("invalid plan registration directory")?
+                    open_subdir(&dir, "open-v2")?.context("invalid plan registration directory")?
                 }
             }
         }
