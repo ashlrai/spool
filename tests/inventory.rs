@@ -2545,3 +2545,25 @@ fn future_machine_samples_are_not_treated_as_recent() {
     assert_eq!(machines[PEER]["fresh"], false);
     assert_eq!(machines[PEER]["cpu_busy_bps"], 10000);
 }
+
+#[cfg(unix)]
+#[test]
+fn machine_scans_reject_repeated_model_server_names() {
+    let p = Pool::new();
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([
+        {"name":"Ollama","memory_bytes":0,"cpu_ms":0},
+        {"name":"Ollama","memory_bytes":0,"cpu_ms":0}
+    ]);
+    p.stub("ssh", &row);
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(peer["sample"].is_null());
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid machine sample")
+    );
+}
