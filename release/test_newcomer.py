@@ -86,6 +86,23 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(done[:2], ("POST", "issues/3/comments"))
         self.assertEqual(closed[:2], ("PATCH", "issues/3"))
 
+    def test_earlier_comments_in_a_thread_are_not_scanned_once_a_state_is_found(self):
+        bad = results(Fedora={"demo": "no Python"})
+        ((_, _, issue),) = self.decide(bad)
+        said = [issue["body"], *("Someone looks into it." * 50 for _ in range(100)), issue["body"]]
+        scanned = 0
+        real_state = newcomer.STATE
+
+        class Counted:
+            def findall(self, text):
+                nonlocal scanned
+                scanned += len(text)
+                return real_state.findall(text)
+
+        with patch.object(newcomer, "STATE", Counted()):
+            self.assertEqual(self.decide(bad, (3, said)), [])
+        self.assertEqual(scanned, len(issue["body"]))
+
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]
         self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})

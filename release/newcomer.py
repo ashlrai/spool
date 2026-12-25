@@ -260,10 +260,17 @@ def describe(failing, link):
     return "\n\n".join(part for part in parts if part)
 
 
+def latest(said):
+    for text in reversed(said):
+        if told := STATE.findall(text):
+            return told[-1]
+    return None
+
+
 def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
     # Lazy, so no thread is read after the issue in use.
-    ours = ((number, told[-1]) for number, said in issues if (told := STATE.findall("\n".join(said))))
+    ours = ((number, last) for number, said in issues if (last := latest(said)) is not None)
     if not failing:
         empty = state(failing)
         done = (f"<!-- newcomer {empty} -->\nEverything works again. "
