@@ -248,7 +248,14 @@ def main(argv):
                     output = json.dumps(demo(plan), separators=(",", ":"))
                     DEMO_JSON[plan] = output
             elif argv[3] == "--stdin":
-                raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+                try:
+                    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+                except (OSError, ValueError):
+                    message = (
+                        "No reading. Standard input could not be read. "
+                        "Run again with it open and readable."
+                    )
+                    raise ValueError()
                 if len(raw) > MAX_BYTES:
                     message = (
                         f"No reading. The input is larger than {MAX_BYTES} bytes. "

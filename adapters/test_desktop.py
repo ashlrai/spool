@@ -599,6 +599,31 @@ class IncludedTests(unittest.TestCase):
             "Run again with it open and writable.\n",
         )
 
+    def test_unreadable_stdin_is_named(self):
+        class BrokenInput:
+            def read(self, _limit=-1):
+                raise OSError("io error")
+
+        class StdinWithBrokenBuffer:
+            buffer = BrokenInput()
+
+        closed = io.TextIOWrapper(io.BytesIO(b""))
+        closed.close()
+        expected = (
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n"
+        )
+        for stream in (closed, StdinWithBrokenBuffer()):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("desktop.sys.stdin", stream),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_unique_stops_at_first_duplicate_key(self):
         seen = 0
 
