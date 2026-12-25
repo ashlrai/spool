@@ -286,13 +286,13 @@ def serve(folders, room):
         return type(value), value
 
     def slot(request):
-        return frozen(request) if request is not None else None
+        return frozen(request)
 
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
-        if method == "notifications/cancelled":
-            for call in by_id.pop(slot(given.get("requestId")), ()):
+        if method == "notifications/cancelled" and "requestId" in given:
+            for call in by_id.pop(slot(given["requestId"]), ()):
                 call.request = cancelled
                 call.stop()
         if "id" not in frame:

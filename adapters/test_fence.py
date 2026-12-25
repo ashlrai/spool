@@ -365,6 +365,19 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": None, "result": {"ok": True}})
 
+    def test_cancelling_a_call_with_null_id_stops_it(self):
+        call = dict(id=None, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=None))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=None, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        self.assertEqual(said.getvalue(), "")
+
     def test_finishing_calls_does_not_scan_all_running_calls(self):
         checks = 0
 
