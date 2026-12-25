@@ -1191,6 +1191,19 @@ class ChatTests(unittest.TestCase):
                 chat.main()
             said.assert_not_called()
 
+    def test_duplicate_automatic_mail_headers_are_still_ignored(self):
+        box = chat.Email(EMAIL)
+        for headers in ((("Auto-Submitted", "no"), ("Auto-Submitted", "auto-replied")),
+                        (("X-Spool", ""), ("X-Spool", "1"))):
+            m = EmailMessage()
+            m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+            m["Date"] = format_datetime(datetime.now(timezone.utc))
+            m["Message-ID"], m["Subject"] = "<auto@mail>", "Spool"
+            for key, value in headers:
+                m[key] = value
+            m.set_content("status\n")
+            self.assertIsNone(box.parse(bytes(m)), headers)
+
 
 if __name__ == "__main__":
     unittest.main()
