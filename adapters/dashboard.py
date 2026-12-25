@@ -208,7 +208,8 @@ def discard_output():
                 null = duplicate
             for fd in copies:
                 os.dup2(null, fd)
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with open(null, "w", closefd=False) as sink, \
+                    contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 yield
         finally:
             os.close(null)

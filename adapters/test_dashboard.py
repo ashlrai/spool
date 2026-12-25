@@ -1354,6 +1354,22 @@ class Dashboard(unittest.TestCase):
                 D["normalize"]("grok", [["weekly", "bad% used", "soon"]], ZONE, NOW, ["weekly=plan"])
         self.assertEqual(meter_calls, [])
 
+    def test_discard_output_does_not_buffer_reader_noise(self):
+        buffers = []
+        real_string_io = io.StringIO
+
+        def counted_buffer(*args, **kwargs):
+            buffer = real_string_io(*args, **kwargs)
+            buffers.append(buffer)
+            return buffer
+
+        with mock.patch.object(D["io"], "StringIO", side_effect=counted_buffer):
+            with D["discard_output"]():
+                for _ in range(10):
+                    print("x" * 10000)
+                    print("y" * 10000, file=D["sys"].stderr)
+        self.assertEqual(buffers, [])
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
