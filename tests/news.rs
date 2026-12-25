@@ -1583,6 +1583,18 @@ fn a_long_entry_is_kept_only_as_large_as_a_reading_can_use() {
 
 #[cfg(unix)]
 #[test]
+fn a_long_title_is_cut_to_what_a_reading_can_carry() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["title"] = json!("x".repeat(300));
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let news = saved_news(&f);
+    assert_eq!(news["entries"]["a"]["title"].as_str().unwrap().len(), 200);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
     let f = Factory::new();
     let mut text = String::new();

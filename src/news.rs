@@ -360,6 +360,9 @@ impl News {
                 let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
+                let mut title: String = row.title.chars().filter(|c| !hidden(*c)).collect();
+                let keep = floor(&title, 200);
+                title.truncate(keep);
                 let mut text = row.text;
                 let keep = floor(&text, excerpt(BATCH));
                 text.truncate(keep);
@@ -368,7 +371,7 @@ impl News {
                     Entry {
                         source: id.clone(),
                         // Copied into goals later, where no reader's check applies.
-                        title: row.title.chars().filter(|c| !hidden(*c)).collect(),
+                        title,
                         at: row.at,
                         url: safe_link(row.url, site.as_deref()),
                         text: wanted.then_some(text),
