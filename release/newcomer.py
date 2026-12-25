@@ -132,6 +132,7 @@ class Person:
         self.shell = [shell, "-c"] if shell == "sh" else [shell, "-NoProfile", "-Command"]
         self.python = sys.executable
         self.inside = []
+        self.container = None
         # They have no account, so the token stays with `gh`, and so do the files
         # that steer later steps of the job, like GITHUB_ENV. PowerShell 7 starts
         # this program and would lead an older one to the wrong modules.
@@ -140,8 +141,8 @@ class Person:
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
-            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "2147483647")
-            self.inside, self.python = ["docker", "exec", "fresh"], "python3"
+            self.container = need("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
+            self.inside, self.python = ["docker", "exec", self.container], "python3"
             need(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
             # Every desktop does this by itself once a day.
@@ -161,7 +162,7 @@ class Person:
     def verify(self, path):
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
-            need("docker", "cp", f"fresh:{path}", copy)
+            need("docker", "cp", f"{self.container}:{path}", copy)
             path = copy
         return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")

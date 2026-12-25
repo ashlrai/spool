@@ -634,6 +634,27 @@ class PersonTests(unittest.TestCase):
         self.assertEqual((self.root / "packages").read_text(),
                          "add --no-cache ca-certificates curl git python3\n")
 
+    def test_a_container_left_running_does_not_block_the_next_try(self):
+        containers = set()
+
+        def need(*argv, **options):
+            if argv[:2] == ("docker", "run"):
+                if "--name" in argv:
+                    name = argv[argv.index("--name") + 1]
+                    if name in containers:
+                        raise RuntimeError("The container name is already in use.")
+                    container = name
+                else:
+                    container = f"container-{len(containers)}"
+                containers.add(container)
+                return container
+            return ""
+
+        with patch.object(tempfile, "tempdir", str(self.root)), patch.object(newcomer, "need", need):
+            first = newcomer.Person("sh", "alpine:3.22", None)
+            second = newcomer.Person("sh", "debian:12", None)
+        self.assertNotEqual(first.container, second.container)
+
     def test_a_computer_that_cannot_get_ready_says_why(self):
         # The stand-in for dnf cannot write its list here, so it fails.
         (self.root / "packages").mkdir()
