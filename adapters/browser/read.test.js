@@ -304,6 +304,7 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     r => { r.innerText += "\n" + reset; },
     r => { r.innerText = reset.replace("UTC", "EST"); },
     r => { r.attrs.hidden = ""; },
+    r => { r.children.push(element("div", { role: "progressbar" })); },
     r => { r.children.push(bar()); },
     r => { r.children[0].attrs["aria-valuenow"] = "25"; },
     r => { r.children[0].attrs["aria-valuemax"] = "99"; },

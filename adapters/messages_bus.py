@@ -90,7 +90,7 @@ def packet(args, action, reviewed=None):
 
 
 def available(name):
-    if sys.platform != "darwin" or not os.access(SHORTCUTS, os.X_OK):
+    if sys.platform != "darwin":
         return False
     # A missing Shortcut must not consume the only claim.
     try:
