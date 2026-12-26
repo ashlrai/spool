@@ -1090,6 +1090,16 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
 
+    def test_empty_default_path_cannot_search_the_current_directory(self):
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            patch("integrations.os.defpath", os.pathsep.join(["", ".", "bin"])),
+            patch("integrations.shutil.which") as find,
+        ):
+            with self.assertRaises(ValueError):
+                scan.executable("codex")
+        find.assert_not_called()
+
     def test_inventory_filters_the_path_once_for_all_tool_lookups(self):
         fixed = os.path.abspath(os.sep)
         entries = [fixed, ".", "bin", ""]
