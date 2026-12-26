@@ -1333,6 +1333,35 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("\x1b", raised.exception.code)
         self.assertIn("--bad\\nforged\\x1b[31m", raised.exception.code)
 
+    def test_invalid_command_bounds_control_character_escaping(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        option = "--bad" + "\n" * 10000
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main", option,
+        ]
+        calls = []
+        real_repr = repr
+
+        def counted(value):
+            if value == "\n":
+                calls.append(value)
+            return real_repr(value)
+
+        detail = ("unrecognized arguments: " + option).replace("\n", "\\n")
+        expected = (
+            "No observation. The page was not read because the command is invalid: "
+            + detail[:253] + ".... Run --help to list valid options."
+        )
+        with mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch("builtins.repr", side_effect=counted), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertEqual(raised.exception.code, expected)
+        self.assertGreater(len(calls), 0)
+        self.assertLessEqual(len(calls), 257)
+
     def test_destinations_checks_unique_windows_without_linear_scans(self):
         comparisons = 0
 

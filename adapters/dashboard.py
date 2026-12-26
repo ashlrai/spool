@@ -564,8 +564,9 @@ if __name__ == "__main__":
     except Exception as error:
         if isinstance(error, InvalidCommand):
             detail = "".join(
-                ch if ch.isprintable() else repr(ch)[1:-1] for ch in str(error)
-            ).rstrip(".")
+                ch if ch.isprintable() else repr(ch)[1:-1]
+                for ch in str(error).rstrip(".")[:257]
+            )
             if len(detail) > 256:
                 detail = detail[:253] + "..."
             message = (
