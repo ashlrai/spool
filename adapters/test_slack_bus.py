@@ -664,6 +664,24 @@ class SlackTests(unittest.TestCase):
         for text in ("line one\nline two", "\tindented"):
             self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
 
+    def test_allowed_whitespace_is_normalized_once_during_printable_checks(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
+        copies = []
+
+        class Text(str):
+            def replace(self, *args, **kwargs):
+                copies.append(1)
+                return type(self)(super().replace(*args, **kwargs))
+
+            def translate(self, *args, **kwargs):
+                copies.append(1)
+                return type(self)(super().translate(*args, **kwargs))
+
+        for text in (Text("line one\nline two"), Text("\tindented")):
+            self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
+        self.assertEqual(len(copies), 2)
+
     def test_posts_escape_control_characters_and_receipts_keep_the_original_text(self):
         text = "a < b && c > d <!channel>"
         escaped = "a &lt; b &amp;&amp; c &gt; d &lt;!channel&gt;"

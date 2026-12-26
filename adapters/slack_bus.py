@@ -26,6 +26,7 @@ if not globals().get("READY"):
 
 ORIGIN = "slack.com"
 LIMIT = 512 * 1024
+_PRINTABLE = str.maketrans("", "", "\n\t")
 STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
@@ -288,7 +289,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
-          and (message.isprintable() or message.replace("\n", "").replace("\t", "").isprintable())
+          and (message.isprintable() or message.translate(_PRINTABLE).isprintable())
           and _within_text_limit(message))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
@@ -320,7 +321,7 @@ def publish(local, token, msg, digest, sender):
     check(preview["expect"] == digest, "preview_changed")
     text = preview.get("text")
     check(isinstance(text, str) and text.strip()
-          and (text.isprintable() or text.replace("\n", "").replace("\t", "").isprintable())
+          and (text.isprintable() or text.translate(_PRINTABLE).isprintable())
           and _within_text_limit(text))
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
