@@ -731,10 +731,16 @@ fn repeated_reservations_do_not_scan_receipts_again() {
 
     RECEIPT_SCANS.with(|count| count.set(0));
     let mut first = ready.clone();
-    assert_eq!(reserve(&l, d.path(), &view, &mut first, 131).unwrap(), Some(1200));
+    assert_eq!(
+        reserve(&l, d.path(), &view, &mut first, 131).unwrap(),
+        Some(1200)
+    );
     for _ in 0..20 {
         let mut repeated = ready.clone();
-        assert_eq!(reserve(&l, d.path(), &view, &mut repeated, 131).unwrap(), None);
+        assert_eq!(
+            reserve(&l, d.path(), &view, &mut repeated, 131).unwrap(),
+            None
+        );
         assert_eq!(repeated.state(131), "review");
     }
     assert_eq!(RECEIPT_SCANS.with(|count| count.get()), 1);
