@@ -312,6 +312,21 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(sum(call.args == ("/tools/bwrap",) for call in resolve.call_args_list), 1)
         which.assert_called_once_with("bwrap", path="/tools")
 
+    def test_a_path_folder_with_two_names_is_checked_once(self):
+        with tempfile.TemporaryDirectory() as place:
+            tools, alias = (os.path.join(os.path.realpath(place), name) for name in ("tools", "alias"))
+            os.mkdir(tools)
+            os.symlink(tools, alias)
+            with patch.dict(os.environ, PATH=tools + os.pathsep + alias), \
+                    patch("os.path.realpath", wraps=os.path.realpath) as resolve, \
+                    patch("shutil.which", return_value="/tools/bwrap") as which, patch("fence.aside") as aside:
+                fence.on_linux({}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual(sum(call.args == (os.path.join(tools, "bwrap"),) for call in resolve.call_args_list), 1)
+        which.assert_called_once_with("bwrap", path=tools)
+
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
             room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))
