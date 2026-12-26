@@ -932,73 +932,59 @@ pub fn init(options: Options) -> Result<Value> {
         parent.display()
     );
     let root = parent_dir.join(name);
-    // A trailing slash or dot would make the symlink check follow the link.
-    let devin_workspace: Option<PathBuf> = devin_workspace.map(|path| path.components().collect());
-    let devin_workspace = if let Some(path) = &devin_workspace {
-        ensure!(
-            path.is_absolute(),
-            "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
-        );
-        let info = match fs::symlink_metadata(path) {
-            Ok(info) => info,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                anyhow::bail!(
-                    "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
-                    path.display()
-                );
-            }
-            Err(error) => {
-                return Err(anyhow::Error::new(error).context(format!(
-                    "--devin-workspace {} cannot be accessed; check its permissions",
-                    path.display()
-                )));
-            }
-        };
-        ensure!(
-            !info.file_type().is_symlink(),
-            "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
-        );
-        ensure!(
-            !info.is_file(),
-            "--devin-workspace {} is a file; choose an empty directory trusted by Devin",
-            path.display()
-        );
-        ensure!(
-            info.is_dir(),
-            "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
-            path.display()
-        );
-        let real = path.canonicalize().with_context(|| {
-            format!(
-                "--devin-workspace {} cannot be accessed; check its permissions",
-                path.display()
-            )
-        })?;
-        let first = fs::read_dir(&real)
-            .and_then(|mut entries| entries.next().transpose())
-            .with_context(|| {
+    let devin_workspace = devin_workspace
+        .map(|path| -> Result<String> {
+            // A trailing slash or dot would make the symlink check follow the link.
+            let path: PathBuf = path.components().collect();
+            let shown = path.display();
+            let missing = || {
                 format!(
-                    "--devin-workspace {} cannot be read; check its permissions",
-                    path.display()
+                    "--devin-workspace {shown} must be an existing directory; create an empty directory and trust it in Devin first"
                 )
+            };
+            let inaccessible = || {
+                format!("--devin-workspace {shown} cannot be accessed; check its permissions")
+            };
+            ensure!(
+                path.is_absolute(),
+                "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
+            );
+            let info = fs::symlink_metadata(&path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    anyhow::anyhow!(missing())
+                } else {
+                    anyhow::Error::new(error).context(inaccessible())
+                }
             })?;
-        ensure!(
-            first.is_none(),
-            "--devin-workspace must be empty; {} contains files or folders. Choose or create an empty directory trusted by Devin",
-            path.display()
-        );
-        ensure!(
-            !root.starts_with(&real),
-            "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
-        );
-        Some(
-            real.to_str()
+            ensure!(
+                !info.file_type().is_symlink(),
+                "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
+            );
+            ensure!(
+                !info.is_file(),
+                "--devin-workspace {shown} is a file; choose an empty directory trusted by Devin"
+            );
+            ensure!(info.is_dir(), "{}", missing());
+            let real = path.canonicalize().with_context(inaccessible)?;
+            let first = fs::read_dir(&real)
+                .and_then(|mut entries| entries.next().transpose())
+                .with_context(|| {
+                    format!("--devin-workspace {shown} cannot be read; check its permissions")
+                })?;
+            ensure!(
+                first.is_none(),
+                "--devin-workspace must be empty; {shown} contains files or folders. Choose or create an empty directory trusted by Devin"
+            );
+            ensure!(
+                !root.starts_with(&real),
+                "the kit directory cannot be inside --devin-workspace; choose another folder for the kit or workspace"
+            );
+            Ok(real
+                .to_str()
                 .context("expected a UTF-8 Devin workspace")?
-                .to_owned(),
-        )
-    } else {
-        None
-    };
+                .to_owned())
+        })
+        .transpose()?;
     let script = root.join("worker.py");
     let script_text = script.to_str().context("expected a UTF-8 path")?;
     let mut pool = starter_pool(
