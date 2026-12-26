@@ -50,10 +50,11 @@ def emit(text, code=1):
     may after a late CLI, gets neither shutdown noise nor another exit code."""
     try:
         print(text, flush=True)
-    except OSError:
-        with suppress(OSError):
+    except (OSError, ValueError):
+        with suppress(OSError, ValueError):
+            descriptor = sys.stdout.fileno()
             devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
+            os.dup2(devnull, descriptor)
             os.close(devnull)
         with suppress(OSError):
             print("No observation. Writing to standard output failed.", file=sys.stderr, flush=True)
