@@ -790,6 +790,16 @@ class Import(unittest.TestCase):
         self.run_adapter(["--PRIVATE_INVALID"], ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_secret_assigned_to_a_bracketed_key_is_refused(self):
+        args = self.args("markdown", self.note)
+        for line in ('config["password"] = "PRIVATE"', "os.environ['API_KEY'] = 'PRIVATE'"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text('Read config["password"] from the keychain.', encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_stripe_key_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         for prefix in ("sk_live_", "sk_test_", "rk_live_", "rk_test_"):
