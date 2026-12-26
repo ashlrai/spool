@@ -1661,6 +1661,21 @@ class ChatTests(unittest.TestCase):
             m.set_content("status\n")
             self.assertIsNone(box.parse(bytes(m)), headers)
 
+    def test_mail_generation_splits_only_the_number_from_trailing_text(self):
+        class Counted(str):
+            pieces = 0
+
+            def split(self, *args, **kwargs):
+                parts = super().split(*args, **kwargs)
+                Counted.pieces += len(parts)
+                return parts
+
+        mail = self.mailbox(8, 20, {})
+        value = Counted("8" + " note" * 1000)
+        mail.response = lambda _name: ("OK", [value])
+        self.assertEqual(chat.Email.generation(mail, "UIDVALIDITY"), 8)
+        self.assertEqual(Counted.pieces, 2)
+
     def test_malformed_mail_generation_is_offline_and_closes_the_connection(self):
         for bad in (b"", b"   ", b"bad"):
             box = chat.Email(dict(EMAIL, cursor="8:4"))

@@ -600,7 +600,7 @@ class Email:
             if item is None:
                 continue
             try:
-                return int(item.split()[0] if isinstance(item, (bytes, str)) else item)
+                return int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
             except (IndexError, TypeError, ValueError):
                 continue
         raise Trouble("offline")
