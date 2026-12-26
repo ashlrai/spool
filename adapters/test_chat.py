@@ -511,6 +511,15 @@ class ChatTests(unittest.TestCase):
                      self.letter(box))
         self.assertIsNone(box.parse(raw))
 
+    def test_mail_date_outside_the_system_range_is_ignored(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box)
+        with patch.object(chat, "parsedate_to_datetime") as parsed:
+            parsed.return_value.timestamp.side_effect = OSError("date out of range")
+            self.assertIsNone(box.parse(raw))
+        self.assertEqual(box.subjects, {})
+        self.assertEqual(box.parse(raw)["text"], "status")
+
     def test_mail_too_deep_to_parse_is_ignored(self):
         box = chat.Email(EMAIL)
         with patch.object(chat.email, "message_from_bytes", side_effect=RecursionError):
