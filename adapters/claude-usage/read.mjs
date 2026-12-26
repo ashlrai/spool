@@ -342,9 +342,10 @@ export async function collect(query, options, config) {
             none(event.tools) &&
             none(event.mcp_servers) &&
             Array.isArray(event.plugins) &&
-            event.plugins.every(
-              (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
-            ),
+            event.plugins.every((p) => {
+              const name = p.name;
+              return allowed.delete(name) && p.source === name + "@builtin";
+            }),
         );
         if (displaySession) check(event.session_id === displaySession);
         session = event.session_id;
