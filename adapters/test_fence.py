@@ -147,6 +147,20 @@ class CommandTests(unittest.TestCase):
             os.close(held)
         self.assertEqual([*folders], [outer, inner])
 
+    def test_a_repeated_folder_is_checked_and_resolved_once(self):
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("sys.argv", ["fence.py", *["--write", "/room"] * 100, "--", "true"]), \
+                patch("os.path.exists", return_value=True) as exists, \
+                patch("os.path.isdir", return_value=True) as isdir, \
+                patch("os.path.realpath", return_value="/room") as resolve, \
+                patch("os.open", return_value=7) as opened, patch("fence.enter") as enter:
+            fence.main()
+        exists.assert_called_once_with("/room")
+        isdir.assert_called_once_with("/room")
+        resolve.assert_called_once_with("/room")
+        opened.assert_called_once_with("/room", os.O_RDONLY)
+        enter.assert_called_once_with({"/room": 7}, ["true"], False)
+
     def test_a_folder_named_again_is_opened_once(self):
         with tempfile.TemporaryDirectory() as place:
             folder = os.path.realpath(place)
