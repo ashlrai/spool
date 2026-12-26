@@ -1437,6 +1437,21 @@ class InventoryTests(unittest.TestCase):
         self.assertNotEqual(child.wait(timeout=5), 0)
 
 
+    def test_interrupted_reader_start_closes_stdout_and_stops_child(self):
+        child = Mock(returncode=None)
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", True), \
+                patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(subprocess, "Popen", return_value=child), \
+                patch.object(subprocess, "run") as kill, \
+                patch.object(cloud, "background", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                cloud.run(self.root / "codex", ["--help"], self.root,
+                          time.monotonic() + 5)
+        kill.assert_called_once()
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=0.3)
+        child.stdout.close.assert_called_once_with()
+
     def test_active_session_json_is_counted_without_encoding_it_again(self):
         body = json.dumps([AGENT]).encode("utf-8")
         seen = []

@@ -232,7 +232,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
             raise OSError()
         require(body)
         return body.decode("utf8") if text else body
-    except Exception:
+    except BaseException:
         if child.returncode is None:
             try:
                 if WINDOWS:
