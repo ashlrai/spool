@@ -98,15 +98,10 @@ impl Options {
             state: Option<&Path>,
             pool_file: Option<&Path>,
             name: &str,
+            path: PathBuf,
             kind: &str,
             group: &str,
         ) -> Result<PathBuf> {
-            let path = match root.join(name).canonicalize() {
-                Err(e) if kind == "repair pin" && e.kind() == std::io::ErrorKind::NotFound => {
-                    anyhow::bail!("missing repair pin {name:?}; restore the file or correct --pin")
-                }
-                result => result.with_context(|| format!("invalid {kind} {name:?}"))?,
-            };
             ensure!(
                 path.starts_with(root),
                 "keep {group} inside the repair root: {name:?}"
@@ -157,7 +152,19 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            let path = checked_file(&root, state, pool_file, name, "repair file", "repair files")?;
+            let path = root
+                .join(name.as_str())
+                .canonicalize()
+                .with_context(|| format!("invalid repair file {name:?}"))?;
+            let path = checked_file(
+                &root,
+                state,
+                pool_file,
+                name,
+                path,
+                "repair file",
+                "repair files",
+            )?;
             let rel = path
                 .strip_prefix(&root)
                 .ok()
@@ -362,9 +369,26 @@ impl Options {
             );
         }
         let mut pins = BTreeSet::<PathBuf>::new();
+        let mut missing_pins = BTreeSet::new();
         let mut duplicates = BTreeSet::new();
         for name in &self.pin {
-            let file = checked_file(&root, state, pool_file, name, "repair pin", "checker pins")?;
+            let path = match root.join(name).canonicalize() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing_pins.insert(name);
+                    continue;
+                }
+                _ if !missing_pins.is_empty() => continue,
+                result => result.with_context(|| format!("invalid repair pin {name:?}"))?,
+            };
+            let file = checked_file(
+                &root,
+                state,
+                pool_file,
+                name,
+                path,
+                "repair pin",
+                "checker pins",
+            )?;
             ensure!(
                 !has_file(&files, &file),
                 "keep checker pins separate from worker files: {name:?}"
@@ -386,6 +410,16 @@ impl Options {
             }
             pins.insert(file);
         }
+        if missing_pins.len() == 1 {
+            anyhow::bail!(
+                "missing repair pin {:?}; restore the file or correct --pin",
+                missing_pins.first().unwrap()
+            );
+        }
+        ensure!(
+            missing_pins.is_empty(),
+            "missing repair pins {missing_pins:?}; restore the files or correct --pin"
+        );
         if duplicates.len() == 1 {
             anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
         }

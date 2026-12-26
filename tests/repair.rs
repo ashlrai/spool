@@ -391,6 +391,31 @@ fn missing_pin_is_named_before_checking_and_recovers_when_restored() {
 }
 
 #[test]
+fn one_refusal_names_all_missing_repair_pins() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("missing-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for file in &files {
+        args.extend(["--pin", file.as_str()]);
+    }
+    args.extend(["--pin", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(
+        error.matches("restore the files or correct --pin").count(),
+        1,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);
