@@ -2066,6 +2066,24 @@ fn status_tells_who_must_sign_in_until_the_tool_says_that_somebody_did() {
 
 #[cfg(unix)]
 #[test]
+fn an_empty_sign_in_scan_keeps_the_last_saved_report() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    let saved = sign_ins(p.now);
+    write(&path, saved.to_string());
+    let mut empty = sign_ins(p.now + 1);
+    empty["providers"] = json!({});
+    p.stub("ssh", &empty);
+    let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_peer_sign_in_scan_stays_failed_until_a_current_replacement() {
     let p = Pool::new();
     let data = sign_ins(p.now);
