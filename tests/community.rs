@@ -1163,6 +1163,19 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
     assert!(!root.join("PRIVATE new").exists());
 }
 
+#[test]
+fn output_preflight_rejects_an_empty_path() {
+    let source = include_str!("../src/community.rs");
+    let check = source
+        .split_once("fn check_out(out: &Option<PathBuf>) -> Result<()> {")
+        .unwrap()
+        .1
+        .split_once("\npub fn run(")
+        .unwrap()
+        .0;
+    assert!(check.contains("!path.as_os_str().is_empty()"));
+}
+
 #[cfg(unix)]
 #[test]
 fn demo_with_a_current_dir_output_path_skips_the_offline_worker() {

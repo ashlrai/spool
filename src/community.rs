@@ -671,7 +671,8 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
         }
         // A trailing separator or `.` segment names a directory, so no file can be saved there.
         ensure!(
-            !path.to_string_lossy().ends_with(std::path::is_separator)
+            !path.as_os_str().is_empty()
+                && !path.to_string_lossy().ends_with(std::path::is_separator)
                 && !current_dir_leaf(path)
                 && folder(path).is_dir(),
             OUTPUT_FAILED
