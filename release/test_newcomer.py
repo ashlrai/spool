@@ -101,7 +101,22 @@ class IssueTests(unittest.TestCase):
 
         with patch.object(newcomer, "STATE", Counted()):
             self.assertEqual(self.decide(bad, (3, said)), [])
-        self.assertEqual(scanned, len(issue["body"]))
+        self.assertLessEqual(scanned, len(issue["body"]))
+
+    def test_earlier_lines_in_a_comment_are_not_scanned_once_a_state_is_found(self):
+        marker = "<!-- newcomer {} -->"
+        comment = "<!-- newcomer old -->\n" + "x" * 20000 + "\n" + marker
+        scanned = []
+        real_state = newcomer.STATE
+
+        class Counted:
+            def findall(self, text):
+                scanned.append(len(text))
+                return real_state.findall(text)
+
+        with patch.object(newcomer, "STATE", Counted()):
+            self.assertEqual(newcomer.latest([comment]), "{}")
+        self.assertEqual(scanned, [len(marker)])
 
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]

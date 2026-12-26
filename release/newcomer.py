@@ -280,8 +280,14 @@ def describe(failing, link):
 
 def latest(said):
     for text in reversed(said):
-        if told := STATE.findall(text):
-            return told[-1]
+        end = len(text)
+        while True:
+            start = text.rfind("\n", 0, end)
+            if told := STATE.findall(text[start + 1:end]):
+                return told[-1]
+            if start == -1:
+                break
+            end = start
     return None
 
 
