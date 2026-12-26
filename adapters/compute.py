@@ -403,8 +403,11 @@ def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
     for line in text_lines(raw):
-        parts = line.split()
-        if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
+        parts = line.split(None, 1)
+        if len(parts) < 2 or parts[0] not in names:
+            continue
+        parts = [parts[0], *parts[1].split()]
+        if len(parts) > 1 and parts[1].isdigit() and parts[2:] == unit:
             values[parts[0]] = int(parts[1])
             if len(values) == len(names):
                 break

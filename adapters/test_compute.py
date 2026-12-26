@@ -978,6 +978,21 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.linux_memory(raw)["swap_used_bytes"], 3072)
         self.assertEqual(scanned, needed)
 
+    def test_linux_counters_do_not_split_unused_row_fields(self):
+        fields = []
+
+        class Line(str):
+            def split(self, *args):
+                parts = super().split(*args)
+                fields.append(len(parts))
+                return parts
+
+        raw = [Line("unused 1 2 3 4 5\n") for _ in range(100)]
+        raw.extend(["pswpin 4\n", "pswpout 12\n"])
+        self.assertEqual(m.linux_counters(raw, ("pswpin", "pswpout"), [], 4096),
+                         [16384, 49152])
+        self.assertEqual(fields, [2] * 100)
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
