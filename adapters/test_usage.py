@@ -897,6 +897,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rate_limits": {"five_hour": dict(window, disabled=False)}},
                    *CLAUDE, short=10000)
 
+    def test_claude_disabled_report_never_authorizes_work(self):
+        report = {"five_hour": {"used_percentage": 0, "resets_at": RESET}}
+        for disabled in (True, "false", 0, None):
+            with self.subTest(disabled=disabled):
+                self.reject({"rate_limits": dict(report, disabled=disabled)}, *CLAUDE)
+        self.check({"rate_limits": dict(report, disabled=False)}, *CLAUDE, short=10000)
+
     def test_claude_window_error_never_authorizes_work(self):
         window = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
         self.reject({"rate_limits": {"five_hour": window}}, *CLAUDE)
