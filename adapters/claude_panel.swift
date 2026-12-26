@@ -820,16 +820,15 @@ private func stableUsage<Element: Equatable>(
             catch let error as PanelError { failure = error }
             catch {}
         }
-        var verified = true
         if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
             if let confirmation = try peek() {
                 try check(confirmation == current)
                 if usage == last { return usage.data }
             } else {
-                verified = false
+                next = nil
             }
         }
-        last = verified ? next : nil
+        last = next
         if !waitFirst && !pause() { break }
     }
     throw failure ?? PanelError.unavailable
