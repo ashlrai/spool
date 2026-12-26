@@ -402,13 +402,17 @@ def exchange(path):
             require(content_type.split(";")[0].strip().lower() == "application/json")
             length = response.getheader("Content-Length", None)
             require(length is None or response.getheader("Transfer-Encoding", None) is None)
-            require(length is None or re.fullmatch(r"[0-9]{1,24}", length.strip()))
-            require(length is None or 0 < int(length.strip()) <= LIMIT)
+            declared = None
+            if length is not None:
+                length = length.strip()
+                require(re.fullmatch(r"[0-9]{1,24}", length))
+                declared = int(length)
+                require(0 < declared <= LIMIT)
             size = response.length
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
-            require(length is None or int(length.strip()) == len(raw))
+            require(declared is None or declared == len(raw))
             try:
                 return decode(raw)
             except ValueError:

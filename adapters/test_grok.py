@@ -386,6 +386,24 @@ print(commands[tuple(sys.argv[2:])])
         response.read.assert_called_once_with(response.length + 1)
         self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
 
+    def test_content_length_is_stripped_once_for_each_cloud_reply(self):
+        strips = [0]
+
+        class Length(str):
+            def strip(self):
+                strips[0] += 1
+                return super().strip()
+
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        length = Length(str(len(response.read.return_value)))
+        response.getheader.side_effect = lambda h, default="": (
+            length if h == "Content-Length" else
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "ok")
+        self.assertEqual(strips[0], 1)
+
     def test_declared_length_must_match_the_received_body(self):
         client = self.reply(200, [{"id": MODEL}])
         response = client.getresponse.return_value
