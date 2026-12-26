@@ -126,7 +126,12 @@ impl Action {
         );
         ensure!(
             delivery::digest_ok(&review.expect),
-            "invalid Slack preview digest; copy expect from bus preview --id LOCAL_ID"
+            "invalid Slack preview digest; copy expect from bus {} --id LOCAL_ID",
+            if matches!(self, Self::Reconcile { .. }) {
+                "pending"
+            } else {
+                "preview"
+            }
         );
         argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
         Ok(argv)

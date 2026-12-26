@@ -166,6 +166,23 @@ fn an_invalid_preview_digest_explains_where_to_find_it() {
 }
 
 #[test]
+fn an_invalid_reconcile_digest_points_to_the_pending_request() {
+    let f = Fixture::setup();
+    f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+    let output = f
+        .slack(&format!(
+            "reconcile --sender {SENDER} --expect invalid --timestamp 1800000000.000100"
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expect from bus pending --id"), "{error}");
+    assert_eq!(f.get("bus pending --id handoff")["expect"], f.digest);
+}
+
+#[test]
 fn an_invalid_slack_sender_explains_where_to_find_it() {
     let f = Fixture::setup();
     let output = f
