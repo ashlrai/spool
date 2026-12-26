@@ -182,6 +182,9 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(len(newcomer.STATE.findall(issue["body"])), 1)
         self.assertNotRegex(issue["body"], r"@\w")
 
+    def test_a_c1_string_terminator_does_not_swallow_the_log(self):
+        self.assertEqual(newcomer.tail("\x1b]0;title\x9cvisible", 100), "    visible")
+
     def test_the_end_of_a_long_log_is_kept_and_github_takes_the_worst_case(self):
         shown = newcomer.tail("first\n" + "x\n" * 999 + "last", 2000)
         self.assertLessEqual(len(shown.splitlines()), 20)
