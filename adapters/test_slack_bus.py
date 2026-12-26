@@ -862,6 +862,16 @@ class SlackTests(unittest.TestCase):
             row = dict(ts="1700000001.000003", thread_ts=parent, text=BODY)
             self.assertEqual(bus.proof(packet, row, reply)["external_id"], row["ts"])
 
+    def test_malformed_reply_parents_hold_as_invalid_receipt(self):
+        for parent in (1700000000, True, [], {}, "not-a-timestamp", "1700000000.12345"):
+            for threaded in (False, True):
+                packet = dict(ROUTE, text=BODY, external_id=parent,
+                              thread=parent if threaded else None)
+                row = dict(ts="1700000000.000002", thread_ts=parent, text="answer")
+                with self.subTest(parent=parent, threaded=threaded):
+                    with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                        bus.proof(packet, row, True)
+
     def test_non_string_receipt_threads_hold_as_invalid_receipt(self):
         row = dict(ts="1700000000.000002", text=BODY)
         for thread in (1700000000, True, [], {}):
