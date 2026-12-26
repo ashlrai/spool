@@ -97,7 +97,7 @@ class DesktopTests(unittest.TestCase):
         self.launch = self.mock("subprocess.Popen")
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
-        self.read = self.mock("desktop.os.read")
+        self.read = self.mock("desktop.os.read", return_value=b"")
         self.select = self.mock("desktop.select.select", return_value=([1], [], []))
         self.killpg = self.mock("desktop.os.killpg")
         self.mock("desktop.TOOLS_READY", False)
@@ -279,6 +279,14 @@ class DesktopTests(unittest.TestCase):
             "Restore the original file or use an offline mode listed in --help.\n",
         )
 
+    def test_oversized_helper_output_is_read_before_reader_exit(self):
+        self.read.return_value = b" " * 513
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        with self.assertRaisesRegex(desktop.Failure, "printed more than 512 bytes"):
+            desktop.read_rows()
+        self.child.wait.assert_not_called()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+
     def test_oversized_helper_output_stops_reader_descendants(self):
         for failure in (None, ProcessLookupError(), PermissionError()):
             with self.subTest(failure=failure):
@@ -407,7 +415,7 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.read.assert_not_called()
+        self.assertTrue(self.read.called)
 
     def test_open_helper_pipe_times_out(self):
         self.select.return_value = ([], [], [])
@@ -431,7 +439,7 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             desktop.read_rows()
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.read.assert_not_called()
+        self.assertTrue(self.read.called)
 
     def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -444,7 +452,7 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("panel", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.read.assert_not_called()
+        self.assertTrue(self.read.called)
 
     def test_timed_out_reader_killpg_permission_error_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
@@ -457,7 +465,7 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("panel", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.read.assert_not_called()
+        self.assertTrue(self.read.called)
 
     def test_unsupported_computer_is_named(self):
         for key, value, expected in (
@@ -826,7 +834,7 @@ class DesktopTests(unittest.TestCase):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
-        self.read.assert_not_called()
+        self.assertTrue(self.read.called)
 
 
 class IncludedTests(unittest.TestCase):

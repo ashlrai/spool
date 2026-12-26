@@ -127,21 +127,6 @@ def read_rows():
             except (ProcessLookupError, PermissionError):
                 pass
 
-        try:
-            code = child.wait(timeout=15)
-        except BaseException:
-            stop()
-            raise
-        if code != 0 and not TOOLS_READY:
-            subprocess.run(
-                ["/usr/bin/xcode-select", "--print-path"],
-                stdout=subprocess.DEVNULL,
-                timeout=2,
-                check=True,
-                **options,
-            )
-        TOOLS_READY = True
-        require(code == 0)
         raw = bytearray()
         deadline = time.monotonic() + 15
         try:
@@ -164,9 +149,20 @@ def read_rows():
                     "No display reading. desktop.swift printed more than 512 bytes. "
                     "Restore the original file or use an offline mode listed in --help."
                 )
+            code = child.wait(timeout=15)
         except BaseException:
             stop()
             raise
+        if code != 0 and not TOOLS_READY:
+            subprocess.run(
+                ["/usr/bin/xcode-select", "--print-path"],
+                stdout=subprocess.DEVNULL,
+                timeout=2,
+                check=True,
+                **options,
+            )
+        TOOLS_READY = True
+        require(code == 0)
     return json.loads(raw.decode("utf-8"))
 
 
