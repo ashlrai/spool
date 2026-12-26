@@ -595,14 +595,14 @@ def main():
         now = int(time.time())
         with reader_errors(CaptureFailed):
             rows = capture(args.browser, args.source, args.account)
-    try:
-        observation = json.dumps(
-            normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
-        )
-    except ValueError as error:
-        if type(error) is ValueError:
-            raise ReadingsMalformed() from None
-        raise
+        try:
+            observation = json.dumps(
+                normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
+            )
+        except ValueError as error:
+            if type(error) is ValueError:
+                raise ReadingsMalformed() from None
+            raise
     try:
         # print() silently does nothing when standard output was closed at startup.
         require(sys.stdout is not None)

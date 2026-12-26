@@ -535,6 +535,32 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
 
+    def test_untrusted_rows_cannot_write_after_capture_output_is_restored(self):
+        class Noisy(str):
+            def isprintable(self):
+                print("normalize noise")
+                print("normalize secret", file=D["sys"].stderr)
+                return super().isprintable()
+
+        rows = [["This week", Noisy("0% used"), "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        errors = io.StringIO()
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            D["main"]()
+        self.assertNotIn("normalize noise", output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+
     def test_command_builds_output_suppression_once_per_reading(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
         argv = [
