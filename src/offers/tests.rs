@@ -1113,7 +1113,7 @@ fn touching_a_fresh_reset_marker_reuses_it_until_it_ages() {
     assert!(by_itself(d.path()));
 
     let path = d.path().join(OWN);
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_605);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(36_005);
     fs::File::options()
         .write(true)
         .open(&path)
@@ -1135,6 +1135,33 @@ fn touching_a_fresh_reset_marker_reuses_it_until_it_ages() {
     touch(d.path()).unwrap();
     assert_eq!(MARKER_WRITES.with(|count| count.get()), 3);
     assert!(by_itself(d.path()));
+}
+
+#[test]
+fn hourly_checks_rewrite_the_reset_marker_every_ten_hours() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(OWN);
+    MARKER_WRITES.with(|count| count.set(0));
+    let mut age = 0;
+    for _ in 0..240 {
+        if path.exists() {
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let before = MARKER_WRITES.with(|count| count.get());
+        touch(d.path()).unwrap();
+        if MARKER_WRITES.with(|count| count.get()) > before {
+            age = 0;
+        }
+        assert!(by_itself(d.path()));
+        age += 3_600;
+    }
+    assert_eq!(MARKER_WRITES.with(|count| count.get()), 24);
 }
 
 #[test]

@@ -172,7 +172,8 @@ fn touch(state: &Path) -> Result<()> {
             path.display()
         )
     })? {
-        if marker_age_of(&m).is_some_and(|ago| ago < 3_600) {
+        // Well inside the day `by_itself` allows.
+        if marker_age_of(&m).is_some_and(|ago| ago < 36_000) {
             return Ok(());
         }
         ensure!(
