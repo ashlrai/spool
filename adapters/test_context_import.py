@@ -1117,6 +1117,16 @@ class Import(unittest.TestCase):
         self.note.write_text("Google OAuth access tokens use the ya29. prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_pypi_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Registry uses pypi-" + "g" * 40, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("PyPI API tokens use the pypi- prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_npm_token_without_label_is_refused(self):
         args = self.args("markdown", self.note)
         self.note.write_text("Registry uses npm_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", encoding="utf-8")
