@@ -607,13 +607,8 @@ pub(crate) fn pack_with<S: AsRef<[u8]>>(
     let (bytes, unique, runs) = pack_until(valid, fingerprint, None, None, None);
     let total = runs.last().map_or(0, |&(_, end)| end);
     let mut ranges = Vec::with_capacity(total);
-    let mut start = 0;
     for (id, end) in runs {
-        let range = unique[id].0.clone();
-        for _ in start..end {
-            ranges.push(range.clone());
-        }
-        start = end;
+        ranges.resize(end, unique[id].0.clone());
     }
     (bytes, ranges, unique.len())
 }
