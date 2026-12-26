@@ -88,8 +88,7 @@ function readDashboard(source, account, labels, offers) {
         if (b.matches("button") && item[0].contains(b) &&
             !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
             (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset")) {
-          controls.push(b);
-          if (controls.length > 1) break;
+          if (controls.push(b) > 1) break;
         }
       }
       const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
