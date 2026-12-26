@@ -975,12 +975,18 @@ fn an_unfinished_sign_in_scan_does_not_supply_an_expiry() {
     let mut report = sign_ins(1);
     report["providers"]["devin"]["ends_at"] = json!(123);
     write(&path, report.to_string());
-    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), Some(123));
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
     let marker = path.with_extension("failed");
     write(&marker, "1");
     assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
     fs::remove_file(marker).unwrap();
-    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), Some(123));
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
 }
 
 #[test]
