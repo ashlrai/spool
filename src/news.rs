@@ -1060,10 +1060,11 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
 /// The leader's view: a handful of open findings, in fixed fields.
 pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
     let news = News::load(state)?;
+    let at = now();
     let mut open: Vec<_> = news
         .findings
         .iter()
-        .filter(|f| !f.dismissed && now().saturating_sub(f.found_at) <= 30 * DAY)
+        .filter(|f| !f.dismissed && at.saturating_sub(f.found_at) <= 30 * DAY)
         .collect();
     // Newest reading first. The stable sort keeps each reader's order of importance.
     open.sort_by_key(|f| std::cmp::Reverse(f.found_at));

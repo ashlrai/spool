@@ -2859,6 +2859,9 @@ fn the_leader_hears_the_most_important_findings_first() {
         .split("/// One idle pass")
         .next()
         .unwrap();
+    // The clock is read once, however many findings are checked.
+    assert_eq!(brief.matches("let at = now();").count(), 1);
+    assert_eq!(brief.split(".filter(|f|").nth(1).unwrap().matches("now()").count(), 0);
     assert_eq!(brief.matches(".rev()").count(), 0);
     assert_eq!(
         brief
