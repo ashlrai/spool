@@ -1778,7 +1778,7 @@ fn a_future_or_overflowing_ready_since_does_not_panic_or_confirm_a_reset() {
     e.ready_since = Some(u64::MAX);
     assert_eq!(e.state(100), "available");
 
-    e.ready_since = Some(150);
+    e.ready_since = Some(101);
     assert_eq!(e.state(100), "available");
     l.claude_offer = Some(e);
 

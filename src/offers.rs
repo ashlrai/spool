@@ -403,8 +403,7 @@ fn decide(
                         && e.weekly_expires_at == p.weekly_expires_at
                         && e.remaining_bps == p.remaining_bps
                 })
-                .and_then(|e| e.ready_since)
-                .filter(|&t| t <= p.observed_at)
+                .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
                 .unwrap_or(p.observed_at),
             )
         } else {
