@@ -171,14 +171,13 @@ pub(crate) fn unseen<T: Eq + std::hash::Hash>(
 }
 
 fn fingerprint(text: &[u8]) -> [u64; 2] {
-    let mut first = DefaultHasher::new();
-    first.write_usize(text.len());
-    first.write(text);
     let mut second = DefaultHasher::new();
     second.write_u64(0x9e37_79b9_7f4a_7c15);
-    second.write_usize(text.len());
-    second.write(text);
-    [first.finish(), second.finish()]
+    [DefaultHasher::new(), second].map(|mut hash| {
+        hash.write_usize(text.len());
+        hash.write(text);
+        hash.finish()
+    })
 }
 
 // The panic hook runs before catch_unwind and may print the reader's input.
