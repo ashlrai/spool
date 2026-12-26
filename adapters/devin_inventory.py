@@ -309,7 +309,7 @@ def inventory(included_only=False):
                         "check the temporary directory and free disk space and try again"
                     ) from err
                 if not (0 < len(raw) <= LIMIT):
-                    require(stderr)
+                    require(stderr or bool(raw))
                     reason = "produced no output" if not raw else "produced too much output"
                     raise FailedCommand(
                         f"`devin {' '.join(args[:2])}` {reason}; "
