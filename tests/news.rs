@@ -2451,3 +2451,35 @@ fn pypi_repair_normalizes_home_and_user_base_environment_variables() {
         "#!/bin/sh\nbase=$(cd \"${0%/*}\" && pwd -P)\n[ \"$HOME\" = \"$base/fixture-home\" ] || exit 1\n[ \"$PYTHONUSERBASE\" = \"$base/fixture-userbase\" ] || exit 1\nprintf '{\"version\":1}\\n'\n",
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn an_advisory_error_loses_invisible_and_control_characters() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let shim = root.path().join("python3");
+    for (raw, expected) in [
+        (
+            "bad\u{1b}[31m\u{200b}\u{202e} lockfile",
+            "bad[31m lockfile",
+        ),
+        (" \u{200b}\u{1b} ", "the advisory check did not finish"),
+    ] {
+        let page = json!({"error": raw}).to_string();
+        fs::write(&shim, format!("#!/bin/sh\nprintf '%s\\n' '{page}'\n")).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .args(["news", "advisories", "package-lock.json"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expected), "{raw:?}: {err}");
+        assert!(!err.contains('\u{1b}'), "{raw:?}: {err}");
+        assert!(!err.contains('\u{200b}'), "{raw:?}: {err}");
+        assert!(!err.contains('\u{202e}'), "{raw:?}: {err}");
+    }
+}

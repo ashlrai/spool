@@ -1200,7 +1200,9 @@ fn security_report(
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
-        anyhow::bail!("{error}");
+        let error: String = error.chars().filter(|c| !hidden(*c)).collect();
+        let error = error.trim();
+        anyhow::bail!("{}", if error.is_empty() { unfinished } else { error });
     }
     ensure!(report["version"] == 1, "invalid advisory report");
     Ok(report)
