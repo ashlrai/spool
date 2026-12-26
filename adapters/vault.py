@@ -113,7 +113,9 @@ class Whole:
             return data
         if spans is None:
             spans = self.spans(data)
-        if all(left[2] <= right[1] for left, right in zip(spans, spans[1:])):
+        following = iter(spans)
+        next(following, None)
+        if all(left[2] <= right[1] for left, right in zip(spans, following)):
             chosen = [(start, end, form) for _, start, end, form in spans]
         else:
             used = bytearray(len(data))

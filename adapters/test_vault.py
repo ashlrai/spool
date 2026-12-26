@@ -476,6 +476,23 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(sort.call_count, 0)
         self.assertEqual(scrub.feed(data, True), b"[KEY] " * 20)
 
+    def test_checking_overlaps_does_not_copy_match_references(self):
+        class Matches(list):
+            copied = 0
+
+            def __getitem__(self, index):
+                result = super().__getitem__(index)
+                if isinstance(index, slice):
+                    self.copied += len(result)
+                return result
+
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        data = b"secret " * 20
+        spans = Matches(scrub.whole.spans(data))
+        self.assertEqual(len(spans), 20)
+        self.assertEqual(scrub.whole.sub(scrub.names.__getitem__, data, spans), b"[KEY] " * 20)
+        self.assertEqual(spans.copied, 0)
+
     def test_a_complete_chunk_reuses_its_match_list(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
         data = b"secret " * 20
