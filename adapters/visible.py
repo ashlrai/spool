@@ -372,7 +372,10 @@ def _read(browser, script, url, limit, *extra):
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
                         if len(data) > utf8_limit:
-                            process.kill()
+                            try:
+                                process.kill()
+                            except ProcessLookupError:
+                                pass
                 except OSError as error:
                     errors.append(error)
 

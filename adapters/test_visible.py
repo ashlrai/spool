@@ -1396,6 +1396,13 @@ class VisibleTests(unittest.TestCase):
                             "Check the front tab and retry.\n"))
         self.child.kill.assert_called_once()
 
+    def test_overlong_browser_output_after_exit_still_reports_oversized_output(self):
+        self.read.return_value = b"$" + b"1" * 300 + b"\n"
+        self.child.kill.side_effect = ProcessLookupError
+        self.observe(error=("The browser read returned more output than this reader allows. "
+                            "Check the front tab and retry.\n"))
+        self.child.kill.assert_called_once()
+
     def test_split_pipe_output_is_reassembled(self):
         self.read.side_effect = [b"$12", b".34\n", b""]
         self.observe(expected=246)
