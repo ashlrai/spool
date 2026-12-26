@@ -121,13 +121,16 @@ def read_rows():
         start_new_session=True,
         **options,
     ) as child:
-        try:
-            code = child.wait(timeout=15)
-        except BaseException:
+        def stop():
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+
+        try:
+            code = child.wait(timeout=15)
+        except BaseException:
+            stop()
             raise
         if code != 0 and not TOOLS_READY:
             subprocess.run(
@@ -144,10 +147,7 @@ def read_rows():
         while len(raw) <= 512:
             ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
             if not ready:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                stop()
                 raise subprocess.TimeoutExpired(child.args, 15)
             try:
                 chunk = os.read(child.stdout.fileno(), 513 - len(raw))
@@ -159,10 +159,7 @@ def read_rows():
                 break
             raw += chunk
     if len(raw) > 512:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        stop()
         # Oversized helper output is a desktop.swift problem, not a panel problem.
         raise Failure(
             "No display reading. desktop.swift printed more than 512 bytes. "
