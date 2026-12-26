@@ -471,7 +471,9 @@ fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
         (Some(45), None) => {
             "Claude reader reported no matching usage page. Open the Claude Usage dialog in Chrome and retry."
         }
-        (Some(46), None) => "Claude reader could not confirm one complete usage panel.",
+        (Some(46), None) => {
+            "Claude reader could not confirm one complete usage panel. Reload the Claude Usage dialog in Chrome and retry."
+        }
         _ => "No reliable Claude usage reading. The reader did not identify the cause.",
     }
 }

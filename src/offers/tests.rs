@@ -26,7 +26,7 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
         ),
         (
             46,
-            "Claude reader could not confirm one complete usage panel.",
+            "Claude reader could not confirm one complete usage panel. Reload the Claude Usage dialog in Chrome and retry.",
         ),
     ] {
         assert_eq!(claude_read_failure(Some(code), None), message);
@@ -68,6 +68,16 @@ fn a_missing_usage_page_says_what_to_open_before_retrying() {
     let why = missed_reason(&error, || panic!("do not probe again"));
     assert!(
         why.contains("Open the Claude Usage dialog in Chrome and retry."),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_incomplete_usage_panel_says_how_to_retry() {
+    let error = swift_error(&["--reload"], Some(46), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(
+        why.contains("Reload the Claude Usage dialog in Chrome and retry."),
         "{why}"
     );
 }
@@ -1319,7 +1329,7 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
     }
     assert_eq!(
         Ledger::load(dir.path()).unwrap().claude_page.unwrap().why,
-        "Claude reader could not confirm one complete usage panel."
+        "Claude reader could not confirm one complete usage panel. Reload the Claude Usage dialog in Chrome and retry."
     );
     WEEK_REPORTS.with(|count| count.set(0));
     assert!(capture_view(&view).is_none());
