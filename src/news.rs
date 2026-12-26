@@ -299,7 +299,9 @@ impl News {
     fn load(state: &Path) -> Result<Self> {
         match fs::read(state.join("news.json")) {
             Ok(raw) => {
-                let news: Self = transport::object(&raw).context("invalid changelog record")?;
+                let news: Self = transport::object(&raw).with_context(|| {
+                    format!("invalid changelog record in {}", state.join("news.json").display())
+                })?;
                 ensure!(news.version == 1, "unsupported changelog record version");
                 Ok(news)
             }
