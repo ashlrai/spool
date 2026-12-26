@@ -44,6 +44,8 @@ const ROUND: u64 = 4 * 3600;
 /// Who ends sooner than this did little, so the next try can wait.
 const SOON: u64 = 60;
 const LONGEST_PAUSE: u64 = 600;
+/// How often to ask whether the queue was stopped under a command that runs.
+const LOOK: Duration = Duration::from_secs(10);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -1065,6 +1067,7 @@ impl<'a> Keeper<'a> {
         let mut began: Option<Instant> = None;
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
+        let mut looked: Option<Instant> = None;
         loop {
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
@@ -1093,11 +1096,12 @@ impl<'a> Keeper<'a> {
             if !self.refresh()? {
                 return Ok(false);
             }
-            let stops = if self
-                .book
-                .wanted()
-                .any(|(_, kept)| kept.order.stops.is_some() && kept.due())
-            {
+            // One that may start is asked about at once.
+            let late = looked.is_none_or(|at| at.elapsed() >= LOOK);
+            let stops = if self.book.wanted().any(|(name, kept)| {
+                kept.order.stops.is_some() && kept.due() && (late || !runs.contains_key(name))
+            }) {
+                looked = Some(Instant::now());
                 self.stop_checks += 1;
                 queue.stop_generation()?
             } else {

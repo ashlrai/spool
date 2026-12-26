@@ -1019,6 +1019,21 @@ fn a_quiet_round_is_not_read_again_and_again() {
 }
 
 #[test]
+fn a_running_queue_is_not_checked_for_stops_at_every_look() {
+    let place = Place::new();
+    place.start("queue work --live");
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let checks = finished["stop_checks"].as_u64().unwrap();
+    assert!((1..=3).contains(&checks), "{finished}");
+    place.end();
+}
+
+#[test]
 fn a_paused_command_is_not_checked_for_queue_stops() {
     let place = Place::new();
     let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
