@@ -152,7 +152,12 @@ fn touch(state: &Path) -> Result<()> {
     #[cfg(test)]
     MARKER_WRITES.with(|count| count.set(count.get() + 1));
     tempfile::NamedTempFile::new_in(state)
-        .with_context(|| format!("could not create reset marker in {}; check the state directory and retry", state.display()))?
+        .with_context(|| {
+            format!(
+                "could not create reset marker in {}; check the state directory and retry",
+                state.display()
+            )
+        })?
         .persist(path)
         .map_err(|err| err.error)?;
     Ok(())
