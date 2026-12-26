@@ -2160,18 +2160,39 @@ fn root_local_verifier_on_path_requires_a_pin() {
     use std::os::unix::fs::PermissionsExt;
     let r = Repo::new();
     r.write("path-check", "#!/bin/sh\nexit 0\n");
-    fs::set_permissions(r.root().join("path-check"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        r.root().join("path-check"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     let mut paths = vec![r.root()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&r.0)
         .env("PATH", std::env::join_paths(paths).unwrap())
         .args([
-            "--pool", "repo in space/pool.json", "queue", "repair",
-            "--root", "repo in space", "--write", "src/quota.py",
-            "--pin", "expected.txt", "--failure-line", "FAIL",
-            "--resource", "rule", "--budget", "2", "--goal", "Fix quota",
-            "--", "path-check",
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            "path-check",
         ])
         .output()
         .unwrap();
