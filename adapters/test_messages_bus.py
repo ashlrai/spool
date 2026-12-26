@@ -1044,6 +1044,19 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
             self.assertEqual(stated.call_count + listed.call_count, 2)
 
+    def test_each_path_type_is_checked_once(self):
+        self.args.__dict__.update(action="preview", spool=Path("/trusted/spool"),
+                                  pool=Path("/trusted/pool.json"))
+        for uid in (0, 1234):
+            info = SimpleNamespace(st_mode=0o100700, st_uid=uid)
+            with patch.object(bus.os, "lstat", return_value=info), \
+                    patch.object(bus.os, "geteuid", return_value=1234), \
+                    patch.object(bus.os, "access", return_value=True), \
+                    patch.object(bus.stat, "S_ISREG", wraps=bus.stat.S_ISREG) as checked, \
+                    patch.object(bus, "packet", return_value=self.row):
+                self.assertEqual(bus.bridge(self.args)[0], 0)
+            self.assertEqual(checked.call_count, 2)
+
     def test_root_owned_paths_skip_effective_user_lookup(self):
         self.args.__dict__.update(action="preview", spool=Path("/trusted/spool"),
                                   pool=Path("/trusted/pool.json"))
