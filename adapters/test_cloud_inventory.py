@@ -526,6 +526,18 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_malformed_localappdata_skips_filesystem_checks(self):
+        def is_file(file):
+            self.assertNotIn("\0", str(file))
+            return False
+
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", True), \
+                patch.object(os, "environ", {"LOCALAPPDATA": str(self.root / "bad\0entry")}), \
+                patch.object(cloud, "executable", return_value=None), \
+                patch.object(Path, "is_file", is_file):
+            self.assertEqual(cloud.report()["computer_use"],
+                             {"freefall": False, "noca": False, "chatgpt_desktop": False})
+
     def test_failed_folder_cleanup_does_not_lose_the_result(self):
         real = tempfile.TemporaryDirectory.cleanup
 

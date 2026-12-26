@@ -38,7 +38,8 @@ IDENTITIES = {
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
 def local_path(path):
-    return path.is_absolute() and not str(path).startswith(("\\\\", "//"))
+    return (path.is_absolute() and "\0" not in str(path)
+            and not str(path).startswith(("\\\\", "//")))
 
 
 # Exclude relative, empty and double-slash entries even on Windows, where
