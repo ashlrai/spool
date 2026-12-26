@@ -285,13 +285,11 @@ export async function collect(query, options, config) {
       const name = item.name;
       const list = item.aliases;
       check(list === undefined || Array.isArray(list));
-      if (!namesUsage(name)) {
-        for (const alias of list ?? []) check(!namesUsage(alias));
-        continue;
+      if (namesUsage(name)) {
+        check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
+        usage = true;
       }
-      check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
       for (const alias of list ?? []) check(!namesUsage(alias));
-      usage = true;
     }
     if (!usage) throw told(NO_PLAN);
     const names = options.names ? aliases(stream, () => closed) : undefined;
