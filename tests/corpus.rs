@@ -121,6 +121,13 @@ fn corpus(root: &Path, verb: &str, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn packed_examples_are_counted_when_fingerprints_collide() {
+    let (bytes, ranges, runs) = odd::pack_with(vec![b"a", b"b", b"b"], |_| [0, 0]);
+    assert_eq!(runs, 2);
+    assert_eq!(ranges.iter().map(|range| &bytes[range.clone()]).collect::<Vec<_>>(), vec![&b"a"[..], &b"b"[..], &b"b"[..]]);
+}
+
+#[test]
 fn odd_text_has_up_to_three_changes() {
     use std::sync::{
         Arc,

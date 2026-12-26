@@ -355,6 +355,14 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
 }
 
 fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
+    pack_with(valid, fingerprint)
+}
+
+pub(crate) fn pack_with<S: AsRef<[u8]>>(
+    valid: Vec<S>,
+    fingerprint: impl Fn(&[u8]) -> [u64; 2],
+) -> (Vec<u8>, Vec<Range<usize>>, usize) {
+    let mut runs = 0usize;
     let mut bytes = Vec::new();
     let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
     let mut packed = HashMap::new();
@@ -376,9 +384,10 @@ fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
             }
         }
         packed.insert(key, ranges.len());
+        runs += 1;
         let start = bytes.len();
         bytes.extend_from_slice(text);
         ranges.push(start..bytes.len());
     }
-    (bytes, ranges, packed.len())
+    (bytes, ranges, runs)
 }
