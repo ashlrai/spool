@@ -1163,6 +1163,14 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_missing_draft_after_the_build_says_to_run_again(self):
+        tag = f"v{self.now}"
+        with patch.object(publish, "drafted", return_value=None):
+            with self.assertRaisesRegex(publish.ReleaseError,
+                                        f"GitHub does not list a draft of {tag} after the build. Run this again."):
+                self.run_all()
+        self.assertEqual(self.out, [])
+
     def test_a_draft_targeting_the_wrong_commit_says_to_delete_it_and_run_again(self):
         tag = f"v{self.now}"
         self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
