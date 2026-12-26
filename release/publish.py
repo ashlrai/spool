@@ -575,18 +575,15 @@ def publish(given, every=0, at_once=False):
     head = newest_main()
     rows = releases()
     known = {r["tag_name"]: r for r in rows}
-    public = [r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]]
-    before = public[0] if public else None
-    require(before is None or re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
-    if before:
+    before = next((r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]), None)
+    if before is not None:
+        require(re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
         # The run that published it may have been cut off before this.
         head = website(known[before]) or head
         head = formula(known[before]) or head
-    if before and not run("git", "diff", "--name-only", before, head, "--", ".", f":!{SITE}", f":!{FORMULA}"):
-        return say(f"{before} is already released, and nothing changed since.")
-    if before and every:
-        out = datetime.strptime(known[before]["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) < out + timedelta(hours=every):
+        if not run("git", "diff", "--name-only", before, head, "--", ".", f":!{SITE}", f":!{FORMULA}"):
+            return say(f"{before} is already released, and nothing changed since.")
+        if every and datetime.now(timezone.utc) < datetime.fromisoformat(known[before]["published_at"]) + timedelta(hours=every):
             return say(f"{before} is less than {every} hours old. What came since waits for the next one.")
     tag = "v" + version(ROOT)
     release = known.get(tag)
