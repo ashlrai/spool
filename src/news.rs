@@ -382,8 +382,7 @@ impl News {
                 // of history. Later, an entry from before the last reading only
                 // means a page was edited.
                 let row_at = row.at.map(|t| t.min(at));
-                let recent = row_at.map(|t| t >= since);
-                let wanted = recent.unwrap_or(n < fresh);
+                let wanted = row_at.map_or(n < fresh, |t| t >= since);
                 if row_at.is_none() && !wanted && n >= 64 {
                     continue;
                 }
