@@ -213,7 +213,7 @@ def prepare(keys):
     standins = {}
     for key in keys:
         if not key["ticket"]:
-            raise ValueError(f"{key['name']} needs a nonempty stand-in")
+            raise ValueError(f"{key['name']} needs a nonempty stand-in; assign one and restart the vault")
         if key["ticket"] in standins:
             first = standins[key["ticket"]]
             raise ValueError(f"{first['name']} and {key['name']} share a stand-in; assign a different stand-in to each key and restart the vault")

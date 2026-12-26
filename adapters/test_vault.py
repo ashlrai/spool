@@ -2056,6 +2056,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("KEY needs a nonempty stand-in", result.stderr)
+        self.assertIn("assign one and restart the vault", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_keys_that_share_a_stand_in_exit_with_a_clear_message(self):
