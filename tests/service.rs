@@ -870,6 +870,7 @@ fn only_what_can_run_for_long_is_kept() {
         ("improve run", "<PROGRAM>"),
         ("status", "spool status ends by itself"),
         ("usage", "spool usage ends by itself"),
+        ("usage", "usage --watch 60"),
         ("remote devices", "spool remote devices ends by itself"),
         ("improve run improve.json --plan", "--plan only shows"),
         (

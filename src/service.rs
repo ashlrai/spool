@@ -157,7 +157,7 @@ impl Order {
             Some(seconds) => seconds,
             None if line == "remote serve" || number("watch").is_some() => 0,
             None => bail!(
-                "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run or remote serve"
+                "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run, remote serve or usage --watch 60"
             ),
         };
         let args = without_time(command);
