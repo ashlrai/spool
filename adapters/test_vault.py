@@ -367,6 +367,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(len(scrub.whole.spans(text.encode())), 1)
         self.assertEqual(scrub.feed(text.encode(), True), b"[K19]")
 
+    def test_separate_key_matches_need_no_heap_removals(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        with patch.object(vault.heapq, "heappop", wraps=vault.heapq.heappop) as pop:
+            self.assertEqual(scrub.feed(b"secret " * 20, True), b"[KEY] " * 20)
+        self.assertEqual(pop.call_count, 0)
+
     def test_a_shorter_key_before_an_overlapping_longer_one_is_scrubbed(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "sk-1"},
