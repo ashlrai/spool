@@ -820,6 +820,18 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
                 bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
 
+    def test_a_pending_receipt_without_a_time_floor_holds_as_invalid_receipt(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      service_time=None, thread=None)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        with patch.object(bus, "pending_sender") as sender, \
+                patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.reconcile(local, TOKEN, "issue", packet["expect"],
+                              "1700000001.000000", USER)
+            sender.assert_not_called()
+            api.assert_not_called()
+
     def test_invalid_thread_timestamp_holds_before_claiming_or_calling_slack(self):
         for bad in ("not-a-timestamp", 1700000000, "1700000000.12345"):
             packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY,
