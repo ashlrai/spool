@@ -743,11 +743,12 @@ fn a_reading_does_not_clear_text_added_while_the_worker_reads() {
     let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
     assert_eq!(read["status"], "read");
     assert_eq!(read["unread"], 1);
-    let news: Value = serde_json::from_slice(
-        &fs::read(f.root().join(".spool/news.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(news["entries"]["e0"]["text"], "Original change. New detail.");
+    let news: Value =
+        serde_json::from_slice(&fs::read(f.root().join(".spool/news.json")).unwrap()).unwrap();
+    assert_eq!(
+        news["entries"]["e0"]["text"],
+        "Original change. New detail."
+    );
 }
 
 #[test]
