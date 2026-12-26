@@ -258,7 +258,7 @@ def clear(top):
                 inner[:] = [name for name in inner if ours(os.lstat(os.path.join(path, name)))]
                 for name in files if WINDOWS else ():
                     file = os.path.join(path, name)
-                    if not os.path.islink(file):
+                    if not os.path.islink(file) and os.lstat(file).st_nlink == 1:
                         os.chmod(file, 0o600)
             patiently(shutil.rmtree, item.path)
     os.rmdir(top)

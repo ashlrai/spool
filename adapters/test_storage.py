@@ -721,6 +721,26 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(folder.exists())
         self.assertEqual(self.precious.stat().st_mode & 0o777, 0o400)
 
+    @unittest.skipUnless(POSIX, "hard links")
+    def test_clear_does_not_chmod_files_linked_from_outside(self):
+        folder = self.target()
+        os.link(self.precious, folder / "debug/deps/hard")
+        self.precious.chmod(0o400)
+        self.addCleanup(self.precious.chmod, 0o600)
+        rmtree, calls = shutil.rmtree, 0
+
+        def once(path):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise PermissionError(13, "denied")
+            return rmtree(path)
+
+        with patch.object(storage, "WINDOWS", True), patch.object(storage.shutil, "rmtree", once):
+            storage.clear(str(folder))
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.precious.stat().st_mode & 0o777, 0o400)
+
     def test_leftovers_are_told_and_go_only_when_the_operator_allows_it(self):
         old, small = self.temp / "tmp.abc", self.temp / "small"
         for n in range(6):
