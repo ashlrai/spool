@@ -285,6 +285,20 @@ class DesktopTests(unittest.TestCase):
                 "Restore the original file or use an offline mode listed in --help.\n",
             )
 
+    def test_non_json_constants_in_helper_output_are_named(self):
+        for payload in (b"NaN", b"Infinity", b"-Infinity"):
+            with self.subTest(payload=payload):
+                self.read.side_effect = [payload, b""]
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue(),
+                    "No display reading. desktop.swift did not print one UTF-8 JSON document. "
+                    "Restore the original file or use an offline mode listed in --help.\n",
+                )
+
     def test_oversized_helper_output_is_named(self):
         self.read.return_value = b" " * 513
         out, err = io.StringIO(), io.StringIO()

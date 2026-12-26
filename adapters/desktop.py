@@ -191,7 +191,7 @@ def read_rows():
             )
         TOOLS_READY = True
         require(code == 0)
-    return json.loads(raw.decode("utf-8"))
+    return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
 
 
 def report(rows, now, plan=None):
