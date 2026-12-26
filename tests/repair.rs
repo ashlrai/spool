@@ -1719,4 +1719,8 @@ fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
     let absolute = preview(runner.to_str().unwrap(), 0);
     assert_eq!(absolute["state"], "finding");
     assert_eq!(relative["job"], absolute["job"]);
+    std::os::unix::fs::symlink(&runner, r.root().join("run-alias.sh")).unwrap();
+    let alias = preview("run-alias.sh", 0);
+    assert_eq!(alias["state"], "finding");
+    assert_eq!(alias["job"], absolute["job"]);
 }

@@ -345,7 +345,7 @@ impl Options {
                     "verifier executable {:?} is an unpinned file; list it with --pin",
                     self.verify[0]
                 );
-            } else if exe_is_path {
+            } else {
                 self.verify[0] = exe
                     .to_str()
                     .context("expected a UTF-8 verifier executable path")?
