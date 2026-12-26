@@ -69,11 +69,10 @@ def parse_plan(text):
         )
     if not all(char.isprintable() or char in "\t\r\n" for char in plain):
         return "unknown"
-    lines = re.finditer(r"[^\r\n]+", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plan, positive = None, False
-    for line in lines:
+    for line in re.finditer(r"[^\r\n]+", plain):
         line = line[0]
         head = line.lstrip(" \t✓✔").casefold()
         if not (
