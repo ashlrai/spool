@@ -118,6 +118,20 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.latest([comment]), "{}")
         self.assertEqual(scanned, [len(marker)])
 
+    def test_plain_lines_after_a_state_need_no_pattern_checks(self):
+        comment = "<!-- newcomer {} -->\n" + "Someone looks into it.\n" * 1000
+        checked = []
+        real_state = newcomer.STATE
+
+        class Counted:
+            def findall(self, text):
+                checked.append(text)
+                return real_state.findall(text)
+
+        with patch.object(newcomer, "STATE", Counted()):
+            self.assertEqual(newcomer.latest([comment]), "{}")
+        self.assertEqual(checked, ["<!-- newcomer {} -->"])
+
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]
         self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})

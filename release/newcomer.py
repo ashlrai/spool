@@ -299,8 +299,9 @@ def latest(said):
         end = len(text)
         while True:
             start = text.rfind("\n", 0, end)
-            if told := STATE.findall(text[start + 1:end]):
-                return told[-1]
+            if text.startswith("<!-- newcomer ", start + 1):
+                if told := STATE.findall(text[start + 1:end]):
+                    return told[-1]
             if start == -1:
                 break
             end = start
