@@ -1797,6 +1797,26 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(json.loads(outputs[0]), desktop.demo("pro"))
         self.assertEqual(len(calls), 1)
 
+    def test_closed_stdout_pipe_exits_with_named_failure(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(desktop.HELPER.with_suffix(".py"))]
+                + ["devin", "--plan", "max", "--demo"],
+                stdout=write_end,
+                stderr=subprocess.PIPE,
+                timeout=10,
+            )
+        finally:
+            os.close(write_end)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(
+            result.stderr,
+            b"No output. The report could not be written to standard output. "
+            b"Run again with it open and writable.\n",
+        )
+
     def test_oversized_stdin_is_named(self):
         message = (
             f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "

@@ -464,6 +464,11 @@ def main(argv):
             require(sys.stdout is not None)
             print(output, flush=True)
         except (OSError, ValueError):
+            # Closing drops unwritten text, which shutdown would flush again and exit 120.
+            try:
+                sys.stdout.close()
+            except (AttributeError, OSError, ValueError):
+                pass
             raise Failure(
                 "No output. The report could not be written to standard output. "
                 "Run again with it open and writable."
