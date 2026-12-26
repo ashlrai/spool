@@ -75,7 +75,7 @@ def zone_names(local, zone):
 
 def clock_hour(hour, marker):
     hour = int(hour)
-    require(1 <= hour <= 12)
+    require(1 <= hour <= 12 and marker in ("AM", "PM"))
     return hour % 12 + (12 if marker == "PM" else 0)
 
 

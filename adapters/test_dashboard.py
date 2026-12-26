@@ -19,6 +19,13 @@ NOW = int(datetime.datetime(2030, 1, 1, 12, tzinfo=ZONE).timestamp())
 
 
 class Dashboard(unittest.TestCase):
+    def test_clock_hour_requires_a_12_hour_marker(self):
+        for marker, expected in (("AM", 0), ("PM", 12)):
+            self.assertEqual(D["clock_hour"]("12", marker), expected)
+        for marker in ("am", "pm", "", "UTC", None):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                D["clock_hour"]("12", marker)
+
     def test_no_rollover_during_ambiguous_reset_minute(self):
         for label in ("Resets Tuesday 12:00 PM", "Resets at 12:00 PM"):
             self.assertEqual(D["next_reset"](label, ZONE, NOW - 1), NOW)
