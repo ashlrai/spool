@@ -254,9 +254,13 @@ def discard_output():
         finally:
             os.close(null)
     finally:
+        def close(fd):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
         with contextlib.ExitStack() as cleanup:
             for fd in reclose:
-                cleanup.callback(os.close, fd)
+                cleanup.callback(close, fd)
             for fd, copy in copies.items():
                 cleanup.callback(os.close, copy)
                 cleanup.callback(os.dup2, copy, fd, inheritable=inheritable[fd])

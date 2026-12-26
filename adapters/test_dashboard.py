@@ -1882,6 +1882,22 @@ class Dashboard(unittest.TestCase):
                 os.dup2(copy, fd)
                 os.close(copy)
 
+    def test_discard_output_allows_body_to_close_missing_descriptors(self):
+        saved = {fd: os.dup(fd) for fd in (1, 2)}
+        try:
+            for fd in (1, 2):
+                with self.subTest(fd=fd):
+                    os.close(fd)
+                    with D["discard_output"]():
+                        os.close(fd)
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+                    os.dup2(saved[fd], fd)
+        finally:
+            for fd, copy in saved.items():
+                os.dup2(copy, fd)
+                os.close(copy)
+
     def test_closed_descriptor_noise_cannot_reach_a_reused_file(self):
         saved = os.dup(2)
         try:
