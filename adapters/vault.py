@@ -230,8 +230,11 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
     units = []
     decoded = {}
     for name, value in headers:
-        scheme, _, rest = value.partition(" ")
-        basic = name.lower() == "authorization" and scheme.lower() == "basic"
+        scheme, rest = "", ""
+        basic = False
+        if name.lower() == "authorization":
+            scheme, _, rest = value.partition(" ")
+            basic = scheme.lower() == "basic"
         if basic:
             # Git and Stripe send the key as half of a name and password.
             try:

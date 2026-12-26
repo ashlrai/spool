@@ -711,6 +711,24 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.service.seen["authorization"], pair(SECRET))
         self.assertEqual(self.ask(Authorization="Basic %%%").status, 400)
 
+    def test_only_authorization_values_are_split_for_the_scheme(self):
+        class Value(str):
+            splits = 0
+
+            def partition(self, separator):
+                type(self).splits += 1
+                return super().partition(separator)
+
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": [self.host], "mark": str(self.mark)}
+        headers = [(f"X-Key-{i}", Value(f"{TICKET} text")) for i in range(20)]
+        headers.append(("Authorization", Value(f"Bearer {TICKET}")))
+        out, pairs = vault.unlock([key], self.host, headers)
+        self.assertEqual(Value.splits, 1)
+        self.assertEqual(out, [(f"X-Key-{i}", f"{SECRET} text") for i in range(20)]
+                         + [("Authorization", f"Bearer {SECRET}")])
+        self.assertEqual(pairs, [])
+
     def test_repeated_basic_headers_decode_the_credentials_once(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
                "hosts": [self.host], "mark": str(self.mark)}
