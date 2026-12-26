@@ -218,6 +218,7 @@ def eligible(report, uid, preview):
                         ):
                             return False
                         family = entry["id"]
+        return family is not None
     return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
 
 

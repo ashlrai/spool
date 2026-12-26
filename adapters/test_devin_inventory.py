@@ -845,6 +845,23 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertFalse(devin.eligible({"plan": "max", "families": families}, uid, uid))
             self.assertEqual(families.reads, 1)
 
+    def test_eligible_checks_plain_report_preview_family_once(self):
+        uid = "glm-5.3"
+        report = {"plan": "max", "families": [{"id": "glm", "tiers": {"free": [uid]}}]}
+        calls = 0
+        real = devin.re.match
+
+        def match(pattern, text, *args, **kwargs):
+            nonlocal calls
+            if text == "glm":
+                calls += 1
+            return real(pattern, text, *args, **kwargs)
+
+        with patch.object(devin.re, "match", side_effect=match):
+            for _ in range(100):
+                self.assertTrue(devin.eligible(report, uid, uid))
+        self.assertEqual(calls, 100)
+
     def test_eligible_rejects_duplicate_uids_in_plain_dict_reports(self):
         mixed = {
             "plan": "max",
