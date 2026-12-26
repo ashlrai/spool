@@ -119,11 +119,12 @@ def mac_available(path):
         return None
     key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
     number, value = ref(), c.c_int64()
+    converted = True
     if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
-        lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
+        converted = lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
         lib.CFRelease(number)
     lib.CFRelease(url)
-    return value.value
+    return value.value if converted else None
 
 
 def mac_idle():
