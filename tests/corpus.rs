@@ -1055,6 +1055,12 @@ fn a_panic_in_a_readers_own_thread_does_not_print_the_input() {
     assert!(!log.contains("private-thread-text"));
     assert!(!log.contains("corpus.rs"), "{log}");
     assert!(log.contains("its message is hidden"), "{log}");
+    assert!(
+        log.contains(
+            "its message is hidden because it may contain reader input; fix the reader and run again"
+        ),
+        "{log}"
+    );
 }
 
 #[test]

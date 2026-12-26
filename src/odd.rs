@@ -301,7 +301,9 @@ fn hide_reader_panics(done: mpsc::Sender<Outcome>) {
                     .try_with(|reporting| reporting.get())
                     .unwrap_or(false)
             {
-                eprintln!("a thread panicked; its message is hidden");
+                eprintln!(
+                    "a thread panicked; its message is hidden because it may contain reader input; fix the reader and run again"
+                );
             } else {
                 previous(info);
             }
