@@ -591,6 +591,22 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(),
                          '{"state": "reconcile_required", "id": "pending", "check_local_receipt": true}\n')
 
+    def test_oversized_tokens_hold_without_scanning_their_contents(self):
+        scans = []
+
+        class Token(str):
+            def isprintable(self):
+                scans.append(1)
+                return super().isprintable()
+
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            for size in (2048, 100000):
+                for _ in range(10):
+                    with self.assertRaisesRegex(bus.Hold, "missing_oauth"):
+                        bus.api(Token("x" * size), "auth.test", {})
+            http.assert_not_called()
+        self.assertEqual(scans, [])
+
     def test_long_token_validation_does_not_iterate_over_characters(self):
         class Token(str):
             def __iter__(self):
