@@ -1822,6 +1822,22 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
 
 #[cfg(unix)]
 #[test]
+fn unread_text_beyond_a_reading_excerpt_is_not_covered() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("A fix.");
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 1);
+    page["sources"]["ollama"]["entries"][0]["id"] = json!("b");
+    page["sources"]["ollama"]["entries"][0]["text"] =
+        json!(format!("{}A fix.", "x".repeat(1_000)));
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 2);
+    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "A fix.");
+}
+
+#[cfg(unix)]
+#[test]
 fn unread_entries_without_links_are_not_covered_by_another_entry() {
     let f = Factory::new();
     let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();

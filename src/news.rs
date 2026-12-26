@@ -420,7 +420,9 @@ impl News {
                     !old.is_empty()
                         && !e.url.is_empty()
                         && newer.iter().any(|(title, url, text)| {
-                            *title == e.title && *url == e.url && text.contains(old.as_str())
+                            *title == e.title
+                                && *url == e.url
+                                && text[..floor(text, excerpt(2_000))].contains(old.as_str())
                         })
                 });
                 if covered && e.source == id && !standing.contains(key) {
