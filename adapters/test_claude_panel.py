@@ -1240,7 +1240,7 @@ var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads 
 var onPress: (() -> Void)? = nil
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
-var attrReads = 0, areaCalls = 0
+var attrReads = 0, areaCalls = 0, urlReads = 0
 var busyReads = [AXUIElement:Int](), slowPolls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
@@ -1252,6 +1252,7 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
 }
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     attrReads += 1
+    if key == "AXURL" { urlReads += 1 }
     if key == "AXRole" { reads[node,default:0] += 1 }
     if key == kAXElementBusyAttribute, let left = busyReads[node], left > 0 {
         busyReads[node] = left - 1
@@ -1362,6 +1363,8 @@ for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
     precondition(rows([week],[covering]) == nil && (try? View()) == nil)
 }
 precondition(rows([week]) == [week])
+urlReads = 0
+precondition((try? View(at:UsageSite.claude.urls[0])) != nil && urlReads == 3)
 let sheet = node("AXSheet")
 fields[page]!["AXChildren"] = try children(page) + [sheet]
 fields[sheet]!["AXParent"] = page

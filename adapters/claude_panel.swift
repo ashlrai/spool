@@ -90,9 +90,12 @@ enum UsageSite: String {
         }
     }
 }
+func permitted(_ url: String, site: UsageSite = .claude) -> Bool {
+    site.urls.contains(url) || (site == .claude && url == "https://claude.ai/new")
+}
 func permitted(_ n: AXUIElement, site: UsageSite = .claude) -> Bool {
     guard let url = address(n) else { return false }
-    return site.urls.contains(url) || (site == .claude && url == "https://claude.ai/new")
+    return permitted(url,site:site)
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     try check(AXIsProcessTrusted(), .accessibility)
@@ -297,8 +300,9 @@ struct View {
                 }
             }
         }
-        try check(permitted(area))
-        if let url { try check(address(area) == url) }
+        let current = address(area)
+        try check(current.map { permitted($0) } == true)
+        if let url { try check(current == url) }
     }
     func payload() -> [String:Any] {
         ["rows":rows,"weekly_reset":expiration,"boost_until":boost,"claim_by":deadline,"timezone":TimeZone.current.identifier]
