@@ -1587,7 +1587,7 @@ precondition(valueReads[privateText] == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
-for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars"] {
+for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars","Total USD5.00"] {
     precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
 }
 for kind in ["AXImage","AXGroup"] {
