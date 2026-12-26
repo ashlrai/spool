@@ -187,7 +187,7 @@ PRIVATE = re.compile(
     r"logon|account.?name|password|(?:api|private).?key|token|secret|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
-    r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
+    r"^(to be filled by o\.?e\.?m\.?|default string|system manufacturer|system product name|not specified|"
     r"none|n/?a|unknown|null|0+)$",
     re.I)
 
