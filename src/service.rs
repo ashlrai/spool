@@ -310,6 +310,10 @@ impl Kept {
                 .since
                 .filter(|_| alive)
                 .map_or("", |_| "Before that it failed: ");
+            let error: String = error
+                .chars()
+                .map(|c| if c.is_control() { '�' } else { c })
+                .collect();
             lines.push(format!("{before}{error}"));
         }
         let gap = format!("\n{:wide$}  ", "");

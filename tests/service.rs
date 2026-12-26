@@ -2424,6 +2424,21 @@ fn last_run_status_cannot_control_the_terminal() {
 }
 
 #[test]
+fn service_error_cannot_control_the_terminal() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage"],"error":"failed\u{1b}[2J"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let summary = status["summary"].as_str().unwrap();
+    assert!(summary.contains("failed�[2J"), "{summary}");
+    assert!(!summary.contains('\u{1b}'), "{summary}");
+}
+
+#[test]
 fn start_replaces_a_matching_entry_owned_by_another_user() {
     let place = Place::new();
     place.start("usage --watch 60");
