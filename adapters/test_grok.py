@@ -527,6 +527,12 @@ print(commands[tuple(sys.argv[2:])])
         result = self.invoke(["cloud"])
         self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
 
+    def test_an_invalid_build_key_is_named_without_a_request(self):
+        os.environ[grok.KEY] = "key with space"
+        row = self.invoke(["cloud"])
+        self.assertEqual((row["state"], row["cloud_key"]), ("invalid_key", True))
+        self.network.assert_not_called()
+
     def test_whitespace_around_the_build_key_is_not_part_of_it(self):
         os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
         client = self.reply(200, [{"id": MODEL}])

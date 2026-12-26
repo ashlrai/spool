@@ -389,7 +389,7 @@ def inventory(usage):
 def exchange(path):
     key = os.environ.get(KEY, "").strip()
     require(key, "missing")
-    require(re.fullmatch(r"[a-zA-Z0-9._-]{8,512}", key), "unauthorized")
+    require(re.fullmatch(r"[a-zA-Z0-9._-]{8,512}", key), "invalid_key")
     headers = {
         "Accept": "application/json",
         "User-Agent": "Spool-Grok/1",
@@ -466,7 +466,7 @@ def cloud():
                     require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
+        if str(exc) in ("unauthorized", "invalid_key", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
             info["state"] = str(exc)
     except Exception:
         pass
