@@ -118,14 +118,14 @@ def api(token, method, params):
             # Each of these needs a new token, so name the credential as the cause.
             if code in ("token_expired", "account_inactive", "not_authed"):
                 code = "invalid_auth"
-            elif code == "ratelimited":
+            elif code in ("ratelimited", "rate_limited"):
                 # The same state as an HTTP 429.
                 raise Hold("rate_limited", **_retry_details(response))
             elif code in ("internal_error", "fatal_error", "request_timeout"):
                 # The same state as an HTTP 5xx: Slack failed, it did not refuse.
                 code = "service_unavailable"
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
-                                        "invalid_auth", "token_revoked", "rate_limited",
+                                        "invalid_auth", "token_revoked",
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))

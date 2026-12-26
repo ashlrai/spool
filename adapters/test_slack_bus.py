@@ -514,6 +514,17 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue()), {
             "state": "rate_limited", "check_local_receipt": True, "retry_after_seconds": 17})
 
+    def test_rate_limit_error_bodies_carry_the_retry_after_second_count(self):
+        for code in ("ratelimited", "rate_limited"):
+            with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"ok": False, "error": code}).encode("utf8")
+                response.getheader.return_value = "17"
+                with self.assertRaisesRegex(bus.Hold, "rate_limited") as held:
+                    bus.api(TOKEN, "auth.test", {})
+                self.assertEqual(held.exception.details, {"retry_after_seconds": 17})
+
     def test_reconcile_required_output_keeps_the_pending_id_before_the_check_flag(self):
         stdout = io.StringIO()
         argv = ["slack_bus.py", "--spool", "/spool", "--pool", "/pool",
