@@ -432,7 +432,10 @@ def main(argv):
             "Pipe in the original JSON response or try again with --fetch."
         )
     except Exception:
-        reason = "Check the fresh quota response and selected windows."
+        reason = (
+            "The quota check failed unexpectedly. Pipe in a fresh response or "
+            "try again with --fetch. If it still fails, repair glm_usage.py."
+        )
     else:
         return 0 if show(output) else 1
     # Spool shows this to the person.

@@ -1256,6 +1256,11 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    def test_unexpected_read_failure_says_what_happened_and_how_to_recover(self):
+        self.response.read.side_effect = ValueError(PRIVATE)
+        for text in ("failed unexpectedly", "fresh response", "repair glm_usage.py"):
+            self.invoke(envelope(SHORT), "--fetch", reason=text)
+
 
 if __name__ == "__main__":
     unittest.main()
