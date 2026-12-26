@@ -1060,6 +1060,24 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.reject(data, *CODEX)
             self.reject(data, *CODEX_INVENTORY)
 
+    def test_codex_access_reads_each_flag_once(self):
+        reads = []
+
+        class Record(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        flags = dict(spendControlReached=False, disabled=False, permissionDenied=False,
+                     hasPermission=True, enabled=True)
+        for _ in range(64):
+            usage.require_codex_access(Record(flags))
+        self.assertEqual(reads, list(flags) * 64)
+
     def test_codex_outer_access_blocks_never_authorize_work(self):
         limit = {"limitId": "codex", "primary": {"usedPercent": 0, "resetsAt": RESET}}
         data = {"result": {"rateLimits": limit}}
