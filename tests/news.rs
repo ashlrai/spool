@@ -1755,13 +1755,17 @@ fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
 fn repeated_improvement_requests_save_the_job_once() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v1", "A fix.")]);
-    f.answer(
-        json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":true}]),
-    );
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":true}]));
     let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
     let id = read["findings"][0]["id"].as_str().unwrap();
     let args = [
-        "news", "improve", id, "--mission", "improve.json", "--test-file", "check.py",
+        "news",
+        "improve",
+        id,
+        "--mission",
+        "improve.json",
+        "--test-file",
+        "check.py",
     ];
     let path = f.root().join(".spool/news.json");
     let mut writes = 0;
