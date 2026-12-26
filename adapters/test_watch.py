@@ -1375,6 +1375,19 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(raised.exception.fields["component"], "source_root")
                 self.assertFalse(self.calls.exists())
 
+    def test_second_mission_cannot_repin_a_replaced_source_root(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        pins = watch.Pins()
+        watch.Mission(self.mission, pins, {})
+        self.source.parent.rename(self.root / "moved")
+        self.source.parent.mkdir()
+        self.source.write_text("replacement")
+        with self.assertRaises(watch.Refused) as raised:
+            watch.Mission(second, pins, {})
+        self.assertEqual(raised.exception.fields["reason"], "trusted_input_changed")
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+
     def test_replaced_source_root_is_refused_before_submission(self):
         ticks = iter(range(1))
 
