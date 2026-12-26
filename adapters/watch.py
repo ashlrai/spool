@@ -284,16 +284,24 @@ class Mission:
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
-        self.previous = self.sample(seen)
+        try:
+            self.check_dirs(seen)
+        except (OSError, ValueError, RuntimeError):
+            self.previous = None
+        else:
+            self.previous = self.sample(seen)
+
+    def check_dirs(self, seen):
+        for folder in self.dirs:
+            key = ("dir", folder)
+            if key not in seen:
+                require(stat.S_ISDIR(folder.lstat().st_mode))
+                seen[key] = True
 
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
         try:
-            for folder in self.dirs:
-                key = ("dir", folder)
-                if key not in seen:
-                    require(stat.S_ISDIR(folder.lstat().st_mode))
-                    seen[key] = True
+            checked = False
             marks = []
             updates = {}
             remaining = MAX
@@ -303,6 +311,9 @@ class Mission:
                     mark = stamp(path)
                     require(mark[2] <= remaining and mark[5] == 1)
                     if (entry := self.cache.get(path)) is None or entry[0] != mark:
+                        if not checked:
+                            self.check_dirs(seen)
+                            checked = True
                         entry = fingerprint(path, None, mark)
                         updates[path] = entry
                     else:

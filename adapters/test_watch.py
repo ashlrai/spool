@@ -1481,6 +1481,32 @@ class WatchTests(unittest.TestCase):
         # 1 in unchanged() + 1 pre-read hardlink check + 1 post-read check in fingerprint().
         self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.guard), 3)
 
+    def test_unchanged_sources_do_not_rewalk_parent_dirs(self):
+        parts = [f"d{i}" for i in range(20)]
+        nested = self.source.parent
+        for part in parts:
+            nested = nested / part
+        nested.mkdir(parents=True)
+        target = nested / "f"
+        target.write_text("ok")
+        name = "/".join(parts + ["f"])
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=[name])))
+        mission = watch.Mission(self.mission, watch.Pins(), {})
+        watched = set(mission.dirs)
+        real_lstat = Path.lstat
+        walks = 0
+
+        def count(path):
+            nonlocal walks
+            if path in watched:
+                walks += 1
+            return real_lstat(path)
+
+        with patch.object(Path, "lstat", count):
+            self.assertIsNotNone(mission.sample({}))
+        self.assertEqual(walks, 0)
+
     def test_source_parent_chain_stops_at_the_source_root(self):
         real_lstat = Path.lstat
         outside = []
