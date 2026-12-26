@@ -271,7 +271,7 @@ struct Fetched {
     observed_at: u64,
     sources: BTreeMap<String, Page>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
     ok: bool,
@@ -552,12 +552,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         fetched.sources.retain(|id, _| ids.contains(id));
     }
     for id in &ids {
-        fetched.sources.entry(id.clone()).or_insert_with(|| Page {
-            ok: false,
-            url: String::new(),
-            why: None,
-            entries: vec![],
-        });
+        fetched.sources.entry(id.clone()).or_default();
     }
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are already being read")?;
