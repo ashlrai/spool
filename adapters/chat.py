@@ -675,7 +675,7 @@ class Email:
             automatic = any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
             ) or bool(m.get_all("X-Spool"))
-            if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
+            if sender != [self.me] or self.tagged not in to or re.search(r"\bdmarc\s*=\s*fail\b", verdict) or automatic:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
