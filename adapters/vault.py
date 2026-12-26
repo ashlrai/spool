@@ -111,8 +111,6 @@ class Whole:
             return data
         if spans is None:
             spans = self.spans(data)
-        if not spans:
-            return data
         if all(left[2] <= right[1] for left, right in zip(spans, spans[1:])):
             chosen = [(start, end, form) for _, start, end, form in spans]
         else:
