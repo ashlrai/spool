@@ -962,7 +962,8 @@ pub fn init(options: Options) -> Result<Value> {
         );
         ensure!(
             path.is_dir(),
-            "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
+            "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
+            path.display()
         );
         let real = path.canonicalize().with_context(|| {
             format!(

@@ -391,7 +391,7 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
     check(
         "kit",
         missing.to_str().unwrap(),
-        "must be an existing directory",
+        &format!("--devin-workspace {} must be an existing directory", missing.display()),
     );
     let file = root.join("workspace.txt");
     fs::write(&file, "keep me").unwrap();
