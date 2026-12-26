@@ -311,17 +311,28 @@ impl Options {
                 "repair writable file {name:?} has multiple hard links"
             );
         }
+        let mut unpinned = BTreeSet::new();
         for arg in &self.verify[1..] {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;
             };
-            ensure!(
-                has_file(&files, &path)
-                    || pins.iter().any(|p| same_file(p, &path))
-                    || !path.is_file(),
+            if !has_file(&files, &path)
+                && !pins.iter().any(|p| same_file(p, &path))
+                && path.is_file()
+            {
+                unpinned.insert(arg);
+            }
+        }
+        if unpinned.len() == 1 {
+            let arg = unpinned.first().unwrap();
+            anyhow::bail!(
                 "verifier argument {arg:?} is an unpinned file; list it with --pin or use a worker file"
             );
         }
+        ensure!(
+            unpinned.is_empty(),
+            "verifier arguments are unpinned files: {unpinned:?}; list each with --pin or use worker files"
+        );
         Ok(Mission {
             version: 1,
             family: self.family,

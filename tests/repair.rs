@@ -659,6 +659,49 @@ fn unpinned_verifier_file_argument_is_refused_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_unpinned_verifier_files() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("data-{i:02}.txt")).collect();
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--failure-line",
+        "FAIL",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Fix quota",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+    ];
+    for file in &files {
+        r.write(file, "data\n");
+        args.push(file.as_str());
+    }
+    args.push(&files[0]);
+    let refused = r.call(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("--pin"), "{error}");
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, 12, "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn conflicting_repair_pin_is_named_before_checking() {
     let r = Repo::new();
     // One is already a worker file, the other is already pinned.
