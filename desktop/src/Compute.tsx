@@ -61,18 +61,19 @@ function history(m:Machine){
   if(m.sample)samples.set(m.sample.observed_at,m.sample)
   return [...samples.values()].sort((a,b)=>a.observed_at-b.observed_at).slice(-30)
 }
-function fresh(m:Machine,now:number){
-  return !!m.sample&&m.fresh&&!m.scan_failed&&now>=m.sample.observed_at&&now-m.sample.observed_at<=45
+/** The engine's fresh flag is from its read time. Every view must also age the same sample at render time. */
+export function freshCompute(m:Machine|undefined,now:number){
+  return !!m?.sample&&m.fresh&&!m.scan_failed&&now>=m.sample.observed_at&&now-m.sample.observed_at<=45
 }
 /** A history row cannot claim the freshness of a different sample. */
 function latestMatches(m:Machine,rows:ComputeSample[],now:number){
-  return fresh(m,now)&&rows.at(-1)?.observed_at===m.sample?.observed_at
+  return freshCompute(m,now)&&rows.at(-1)?.observed_at===m.sample?.observed_at
 }
 /** An older reading keeps its word and says its age, but raises no alarm. */
 function state(m:Machine,now:number){
   if(m.scan_failed)return {label:'Check failed',tone:'warn'}
   if(!m.sample)return {label:'Not checked',tone:'dim'}
-  if(!fresh(m,now))return {label:'Last '+pretty(m.sample.pressure),tone:'dim'}
+  if(!freshCompute(m,now))return {label:'Last '+pretty(m.sample.pressure),tone:'dim'}
   return {label:pretty(m.sample.pressure),tone:pressureTones[m.sample.pressure]}
 }
 
@@ -272,8 +273,8 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
         {selected.m.scan_failed&&<p className="computeWarning" role="status"><AlertCircle size={16}/>
           {selected.rows.length?'The last check failed. These readings are older.':'The check failed. Make sure that it answers and has Python 3, then try again.'}
         </p>}
-        {selected.m.sample&&!fresh(selected.m,now)&&!selected.m.scan_failed&&<p className="caption" title={absolute(selected.m.sample.observed_at)}>{selected.m.sample.observed_at>now?'Observation time is ahead of this clock.':'Last machine reading '+elapsed(selected.m.sample.observed_at,now)+'. Values are historical.'}</p>}
-        {selected.m.sample&&fresh(selected.m,now)&&!latestMatches(selected.m,selected.rows,now)&&<p className="caption">The last plotted reading does not match the current machine sample. It is not current.</p>}
+        {selected.m.sample&&!freshCompute(selected.m,now)&&!selected.m.scan_failed&&<p className="caption" title={absolute(selected.m.sample.observed_at)}>{selected.m.sample.observed_at>now?'Observation time is ahead of this clock.':'Last machine reading '+elapsed(selected.m.sample.observed_at,now)+'. Values are historical.'}</p>}
+        {selected.m.sample&&freshCompute(selected.m,now)&&!latestMatches(selected.m,selected.rows,now)&&<p className="caption">The last plotted reading does not match the current machine sample. It is not current.</p>}
         {selected.rows.length?<History rows={selected.rows} latest={latestMatches(selected.m,selected.rows,now)} forecast={selected.m.disk_forecast}/>:
           !selected.m.scan_failed&&<p className="caption">Not checked yet.</p>}
         {selected.m.idle_models?.map(words=><p key={words} className="caption">{words}</p>)}
