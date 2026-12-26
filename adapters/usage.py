@@ -598,12 +598,15 @@ def agy_models(binary, cwd, env, timeout=10):
         raw = prefix.group(1)
         if b"orchestrator" in raw or raw in seen:
             continue
-        # Include a whole UTF-8 character so text whitespace rules still apply.
-        line = said[line_start:min(end, prefix.end() + 3)]
-        match = _AGY_MODEL.match(line.decode(errors="replace"))
-        if match is None:
-            continue
-        name = match.group(1)
+        if 0x20 < said[prefix.end() - 1] < 0x80:
+            name = said[prefix.start(1):prefix.end(1)].decode()
+        else:
+            # Include a whole UTF-8 character so text whitespace rules still apply.
+            line = said[line_start:min(end, prefix.end() + 3)]
+            match = _AGY_MODEL.match(line.decode(errors="replace"))
+            if match is None:
+                continue
+            name = match.group(1)
         models[name] = {"model": name, "place": len(models)}
         seen.add(raw)
         if len(models) == _MODEL_ROWS:

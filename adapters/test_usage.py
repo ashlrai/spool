@@ -2522,6 +2522,27 @@ print(json.dumps(%r))
         })
         self.assertLess(sum(decoded), 4096)
 
+    def test_agy_models_skips_text_matching_for_ascii_labels(self):
+        rows = b"".join(
+            f"gemini-neon-{i}\tLabel\n".encode() for i in range(64)
+        )
+        matched = 0
+        pattern = usage._AGY_MODEL
+
+        class Models:
+            def match(self, value):
+                nonlocal matched
+                matched += 1
+                return pattern.match(value)
+
+        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock(), _AGY_MODEL=Models()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(len(models), 64)
+        self.assertEqual(matched, 0)
+
     def test_agy_models_rejects_expiry_even_when_the_cli_exits_zero(self):
         child = Mock(
             stdout=Mock(read=Mock(return_value=b"gemini-neon\tLabel\n")),
