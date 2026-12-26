@@ -636,7 +636,7 @@ class Storage:
                         row.within = inside
                         found[path] = row
                         inside = True
-                    if row and (row.idle or row.bytes < 10 * MB):
+                    if row and (row.idle or self.open is None or row.bytes < 10 * MB):
                         continue
                 for item in items:
                     if item.name != ".git" and item.is_dir(follow_symlinks=False):

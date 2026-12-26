@@ -1403,6 +1403,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(rows), 8)
         self.assertEqual(calls, 0)
 
+    def test_a_cache_scan_skips_inner_caches_when_open_files_are_unknown(self):
+        outer = self.target("outer")
+        for n in range(10):
+            self.target(f"outer/{n}")
+        models = storage.argparse.Namespace(found={})
+        with patch.object(storage, "opened", return_value=None):
+            told = storage.Storage(60)
+            with patch.object(told, "look", wraps=told.look) as looked:
+                rows = list(told.caches(models))
+        self.assertEqual([row.path for row in rows], [str(outer)])
+        self.assertEqual(looked.call_count, 1)
+
     def test_omlx_lists_a_repeated_model_folder_once(self):
         base = self.home / ".omlx"
         root = base / "models"
