@@ -349,6 +349,17 @@ class GlmTests(unittest.TestCase):
         )
         self.invoke(envelope(SHORT), *MAPS)
 
+    def test_nonstandard_json_constants_are_named_as_invalid_json(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        for constant in (b"NaN", b"Infinity", b"-Infinity"):
+            for args in ((), ("--summary",), ("--fetch",)):
+                with self.subTest(constant=constant, args=args):
+                    self.invoke(
+                        raw.replace(b"12.345", constant),
+                        *args,
+                        reason="not valid JSON",
+                    )
+
     def test_non_json_input_is_named_instead_of_checked(self):
         for bad in (b"{", b"\xff"):
             with self.subTest(bad=bad):

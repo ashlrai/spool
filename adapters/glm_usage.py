@@ -157,7 +157,7 @@ class Real:
 
 
 def constant(_):
-    raise ValueError()
+    raise json.JSONDecodeError("Invalid JSON constant", "", 0)
 
 
 @lru_cache(maxsize=8)
