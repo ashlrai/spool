@@ -107,29 +107,30 @@ import stat
 
 expected = b"def free_slots(total, busy):\n    return max(0, total - busy)\n"
 path = "slots.py"
+size = len(expected)
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 def mismatch():
     os.write(2, b"slots.py does not match the requested repair; change total + busy to total - busy and preserve all other text\n")
     raise SystemExit(1)
 try:
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
         mismatch()
     identity = (info.st_dev, info.st_ino)
     fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     try:
         info = os.fstat(fd)
-        if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
+        if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
             mismatch()
         modified = info.st_mtime_ns
         offset = 0
-        while offset < len(expected):
-            chunk = os.read(fd, len(expected) + 1 - offset)
+        while offset < size:
+            chunk = os.read(fd, size + 1 - offset)
             if not chunk or not expected.startswith(chunk, offset):
                 mismatch()
             offset += len(chunk)
         info = os.fstat(fd)
-        if info.st_nlink != 1 or info.st_size != len(expected) or info.st_mtime_ns != modified:
+        if info.st_nlink != 1 or info.st_size != size or info.st_mtime_ns != modified:
             mismatch()
         info = os.lstat(path)
         if (info.st_dev, info.st_ino) != identity:
