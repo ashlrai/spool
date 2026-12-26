@@ -1660,6 +1660,15 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": None, "processor": None})
         self.assertNotIn(secret, json.dumps(said))
 
+    def test_credential_bearing_hardware_labels_stay_private(self):
+        for credential in ("api_key", "API Key", "access_token", "Access Token", "client_secret"):
+            with self.subTest(credential=credential):
+                secret = credential + "=private-value"
+                self.assertIsNone(m.label(secret))
+                said = m.windows_identity(lambda _path, _name: secret)
+                self.assertEqual(said, {"model": None, "processor": None})
+                self.assertNotIn(secret, json.dumps(said))
+
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
         self.assertIsNone(m.label("MacBook Pro\nsecret-value"))

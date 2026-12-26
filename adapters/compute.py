@@ -182,7 +182,7 @@ def strongest(*levels):
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
     r"serial|uuid|udid|username|user.?name|hostname|computer.?name|registered.?owner|"
-    r"logon|account.?name|password|product_serial|board_serial|chassis_serial|product_uuid",
+    r"logon|account.?name|password|api.?key|access.?token|secret|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
