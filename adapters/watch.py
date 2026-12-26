@@ -144,12 +144,22 @@ class Pins:
         self.cache = {}
         self.contained = {}
         self.contents = {}
+        self.verify_files = set()
 
     def pin(self, path, kind="input", expected=None):
         if kind in ("spool", "pool"):
             self.roles[kind] = path
+        if kind == "verify_file":
+            self.verify_files.add(path)
         if path in self.files:
             require(expected is None or self.files[path][0] == expected)
+            if kind == "verify_file" and self.files[path][3] != kind:
+                if stamp(self.files[path][0])[5] != 1:
+                    raise Refused(
+                        "invalid",
+                        "mission",
+                        action="use a verify file with a single link, then restart watch",
+                    )
             return self.files[path][0]
         target = locate(path, kind)
         require(expected is None or target == expected)
@@ -193,13 +203,13 @@ class Pins:
                     changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
-                    if kind == "verify_file":
+                    if path in self.verify_files:
                         now = stamp(target)
                         require(now[5] == 1)
                         now, current = fingerprint(target, None, now)
                     else:
                         now, current = fingerprint(target)
-                    require(kind != "verify_file" or now[5] == 1)
+                    require(path not in self.verify_files or now[5] == 1)
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None

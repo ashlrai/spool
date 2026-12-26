@@ -1306,6 +1306,26 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(reads, [])
         self.assertEqual(raised.exception.fields["component"], "verify_file")
 
+    def test_reused_verify_pin_checks_links_without_changing_its_role(self):
+        pins = watch.Pins()
+        pins.pin(self.pool, "pool")
+        link = self.root / "pool_link.json"
+        os.link(self.pool, link)
+        with self.assertRaises(watch.Refused) as raised:
+            pins.pin(self.pool, "verify_file", self.pool)
+        self.assertEqual(raised.exception.fields["reason"], "invalid")
+        link.unlink()
+
+        pins = watch.Pins()
+        pins.pin(self.pool, "pool")
+        pins.pin(self.pool, "verify_file", self.pool)
+        self.assertEqual(pins.files[self.pool][3], "pool")
+        os.link(self.pool, link)
+        with self.assertRaises(watch.Refused) as raised:
+            pins.check()
+        self.assertEqual(raised.exception.fields["reason"], "trusted_input_changed")
+        self.assertEqual(raised.exception.fields["component"], "pool")
+
     def test_verify_file_hardlink_cannot_reach_git_metadata(self):
         git = self.root / ".git"
         git.mkdir()
