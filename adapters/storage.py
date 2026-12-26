@@ -377,8 +377,9 @@ class Models:
                         continue
                     if not row:
                         row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)
-                    elif ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
-                        row["ids"].append(("Ollama", name))
+                    else:
+                        if ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
+                            row["ids"].append(("Ollama", name))
                         row["bytes"] += more
                     owner.update((digest, row) for digest in layers.keys() - owner.keys())
                     named[name] = row

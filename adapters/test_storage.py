@@ -1393,6 +1393,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((models["Chat-4bit"]["keeper"], models["org/name"]["keeper"]), ("LM Studio", "Hugging Face"))
         self.assertGreaterEqual(models["org/name"]["bytes"], len(BLOCK))
 
+    def test_repeated_ollama_names_count_new_layers_once(self):
+        store = self.home / ".ollama/models"
+        self.pulled(store, "plain:latest", ("a", 40_000), ("b", 10_000))
+        self.pulled(store, "plain:latest", ("a", 40_000), ("c", 20_000), tree="manifests-v2/ollama.com")
+        model = self.models()["plain:latest"]
+        self.assertEqual(model["bytes"], 70_000)
+        self.assertEqual(model["ids"], [["Ollama", "plain:latest"]])
+
     def test_an_empty_ollama_store_only_asks_for_tags(self):
         self.given["OLLAMA"] = [[11435, str(self.root / "models")]]
         with patch.object(storage, "ask", return_value=[]) as asked:
