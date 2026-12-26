@@ -416,7 +416,7 @@ def write_packet(path, packet):
         raise Refused("output_exists_choose_new_path")
     try:
         with os.fdopen(fd, "wb") as target:
-            raw = encode(packet) + b"\n"
+            raw = packet + b"\n"
             if target.write(raw) != len(raw):
                 raise OSError("incomplete packet write")
             target.flush()
@@ -459,14 +459,16 @@ def convert(args):
     packet = dict(version=1, agents=[], memories=[note])
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",
                                                "message", "heading", "lines")}
-    checksum = digest(encode(["spool-context-v1", digest(raw), selection, packet]))
+    packet_raw = encode(packet)
+    checksum = digest(encode(["spool-context-v1", digest(raw), selection])[:-1]
+                      + b"," + packet_raw + b"]")
     encoded = text.encode()
     result = dict(version=1, status="preview", preview_sha256=checksum,
                   memories=[dict(id=key, source=source, author=args.author, bytes=len(encoded),
                                  sha256=digest(encoded))])
     if args.expect is not None:
         require(args.expect == checksum, "changed_since_preview_review_again")
-        write_packet(Path(args.out), packet)
+        write_packet(Path(args.out), packet_raw)
         result["status"] = "written"
     return result
 

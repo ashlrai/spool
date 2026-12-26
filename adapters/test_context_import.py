@@ -445,6 +445,24 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
         self.assertEqual(Text.encodings, 1)
 
+    def test_written_packet_is_serialized_once(self):
+        encodings = 0
+        real = converter.json.dumps
+
+        def counted(value, **kwargs):
+            nonlocal encodings
+            encoded = real(value, **kwargs)
+            if ANS in encoded:
+                encodings += 1
+            return encoded
+
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        with mock.patch.object(converter.json, "dumps", side_effect=counted):
+            self.assertEqual(self.convert(*save)["status"], "written")
+        self.assertEqual(encodings, 1)
+
     def test_convert_encodes_a_selected_note_once(self):
         class Text(str):
             encodings = 0
@@ -872,7 +890,7 @@ class Import(unittest.TestCase):
 
         with mock.patch.object(converter.os, "fdopen", side_effect=lambda fd, mode: ShortWrite(real(fd, mode))):
             with self.assertRaises(OSError):
-                converter.write_packet(self.output, {"version": 1})
+                converter.write_packet(self.output, converter.encode({"version": 1}))
         self.assertFalse(self.output.exists())
 
     def test_failed_packet_write_removes_incomplete_output(self):
