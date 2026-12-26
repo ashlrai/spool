@@ -118,7 +118,9 @@ def start(*argv, **options):
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
-    print(log.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
+    shown = ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
+    shown = "".join(c for c in shown if c in "\n\t" or unicodedata.category(c)[0] != "C")
+    print(shown.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
     return code, out, log
 
 

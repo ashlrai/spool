@@ -935,6 +935,20 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_command_output_cannot_control_the_log_terminal(self):
+        text = "\x1b]52;c;c2VjcmV0\x07\x1b[31merror\x1b[0m\x08\n::error::bad\n"
+        printed = io.StringIO()
+
+        def run(argv, **options):
+            options["stdout"].write(text.encode("utf-8"))
+            return newcomer.subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(newcomer.subprocess, "run", run), contextlib.redirect_stdout(printed):
+            code, out, log = newcomer.start("spool", "--version")
+        self.assertEqual((code, out), (0, text))
+        self.assertIn(text, log)
+        self.assertEqual(printed.getvalue(), "$ spool --version\nerror\n:\u200b:error:\u200b:bad\n\n\n")
+
     def test_malformed_inspection_fields_are_reported(self):
         person = newcomer.Person.__new__(newcomer.Person)
         person.inside, person.python, person.at = [], sys.executable, {}
