@@ -516,7 +516,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
         Some(same) if again => same,
         // Whoever asks again does not want to wait either.
         _ => {
-            order.turn += 1;
+            order.turn = order.turn.checked_add(1).context("service turn is too large")?;
             Kept {
                 order,
                 after: runs,

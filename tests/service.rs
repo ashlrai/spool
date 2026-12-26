@@ -1947,6 +1947,21 @@ fn a_command_from_status_can_be_given_to_start_with_its_leading_spool() {
 }
 
 #[test]
+fn a_large_turn_does_not_overwrite_the_record() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"turn":u64::MAX}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let error = place.error(&["service", "start", "usage", "--watch", "60"]);
+    assert!(error.contains("service turn is too large"), "{error}");
+    assert_eq!(place.record(), record);
+    assert!(place.entries().is_empty());
+}
+
+#[test]
 fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
     let place = Place::new();
     let arg = "missing 'x' $HOME $(touch touched).json";
