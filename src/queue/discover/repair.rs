@@ -342,7 +342,10 @@ impl Options {
         if duplicates.len() == 1 {
             anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
         }
-        ensure!(duplicates.is_empty(), "duplicate repair pins {duplicates:?}");
+        ensure!(
+            duplicates.is_empty(),
+            "duplicate repair pins {duplicates:?}"
+        );
         if let Some(exe) = exe {
             if exe.starts_with(&root) {
                 ensure!(
