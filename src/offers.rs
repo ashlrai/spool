@@ -864,6 +864,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             "state path {} is a symbolic link; remove or replace it and retry",
             state.display()
         );
+        ensure!(
+            m.is_dir(),
+            "state path {} is not a directory; remove or replace it and retry",
+            state.display()
+        );
     }
     let supported = account(pool);
     if options.refresh {
