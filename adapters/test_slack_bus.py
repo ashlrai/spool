@@ -740,6 +740,13 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_non_string_receipt_threads_hold_as_invalid_receipt(self):
+        row = dict(ts="1700000000.000002", text=BODY)
+        for thread in (1700000000, True, [], {}):
+            packet = dict(ROUTE, text=BODY, thread=thread)
+            with self.subTest(thread=thread), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.proof(packet, row)
+
     def test_hidden_replies_never_enter_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")

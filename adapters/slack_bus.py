@@ -302,7 +302,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
         thread = packet["external_id"] if thread is None else thread
     else:
         check(message == packet["text"], "changed_body")
-        check(thread is None or re.fullmatch(STAMP, thread))
+        check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     if thread is None:
         check(row.get("thread_ts") in (None, stamp))
     else:
