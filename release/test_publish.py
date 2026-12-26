@@ -497,6 +497,22 @@ class PublishTests(unittest.TestCase):
                          "main is red: u. Open the link, repair the cause, then run this again.")
         self.assertFalse([d for d in self.did if "gh workflow run" in d])
 
+    def test_red_main_reads_five_runs_when_the_first_page_has_an_answer(self):
+        read = []
+
+        def api(route):
+            per_page = int(re.search(r"per_page=(\d+)", route)[1])
+            found = re.search(r"[?&]page=(\d+)", route)
+            page = int(found[1]) if found else 1
+            rows = [dict(conclusion="success", html_url="u")] * 50
+            batch = rows[(page - 1) * per_page:page * per_page]
+            read.extend(batch)
+            return dict(workflow_runs=batch)
+
+        with patch.object(publish, "api", api):
+            self.assertIsNone(publish.red())
+        self.assertEqual(len(read), 5)
+
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for conclusion in ("action_required", "startup_failure"):
