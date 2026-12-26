@@ -1740,6 +1740,25 @@ test("an inherited weekly property is not a plan limit", () => {
   }
 });
 
+test("an inherited short property is not a plan limit", () => {
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "claude-short");
+  Object.defineProperty(Object.prototype, "claude-short", {
+    configurable: true,
+    writable: true,
+    value: { remaining_bps: 10000 },
+  });
+  try {
+    assert.deepEqual(Object.keys(observation(report([week]), {}, 1).windows), ["claude-week"]);
+    assert.throws(
+      () => observation(report([week]), { dual: true }, 1),
+      (err) => err.constructor.name === "Told" && /has no limit for a few hours/.test(err.message),
+    );
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "claude-short", original);
+    else delete Object.prototype["claude-short"];
+  }
+});
+
 test("an inherited Fable property is not a plan limit", () => {
   const original = Object.getOwnPropertyDescriptor(Object.prototype, "fable");
   Object.defineProperty(Object.prototype, "fable", {

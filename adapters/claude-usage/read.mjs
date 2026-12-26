@@ -116,10 +116,10 @@ export function observation(report, options, now) {
   check(Object.hasOwn(windows, "claude-week"));
   const why = [];
   const change = [];
-  if (!options.dual && windows["claude-short"]) {
+  if (!options.dual && Object.hasOwn(windows, "claude-short")) {
     why.push("also has a limit for a few hours");
     change.push("with claude-cli-dual in place of claude-cli");
-  } else if (options.dual && !windows["claude-short"]) {
+  } else if (options.dual && !Object.hasOwn(windows, "claude-short")) {
     why.push("has no limit for a few hours");
     change.push("with claude-cli in place of claude-cli-dual");
   }
