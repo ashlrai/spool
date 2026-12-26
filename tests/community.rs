@@ -1823,6 +1823,23 @@ fn offering_skips_solved_checks_after_an_open_size() {
 }
 
 #[test]
+fn full_summary_formats_conditions_once() {
+    let source = include_str!("../src/community/cases.rs");
+    let summary = source
+        .split_once("pub(super) fn summary(self, covered: bool) -> Value {")
+        .unwrap()
+        .1
+        .split_once("\n    }")
+        .unwrap()
+        .0;
+    let builds = summary.matches("self.conditions()").count()
+        + summary.matches("self.goal()").count()
+        + summary.matches("self.prompt()").count();
+    assert_eq!(builds, 1, "formatted conditions {builds} times per row");
+    assert_eq!(summary.matches("_with(&conditions)").count(), 2);
+}
+
+#[test]
 fn default_list_builds_compact_rows_without_full_summaries() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
