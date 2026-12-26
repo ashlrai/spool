@@ -2,6 +2,7 @@
 """Submit stable snapshots of explicitly selected missions to the local Spool queue."""
 
 import argparse
+import contextlib
 import errno
 import hashlib
 import json
@@ -39,6 +40,21 @@ class Refused(ValueError):
         self.fields = dict(reason=reason, action=REFUSALS[reason] if action is None else action)
         if component is not None:
             self.fields["component"] = component
+
+
+@contextlib.contextmanager
+def refusing(kind, *changed):
+    """Refuse file errors by name. The changed errors mean a trusted input moved under us."""
+    try:
+        yield
+    except Refused:
+        raise
+    except PermissionError:
+        raise Refused("unreadable", kind) from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise Refused("missing", kind) from None
+    except changed:
+        raise Refused("trusted_input_changed", kind) from None
 
 
 def locate(path, kind):
@@ -175,12 +191,8 @@ class Pins:
             if expected is not None and self.files[path][0] != expected:
                 raise Refused("trusted_input_changed", kind)
             if kind == "verify_file" and self.files[path][3] != kind:
-                try:
+                with refusing(kind):
                     links = stamp(self.files[path][0])[5]
-                except PermissionError:
-                    raise Refused("unreadable", kind) from None
-                except (FileNotFoundError, NotADirectoryError):
-                    raise Refused("missing", kind) from None
                 if links != 1:
                     raise Refused(
                         "invalid",
@@ -194,7 +206,7 @@ class Pins:
         if not target.is_file():
             raise Refused("missing", kind)
         contents = bytearray() if kind == "mission" else None
-        try:
+        with refusing(kind, OSError, ValueError):
             before = stamp(target)
             if kind == "mission" and before[2] > MAX:
                 raise Refused(
@@ -208,14 +220,6 @@ class Pins:
                     action="use a verify file with a single link, then restart watch",
                 )
             self.files[path] = (target, *fingerprint(target, contents, before), kind)
-        except Refused:
-            raise
-        except PermissionError:
-            raise Refused("unreadable", kind) from None
-        except (FileNotFoundError, NotADirectoryError):
-            raise Refused("missing", kind) from None
-        except (OSError, ValueError):
-            raise Refused("trusted_input_changed", kind) from None
         if contents is not None:
             self.contents[path] = bytes(contents)
         return target
@@ -266,7 +270,7 @@ class Mission:
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
         raw = pins.contents.pop(path, None)
-        try:
+        with refusing("mission", OSError, ValueError, RuntimeError):
             fd = os.open(self.path, open_flags())
             with os.fdopen(fd, "rb") as stream:
                 info = os.fstat(fd)
@@ -274,12 +278,6 @@ class Mission:
                 if raw is None:
                     raw = stream.read(MAX + 1)
             require(stamp(self.path) == before)
-        except PermissionError:
-            raise Refused("unreadable", "mission") from None
-        except (FileNotFoundError, NotADirectoryError):
-            raise Refused("missing", "mission") from None
-        except (OSError, ValueError, RuntimeError):
-            raise Refused("trusted_input_changed", "mission") from None
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)
