@@ -762,6 +762,15 @@ class CommandTests(unittest.TestCase):
         kill.assert_called_once_with(20, signal.SIGKILL)
         self.assertEqual(call.ends, float("inf"))
 
+    def test_a_timeout_says_how_to_allow_more_time(self):
+        call = Mock(output=10, pid=20, size=0, seconds=120, ends=float("inf"), kept=[])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 9)):
+            result = fence.Call.result(call)
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["content"][0]["text"], (
+            "Stopped after 120 seconds, with all that it started."
+            f" For longer commands, set seconds up to {fence.LONGEST}.\n"))
+
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
         call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
@@ -1341,7 +1350,7 @@ class ServerTests(unittest.TestCase):
     @unittest.skipUnless(LOCAL, "this is what the fence does")
     def test_nothing_that_a_command_started_is_left(self):
         leave = "'{}' -c 'import os, time; os.setsid(); os.mkdir(\"up{}\"); time.sleep(60)' > {} & until [ -d up{} ]; do sleep 0.02; done; {}"
-        ends = {"by itself": ("Exit code 0.\n", False), "time": ("Stopped after 1 seconds, with all that it started.\n", True)}
+        ends = {"by itself": ("Exit code 0.\n", False), "time": (f"Stopped after 1 seconds, with all that it started. For longer commands, set seconds up to {fence.LONGEST}.\n", True)}
         self.assertEqual(self.run_it("true"), ends["by itself"])  # Or the pipes below would wait forever.
         for number, end in enumerate((*ends, "cancelled", "end of input", "killed")):
             with self.subTest(end):

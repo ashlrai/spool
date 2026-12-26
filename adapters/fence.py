@@ -291,7 +291,7 @@ class Call:
         os.close(self.output)
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
         late = self.ends == float("inf")
-        text = f"Stopped after {self.seconds:g} seconds, with all that it started." if late else f"Exit code {code if code >= 0 else 128 - code}."
+        text = f"Stopped after {self.seconds:g} seconds, with all that it started. For longer commands, set seconds up to {LONGEST}." if late else f"Exit code {code if code >= 0 else 128 - code}."
         if self.size > KEPT:
             text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end."
             text += " Write long output to a file and read that file in parts."
