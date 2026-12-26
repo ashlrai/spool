@@ -215,11 +215,6 @@ def archive_entries(stream):
     return entries
 
 
-def valid_member(name):
-    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
-            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
-
-
 def archive_member(stream, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
@@ -244,13 +239,16 @@ def archive_member(stream, name, limit):
 def read_source(args):
     path = Path(args.input)
     limit = JSON_LIMIT if args.source == "chatgpt" else TEXT_LIMIT
-    archive = path.suffix.lower() == ".zip"
-    if archive:
+    member = args.member
+    if path.suffix.lower() == ".zip":
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
-    require(bool(args.member) if archive else args.member is None, "select_one_member")
-    if archive:
-        valid_member(args.member)
-    name = args.member.split("/")[-1] if archive else path.name
+        require(member, "select_one_member")
+        require(len(member) <= 512 and all(p not in ("", ".", "..") for p in member.split("/"))
+                and "\\" not in member and ":" not in member and member.isprintable(), "invalid_member")
+        name = member.split("/")[-1]
+    else:
+        require(member is None, "select_one_member")
+        name = path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
     elif args.source == "project":
@@ -258,10 +256,8 @@ def read_source(args):
     else:
         allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
         require(Path(name).suffix.lower() in allowed, "text_file")
-    if not archive:
-        return source_file(path, limit)
     try:
-        return source_file(path, limit, args.member)
+        return source_file(path, limit, member)
     # zipfile raises ValueError, not BadZipFile, for a member name it cannot decode.
     except (zipfile.BadZipFile, zlib.error, ValueError):
         raise Refused("unsupported_format")
