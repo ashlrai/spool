@@ -118,7 +118,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
             document.elementFromPoint(prior.rect.left + prior.rect.width/2,
                 prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
-        if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
+        if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
     return focused() ? JSON.stringify(rows) : '';

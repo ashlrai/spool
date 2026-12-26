@@ -520,7 +520,7 @@ if (replacements !== 20) process.exit(2);
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
 function capture() {
-    let ranges = 0, next = 0, current = null;
+    let ranges = 0, names = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
@@ -538,12 +538,19 @@ function capture() {
             return {selectNodeContents:()=>null, getClientRects:()=>[rect]};
         },
         elementFromPoint:()=>current.parentElement};
+    const original = RegExp.prototype.test;
+    RegExp.prototype.test = function(value) {
+        if (this.source.startsWith('^[A-Za-z0-9]')) names++;
+        return original.call(this, value);
+    };
     const result = BODY;
-    return {ranges, count:JSON.parse(result).length};
+    RegExp.prototype.test = original;
+    return {ranges, names, count:JSON.parse(result).length};
 }
-const {ranges, count} = capture();
+const {ranges, names, count} = capture();
 if (count !== 20) process.exit(1);
 if (ranges !== 1) process.exit(2);
+if (names !== 20) process.exit(3);
 """
         self.node(harness, body)
 
