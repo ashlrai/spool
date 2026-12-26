@@ -159,13 +159,14 @@ function inventory(rows) {
   const groups = new Map();
   const seen = new Map();
   const invalid = new Set();
+  const matches = Object.create(null);
   for (const row of rows) {
     const { value } = row;
     check(typeof value === "string");
     const key = stripContext(value);
     const alias = MODEL_ALIASES.has(key);
     if (invalid.has(key)) continue;
-    const keyMatch = alias ? null : EXACT_MODEL.exec(key);
+    const keyMatch = alias ? null : (matches[key] ??= EXACT_MODEL.exec(key));
     if (!alias && !keyMatch) {
       invalid.add(key);
       continue;

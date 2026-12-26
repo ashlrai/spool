@@ -1891,6 +1891,24 @@ test("match a repeated invalid model name only once", async () => {
   assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
 });
 
+test("match a repeated exact picker name only once", async () => {
+  const rows = Array.from({ length: 256 }, () => ({ value: "claude-opus-5-6" }));
+  const original = RegExp.prototype.exec;
+  let matches = 0;
+  RegExp.prototype.exec = function (text) {
+    if (this.source.includes("claude-") && text === "claude-opus-5-6") matches++;
+    return original.call(this, text);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    RegExp.prototype.exec = original;
+  }
+  assert.equal(matches, 1);
+  assert.deepEqual(Object.keys(sample.models.claude), ["claude-opus-5-6"]);
+});
+
 test("match a repeated model target once when its picker name repeats", async () => {
   const rows = Array.from({ length: 256 }, () => ({
     value: "opus",
