@@ -80,6 +80,7 @@ KEPT = 8000
 LONGEST = 1200
 # A line without an end is not kept without end either.
 LONGEST_LINE = 1 << 20
+PARSE_ERROR = json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}) + "\n"
 # On macOS and Linux, select cannot watch a file descriptor numbered this high.
 SELECT_FDS = 1 << 10
 RUN = {
@@ -465,7 +466,7 @@ def serve(folders, room):
                     break
                 if not said:
                     if rest:
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        written.append(PARSE_ERROR)
                     flush()
                     break
                 if overlong:
@@ -478,7 +479,7 @@ def serve(folders, room):
                 if b"\n" not in said:
                     rest_size += len(said)
                     if rest_size > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        written.append(PARSE_ERROR)
                         rest.clear()
                         rest_size, overlong = 0, True
                     else:
@@ -499,7 +500,7 @@ def serve(folders, room):
                             raise ValueError(line)
                         take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        written.append(PARSE_ERROR)
                 if tail:
                     rest.append(tail)
                     rest_size = len(tail)

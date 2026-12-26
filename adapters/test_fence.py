@@ -586,6 +586,15 @@ class CommandTests(unittest.TestCase):
             "code": -32700, "message": "Parse error"}} for answer in answers[:-1]))
         self.assertEqual(answers[-1], {"jsonrpc": "2.0", "id": 1, "result": {}})
 
+    def test_empty_lines_encode_their_parse_error_once(self):
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b"\n" * 100, b""]), \
+                patch("json.dumps", wraps=json.dumps) as encode, redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(len(said.getvalue().splitlines()), 100)
+        encode.assert_not_called()
+
     def test_constants_that_are_not_json_are_parse_errors(self):
         for word in "NaN", "Infinity", "-Infinity":
             line = b'{"id": ' + word.encode() + b', "method": "ping"}\n'
