@@ -448,14 +448,22 @@ impl Challenge {
     }
 
     pub(super) fn goal(self) -> String {
+        self.goal_with(&self.conditions())
+    }
+
+    fn goal_with(self, conditions: &str) -> String {
         format!(
             "Replace the empty fixture with a JSON array [{}] of four unsigned integers only. {}",
             self.letters().join(","),
-            self.conditions()
+            conditions
         )
     }
 
     pub(super) fn prompt(self) -> String {
+        self.prompt_with(&self.conditions())
+    }
+
+    fn prompt_with(self, conditions: &str) -> String {
         let template = json!({"version":1, "challenge":self.id(), "values":[null,null,null,null]});
         format!(
             "Find one example for Spool's {} test.\n\n{}\n\n\
@@ -467,15 +475,16 @@ impl Challenge {
                 Turn => "next worker",
                 _ => "hourly allocation",
             },
-            self.conditions(),
+            conditions,
             self.letters().join(", ")
         )
     }
 
     pub(super) fn summary(self, covered: bool) -> Value {
+        let conditions = self.conditions();
         json!({
             "id":self.id(), "title":self.title(), "description":self.description(),
-            "goal":self.goal(), "prompt":self.prompt(),
+            "goal":self.goal_with(&conditions), "prompt":self.prompt_with(&conditions),
             "status":if covered { "covered" } else { "open" },
         })
     }
