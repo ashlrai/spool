@@ -61,7 +61,8 @@ def cents_pair(text, separator, *, parse=None):
 def timestamp(local, zone):
     # Reject missing or doubled wall-clock instants at DST boundaries.
     first = local.replace(tzinfo=zone, fold=0)
-    require(first.utcoffset() == first.replace(fold=1).utcoffset())
+    if first.utcoffset() != first.replace(fold=1).utcoffset():
+        raise UnclearDeadline()
     return int(first.timestamp())
 
 
@@ -281,6 +282,10 @@ class DuplicateMeter(ValueError):
 
 class TimeZoneMismatch(ValueError):
     """A displayed time zone suffix does not match the chosen IANA zone."""
+
+
+class UnclearDeadline(ValueError):
+    """A displayed deadline falls in a skipped or repeated local time."""
 
 
 class ResetDue(ValueError):
@@ -596,6 +601,9 @@ if __name__ == "__main__":
                 DuplicateMeter: (
                     "The page was read, but more than one meter labeled {0!r} is visible. "
                     "Narrow the focused page or choose a unique LABEL in --map."
+                ),
+                UnclearDeadline: (
+                    "The page was read, but a clock change makes a displayed deadline ambiguous."
                 ),
                 ResetDue: (
                     "The page was read, but a meter resets this minute. "
