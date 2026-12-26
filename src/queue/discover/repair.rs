@@ -597,10 +597,16 @@ impl Options {
         }
         let mut unpinned = BTreeSet::new();
         let mut missing = BTreeSet::new();
+        let mut resolved = std::collections::BTreeMap::<String, String>::new();
         for arg in &mut self.verify[1..] {
             if missing.contains(arg) {
                 continue;
             }
+            if let Some(previous) = resolved.get(arg.as_str()) {
+                *arg = previous.clone();
+                continue;
+            }
+            let original = arg.clone();
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 missing.insert(arg.clone());
                 continue;
@@ -616,6 +622,7 @@ impl Options {
             } else if path.is_file() {
                 unpinned.insert(arg.clone());
             }
+            resolved.insert(original, arg.clone());
         }
         if unpinned.len() == 1 {
             let arg = unpinned.first().unwrap();

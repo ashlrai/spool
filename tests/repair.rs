@@ -2891,7 +2891,7 @@ char *realpath(const char *path, char *resolved) {
         r.root().join("counted-arg-link.txt"),
     )
     .unwrap();
-    let run = |extra_pins: &[String]| -> usize {
+    let run = |extra_pins: &[String], repeats: usize| -> usize {
         let _ = fs::remove_file(&log);
         let mut args = vec![
             "--pool",
@@ -2928,6 +2928,9 @@ char *realpath(const char *path, char *resolved) {
             "counted-arg-missing-1",
             "counted-arg-missing-2",
         ]);
+        for _ in 1..repeats {
+            args.push("counted-arg-link.txt");
+        }
         let preload = if cfg!(target_os = "macos") {
             "DYLD_INSERT_LIBRARIES"
         } else {
@@ -2945,10 +2948,12 @@ char *realpath(const char *path, char *resolved) {
         assert_eq!(report["state"], "clean");
         fs::read_to_string(&log).unwrap_or_default().lines().count()
     };
-    let few = run(&pins[..1]);
-    let many = run(&pins);
+    let few = run(&pins[..1], 1);
+    let many = run(&pins, 1);
+    let repeated = run(&pins[..1], 32);
     assert_eq!(few, 3);
     assert_eq!(many, 3);
+    assert_eq!(repeated, 3);
 
     let _ = fs::remove_file(&log);
     let mut args = vec![
