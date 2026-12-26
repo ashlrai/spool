@@ -583,7 +583,7 @@ impl Rule {
             Checks => (x, p == 2 * x && q == x),
             Grant => (y - q, p == x + 1 && q > 0),
             Pause => (x - y, x == p + c),
-            Tie => (y - q, true),
+            Tie => (y - q, y > q),
             Turn => (a - b, [x, p] == [1, 0]),
             // Reject the boundary if the extra unit goes to A instead.
             Weekly => (y, p == x && q == y + 1),
@@ -1199,5 +1199,11 @@ mod tests {
             .map(|r| r.range().into_iter().map(usize::from).product::<usize>())
             .sum();
         assert!(visited * 100 < full, "visited {visited} of {full} inputs");
+    }
+
+    #[test]
+    fn deadline_tie_rejects_inputs_where_b_loses_no_calls() {
+        assert_eq!(Tie.outcome([1, 3, 1, 5]), Some([[1, 1], [1, 1]]));
+        assert_eq!(Tie.expected([1, 3, 1, 5]), None);
     }
 }
