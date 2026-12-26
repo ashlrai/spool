@@ -386,9 +386,7 @@ fn accepted(
                         next >= order(floor)
                     }
             } else {
-                *matched <= 15
-                    && after.as_str().is_some_and(timestamp)
-                    && next > order(floor)
+                *matched <= 15 && after.as_str().is_some_and(timestamp) && next > order(floor)
             }
         }
         _ => false,
