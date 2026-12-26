@@ -142,7 +142,15 @@ def project(raw, plan):
         obj = unique_pairs(pairs, lambda: require(False))
         return {key: obj[key] for key in ("families", "slug", "variants", "model_uid", "cost_tier") if key in obj}
 
-    families = field(json.loads(raw, object_pairs_hook=project_object), "families", list)
+    families = field(
+        json.loads(
+            raw,
+            object_pairs_hook=project_object,
+            parse_constant=lambda _: require(False),
+        ),
+        "families",
+        list,
+    )
     require(0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     free = {}

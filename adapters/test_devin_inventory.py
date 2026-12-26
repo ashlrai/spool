@@ -515,18 +515,26 @@ class DevinCatalogTests(unittest.TestCase):
         keys = {"families", "slug", "variants", "model_uid", "cost_tier"}
         loads = devin.json.loads
 
-        def count(raw, object_pairs_hook):
+        def count(raw, object_pairs_hook, parse_constant=None):
             def counted(pairs):
                 nonlocal kept
                 obj = object_pairs_hook(pairs)
                 kept += sum(1 for key in obj if key not in keys)
                 return obj
 
-            return loads(raw, object_pairs_hook=counted)
+            return loads(raw, object_pairs_hook=counted, parse_constant=parse_constant)
 
         with patch.object(devin.json, "loads", side_effect=count):
             devin.project(CATALOG, "max")
         self.assertEqual(kept, 0)
+
+    def test_project_rejects_non_json_constants_in_model_fields(self):
+        raw = (
+            '{"families":[{"slug":"swe","variants":[{"model_uid":"swe-2-1-high",'
+            '"cost_tier":NaN}]}]}'
+        )
+        with self.assertRaises(ValueError):
+            devin.project(raw, "max")
 
     def test_unknown_cost_is_never_interpreted_as_free(self):
         for tier in (None, False, "", "free", "Free ", "FREE", "Included", "No cost", "New", [], {}):
