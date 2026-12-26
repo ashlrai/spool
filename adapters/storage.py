@@ -594,6 +594,11 @@ class Storage:
         for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
             if marker not in unseen:
                 continue
+            parent = marker
+            while parent not in model_paths and parent != os.path.dirname(parent):
+                parent = os.path.dirname(parent)
+            if parent in model_paths:
+                continue
             try:
                 parent = os.path.dirname(root)
                 while parent not in found and parent != os.path.dirname(parent):

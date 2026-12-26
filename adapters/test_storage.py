@@ -1328,6 +1328,18 @@ class StorageTests(unittest.TestCase):
         inside = [path for path in scanned if path == str(model) or path.startswith(str(model) + os.sep)]
         self.assertEqual(len(inside), 0)
 
+    def test_a_cache_root_inside_a_model_is_left_alone(self):
+        folder = self.target("model/parts/cache")
+        model = self.work / "model"
+        models = storage.argparse.Namespace(found={str(model): {}})
+        for root in (model, model / "parts"):
+            with self.subTest(root=root):
+                self.given["CACHES"] = [str(root)]
+                with self.later(24):
+                    rows = list(storage.Storage(60).caches(models))
+                self.assertEqual(rows, [])
+                self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
+
     def test_a_cache_scan_reads_the_list_of_models_once(self):
         class Counting(dict):
             def __iter__(self):
