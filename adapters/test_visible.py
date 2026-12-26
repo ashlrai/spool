@@ -2036,6 +2036,17 @@ class VisibleTests(unittest.TestCase):
                          "The observation could not be written to standard output. "
                          "Check the output stream and retry.\n")
 
+    def test_closed_stderr_does_not_replace_the_exit_status(self):
+        self.read.return_value = b"\n"
+        class ClosedStderr:
+            def write(self, text):
+                raise BrokenPipeError()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(ClosedStderr()):
+            code = visible.main(self.args + AMOUNT)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+
     def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
         with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):

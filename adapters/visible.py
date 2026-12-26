@@ -563,7 +563,10 @@ def main(argv):
         except (OSError, ValueError):
             problem = ("The observation could not be written to standard output. "
                        "Check the output stream and retry.")
-    print(problem, file=sys.stderr)
+    try:
+        print(problem, file=sys.stderr)
+    except (OSError, ValueError):
+        pass
     return 1
 
 
