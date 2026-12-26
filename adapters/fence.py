@@ -530,7 +530,7 @@ def main():
     except OSError as error:
         for held in folders.values():
             os.close(held)
-        parser.exit(69, f"Could not open a folder to write in: {error}\n")
+        parser.exit(69, f"Could not open a folder to write in: {error}. Check its access permissions or name another folder, then retry.\n")
     if args.serve:
         serve(folders, folders[given[0]])
     else:

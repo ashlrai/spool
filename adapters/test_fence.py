@@ -133,6 +133,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Could not open a folder to write in", said.getvalue())
         self.assertIn("Permission denied", said.getvalue())
+        self.assertIn("Check its access permissions or name another folder, then retry.", said.getvalue())
 
     def test_a_failed_folder_open_closes_folders_already_held(self):
         with tempfile.TemporaryDirectory() as place:
