@@ -68,9 +68,10 @@ def connect(host, timeout=600):
 def forms(secret):
     """The key itself, and the encodings a careless program often prints."""
     pct = lambda fmt: "".join(chr(b) if bytes((b,)).isalnum() or chr(b) in "-_.~" else fmt % b for b in secret).encode()
+    encoded = base64.urlsafe_b64encode(secret)
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
              base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
-             base64.urlsafe_b64encode(secret), base64.urlsafe_b64encode(secret).rstrip(b"="),
+             encoded, encoded.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x"), json.dumps(secret.decode(), ensure_ascii=True)[1:-1].encode()}
     return [form for form in found if form]
 

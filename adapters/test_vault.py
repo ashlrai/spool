@@ -794,6 +794,13 @@ class VaultTests(unittest.TestCase):
         # An earlier test may have loaded them already.
         self.assertLessEqual(load.call_count, 1)
 
+    def test_urlsafe_encoding_is_built_once_per_key(self):
+        with patch.object(vault.base64, "urlsafe_b64encode", wraps=base64.urlsafe_b64encode) as encode:
+            forms = vault.forms(b"sk-real?>?")
+        self.assertEqual(encode.call_count, 1)
+        self.assertIn(b"c2stcmVhbD8-Pw==", forms)
+        self.assertIn(b"c2stcmVhbD8-Pw", forms)
+
     def test_key_encodings_are_built_once_for_the_keys(self):
         n = 0
         real = vault.forms
