@@ -343,13 +343,20 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 .footer-egg > summary::-webkit-details-marker {display: none}
 .footer-egg > summary:focus-visible {outline-offset: -4px}
 .footer-egg .huge {display: block}
-.footer-terminal {max-width: 36rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
+.footer-terminal {max-width: 48rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
 .footer-terminal .views {margin: 0; justify-content: center}
 .footer-terminal label:hover {color: var(--ink)}
-.footer-terminal pre {position: relative; width: max-content; max-width: 100%; margin: 12px auto; padding: 0; white-space: pre; color: #a2afff; line-height: 1.25}
-.footer-terminal pre b {position: absolute; left: 2ch; top: 0; color: #fff}
-.footer-terminal:has(#sf-v:checked) pre b {left: 8ch}
-.footer-terminal:has(#sf-s:checked) pre b {left: 14ch}
+.footer-terminal pre {--station-a: 5ch; --station-v: 16ch; --station-s: 27ch; position: relative; width: max-content; max-width: 100%; margin: 18px auto 12px; padding: 0; white-space: pre; color: #a2afff; font: 400 clamp(10px, 3.5vw, 13px)/1.25 monospace}
+.footer-terminal pre .factory-wide {display: none}
+.footer-terminal pre b {position: absolute; left: var(--station-a); top: 12.5em; font: inherit; color: #fff; text-shadow: 0 0 .8em #a2afff}
+.footer-terminal:has(#sf-v:checked) pre b {left: var(--station-v)}
+.footer-terminal:has(#sf-s:checked) pre b {left: var(--station-s)}
+@media (min-width: 760px) {
+  .footer-terminal pre {--station-a: 10ch; --station-v: 34ch; --station-s: 58ch; font-size: 14px}
+  .footer-terminal pre .factory-compact {display: none}
+  .footer-terminal pre .factory-wide {display: inline}
+}
+.factory-caption {max-width: 35ch; margin-inline: auto; color: #f1f3fe}
 .footer-terminal details summary {color: inherit; padding: 12px 0}
 @media (prefers-reduced-motion: no-preference) {.footer-terminal pre b {transition: left .3s ease}}
 
