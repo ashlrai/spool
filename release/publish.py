@@ -189,7 +189,9 @@ def newest_main():
                            "Rebase your own commits onto it and push them, "
                            "or move them aside, then run this again.") from error
     head = run("git", "rev-parse", "origin/main")
-    require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
+    require(run("git", "rev-parse", "HEAD") == head,
+            "This checkout has commits that are not on origin/main. "
+            "Push them to main or move them aside, then run this again.")
     return head
 
 

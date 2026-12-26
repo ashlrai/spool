@@ -1028,6 +1028,14 @@ class PublishTests(unittest.TestCase):
                                  "Rebase your own commits onto it and push them, "
                                  "or move them aside, then run this again.")
 
+    def test_a_checkout_ahead_of_main_says_how_to_carry_on(self):
+        with patch.object(publish, "run", side_effect=["", "", OLD, NEW]):
+            with self.assertRaises(publish.ReleaseError) as stopped:
+                publish.newest_main()
+        self.assertEqual(str(stopped.exception),
+                         "This checkout has commits that are not on origin/main. "
+                         "Push them to main or move them aside, then run this again.")
+
     def test_a_dirty_checkout_names_what_blocks_the_release(self):
         with patch.object(publish, "run", return_value=" M release/publish.py") as status:
             with self.assertRaises(publish.ReleaseError) as stopped:
