@@ -172,7 +172,7 @@ def main(argv=None):
     except Hold as reason:
         code, result = 2, {"state": "held", "reason": str(reason), "check_local_receipt": True}
         nothing = "wrote no claim and sent nothing"
-        guidance = {
+        result["next"] = {
             "local_hold": ("The engine refused, so this run %s. To see why, run the trusted "
                            "binary given as --spool: SPOOL --pool POOL bus --expect-pool "
                            "POOL_SHA256 preview --id ID" % nothing),
@@ -206,8 +206,7 @@ def main(argv=None):
                                "text is neither empty nor whitespace-only, stays within 4096 UTF-8 bytes, "
                                "and has no invisible characters or control characters other than tab, "
                                "line feed, or carriage return, then retry." % nothing)
-        }
-        result["next"] = guidance[str(reason)]
+        }[str(reason)]
     except (Exception, KeyboardInterrupt):
         code, result = 2, {
             "state": "unavailable", "check_local_receipt": True,
