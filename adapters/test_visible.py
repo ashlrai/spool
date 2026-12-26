@@ -1714,6 +1714,12 @@ class VisibleTests(unittest.TestCase):
             self.args[index] = previous
         self.spawn.assert_not_called()
 
+    def test_oversized_grant_limit_says_what_to_correct(self):
+        self.observe(["--limit-cents", "100000000000001"], error=(
+            "The grant limit exceeds 100000000000000 cents. Check the original grant "
+            "and enter --limit-cents in cents within that limit, then retry.\n"))
+        self.spawn.assert_not_called()
+
     def test_grant_and_percentage_rounding(self):
         for text, mode, expected in (
             ("$0.00", AMOUNT, 0), ("$500", AMOUNT, 10000),
