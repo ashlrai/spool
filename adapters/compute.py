@@ -252,8 +252,8 @@ def linux_identity(root=Path("/")):
 def mac_profile(text):
     # Only the lines a person uses to name the Mac. Serial and UUID lines are skipped.
     found = {}
-    for line in (text or "").splitlines():
-        key, _, value = line.partition(":")
+    for match in re.finditer(r"[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+", text or ""):
+        key, _, value = match.group().partition(":")
         key = key.strip()
         if key in ("Model Name", "Chip", "Processor Name"):
             found[key] = label(value)

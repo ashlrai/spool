@@ -491,6 +491,14 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(mac.identity(), {"model": None, "processor": None})
         self.assertEqual(calls, [["system_profiler", "-detailLevel", "mini", "SPHardwareDataType"]])
 
+    def test_mac_profile_reads_one_line_at_a_time(self):
+        class Profile(str):
+            def splitlines(self):
+                raise AssertionError("profile copied every line")
+
+        raw = Profile("Other: value\n" * 1000 + "Model Name: MacBook Pro\u2028Chip: Apple M5 Max\n")
+        self.assertEqual(m.mac_profile(raw), {"Model Name": "MacBook Pro", "Chip": "Apple M5 Max"})
+
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
 
