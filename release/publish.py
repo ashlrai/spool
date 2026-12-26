@@ -61,8 +61,9 @@ def say(text):
     print(text, flush=True)
 
 
-def version(root):
-    found = re.search(r'^version = "(\d+\.\d+\.\d+)"$', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+def version(root, text=None):
+    text = (root / "Cargo.toml").read_text(encoding="utf-8") if text is None else text
+    found = re.search(r'^version = "(\d+\.\d+\.\d+)"$', text, re.M)
     require(found, "Cargo.toml must state a version in the form X.Y.Z.")
     return found[1]
 
@@ -70,9 +71,7 @@ def version(root):
 def bump(root, new):
     """Write one version everywhere it is stated, and nowhere else."""
     first = (root / "Cargo.toml").read_text(encoding="utf-8")
-    found = re.search(r'^version = "(\d+\.\d+\.\d+)"$', first, re.M)
-    require(found, "Cargo.toml must state a version in the form X.Y.Z.")
-    old = found[1]
+    old = version(root, first)
     saved = []
     try:
         for name in VERSIONED:
