@@ -722,7 +722,7 @@ class Storage:
                 if isinstance(error, TimeoutError):
                     self.complete = False
                 if not os.path.lexists(name):
-                    os.rename(aside, name)
+                    patiently(os.rename, aside, name)
                 return 0
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")

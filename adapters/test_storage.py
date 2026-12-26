@@ -951,6 +951,32 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(listed.read_bytes(), b"new list")
         self.assertTrue((build / "target/debug/spool").exists())
 
+    def test_windows_is_asked_again_while_putting_a_folder_back(self):
+        folder = self.target()
+        (folder / "debug/.cargo-lock").unlink()
+        told, row = self.seen(folder)
+        rename = os.rename
+        calls = 0
+
+        def meanwhile(source, target):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise PermissionError(13, "in use")
+            moved = rename(source, target)
+            if calls == 1:
+                new = folder.parent / target / "debug/deps/new.rlib"
+                self.file(new, b"new")
+                os.utime(new, (row.used + 1, row.used + 1))
+            return moved
+
+        with patch.object(storage, "WINDOWS", True), patch.object(storage.time, "sleep"):
+            with patch.object(storage.os, "rename", meanwhile):
+                self.assertEqual(told.remove(row), 0)
+        self.assertEqual(calls, 3)
+        self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
+        self.assertTrue((folder / "debug/deps/new.rlib").exists())
+
     def test_a_new_file_created_in_the_middle_is_not_overwritten(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         told, row = self.seen(image, "leftovers")
