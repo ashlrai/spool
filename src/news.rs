@@ -1216,7 +1216,7 @@ fn security_report(
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
-        let error: String = error.chars().filter(|c| !hidden(*c)).collect();
+        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
         let error = error.trim();
         anyhow::bail!("{}", if error.is_empty() { unfinished } else { error });
     }

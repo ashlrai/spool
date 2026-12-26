@@ -2692,3 +2692,20 @@ fn an_advisory_error_loses_invisible_and_control_characters() {
         assert!(!err.contains('\u{202e}'), "{raw:?}: {err}");
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn long_advisory_errors_do_not_fill_the_log() {
+    let f = Factory::new();
+    serve_changelog(f.root(), &json!({"error":"x".repeat(1_000)}).to_string());
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "advisories", "package-lock.json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(&"x".repeat(400)), "{err}");
+    assert!(!err.contains(&"x".repeat(401)), "{err}");
+}
