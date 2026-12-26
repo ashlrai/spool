@@ -440,7 +440,7 @@ async function main() {
   }
   let username = process.env.USER;
   try {
-    username = userInfo().username;
+    username = userInfo().username || username;
   } catch {
     // A user that the computer does not know leaves only what the operator passed.
   }

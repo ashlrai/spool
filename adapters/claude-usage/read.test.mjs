@@ -190,8 +190,8 @@ test("a computer that cannot name its user says so instead of blaming Claude Cod
     "data:text/javascript,import os from'node:os';" +
     "import{syncBuiltinESMExports}from'node:module';" +
     "os.userInfo=()=>{throw new Error('no user')};syncBuiltinESMExports()";
-  const run = (extra) =>
-    spawnSync(process.execPath, ["--import", noUser, join(root, "read.mjs")], {
+  const run = (extra, lookup = noUser) =>
+    spawnSync(process.execPath, ["--import", lookup, join(root, "read.mjs")], {
       cwd: root, env: { ...env, ...extra }, timeout: 5000, encoding: "utf8",
     });
   const end = run({});
@@ -202,6 +202,9 @@ test("a computer that cannot name its user says so instead of blaming Claude Cod
   // With USER passed in, the collector goes on to what is really missing.
   const withUser = run({ USER: "someone" });
   assert.match(JSON.parse(withUser.stdout).reason, /npm ci --prefix/);
+  const emptyUser = noUser.replace("throw new Error('no user')", "return {username:''}");
+  const fallback = run({ USER: "someone" }, emptyUser);
+  assert.match(JSON.parse(fallback.stdout).reason, /npm ci --prefix/);
 });
 
 test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
