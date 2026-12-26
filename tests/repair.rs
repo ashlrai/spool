@@ -1205,7 +1205,16 @@ fn one_refusal_names_all_duplicate_repair_files() {
     r.write("notes.txt", "notes\n");
     for (flag, existing) in [("--write", "src/quota.py"), ("--context", "private.txt")] {
         let refused = r.repair(
-            &[flag, existing, flag, "notes.txt", flag, "./notes.txt", flag, existing],
+            &[
+                flag,
+                existing,
+                flag,
+                "notes.txt",
+                flag,
+                "./notes.txt",
+                flag,
+                existing,
+            ],
             2,
         );
         let error = refused["error"].as_str().unwrap();
