@@ -1018,6 +1018,15 @@ class PublishTests(unittest.TestCase):
         for name, text in original.items():
             self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
 
+    def test_an_unreadable_version_file_puts_earlier_versions_back(self):
+        original = {name: (self.root / name).read_bytes() for name in publish.VERSIONED}
+        bad = self.root / publish.VERSIONED[1]
+        bad.write_bytes(b"\xff")
+        with self.assertRaises(UnicodeError):
+            publish.bump(self.root, "9.8.7")
+        for name, data in original.items():
+            self.assertEqual((self.root / name).read_bytes(), b"\xff" if name == publish.VERSIONED[1] else data)
+
     def test_a_missing_notes_file_is_named_when_a_release_stops(self):
         missing = self.root / "notes-that-are-not-there.md"
         done = subprocess.run([sys.executable, "-B", str(publish.ROOT / "release/publish.py"),
