@@ -2554,10 +2554,15 @@ fn a_sign_in_clock_mismatch_says_which_clocks_to_fix() {
         let error = peer["scan_error"].as_str().unwrap();
         assert!(error.contains("more than five minutes"), "{error}");
         assert!(
-            error.contains(&format!("synchronize the clocks on {PEER} and the coordinator")),
+            error.contains(&format!(
+                "synchronize the clocks on {PEER} and the coordinator"
+            )),
             "{error}"
         );
-        assert!(error.contains(&format!("run access --host {PEER} --refresh")), "{error}");
+        assert!(
+            error.contains(&format!("run access --host {PEER} --refresh")),
+            "{error}"
+        );
     }
 }
 
