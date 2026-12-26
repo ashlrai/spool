@@ -417,18 +417,17 @@ def linux_memory(raw):
 
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
-    levels = {}
+    some = 0
     for line in text_lines(raw):
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
             percentage = optional(float, parts[1][6:])
             if percentage is not None and 0 <= percentage <= 100:
-                levels[parts[0]] = percentage
+                if parts[0] == "some":
+                    some = percentage
                 if parts[0] == "full" and percentage >= 1:
                     return "critical"
-    if levels.get("some", 0) >= 1:
-        return "elevated"
-    return "unknown"
+    return "elevated" if some >= 1 else "unknown"
 
 
 class Linux:
