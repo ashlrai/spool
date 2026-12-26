@@ -114,30 +114,27 @@ class Whole:
         if not spans:
             return data
         if all(left[2] <= right[1] for left, right in zip(spans, spans[1:])):
-            out, at = [], 0
-            for _, start, end, form in spans:
-                out += [data[at:start], replace(form)]
-                at = end
-            out.append(data[at:])
-            return b"".join(out)
-        used = bytearray(len(data))
-        chosen = []
-        pending = list(spans)
-        heapq.heapify(pending)
-        while pending:
-            _, start, end, form = heapq.heappop(pending)
-            free = used.find(b"\x01", start, end)
-            if free < 0:
-                used[start:end] = b"\x01" * (end - start)
-                chosen.append((start, end, form))
-                continue
-            for stop in range(free, start, -1):
-                piece = form[:stop - start]
-                if piece in self.rank:
-                    heapq.heappush(pending, (self.rank[piece], start, stop, piece))
-                    break
+            chosen = [(start, end, form) for _, start, end, form in spans]
+        else:
+            used = bytearray(len(data))
+            chosen = []
+            pending = list(spans)
+            heapq.heapify(pending)
+            while pending:
+                _, start, end, form = heapq.heappop(pending)
+                free = used.find(b"\x01", start, end)
+                if free < 0:
+                    used[start:end] = b"\x01" * (end - start)
+                    chosen.append((start, end, form))
+                    continue
+                for stop in range(free, start, -1):
+                    piece = form[:stop - start]
+                    if piece in self.rank:
+                        heapq.heappush(pending, (self.rank[piece], start, stop, piece))
+                        break
+            chosen.sort()
         out, at = [], 0
-        for start, end, form in sorted(chosen):
+        for start, end, form in chosen:
             out += [data[at:start], replace(form)]
             at = end
         out.append(data[at:])
