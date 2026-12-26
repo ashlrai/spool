@@ -219,17 +219,14 @@ impl Challenge {
     }
 
     fn change(self) -> &'static str {
-        const TEXT: [&str; 8] = [
-            "Add one shared unit",
-            "Occupy B's only slot",
-            "Change a second file",
-            "Add one credit unit for A",
-            "Add one shared unit",
-            "Delay B's credit expiry by one second",
-            "Add one minute to each try of A",
-            "Add one shared unit",
-        ];
-        TEXT[self.rule as usize]
+        match self.rule {
+            Alias | Pause | Weekly => "Add one shared unit",
+            Busy => "Occupy B's only slot",
+            Checks => "Change a second file",
+            Grant => "Add one credit unit for A",
+            Tie => "Delay B's credit expiry by one second",
+            Turn => "Add one minute to each try of A",
+        }
     }
 
     fn counts(self) -> [String; 2] {
