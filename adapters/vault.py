@@ -355,7 +355,7 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
             if self.started:
                 return
-            if isinstance(error, socket.timeout):
+            if isinstance(error, socket.timeout) and self.sent:
                 # The request may have arrived, so asking again could repeat work.
                 self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
             elif self.sent:

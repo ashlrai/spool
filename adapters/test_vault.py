@@ -1308,6 +1308,19 @@ class VaultTests(unittest.TestCase):
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
         self.assertFalse(self.mark.exists())
 
+    def test_a_connection_timeout_says_nothing_was_sent(self):
+        class Down(http.client.HTTPConnection):
+            def connect(self):
+                raise socket.timeout
+
+        with patch.object(vault, "connect", Down):
+            reply = self.ask(method="POST", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("so nothing was sent; check the network and try again", error)
+        self.assertNotIn("may still have acted", error)
+        self.assertFalse(self.mark.exists())
+
     def test_a_service_that_never_answers_is_not_called_unreachable(self):
         with socket.create_server(("127.0.0.1", 0)) as silent:
             there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
