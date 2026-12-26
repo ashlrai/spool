@@ -254,7 +254,8 @@ def codex_inventory(data, now):
 def agy_groups(data, wanted=None, *, inventory=False):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(data.get("disabled", False) is False)
-    require(type(data["num_turns"]) is int and data["num_turns"] == 0)
+    turns = data["num_turns"]
+    require(type(turns) is int and turns == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
     require(command.get("disabled", False) is False)

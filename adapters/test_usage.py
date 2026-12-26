@@ -1796,6 +1796,20 @@ print(json.dumps(%r))
         )
         self.reject(data, *AGY)
 
+    def test_agy_reads_each_turn_count_once(self):
+        reads = []
+
+        class Report(dict):
+            def __getitem__(self, key):
+                if key == "num_turns":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        for _ in range(64):
+            data = Report(agy())
+            self.assertEqual(usage.agy_groups(data), data["command"]["data"]["groups"])
+        self.assertEqual(reads, ["num_turns"] * 64)
+
     def test_agy_group_names_are_folded_once_each(self):
         folds = []
 
