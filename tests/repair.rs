@@ -907,7 +907,10 @@ fn one_refusal_names_all_duplicate_repair_resources() {
     let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
     pool["resources"]["backup"] = pool["resources"]["rule"].clone();
     r.write("pool.json", &pool.to_string());
-    let refused = r.repair(&["--resource", "backup,rule,backup", "--resource", "rule"], 2);
+    let refused = r.repair(
+        &["--resource", "backup,rule,backup", "--resource", "rule"],
+        2,
+    );
     let error = refused["error"].as_str().unwrap();
     for id in ["backup", "rule"] {
         assert_eq!(error.matches(id).count(), 1, "{error}");
