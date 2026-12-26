@@ -408,14 +408,21 @@
     <details class="footer-egg">
       <summary aria-label="Discover a hidden note from Spool"><span class="huge" aria-hidden="true">spool</span><span class="small">Pull the thread</span></summary>
       <div class="footer-terminal">
-        <div class="views" role="group" aria-label="Factory stations">
-          <input type="radio" name="sf" id="sf-a" checked><label for="sf-a">Assign</label>
-          <input type="radio" name="sf" id="sf-v"><label for="sf-v">Verify</label>
-          <input type="radio" name="sf" id="sf-s"><label for="sf-s">Ship</label>
-        </div>
-        <div class="sf-art" aria-hidden="true"><b></b></div>
-        <p>SF // SOFTWARE FACTORY. San Francisco: brief, assign, verify evidence, ship, reuse.</p>
-        <p>V(T) = sum of fixed weights, one per verified outcome by T. Measure per hour and dollar; reassign.</p>
+        <pre aria-hidden="true">      ....           ....
+    +######+.     .+######+
+  .###+..+###+   +##++..+###.
+ .##+      .##+ +##.      +##.
+ +#+        .##+##.        +#+
+ ##.         .###.         .##
+ ##.         .###.         .##
+ +#+        .##+##.        +#+
+ .##+      .##+ +##.      +##.
+  .###+..++##+   +###+..+###.
+    +######+.     .+######+
+      ....           ....</pre>
+        <p><strong>SF = software factories.</strong> A nod to San Francisco.</p>
+        <p class="sf-equation" role="math" aria-label="Weighted sum of accepted, valid outcomes">V(x,T) = ∑<sub>i∈U</sub> w<sub>i</sub>A<sub>i</sub>(x,T)L<sub>i</sub>(T)</p>
+        <p>Count weighted outcomes once, if accepted and still valid. Points per hour and observed dollar. <a href="/docs/verification-principle">The verification principle</a>.</p>
       </div>
     </details>
   </footer>
