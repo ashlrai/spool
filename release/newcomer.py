@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -368,12 +369,12 @@ def received(folder):
         path = Path(folder) / system / "result.json"
         try:
             try:
-                path.lstat()
+                meta = path.lstat()
             except (FileNotFoundError, NotADirectoryError):
                 continue
             if path.resolve() != root / system / "result.json":
                 raise ValueError("points to another file")
-            if not path.is_file():
+            if not stat.S_ISREG(meta.st_mode):
                 raise ValueError("not a regular file")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)

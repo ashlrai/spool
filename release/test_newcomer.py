@@ -290,6 +290,26 @@ class IssueTests(unittest.TestCase):
             self.assertEqual([path for path in checks if path.name == "result.json"],
                              [Path(room) / system / "result.json" for system in newcomer.SYSTEMS])
 
+    def test_result_file_types_are_not_checked_again(self):
+        row = {"system": FEDORA, "failed": {}}
+        checks = []
+        real_is_file = Path.is_file
+
+        def is_file(path):
+            checks.append(path)
+            return real_is_file(path)
+
+        with tempfile.TemporaryDirectory() as room:
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            other = Path(room) / DEBIAN
+            other.mkdir()
+            (other / "result.json").mkdir()
+            with patch.object(Path, "is_file", is_file), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(list(newcomer.received(room)), [row])
+        self.assertEqual(checks, [])
+
     def test_a_result_cannot_speak_for_another_system(self):
         row = {"system": FEDORA, "failed": {}}
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
