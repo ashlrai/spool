@@ -310,6 +310,22 @@ class DesktopTests(unittest.TestCase):
             "No display reading. The macOS reader's output could not be read. Try again.\n",
         )
 
+    def test_fragmented_helper_output_appends_each_byte_once(self):
+        payload = json.dumps([WEEK]).encode().ljust(512)
+        appended = []
+
+        class Buffer(bytearray):
+            def extend(self, chunk):
+                appended.append(len(chunk))
+                super().extend(chunk)
+
+        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
+        with patch("desktop.bytearray", Buffer, create=True):
+            self.assertEqual(desktop.read_rows(), [WEEK])
+        self.assertEqual(appended, [1] * 512)
+        self.assertEqual(self.read.call_count, 513)
+        self.killpg.assert_not_called()
+
     def test_fragmented_helper_output_is_read_to_end(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]

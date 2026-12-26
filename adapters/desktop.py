@@ -142,7 +142,7 @@ def read_rows():
             )
         TOOLS_READY = True
         require(code == 0)
-        raw = b""
+        raw = bytearray()
         deadline = time.monotonic() + 15
         while len(raw) <= 512:
             ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
@@ -157,7 +157,7 @@ def read_rows():
                 )
             if not chunk:
                 break
-            raw += chunk
+            raw.extend(chunk)
         if len(raw) > 512:
             stop()
             # Oversized helper output is a desktop.swift problem, not a panel problem.
