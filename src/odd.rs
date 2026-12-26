@@ -374,7 +374,9 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         reader_refused.store(matches!(&result, Ok(Err(_))), Ordering::Release);
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read))));
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || drop(read),
+            )));
         }));
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result.ok()))
             .ok()
