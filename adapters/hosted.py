@@ -367,9 +367,8 @@ def api(host, name, method, path, body=None, headers=None):
 def pull_request(items, field, remote):
     if not isinstance(items, list) or not items:
         return
-    own = repository(remote).casefold()
     base = "https://github.com/"
-    expected = own + "/pull/"
+    expected = repository(remote).casefold() + "/pull/"
     end = len(base) + len(expected)
     for item in items:
         link = item.get(field) if isinstance(item, dict) else None
