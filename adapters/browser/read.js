@@ -194,15 +194,25 @@ function readDashboard(source, account, labels, offers) {
       /^(?:(?:go to )?(?:next|prev(?:ious)?|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
   }
 
+  const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
+
   function matchesAccount(table) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
-    const controls = document.querySelectorAll(table ? button + ',a[href],[role="link"]' : button);
-    if (controls.length > 64) return false;
+    const control = table ? button + ',a[href],[role="link"]' : button;
+    const paging = '[aria-label*="pagination" i],a[rel]';
+    const controls = new Set(document.querySelectorAll(table ? control + "," + paging : control));
+    let controlCount = 0;
     let count = 0;
     const owners = new Map();
     for (const b of controls) {
+      const isPaging = table && b.matches(paging);
+      const isControl = !table || !isPaging || b.matches(control);
+      if (isControl && ++controlCount > 64) return false;
+      if (isPaging && rendered(b) &&
+          (b.matches('[aria-label*="pagination" i]') || pageLink(b))) return false;
+      if (!isControl) continue;
       const container = b.closest("form,table");
       if (!container) {
         if (!rendered(b)) continue;
@@ -280,11 +290,8 @@ function readDashboard(source, account, labels, offers) {
     if (columns !== null && columns !== String(headers.length)) return null;
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
     if (index !== null && index !== "1") return null;
-    const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
     if (!matchesAccount(table) || table.closest('[aria-busy="true"]') ||
-        table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]') ||
-        [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
-          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el)))) return null;
+        table.querySelector(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]')) return null;
     const rows = [];
     const seen = new Set();
     const deadlines = new Set();

@@ -589,6 +589,20 @@ test("hidden subtrees and visible ancestors are checked once per read", () => {
   assert.equal(checks, 1);
 });
 
+test("billing scans the page once for account controls and pagination", () => {
+  const probe = button("Nav");
+  let scans = 0;
+  const query = probe.querySelectorAll;
+  probe.querySelectorAll = function (selector) {
+    if (selector.includes("button") || selector.includes("pagination")) scans++;
+    return query.call(this, selector);
+  };
+  const links = Array.from({ length: 20 }, (_, i) =>
+    element("a", { href: "#help-" + i, rel: "help" }, [], "Help " + i));
+  assert.deepEqual(run("openai", [button(), probe, table(), ...links]), [credit]);
+  assert.equal(scans, 1);
+});
+
 test("billing measures rel links once across account and pagination checks", () => {
   let rects = 0;
   const links = Array.from({ length: 20 }, (_, i) => {
