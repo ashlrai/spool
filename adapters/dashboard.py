@@ -469,6 +469,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 require(now < end <= now + 7 * 86400)
                 bps = claude_meter(value)
         else:
+            require(source == "anthropic" or grant is None)
             if account is not None:
                 require_text(account, compact=True)
                 evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}

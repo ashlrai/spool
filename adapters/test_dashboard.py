@@ -1937,3 +1937,14 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(OSError):
             D["main"]()
         load.assert_not_called()
+
+    def test_openai_normalize_rejects_grant_names(self):
+        rows = [["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]]
+        result = D["normalize"](
+            "openai", rows, ZONE, NOW, ["credit=grant"], account="Example"
+        )
+        self.assertEqual(result["windows"]["grant"]["remaining_bps"], 4500)
+        with self.assertRaises(ValueError):
+            D["normalize"](
+                "openai", rows, ZONE, NOW, ["credit=grant"], "Promo", "Example"
+            )
