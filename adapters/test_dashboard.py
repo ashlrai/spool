@@ -1692,3 +1692,16 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["win_1"]["remaining_bps"], 9916)
         self.assertEqual(len(calls), 21)
         self.assertEqual(calls.count("$120"), 1)
+
+    def test_output_suppression_failure_does_not_blame_visible_py(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        load = mock.Mock()
+        with mock.patch.object(D["fcntl"], "fcntl", side_effect=OSError(24, "too many open files")), \
+                mock.patch.object(D["runpy"], "run_path", load), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(OSError):
+            D["main"]()
+        load.assert_not_called()

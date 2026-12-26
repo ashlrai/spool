@@ -513,14 +513,14 @@ def main():
             "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
             "digits, '_' or '-' (weekly=WINDOW for grok, credit=WINDOW for anthropic and openai)"
         )
-    try:
-        with discard_output():
+    with discard_output():
+        try:
             capture = runpy.run_path(str(Path(__file__).resolve().with_name("visible.py")))[
                 "capture_dashboard"
             ]
-        require(callable(capture))
-    except (Exception, SystemExit):
-        raise ReaderUnavailable() from None
+            require(callable(capture))
+        except (Exception, SystemExit):
+            raise ReaderUnavailable() from None
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
     with discard_output():
