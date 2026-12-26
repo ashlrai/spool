@@ -1850,6 +1850,7 @@ fn starting_and_stopping_many_commands_batches_record_writes() {
     let finished = &place.events("finished")[0];
     let writes = finished["record_writes"].as_u64().unwrap();
     assert!(writes <= 4, "writes={writes}: {finished}");
+    assert_eq!(finished["order_checks"], 20, "{finished}");
     place.end();
 }
 

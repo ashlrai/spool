@@ -919,6 +919,7 @@ struct Keeper<'a> {
     reads: u64,
     writes: u64,
     stop_checks: u64,
+    order_checks: usize,
 }
 
 impl<'a> Keeper<'a> {
@@ -932,6 +933,7 @@ impl<'a> Keeper<'a> {
             reads: 1,
             writes: 0,
             stop_checks: 0,
+            order_checks: 0,
         }
     }
     fn log(&self, row: Value) {
@@ -1043,7 +1045,7 @@ impl<'a> Keeper<'a> {
                 if self.book.wanted().next().is_none() {
                     let _ = fs::remove_file(&self.record);
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
-                    self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "record_writes":self.writes, "stop_checks":self.stop_checks}));
+                    self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "record_writes":self.writes, "stop_checks":self.stop_checks, "order_checks":self.order_checks}));
                     drop(life);
                     entry.unload();
                     return Ok(Value::Null);
@@ -1146,9 +1148,12 @@ impl<'a> Keeper<'a> {
             let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
             // One without an end of its own goes on until the others are done.
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
+            self.order_checks = self.order_checks.max(runs.len());
             for (name, run) in &mut runs {
-                let same = |(id, kept): (&String, &Kept)| id == name && kept.order == run.order;
-                if last || !self.book.wanted().any(same) {
+                let same = self.book.commands.get(name).is_some_and(|kept| {
+                    !kept.stopped && kept.order == run.order
+                });
+                if last || !same {
                     run.child.stdin = None;
                 }
             }
