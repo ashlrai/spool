@@ -1068,6 +1068,13 @@ class VaultTests(unittest.TestCase):
         self.assertIn(b"c2stcmVhbD8-Pw==", forms)
         self.assertIn(b"c2stcmVhbD8-Pw", forms)
 
+    def test_each_json_encoding_is_built_once_per_key(self):
+        with patch.object(vault.json, "dumps", wraps=json.dumps) as dumps:
+            forms = vault.forms("sk/é".encode())
+        self.assertEqual(dumps.call_count, 2)
+        self.assertIn(b"sk\\/\\u00e9", forms)
+        self.assertIn("sk\\/é".encode(), forms)
+
     def test_key_encodings_are_built_once_for_the_keys(self):
         n = 0
         real = vault.forms
