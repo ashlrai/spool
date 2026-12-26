@@ -519,6 +519,10 @@ fn a_free_reset_is_shown_until_it_is_used_or_ends() {
     assert_eq!(e.free_reset(&sha, 1199), shown);
     assert_eq!(e.free_reset(&sha, 1200), None);
     assert_eq!(e.free_reset("another", 100), None);
+    let mut renewed = e.clone();
+    renewed.reset_at = 150;
+    assert_eq!(renewed.free_reset(&sha, 149), shown);
+    assert_eq!(renewed.free_reset(&sha, 150), None);
     l.claude_offer = Some(e.clone());
     let usage = meter::snapshot(&p, &l, 100, Map::new()).unwrap();
     let list = crate::holdings::list(
