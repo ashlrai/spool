@@ -218,6 +218,9 @@ def setup(worker_sha256, expected, payload_hex):
             for part in ("/", *parts[1:-1]):
                 parent = os.open(part, flags, dir_fd=parent)
                 handles.callback(os.close, parent)
+                info = os.fstat(parent)
+                require(info.st_uid in (0, os.geteuid()))
+                require(not info.st_mode & 0o022 or info.st_mode & 0o1000)
             root, root_id = directory(parts[-1], parent)
         except FileNotFoundError:
             require(lookup(None, home) is not None)

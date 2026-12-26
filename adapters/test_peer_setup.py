@@ -327,6 +327,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(set(outside.iterdir()), {place})
         self.assertFalse((self.home / "spool-home").exists())
 
+    def test_a_writable_ancestor_cannot_redirect_home(self):
+        shared = self.home / "shared"
+        place = shared / "place"
+        decoy = shared / "decoy"
+        place.mkdir(parents=True)
+        decoy.mkdir()
+        os.chmod(place, 0o700)
+        os.chmod(decoy, 0o700)
+        os.chmod(shared, 0o777)
+        moved = shared / "moved"
+        place.rename(moved)
+        decoy.rename(place)
+        with patch.dict(os.environ, {"HOME": str(place)}):
+            self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(list(place.iterdir()), [])
+
     def test_home_under_a_traverse_only_ancestor_can_be_used(self):
         if os.geteuid() == 0:
             self.skipTest("root bypasses folder permissions")
