@@ -361,10 +361,7 @@ impl Options {
         let mut hints = Map::new();
         let mut duplicate_hints = BTreeSet::new();
         for hint in &self.hint {
-            let (id, text) = hint
-                .split_once('=')
-                .filter(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
-                .with_context(|| format!("expected --hint ID=TEXT: {hint:?}"))?;
+            let (id, text) = hint.split_once('=').unwrap();
             if hints.insert(id.into(), text.into()).is_some() {
                 duplicate_hints.insert(id);
             }
