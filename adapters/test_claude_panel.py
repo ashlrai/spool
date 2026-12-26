@@ -221,7 +221,10 @@ do {
 }
 let missingBehind = panelFailure(["--behind","--reload"], PanelError.pageMissing)
 precondition(missingBehind.contains("No active Chrome tab") && missingBehind.contains("--open --reload") && missingBehind.contains("instead of `--behind --reload`"))
-precondition(panelFailure(["--grok","--reload"], PanelError.pageMissing).contains("https://grok.com/dashboard/usage"))
+let missingGrok = panelFailure(["--grok","--reload"], PanelError.pageMissing)
+precondition(missingGrok.contains("https://grok.com/dashboard/usage"))
+precondition(missingGrok.contains("insert `--open` immediately before `--reload`"))
+precondition(missingGrok.contains("add `--open-usage` to the same `--refresh` command"))
 precondition(panelFailure(["--grant","anthropic","--reload"], PanelError.accountMismatch).contains("https://platform.claude.com/spending/billing"))
 // Refresh and open polling compile the tab-lookup AppleScript once per session.
 func descriptor(_ items: [NSAppleEventDescriptor]) -> NSAppleEventDescriptor {
