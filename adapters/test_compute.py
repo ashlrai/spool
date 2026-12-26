@@ -803,6 +803,16 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
 
+    def test_linux_critical_memory_skips_the_pressure_read(self):
+        host = m.Linux.__new__(m.Linux)
+        raw = "MemTotal: 100 kB\nMemAvailable: 1 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+        with patch.object(m, "proc", return_value=raw) as read:
+            for _ in range(3):
+                memory = host.memory()
+                self.assertEqual(memory["memory_pressure"], "critical")
+                self.assertEqual(memory["ram_available_bytes"], 1024)
+        self.assertEqual([call.args for call in read.call_args_list], [("meminfo",)] * 3)
+
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
 

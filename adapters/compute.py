@@ -448,7 +448,7 @@ class Linux:
     def memory(self):
         values = optional(lambda: linux_memory(proc("meminfo"))) or linux_memory("")
         signal = memory_signal(values["ram_total_bytes"], values["ram_available_bytes"])
-        stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
+        stalls = optional(lambda: linux_stalls(proc("pressure/memory"))) if signal != "critical" else None
         values["memory_pressure"] = strongest(signal, stalls or "unknown")
         return values
 
