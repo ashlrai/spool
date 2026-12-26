@@ -1887,6 +1887,7 @@ fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
         "https://github.com:notaport/releases",
         "https://github.com:/releases",
         "https://github.com:0/ollama/ollama/releases",
+        "https://github.com:8443/ollama/ollama/releases",
         "https://github.com:65536/ollama/ollama/releases",
     ] {
         let f = Factory::new();

@@ -623,7 +623,7 @@ fn host(url: &str) -> Option<&str> {
     let (host, valid_port) = match authority.split_once(':') {
         Some((host, port)) => (
             host,
-            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0),
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>() == Ok(443),
         ),
         None => (authority, true),
     };
