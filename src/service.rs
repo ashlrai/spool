@@ -270,7 +270,7 @@ impl Kept {
 
     /// The same for a person, beside its name.
     fn text(&self, name: &str, wide: usize, alive: bool) -> String {
-        let ago = |at: Option<u64>| countdown(now().saturating_sub(at.unwrap_or(0)).max(1));
+        let ago = |at: u64| countdown(now().saturating_sub(at).max(1));
         let next = match self.delay() {
             Some(left) => format!("starts again in {}", countdown(left)),
             None => "starts again with the next round".into(),
@@ -278,12 +278,17 @@ impl Kept {
         let mut lines = vec![match self.status(alive) {
             "off" => "does not run".into(),
             "stopping" => "finishes what it began, then stays off".into(),
-            "running" => format!("running for {}", ago(self.since)),
-            "failed" => format!("failed {} ago, {next}", ago(self.ended_at)),
+            "running" => format!("running for {}", ago(self.since.unwrap_or(0))),
+            "failed" => match self.ended_at {
+                Some(at) => format!("failed {} ago, {next}", ago(at)),
+                None => format!("failed, {next}"),
+            },
             _ if self.after => "starts once the one before it has finished".into(),
             _ if self.error.is_some() => format!("waits, because one runs here already, {next}"),
-            _ if self.ended_at.is_some() => format!("ended {} ago, {next}", ago(self.ended_at)),
-            _ => "waits for its start".into(),
+            _ => match self.ended_at {
+                Some(at) => format!("ended {} ago, {next}", ago(at)),
+                None => "waits for its start".into(),
+            },
         }];
         match self.starts {
             0 => {}

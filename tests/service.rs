@@ -2500,3 +2500,22 @@ fn a_large_saved_start_time_does_not_overflow() {
     assert_eq!(row["since"], json!(u64::MAX), "{row}");
     place.end();
 }
+
+#[test]
+fn a_failed_command_without_an_end_time_does_not_invent_its_age() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],"error":"cannot find missing.json"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert!(
+        says(&status, "summary", "failed, starts again with the next round"),
+        "{status}"
+    );
+    assert!(!says(&status, "summary", "ago"), "{status}");
+}
