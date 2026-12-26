@@ -1195,6 +1195,19 @@ print(commands[tuple(sys.argv[2:])])
         run.assert_called_once()
         scan.assert_not_called()
 
+    def test_a_plain_home_skips_path_parsing(self):
+        if grok.WINDOWS:
+            self.skipTest("the SYSTEMROOT check parses a path")
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / "grok")),
+            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{}"]),
+            patch("grok.local_scan", return_value=True),
+            patch("grok.Path", wraps=Path) as path,
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual(result["usage"], "unrecognized")
+        path.assert_not_called()
+
     def test_userprofile_outranks_home_on_windows(self):
         shadow = self.root / "shadow"
         shadow.mkdir()

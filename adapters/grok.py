@@ -343,7 +343,8 @@ def inventory(usage):
             homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
             home = next((
                 path for path in homes
-                if path and os.path.isabs(path) and os.pardir not in Path(path).parts
+                if path and os.path.isabs(path)
+                and (os.pardir not in path or os.pardir not in Path(path).parts)
                 and os.path.isdir(path)
             ), None)
             if not home:
