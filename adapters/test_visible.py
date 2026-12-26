@@ -1198,7 +1198,7 @@ const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38%
 const card = (name, reset) => node("", node(name), meter(), node(reset));
 let panel, loading = false;
 function project(...cards) {
-    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const visible = e => !e.hidden, clean = s => s.trim(), text = e => e.text, rows = [];
     panel = node("", node("", ...cards));
     node("", panel).busy = loading;
     const meters = panel.querySelectorAll;
@@ -1217,6 +1217,11 @@ if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM"))
 if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
 loading = true;
 if (project(week()) !== "") process.exit(5);
+loading = false;
+// A hidden meter must not leave a partial dashboard reading.
+const hidden = card("24-hour limit", "Resets Monday 3:30 PM");
+hidden.kids[1].hidden = true;
+if (project(week(), hidden) !== "") process.exit(6);
 """
         self.node(harness, visible._METERS)
 
