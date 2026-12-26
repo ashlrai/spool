@@ -182,6 +182,14 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/mismatched-ports":
+            self.send_response(302)
+            host = self.headers["Host"]
+            self.send_header("Location", f"http://{host}:443/next")
+            self.send_header("Link", f'<https://{host}:80/x>; rel="next"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path in ("/moved", "/renamed"):
             self.send_response(302)
             host = self.headers["Host"]
@@ -1052,6 +1060,13 @@ class VaultTests(unittest.TestCase):
         # Another port is another service.
         self.assertEqual(
             reply.headers["Link"], f'<{here}/x>; rel="next", <https://api.other.dev:8443/x>; rel="last"')
+
+    def test_a_moved_page_with_a_mismatched_scheme_port_is_not_rewritten(self):
+        there = lambda _: http.client.HTTPConnection(self.host, timeout=10)
+        with patch.object(vault, "connect", there):
+            reply = self.ask("/api.other.dev/mismatched-ports", Authorization="spool-other")
+        self.assertEqual(reply.headers["Location"], "http://api.other.dev:443/next")
+        self.assertEqual(reply.headers["Link"], '<https://api.other.dev:80/x>; rel="next"')
 
     def test_a_query_may_follow_the_host_without_a_slash(self):
         reply = self.ask(f"/{self.host}?page=2", Authorization=TICKET)

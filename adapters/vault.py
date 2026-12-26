@@ -546,7 +546,8 @@ class Door(BaseHTTPRequestHandler):
                 # Stay on this path while the service moves or continues a page.
                 if there is None:
                     here = f"http://{self.headers['Host']}/{host}"
-                    there = re.compile(rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))", re.I)
+                    escaped = re.escape(host)
+                    there = re.compile(rf"(^|<)(?:(?:http://{escaped}(?::80)?|https://{escaped}(?::443)?|//{escaped})(?=[/?#>]|$)|(?=/(?!/)))", re.I)
                 value = there.sub(rf"\g<1>{here}", value)
             kept.append((name, value))
         raw = [
