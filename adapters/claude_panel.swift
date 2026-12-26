@@ -472,10 +472,11 @@ func grantRows<Element: Equatable>(
         let rows = try items(table,"AXRows")
         guard let header = rows.first, field(header,"AXRole") == "AXRow" else { continue }
         let cells = try items(header)
-        guard cells.count == headings.count, field(cells[0],"AXRole") == "AXCell",
+        guard !cells.isEmpty, field(cells[0],"AXRole") == "AXCell",
               let firstLeaves = try Optional(items(cells[0])), let start = firstLeaves.first, field(start,"AXRole") == "AXStaticText",
               try value(start) == headings[0] else { continue }
         // A matching first column with a changed layout is ambiguous.
+        try check(cells.count == headings.count)
         for (index,cell) in cells.enumerated() {
             try verifyCell(cell,0,index)
             var leaves = firstLeaves
