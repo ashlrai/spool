@@ -1064,6 +1064,20 @@ fn an_interrupted_sign_in_clear_keeps_the_newer_expiry() {
 }
 
 #[test]
+fn an_empty_sign_in_scan_skips_the_pool_hash() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    for refresh in [false, true] {
+        assert!(access::scan(&pool, Path::new(""), &[], refresh).is_empty());
+    }
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
 fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pool = spec::Pool::default();

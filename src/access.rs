@@ -222,6 +222,9 @@ pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
 }
 
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
+    if hosts.is_empty() {
+        return Map::new();
+    }
     scan_with_hash(pool, state, hosts, refresh, hash(pool).ok().as_deref())
 }
 
