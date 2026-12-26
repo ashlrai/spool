@@ -738,6 +738,24 @@ test("loaded tab waits wake on stop or tab loss and stay within the capture dead
   assert.equal(capped.sent[0].payload.observed_at, 2_000_000_015);
 });
 
+test("a completed Claude redirect wakes a read even without a loading event", async () => {
+  const w = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 2) return;
+      wait(100).then(() => {
+        tab.url = redirect;
+        chrome.tabs.onUpdated.fire(tab.id, { url: redirect }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.reads.map(({ target }) => target.frameIds ? "frame" : "document"),
+    ["frame", "document", "frame", "document"]);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("in-flight page reads wake on stop, tab loss, or allowed redirect", async () => {
   const taken = worker({
     read: ({ tab, chrome, wait, n }) => {
