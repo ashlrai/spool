@@ -151,6 +151,9 @@ def codex_start(args, job):
             for event in codex_events(old, "thread.started"):
                 return started("codex", codex_note_thread(path, event))
         raise
+    except OSError as failed:
+        raise Refused(f"The Codex job log could not be created: {failed.strerror or failed}. "
+                      "Check that Spool can write to the log folder.") from None
     with log:
         try:
             codex_mark(path).unlink(missing_ok=True)
