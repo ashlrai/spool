@@ -437,6 +437,8 @@ fn a_free_reset_is_shown_until_it_is_used_or_ends() {
     let mut e = decide(&p, &mut l, &view, 100, true).unwrap();
     let sha = hash(&p).unwrap();
     let shown = Some(json!({"use_by":1200,"read_at":100}));
+    assert_eq!(e.free_reset(&sha, 99), None);
+    assert_eq!(e.free_reset(&sha, 100), shown);
     assert_eq!(e.free_reset(&sha, 1199), shown);
     assert_eq!(e.free_reset(&sha, 1200), None);
     assert_eq!(e.free_reset("another", 100), None);
