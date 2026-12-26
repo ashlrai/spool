@@ -650,6 +650,21 @@ class Readiness(unittest.TestCase):
                 access.environment(self.root, False)
         self.assertEqual(len(joins), 1)
 
+    def test_unchanged_search_paths_validate_folder_names_once(self):
+        conversions = []
+
+        class Folder(str):
+            def __str__(self):
+                conversions.append(self)
+                return super().__str__()
+
+        folders = tuple(str(self.root / f"folder{i}") for i in range(20))
+        search = tuple(map(Folder, folders))
+        expected = os.pathsep.join(folders)
+        for _ in range(20):
+            self.assertEqual(access.join_search_path(search), expected)
+        self.assertEqual(len(conversions), 40)
+
     def test_path_separator_in_a_directory_cannot_add_a_search_folder(self):
         folder = self.root / ("trusted" + os.pathsep + ".")
         with patch.object(access, "SEARCH", (folder,)):
