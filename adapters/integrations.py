@@ -476,7 +476,8 @@ def server(child, found):
 
 
 def run_cli(command, cwd, env, deadline, found=None):
-    require(time.monotonic() < deadline)
+    if time.monotonic() >= deadline:
+        raise FutureTimeout()
     child = subprocess.Popen(
         command,
         cwd=cwd,

@@ -1697,8 +1697,17 @@ class Integrations(unittest.TestCase):
                 scan.run_cli(
                     [*command, "import time; time.sleep(30)"], cwd, {}, time.monotonic() + 0.2
                 )
-            with self.assertRaises(ValueError):
+            with self.assertRaises(FutureTimeout):
                 scan.run_cli(command, cwd, {}, time.monotonic() - 1)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_exhausted_cli_budget_is_timed_out_without_starting_a_process(self):
+        with patch("integrations.subprocess.Popen") as spawn:
+            result = scan.scan(
+                "claude", "/binary", ["claude_plugins"], scan.time.monotonic() - 1
+            )
+        self.assertEqual(result["claude_plugins"], scan.source("timed_out"))
+        spawn.assert_not_called()
 
     def test_timed_out_cli_is_killed_without_grace_period(self):
         with tempfile.TemporaryDirectory() as cwd:
