@@ -111,9 +111,10 @@ def open_flags():
     )
 
 
-def fingerprint(path, collect=None):
+def fingerprint(path, collect=None, before=None):
     digest = hashlib.sha256()
-    before = stamp(path)
+    if before is None:
+        before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
     fd = os.open(path, open_flags())
     with os.fdopen(fd, "rb") as stream:
@@ -269,7 +270,7 @@ class Mission:
                     mark = stamp(path)
                     require(mark[2] <= remaining and mark[5] == 1)
                     if path not in self.cache or self.cache[path][0] != mark:
-                        entry = fingerprint(path)
+                        entry = fingerprint(path, None, mark)
                         require(entry[0][5] == 1)
                         updates[path] = entry
                     else:

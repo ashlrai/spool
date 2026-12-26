@@ -876,6 +876,28 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
         )
 
+    def test_hashing_a_changed_source_does_not_repeat_the_first_stat(self):
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        self.source.write_text("changed")
+        events = []
+        real_stamp = watch.stamp
+        real_open = os.open
+
+        def stamp_counting(path):
+            events.append("stamp")
+            return real_stamp(path)
+
+        def open_counting(path, flags, *args, **kwargs):
+            events.append("open")
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(watch, "stamp", stamp_counting), patch.object(
+            watch.os, "open", open_counting
+        ):
+            self.assertIsNotNone(mission.sample({}))
+        self.assertEqual(events, ["stamp", "open", "stamp"])
+
     def test_missions_sharing_a_source_stat_it_once_per_tick(self):
         extra = []
         for i in range(14):
@@ -891,8 +913,8 @@ class WatchTests(unittest.TestCase):
             ) as stat:
                 with self.assertRaises(StopIteration):
                     watch.main()
-        # 3 startup stamps + 30 on submit tick + 1 per idle tick across 100 idle ticks.
-        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.source), 133)
+        # 2 startup stamps + 30 on submit tick + 1 per idle tick across 100 idle ticks.
+        self.assertEqual([c.args[0] for c in stat.call_args_list].count(self.source), 132)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 15
         )
