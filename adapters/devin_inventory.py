@@ -293,7 +293,7 @@ def inventory(included_only=False):
                         "check that it is installed and executable and try again"
                     ) from None
                 # An old version can end its help with an error. That is no reason to stop.
-                if result.returncode != 0 and args != ("--help",):
+                if result.returncode < 0 or (result.returncode != 0 and args != ("--help",)):
                     if result.returncode < 0:
                         raise FailedCommand(
                             f"`devin {' '.join(args[:2])}` was stopped by signal {-result.returncode}; "
