@@ -1867,6 +1867,25 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(stopped.exception.code, message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_rejects_nul_in_home_before_starting_cli(self):
+        getenv = os.getenv
+        bad = str(self.home) + "\x00" + PRIVATE
+        var = "USERPROFILE" if os.name == "nt" else "HOME"
+
+        def environment(name, default=None):
+            return bad if name in ("HOME", "USERPROFILE") else getenv(name, default)
+
+        with (
+            patch.object(devin.os, "getenv", side_effect=environment),
+            self.assertRaises(devin.MissingEnvironment) as stopped,
+        ):
+            devin.inventory()
+        self.assertEqual(
+            str(stopped.exception),
+            f"{var} contains a NUL character; set {var} to a valid absolute path and try again",
+        )
+        self.assertEqual(self.args, [])
+
     def test_inventory_ignores_userprofile_on_posix(self):
         message = "HOME must be set to an absolute path; set HOME and try again"
         for bad in ({}, {"HOME": ""}, {"HOME": "relative"}):

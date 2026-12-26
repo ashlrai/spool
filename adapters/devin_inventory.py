@@ -226,6 +226,10 @@ def inventory(included_only=False):
         for name in names:
             value = os.getenv(name)
             if value and Path(value).is_absolute():
+                if "\x00" in value:
+                    raise MissingEnvironment(
+                        f"{name} contains a NUL character; set {name} to a valid absolute path and try again"
+                    )
                 return value
         raise MissingEnvironment(
             f"{names[0]} must be set to an absolute path; set {names[0]} and try again"
