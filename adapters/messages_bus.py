@@ -81,17 +81,15 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and KEY.fullmatch(row["agent"])
           and isinstance(row["expect"], str) and DIGEST.fullmatch(row["expect"]))
     body = row["text"]
-    ascii_body = None
     check(isinstance(body, str) and len(body) <= 4096 and body
           and not body.isspace()
-          and (len(body) <= 1024 or (ascii_body := body.isascii())
+          and (len(body) <= 1024 or body.isascii()
                or len(body.encode("utf-8", "surrogatepass")) <= 4096)
           and not re.search(INVISIBLE, body))
-    if not (body.isascii() if ascii_body is None else ascii_body):
-        # Printable characters need no category lookup; the rest are looked up once each.
-        if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
-            check(not any(unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
-                          for char in set(char for char in dict.fromkeys(body) if not char.isascii() and not char.isprintable())))
+    # Printable characters need no category lookup; the rest are looked up once each.
+    if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
+        check(not any(unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
+                      for char in set(char for char in dict.fromkeys(body) if not char.isascii() and not char.isprintable())))
     return row
 
 
