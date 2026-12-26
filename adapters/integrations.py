@@ -563,7 +563,7 @@ def inventory(refresh):
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
     }
-    if path:
+    if path is not None:
         jobs[("node_sdks",)] = background(lambda: {"node_sdks": node_sdks(path)})
     else:
         sources["node_sdks"] = source("failed")
@@ -573,7 +573,7 @@ def inventory(refresh):
     ):
         try:
             # An unusable search path fails each CLI without being checked again.
-            require(path)
+            require(path is not None)
             binary = executable(cli, path)
         except Exception:
             sources.update({key: source("failed") for key in keys})

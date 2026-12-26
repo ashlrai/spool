@@ -1233,6 +1233,18 @@ class Integrations(unittest.TestCase):
         for key in ("codex_apps", "codex_plugins", "codex_mcp", "claude_plugins"):
             self.assertEqual(result["sources"][key], scan.source("failed"))
 
+    def test_empty_search_path_is_not_treated_as_no_search_path(self):
+        with (
+            patch("integrations.search_path", return_value=""),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.node_sdks", return_value=scan.sdks(["openai"])) as node,
+            patch("integrations.executable", side_effect=ValueError) as lookup,
+        ):
+            result = scan.inventory(False)
+        node.assert_called_once_with("")
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(result["sources"]["node_sdks"], scan.sdks(["openai"]))
+
     def test_unusable_search_path_is_not_rechecked_for_each_tool(self):
         with (
             patch.dict(os.environ, {"PATH": ""}),
