@@ -1707,6 +1707,21 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(chat.Email.fresh(text), text)
         self.assertEqual(matched.call_count, 0)
 
+    def test_discord_skips_messages_at_or_before_the_cursor(self):
+        now = int(time.time())
+        snow = ((now * 1000 - chat.Discord.epoch) << 22)
+        rows = [dict(id=str(snow), content="seen", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow - 1), content="older", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 1), content="new", author=dict(id=DISCORD["person"])),
+                dict(id=str(snow + 1), content="dup", author=dict(id=DISCORD["person"]))]
+        _, on = through((200, rows))
+        bot = chat.Discord(dict(DISCORD, cursor=str(snow)))
+        bot.room = "55"
+        with on:
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["new"])
+        self.assertEqual(bot.after, snow + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

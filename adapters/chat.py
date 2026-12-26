@@ -320,7 +320,9 @@ class Discord:
             after = start
             stamped = ((int(m["id"]), m) for m in rows)
             for snowflake, m in sorted(stamped, key=lambda pair: pair[0]):
-                after = max(after, snowflake)
+                if snowflake <= after:
+                    continue
+                after = snowflake
                 if m["author"]["id"] == self.person and m.get("content"):
                     found.append(dict(
                         id=m["id"], sender=self.person, chat=room,
