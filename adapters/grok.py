@@ -217,6 +217,8 @@ def local_process(binary, args, cwd, env, deadline, consume):
         )
     except (FileNotFoundError, PermissionError):
         raise Problem("missing") from None
+    except OSError:
+        raise Problem("failed") from None
 
     def read():
         with child.stdout:
