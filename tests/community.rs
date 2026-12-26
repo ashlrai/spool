@@ -1011,7 +1011,11 @@ fn verification_explains_an_unreadable_answer() {
     fs::set_permissions(&fixture, fs::Permissions::from_mode(0o000)).unwrap();
     let mut command = Command::new(&verify[0]);
     support::like_anyone(&mut command);
-    let out = command.current_dir(&work).args(&verify[1..]).output().unwrap();
+    let out = command
+        .current_dir(&work)
+        .args(&verify[1..])
+        .output()
+        .unwrap();
     fs::set_permissions(&fixture, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(out.stdout.is_empty());
