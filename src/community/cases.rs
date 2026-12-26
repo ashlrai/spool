@@ -725,8 +725,10 @@ fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let imports: Vec<_> = (1..=a)
         .map(|k| {
             if k + b <= a {
-                let mut import = b"import ".to_vec();
-                import.extend_from_slice(names[k + b - 1].trim_end_matches(".py").as_bytes());
+                let target = names[k + b - 1].trim_end_matches(".py").as_bytes();
+                let mut import = Vec::with_capacity(b"import ".len() + target.len() + 1);
+                import.extend_from_slice(b"import ");
+                import.extend_from_slice(target);
                 import.push(b'\n');
                 import
             } else {

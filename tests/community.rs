@@ -2873,3 +2873,28 @@ fn weekly_prompts_state_that_a_makes_whole_calls() {
         "{prompt}"
     );
 }
+
+#[test]
+fn changed_file_imports_size_each_buffer_once() {
+    let source = include_str!("../src/community/cases.rs");
+    let imports = source
+        .split_once("let imports: Vec<_> = (1..=a)")
+        .unwrap()
+        .1
+        .split_once("let text = (1..=a)")
+        .unwrap()
+        .0;
+    let undersized = imports.matches(".to_vec()").count();
+    assert_eq!(
+        undersized, 0,
+        "allocated {undersized} undersized import buffers before extending"
+    );
+    let sized = imports.matches("Vec::with_capacity(").count();
+    assert_eq!(sized, 1, "expected one sized import buffer, found {sized}");
+    let tmp = tempfile::tempdir().unwrap();
+    let case = json!({"version":1,"challenge":"checks-50","values":[150,2,99,100]});
+    fs::write(tmp.path().join("case.json"), case.to_string()).unwrap();
+    let record = cli(tmp.path(), &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([50, 100]));
+    assert_eq!(record["evidence"]["after"], json!([100, 50]));
+}
