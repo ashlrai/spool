@@ -2356,6 +2356,42 @@ fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
 }
 
 #[test]
+fn standby_review_dead_primary_does_not_stop_the_standby() {
+    let q = Queue::new();
+    q.add_retry();
+    q.add("hold", &["b"], 1);
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    let mut standby = q
+        .command(&["work", "--coordinator", "standby", "--for-seconds", "20"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    q.wait("hold.started");
+    q.wait("checkpoint-retry.started");
+    let mut primary = q
+        .command(&["work", "--coordinator", "primary"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    q.wait(".spool/queue/stop");
+    fs::write(q.root().join("release-checkpoint-retry"), "").unwrap();
+    let start = Instant::now();
+    while q.json(&["status", "checkpoint-retry"])["status"] != "paused" {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    fs::write(q.root().join("release-hold"), "").unwrap();
+    q.wait("checkpoint-retry.finished");
+    assert!(standby.try_wait().unwrap().is_none());
+    q.json(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    q.status("checkpoint-retry", "verified", 2);
+    assert_eq!(q.calls().matches("checkpoint-retry a\n").count(), 2);
+}
+
+#[test]
 fn a_shift_that_died_in_a_call_leaves_the_reservation_and_its_run_can_be_settled() {
     let q = Queue::new();
     q.add("interrupted", &["a"], 1);

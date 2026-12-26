@@ -1315,12 +1315,34 @@ fn consume(
     let primary = queue.dir.join("primary.lock");
     let mode_path = queue.dir.join("primary-mode.json");
     let own_mode = serde_json::to_value(mode(&opts.permissions, opts.learn))?;
+    let standby = opts.coordinator == Some(Coordinator::Standby);
+    let matching_primary =
+        || -> Result<bool> { Ok(held(&primary) && read::<Value>(&mode_path)? == own_mode) };
     let yields = || -> Result<bool> {
-        if opts.coordinator != Some(Coordinator::Standby) || !held(&primary) {
+        if !standby || !held(&primary) {
             return Ok(false);
         }
         let _edit = queue.edit()?;
-        Ok(held(&primary) && read::<Value>(&mode_path)? == own_mode)
+        matching_primary()
+    };
+    let handback = || -> Result<bool> {
+        if !standby || (!held(&primary) && !queue.stop_says("handback")?) {
+            return Ok(false);
+        }
+        let _edit = queue.edit()?;
+        let requested = matching_primary()?;
+        let stop = queue.dir.join("stop");
+        if queue.stop_says("handback")? {
+            if !requested {
+                fs::remove_file(stop)?;
+            }
+            return Ok(requested);
+        }
+        if requested && !queue.stopping()? {
+            save(&stop, &json!({"checkpoint":true,"handback":true}))?;
+            return Ok(true);
+        }
+        Ok(false)
     };
     // Set once a new shift may have the queue.
     let mut finishing: Option<Finishing> = None;
@@ -1424,6 +1446,10 @@ fn consume(
                         }
                     }
                     match receipt.status {
+                        // A revoked handback can resume a checkpoint in this shift.
+                        Status::Paused
+                            if standby
+                                && receipt.reason.as_deref() == Some("checkpoint_requested") => {}
                         // Retain the pre-dispatch ledger fingerprint. A fresh
                         // reading may have arrived after admission was denied.
                         Status::Paused if timed || !peer_finished => {
@@ -1460,20 +1486,18 @@ fn consume(
                     queue.drain(false, false)?;
                 }
             }
-            if yields()? && !queue.checkpoint_requested()? {
-                let _edit = queue.edit()?;
-                queue.drain(true, false)?;
-            }
+            let handing_back = handback()?;
             let ends = cancelled.load(Ordering::Acquire)
-                || queue.stopping()?
+                || (!handing_back && queue.stopping()?)
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
-            pause = !ends && (pause || timed && !stopping && new());
+            pause = !ends && !handing_back && (pause || timed && !stopping && new());
             stopping = stopping || ends || pause;
-            if stopping && active.is_empty() {
+            if (stopping || handing_back) && active.is_empty() {
+                stopping = true;
                 break;
             }
             if finishing.is_some() {
@@ -1508,7 +1532,7 @@ fn consume(
                 next_scan = Instant::now();
             }
             // An edit can add places, so this also looks while all are busy.
-            if !stopping && Instant::now() >= next_scan && !source.current() {
+            if !stopping && !handing_back && Instant::now() >= next_scan && !source.current() {
                 next_scan = Instant::now() + Duration::from_millis(500);
                 match source.edited() {
                     Ok(None) => {}
@@ -1548,6 +1572,7 @@ fn consume(
             }
             let mut started = false;
             if !stopping
+                && !handing_back
                 && Instant::now() >= next_scan
                 && room(&active) > 0
                 && (!timed || Instant::now() < end)
