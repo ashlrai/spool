@@ -150,10 +150,10 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
             }
         }
     }
-    if let Some(from) = open {
-        if at >= from {
-            return from..text.len();
-        }
+    if let Some(from) = open
+        && at >= from
+    {
+        return from..text.len();
     }
     let stop = |b: &u8| apart(b) || *b == b'"';
     let from = text[..at].iter().rposition(stop).map_or(0, |i| i + 1);
@@ -342,11 +342,11 @@ fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
     for text in valid {
         let text = text.as_ref();
         // Keep every position for seeded picks. Consecutive copies need no hash.
-        if let Some(last) = ranges.last() {
-            if &bytes[last.clone()] == text {
-                ranges.push(last.clone());
-                continue;
-            }
+        if let Some(last) = ranges.last()
+            && &bytes[last.clone()] == text
+        {
+            ranges.push(last.clone());
+            continue;
         }
         let key = fingerprint(text);
         if let Some(&i) = packed.get(&key) {

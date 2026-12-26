@@ -1028,14 +1028,13 @@ pub(crate) fn maintain(
             .iter()
             .filter_map(|f| f.job.as_ref())
             .any(|job| queue.unfinished(job));
-        if !busy {
-            if let Some(f) = news
+        if !busy
+            && let Some(f) = news
                 .findings
                 .iter()
                 .find(|f| f.spool && !f.dismissed && f.job.is_none())
-            {
-                out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
-            }
+        {
+            out["queued"] = improve(pool, state, &f.id, with)?["job"]["id"].clone();
         }
     }
     Ok(out)
