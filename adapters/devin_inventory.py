@@ -349,11 +349,7 @@ def permit(uid, preview=None):
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)
-    require(
-        eligible(report, uid, preview),
-        "Devin could not confirm that the model is free and eligible; "
-        "check the model and its current cost tier and try again",
-    )
+    require(eligible(report, uid, preview))
     return uid, modern
 
 

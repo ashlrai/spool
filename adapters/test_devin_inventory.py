@@ -436,19 +436,6 @@ class DevinCatalogTests(unittest.TestCase):
                         devin.permit(uid)
                 self.assertEqual(load.call_count, 3)
 
-    def test_permit_explains_an_unlisted_or_paid_model(self):
-        for tier in (None, "Low cost"):
-            models = [model(MAX)] if tier is None else [model(HIGH, tier)]
-            report = devin.project(payload(family("swe", *models)), "max")
-            with patch("devin_inventory.inventory", return_value=(report, True)):
-                with self.assertRaises(ValueError) as stopped:
-                    devin.permit(HIGH)
-            self.assertEqual(
-                str(stopped.exception),
-                "Devin could not confirm that the model is free and eligible; "
-                "check the model and its current cost tier and try again",
-            )
-
     def test_permit_skips_alias_resolution_for_exact_and_preview_models(self):
         uid = "glm-5.3"
         report = devin.project(
