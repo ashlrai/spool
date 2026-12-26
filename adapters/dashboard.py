@@ -412,8 +412,11 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             return claude_meter(value)
         today = None
         require(isinstance(rows, (list, tuple)))
+        previous = None
         for row in rows:
-            label = meter_row(row)[0]
+            if row is not previous or not isinstance(row, tuple):
+                label = meter_row(row)[0]
+            previous = row
             if label in mapped:
                 if label in by_label:
                     raise DuplicateMeter(label)

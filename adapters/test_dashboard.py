@@ -1104,6 +1104,23 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(splits, 20)
 
+    def test_repeated_immutable_unmapped_rows_are_validated_once(self):
+        unused = ("Unused", "0% used", "Resets Thursday 6:00 PM")
+        mapped = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        real_meter_row = D["meter_row"]
+        for row, expected in ((unused, 2), (list(unused), 21)):
+            with mock.patch.dict(D["normalize"].__globals__, {
+                "meter_row": mock.Mock(wraps=real_meter_row)
+            }):
+                checked = D["normalize"].__globals__["meter_row"]
+                result = D["normalize"](
+                    "claude", [row] * 20 + [mapped], ZONE, NOW, ["This week=main"]
+                )
+                self.assertEqual(checked.call_count, expected)
+            self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        with self.assertRaises(D["DuplicateMeter"]):
+            D["normalize"]("claude", [unused] * 20, ZONE, NOW, ["Unused=main"])
+
     def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
         scans = 0
 
