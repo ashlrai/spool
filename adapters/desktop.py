@@ -273,7 +273,8 @@ def normalize(data, plan, now):
     observed = data["observed_at"]
     require(type(observed) is int)
     included = data["included"]
-    require(isinstance(included, dict) and included.keys() == PLANS[plan].keys())
+    periods = PLANS[plan]
+    require(isinstance(included, dict) and included.keys() == periods.keys())
     if not (0 < observed <= now and now - observed <= 30):
         # The demo clock is historical, so comparing with --demo cannot fix this.
         raise Failure(
@@ -282,7 +283,7 @@ def normalize(data, plan, now):
         )
     windows = {}
     ended = False
-    for period, name in PLANS[plan].items():
+    for period, name in periods.items():
         row = included[period]
         require(isinstance(row, dict) and row.keys() == {"remaining_bps", "reset_at"})
         remaining, reset = row["remaining_bps"], row["reset_at"]

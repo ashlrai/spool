@@ -1710,6 +1710,23 @@ class IncludedTests(unittest.TestCase):
                 ),
             )
 
+    def test_normalize_looks_up_plan_once_per_balance(self):
+        lookups = []
+
+        class Plans(dict):
+            def __getitem__(self, key):
+                lookups.append(key)
+                return super().__getitem__(key)
+
+        day = dict(remaining_bps=0, reset_at=NOW + 3600)
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="pro", observed_at=NOW, included=dict(daily=day, weekly=week))
+        with patch("desktop.PLANS", Plans(desktop.PLANS)):
+            for _ in range(10):
+                result = desktop.normalize(obj, "pro", NOW)
+                self.assertEqual(result["windows"], {"devin-pro-day": day, "devin-pro-week": week})
+        self.assertEqual(lookups, ["pro"] * 10)
+
     def test_demo_reuses_normalized_example(self):
         calls = []
         real_normalize = desktop.normalize
