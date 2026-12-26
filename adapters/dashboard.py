@@ -559,6 +559,12 @@ def main():
     try:
         require(re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", args.timezone))
         zone = ZoneInfo(args.timezone)
+    except OSError as error:
+        if error.errno in (errno.EMFILE, errno.ENFILE):
+            raise
+        raise InvalidCommand(
+            f"--timezone {args.timezone!r} is not a valid IANA time zone"
+        )
     except Exception:
         raise InvalidCommand(
             f"--timezone {args.timezone!r} is not a valid IANA time zone"

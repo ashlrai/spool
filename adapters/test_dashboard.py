@@ -1331,6 +1331,26 @@ class Dashboard(unittest.TestCase):
                 self.assertIn("the command is invalid", raised.exception.code)
                 capture.assert_not_called()
 
+    def test_command_explains_file_limits_while_loading_time_zone(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        for code in (D["errno"].EMFILE, D["errno"].ENFILE):
+            load = mock.Mock()
+            with self.subTest(code=code), \
+                    mock.patch("zoneinfo.ZoneInfo", side_effect=OSError(code, "limit")), \
+                    mock.patch.object(D["runpy"], "run_path", load), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn("file descriptor limit was reached", raised.exception.code)
+            self.assertIn("Close unused files or programs, then run again", raised.exception.code)
+            self.assertNotIn("not a valid IANA time zone", raised.exception.code)
+            load.assert_not_called()
+
     def test_timezone_keys_cannot_reach_files_outside_the_zone_database(self):
         keys = []
 
