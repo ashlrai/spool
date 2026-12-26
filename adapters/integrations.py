@@ -226,7 +226,7 @@ def claude_plugins(raw):
     def project(row):
         require(isinstance(row["id"], str))
         name = row["id"]
-        separator = name.find("@")
+        separator = name.find("@", 0, 129)
         return plugin(name if separator < 0 else name[:separator], row)
 
     return collect(decode(raw), project)

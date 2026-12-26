@@ -980,6 +980,22 @@ class Integrations(unittest.TestCase):
             {"state": "ok", "items": [], "other": 1},
         )
 
+    def test_oversized_claude_plugin_names_are_rejected_without_copying(self):
+        copied = []
+
+        class Name(str):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if isinstance(key, slice):
+                    copied.append(len(value))
+                return value
+
+        rows = [dict(id=Name("x" * 4096 + "@market"), enabled=True)]
+        with patch("integrations.decode", return_value=rows):
+            result = scan.claude_plugins(b"[]")
+        self.assertEqual(result, {"state": "ok", "items": [], "other": 1})
+        self.assertEqual(copied, [])
+
     def test_unknown_claude_plugins_ignore_non_boolean_enabled_values(self):
         claude = [
             dict(id="canva@" + PRIVATE, enabled=True),
