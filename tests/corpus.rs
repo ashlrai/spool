@@ -201,6 +201,14 @@ fn odd_text_keeps_only_the_bytes_it_uses() {
 }
 
 #[test]
+fn word_does_not_scan_the_rest_of_the_text_for_quotes() {
+    let text = format!("a {}", "x".repeat(10_000));
+    let mut inspected = 0;
+    assert_eq!(odd::word_with(text.as_bytes(), 0, || inspected += 1), 0..1);
+    assert_eq!(inspected, 1);
+}
+
+#[test]
 fn quoted_text_is_one_word() {
     let text = br#"xx "a b" yy"#;
     assert_eq!(odd::word(text, 4), 3..8);
