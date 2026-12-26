@@ -347,7 +347,7 @@ def section(lines, title):
                 # Backticks closed on the same line are inline code, not a fence.
                 if mark[0] == "~" or "`" not in marker[2]:
                     fence = mark
-            elif mark.startswith(fence) and not marker[2].strip():
+            elif mark.startswith(fence) and not marker[2].strip(" \t"):
                 fence = None
             continue
         if fence is not None:
