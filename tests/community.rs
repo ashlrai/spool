@@ -1443,6 +1443,20 @@ fn prepare_does_not_read_the_pool_for_an_empty_resource() {
 }
 
 #[test]
+fn prepare_builds_the_resource_set_once() {
+    let source = include_str!("../src/community.rs");
+    let prepare = source
+        .split_once("fn prepare(")
+        .unwrap()
+        .1
+        .split_once("\nfn demo(")
+        .unwrap()
+        .0;
+    let builds = prepare.matches("resources.iter().collect").count();
+    assert_eq!(builds, 1, "built the resource set {builds} times");
+}
+
+#[test]
 fn prepare_refuses_duplicate_resources_before_reading_the_pool() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
