@@ -2031,6 +2031,16 @@ class VaultTests(unittest.TestCase):
         self.assertIn("Spool vault: could not read startup input", message)
         self.assertIn("check the input pipe and try again", message)
 
+    def test_input_after_startup_is_discarded_in_bounded_chunks(self):
+        with patch.object(sys, "stdin") as source, patch.object(sys, "stdout"), \
+             patch.object(vault, "serve"), patch.object(vault.threading, "Thread"):
+            source.readline.return_value = '{"keys":[]}\n'
+            source.read.side_effect = ["x" * vault.CHUNK, "more", ""]
+            vault.main()
+        self.assertEqual(source.read.call_count, 3)
+        for call in source.read.call_args_list:
+            self.assertEqual(call.args, (vault.CHUNK,))
+
     def test_a_failed_input_read_after_startup_exits_with_a_clear_message(self):
         with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors, \
              patch.object(sys, "stdout"), patch.object(vault, "serve"), \
