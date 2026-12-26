@@ -2731,3 +2731,32 @@ fn a_state_file_explains_why_the_state_directory_cannot_be_created() {
         )
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn reserve_explains_when_the_receipt_directory_cannot_be_created() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = reserve(&l, &state, &view, &mut e, 131);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not create offer receipt directory {}; check the state directory and retry",
+            state.join("offers").display()
+        )
+    );
+    assert!(e.claim.is_none());
+}

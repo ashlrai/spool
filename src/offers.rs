@@ -687,7 +687,12 @@ fn reserve(
             dir.display()
         );
     } else {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).with_context(|| {
+            format!(
+                "could not create offer receipt directory {}; check the state directory and retry",
+                dir.display()
+            )
+        })?;
     }
     let old = meta(&path)?;
     if let Some(m) = &old {
