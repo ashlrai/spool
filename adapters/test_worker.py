@@ -1970,38 +1970,55 @@ HTTPServer((host, int(port)), Handler).serve_forever()
         for request in cases:
             with self.subTest(request=request):
                 try:
-                    worker.task_text(request)
+                    task = json.loads(worker.task_text(request))
                 except (worker.Refusal, ValueError) as expected:
                     with self.assertRaises(type(expected)) as caught:
                         worker.task_text(request, render=False)
                     self.assertEqual(str(caught.exception), str(expected))
                 else:
-                    with patch.object(worker.json, "dumps", wraps=json.dumps) as render:
+                    render = Mock(wraps=json.dumps)
+                    serializer = SimpleNamespace(**{**vars(json), "dumps": render})
+                    with patch.object(worker, "json", serializer):
                         self.assertIsNone(worker.task_text(request, render=False))
-                        render.assert_not_called()
+                    self.assertFalse(any(c.args and c.args[0] == task for c in render.call_args_list))
 
     def test_dispatch_renders_only_when_used(self):
-        raw = json.dumps(dict(REQUEST, files={"x.py": "x" * 200000})).encode()
+        request = dict(REQUEST, files={"x.py": "x" * 200000})
+        raw = json.dumps(request).encode()
+        expected = worker.task_text(request)
+        task = json.loads(expected)
+
+        def answer_with_other_json(*_):
+            # Other code can serialize unrelated data between task and reply.
+            for n in range(3):
+                json.dumps({"log": n})
+            return "fixture", None
+
         for provider, project, renders in (
-            ("codex", True, 1), ("codex", False, 2), ("local", False, 2),
+            ("codex", True, 0), ("codex", False, 1), ("local", False, 1),
         ):
             with self.subTest(provider=provider, project=project):
                 args = SimpleNamespace(provider=provider, project=project, timeout=10,
                                        reading=worker.Reading(), replace=False)
+                render = Mock(wraps=json.dumps)
+                # Only replace this module's serializer, never the shared json.dumps.
+                serializer = SimpleNamespace(**{**vars(json), "dumps": render})
                 with (
                     patch.object(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw))),
                     patch.object(worker.sys, "stdout", SimpleNamespace(buffer=io.BytesIO())) as output,
                     patch.object(worker, "alarm"),
-                    patch.object(worker, "answer", return_value=("fixture", None)) as answer,
+                    patch.object(worker, "answer", side_effect=answer_with_other_json) as answer,
                     patch.object(worker, "proposal", return_value=ANSWER),
-                    patch.object(worker.json, "dumps", wraps=json.dumps) as render,
+                    patch.object(worker, "json", serializer),
                 ):
                     worker.dispatch(args)
-                    handed = answer.call_args.args[2]
-                    self.assertEqual(handed is None, renders == 1)
-                    if handed is not None:
-                        self.assertEqual(json.loads(handed)["files"], {"x.py": "x" * 200000})
-                    self.assertEqual(render.call_count, renders)
+                    answer.assert_called_once()
+                    called_args, called_request, handed = answer.call_args.args
+                    self.assertIs(called_args, args)
+                    self.assertTrue(called_request == request, "request changed before answer")
+                    self.assertTrue(handed == (expected if renders else None), "unexpected task")
+                    task_calls = [c for c in render.call_args_list if c.args and c.args[0] == task]
+                    self.assertEqual(len(task_calls), renders)
                     self.assertEqual(json.loads(output.buffer.getvalue()), ANSWER)
 
     def test_project_dispatch_still_refuses_bad_request(self):
