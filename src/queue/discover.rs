@@ -576,9 +576,16 @@ impl Scanner<'_> {
                 Some("expired")
             } else if self.cancelled.load(Ordering::Acquire)
                 || self.q.stop_generation()? != self.generation
-                || (self.q.stopping()? && self.q.consumer_active()?)
             {
                 Some("stopped")
+            } else if let Some(stop) = self.q.stop_request()?
+                && self.q.consumer_active()?
+            {
+                if stop["handback"] == true {
+                    Some("paused")
+                } else {
+                    Some("stopped")
+                }
             } else if self.q.paused()? || self.q.holding()? {
                 Some("paused")
             } else {

@@ -123,6 +123,21 @@ If the worker there is older than this version of Spool, nobody can tell whether
 ended, so the account stays taken as long as the call may last. Tests that run just then
 finish first, and if they pass, the job is done after all.
 
+### Take over a local queue
+
+Start one `spool queue work --coordinator primary` and one
+`spool queue work --coordinator standby` against the same local queue, each with the
+permissions it may use. Add `--for-seconds` as for any shift that should wait for more work.
+The standby waits for the queue lock, which the operating system releases if the primary
+process dies. When the primary returns with the same permissions and `--learn` setting,
+the standby checkpoints and keeps the
+queue lock until its active calls have drained. The primary only then starts work;
+`stop --hand-over` does not release the lock early for either of these shifts.
+
+The roles apply to one shift per invocation. Use a local service to start new shifts
+after they end. This requires both processes to see the same local state and locks;
+it does not transfer work across hosts or treat a network failure as a dead process.
+
 ## Keep it running
 
 A shift ends with its time and when the computer restarts. To go on until you say stop, run these next to your `pool.json`:

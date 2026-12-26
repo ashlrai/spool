@@ -35,6 +35,14 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Coordinator {
+    Primary,
+    Standby,
+}
+
+const WAITING: &str = "Waiting for the queue coordinator.";
+
 #[derive(clap::Args)]
 pub struct Options {
     /// How many jobs agents work on at once, by default as many as the pool has places. As
@@ -47,6 +55,9 @@ pub struct Options {
     /// Go on without this terminal or the program that started it, and return once it works.
     #[arg(long)]
     pub(super) background: bool,
+    /// Wait for exclusive ownership of a shared local queue, preferring the primary.
+    #[arg(long, conflicts_with = "background")]
+    coordinator: Option<Coordinator>,
     /// Return when it has ended, as without `--background`. It outlives this one all the same.
     #[arg(long, hide = true, requires = "background")]
     pub(super) wait: bool,
@@ -132,14 +143,14 @@ impl Options {
 }
 
 pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<String> {
-    let grants: BTreeSet<_> = p.allow.iter().collect();
+    let (all_in, live, grants, learn) = mode(p, learn);
     let binding = hash(&(
         "queue-v1",
         &e.identity,
         &e.id,
         e.priority,
-        p.all_in,
-        p.live,
+        all_in,
+        live,
         grants,
         learn,
     ))?;
@@ -148,6 +159,10 @@ pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<Str
         Some(grant) => hash(&("queue-grant-v1", binding, grant)),
         None => Ok(binding),
     }
+}
+
+fn mode(p: &Permissions, learn: bool) -> (bool, bool, BTreeSet<&String>, bool) {
+    (p.all_in, p.live, p.allow.iter().collect(), learn)
 }
 
 struct Task {
@@ -951,14 +966,30 @@ impl Drop for Cancel<'_> {
 }
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
+    let stopped = || Ok(json!({"version":1,"status":"stopped","finished":opts.finished_before}));
     let profiles = opts.profiles()?;
-    let source = Source::new(pool_path, opts, pool)?;
     fs::create_dir_all(&queue.dir)?;
+    let primary = queue.dir.join("primary.lock");
+    let preference = if opts.coordinator == Some(Coordinator::Primary) {
+        Some(claim_primary(
+            queue,
+            &primary,
+            &opts.permissions,
+            opts.learn,
+        )?)
+    } else {
+        None
+    };
+    let generation = preference.as_ref().map(|(_, generation)| *generation);
+    let source = opts
+        .coordinator
+        .is_none()
+        .then(|| Source::new(pool_path, opts, pool))
+        .transpose()?;
     let (consumer, stops) = {
-        // Clear a past stop only after we hold exclusive ownership. A stop
-        // concurrent with startup is ordered by the same admission lock.
-        let _edit = queue.edit()?;
-        let guard = lock(&queue.dir.join("worker.lock"))?;
+        let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary, generation)? else {
+            return stopped();
+        };
         queue.init_active()?;
         queue.forget_dead_shifts();
         if queue.stopping()? {
@@ -974,6 +1005,17 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         (guard, stops)
     };
+    let (source, refreshed) = if let Some(source) = source {
+        (source, None)
+    } else {
+        let (source, current) = Source::refresh(pool_path, opts)?;
+        let _edit = queue.edit()?;
+        if queue.stop_generation()? != stops || queue.stopping()? {
+            return stopped();
+        }
+        (source, Some(current))
+    };
+    let pool = refreshed.as_ref().unwrap_or(pool);
     // Whoever runs a newer Spool beside this one can write what it wants.
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
@@ -1084,6 +1126,63 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         summary["feeds"] = json!(results);
     }
     Ok(summary)
+}
+
+fn claim_primary(
+    queue: &Queue,
+    primary: &Path,
+    permissions: &Permissions,
+    learn: bool,
+) -> Result<(File, u64)> {
+    let _edit = queue.edit()?;
+    let preference = lock(primary)?;
+    // The visible claim and its stop generation belong to the same edit.
+    let generation = queue.stop_generation()?;
+    save(
+        &queue.dir.join("primary-mode.json"),
+        &mode(permissions, learn),
+    )?;
+    Ok((preference, generation))
+}
+
+fn admit(
+    queue: &Queue,
+    coordinator: Option<Coordinator>,
+    primary: &Path,
+    mut generation: Option<u64>,
+) -> Result<Option<(File, File)>> {
+    let worker = queue.dir.join("worker.lock");
+    // Clearing a past stop and taking ownership are ordered with queue stop.
+    if coordinator.is_none() {
+        let edit = queue.edit()?;
+        return Ok(Some((edit, lock(&worker)?)));
+    }
+    let mut waiting = false;
+    loop {
+        {
+            let edit = queue.edit()?;
+            let current = queue.stop_generation()?;
+            if ENDED.load(Ordering::Acquire) > 0 || generation.is_some_and(|at| at != current) {
+                return Ok(None);
+            }
+            if (coordinator != Some(Coordinator::Standby) || !held(primary))
+                && queue.finishing().is_empty()
+            {
+                let file = lock_file(&worker)?;
+                match file.try_lock() {
+                    Ok(()) => return Ok(Some((edit, file))),
+                    Err(fs::TryLockError::WouldBlock) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if !waiting {
+                eprintln!("{WAITING}");
+                waiting = true;
+            }
+            generation = Some(current);
+        }
+        thread::sleep(Duration::from_millis(75));
+    }
 }
 
 struct Drain {
@@ -1248,6 +1347,38 @@ fn consume(
     let mut pool = *signals.pool.lock().expect("pool of the shift");
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
+    let primary = queue.dir.join("primary.lock");
+    let mode_path = queue.dir.join("primary-mode.json");
+    let own_mode = serde_json::to_value(mode(&opts.permissions, opts.learn))?;
+    let standby = opts.coordinator == Some(Coordinator::Standby);
+    let matching_primary =
+        || -> Result<bool> { Ok(held(&primary) && read::<Value>(&mode_path)? == own_mode) };
+    let yields = || -> Result<bool> {
+        if !standby || !held(&primary) {
+            return Ok(false);
+        }
+        let _edit = queue.edit()?;
+        matching_primary()
+    };
+    let handback = || -> Result<bool> {
+        if !standby || (!held(&primary) && !queue.stop_says("handback")?) {
+            return Ok(false);
+        }
+        let _edit = queue.edit()?;
+        let requested = matching_primary()?;
+        let stop = queue.dir.join("stop");
+        if queue.stop_says("handback")? {
+            if !requested {
+                fs::remove_file(stop)?;
+            }
+            return Ok(requested);
+        }
+        if requested && !queue.stopping()? {
+            save(&stop, &json!({"checkpoint":true,"handback":true}))?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
     // Set once a new shift may have the queue.
     let mut finishing: Option<Finishing> = None;
     // When a job whose calls broke off last went on without an answer of any agent.
@@ -1350,6 +1481,10 @@ fn consume(
                         }
                     }
                     match receipt.status {
+                        // A revoked handback can resume a checkpoint in this shift.
+                        Status::Paused
+                            if standby
+                                && receipt.reason.as_deref() == Some("checkpoint_requested") => {}
                         // Retain the pre-dispatch ledger fingerprint. A fresh
                         // reading may have arrived after admission was denied.
                         Status::Paused if timed || !peer_finished => {
@@ -1386,23 +1521,25 @@ fn consume(
                     queue.drain(false, false)?;
                 }
             }
+            let handing_back = handback()?;
             let ends = cancelled.load(Ordering::Acquire)
-                || queue.stopping()?
+                || (!handing_back && queue.stopping()?)
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
             let new =
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
-            pause = !ends && (pause || timed && !stopping && new());
+            pause = !ends && !handing_back && (pause || timed && !stopping && new());
             stopping = stopping || ends || pause;
-            if stopping && active.is_empty() {
+            if (stopping || handing_back) && active.is_empty() {
+                stopping = true;
                 break;
             }
             if finishing.is_some() {
                 ready.extend(notices.recv_timeout(Duration::from_millis(500)));
                 continue;
             }
-            if stopping && queue.hand_over_requested()? {
+            if stopping && opts.coordinator.is_none() && queue.hand_over_requested()? {
                 // What looks for work or answers questions would do it twice.
                 cancelled.store(true, Ordering::Release);
                 if producers.is_empty() && signals.looks.load(Ordering::Acquire) == 0 {
@@ -1430,7 +1567,7 @@ fn consume(
                 next_scan = Instant::now();
             }
             // An edit can add places, so this also looks while all are busy.
-            if !stopping && Instant::now() >= next_scan && !source.current() {
+            if !stopping && !handing_back && Instant::now() >= next_scan && !source.current() {
                 next_scan = Instant::now() + Duration::from_millis(500);
                 match source.edited() {
                     Ok(None) => {}
@@ -1470,6 +1607,7 @@ fn consume(
             }
             let mut started = false;
             if !stopping
+                && !handing_back
                 && Instant::now() >= next_scan
                 && room(&active) > 0
                 && (!timed || Instant::now() < end)
@@ -1659,6 +1797,7 @@ fn consume(
                     let interrupted = || -> Result<bool> {
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
+                            || yields()?
                             || queue.paused()?
                             || queue.holding()?
                             || queue.stopping()?)
@@ -1875,6 +2014,60 @@ fn consume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_after_the_primary_claim_prevents_admission() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::new(dir.path());
+        fs::create_dir_all(&queue.dir)?;
+        let primary = queue.dir.join("primary.lock");
+        let standby = lock(&queue.dir.join("worker.lock"))?;
+        let (preference, before) = claim_primary(&queue, &primary, &Permissions::default(), false)?;
+        let after = before + 1;
+        {
+            let _edit = queue.edit()?;
+            save(&queue.dir.join("stop-generation.json"), &after)?;
+            assert_eq!(queue.drain(false, false)?, (true, false));
+        }
+        drop(standby);
+        let stop = queue.stop_request()?.expect("operator stop");
+        let rejected = admit(&queue, Some(Coordinator::Primary), &primary, Some(before))?;
+        assert!(rejected.is_none());
+        assert_eq!(queue.stop_generation()?, after);
+        assert_eq!(queue.stop_request()?, Some(stop));
+        assert!(!queue.consumer_active()?);
+        drop(preference);
+
+        // A person may still explicitly start a new shift after that stop.
+        let (_preference, generation) =
+            claim_primary(&queue, &primary, &Permissions::default(), false)?;
+        assert_eq!(generation, after);
+        let admitted = admit(
+            &queue,
+            Some(Coordinator::Primary),
+            &primary,
+            Some(generation),
+        )?;
+        assert!(admitted.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_primary_claim_with_an_unchanged_generation_can_be_admitted() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::new(dir.path());
+        let primary = queue.dir.join("primary.lock");
+        let (_preference, generation) =
+            claim_primary(&queue, &primary, &Permissions::default(), false)?;
+        let admitted = admit(
+            &queue,
+            Some(Coordinator::Primary),
+            &primary,
+            Some(generation),
+        )?;
+        assert!(admitted.is_some());
+        Ok(())
+    }
 
     #[test]
     fn idle_requires_an_eligible_worker_and_counts_places_once() -> Result<()> {

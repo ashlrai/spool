@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -117,6 +117,158 @@ exit 1
             thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+#[test]
+fn standby_review_discovery_uses_the_pool_at_takeover() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args(["queue", "work"]);
+        cmd
+    };
+    let mut primary = command()
+        .args(["--coordinator", "primary", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|status| status["consumer_active"] == true);
+    let log = d.0.path().join("waiting");
+    let standby = command()
+        .args(["--coordinator", "standby", "--feed", "fresh=one"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(13);
+    d.write("pool.json", &pool.to_string());
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", fs::read_to_string(log).unwrap());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["feeds"]["fresh"]["counts"], json!({"queued":1}));
+    assert_eq!(result["finished"], 1);
+}
+
+#[test]
+fn standby_retries_a_torn_pool_after_takeover() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    let work = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args(["queue", "work"]);
+        cmd
+    };
+    let mut primary = work()
+        .args(["--coordinator", "primary", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|v| v["consumer_active"] == true);
+    let log = d.0.path().join("standby.log");
+    let mut standby = work()
+        .args(["--coordinator", "standby", "--feed", "one=one"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut wait_for = |message: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = fs::read_to_string(&log).unwrap();
+            assert!(standby.try_wait().unwrap().is_none(), "{output}");
+            if output.contains(message) {
+                break;
+            }
+            assert!(Instant::now() < end, "{output}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("Waiting for the queue coordinator.");
+    let pool_path = d.0.path().join("pool.json");
+    let pool = fs::read_to_string(&pool_path).unwrap();
+    d.write("pool.json", "{");
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    wait_for("Waiting for a readable queue pool.");
+    d.write("pool.json", &pool);
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", fs::read_to_string(log).unwrap());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["counts"], json!({"verified":1}));
+    assert_eq!(result["feeds"]["one"]["jobs"], 1);
+}
+
+#[test]
+fn standby_resumes_feed_after_the_returning_primary_dies() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b"], 1);
+    d.write(
+        "worker.py",
+        r#"import json, sys, time
+from pathlib import Path
+name, = json.load(sys.stdin)["writable"]
+root = Path(__file__).parent
+with (root / "calls").open("a") as out:
+    print(name, file=out)
+if name == "a":
+    (root / "working").touch()
+    while not (root / "finish").exists():
+        time.sleep(0.05)
+print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
+"#,
+    );
+    let work = |role: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args([
+            "queue",
+            "work",
+            "--coordinator",
+            role,
+            "--for-seconds",
+            "30",
+        ]);
+        cmd
+    };
+    let mut standby = work("standby")
+        .args(["--feed", "one=one", "--interval-seconds", "3600"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|v| d.exists("working") && v["feeds"]["one"]["jobs"] == 1);
+    let mut primary = work("primary").stdout(Stdio::null()).spawn().unwrap();
+    d.wait(|v| {
+        v["stopping"] == true
+            && matches!(
+                v["feeds"]["one"]["status"].as_str(),
+                Some("paused" | "stopped")
+            )
+    });
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    d.wait(|v| v["stopping"] == false);
+    d.write("finish", "");
+    let live = d.wait(|v| v["feeds"]["one"]["jobs"] == 2);
+    assert_eq!(live["consumer_active"], true);
+    d.wait(|v| v["counts"]["verified"] == 2);
+    d.queue(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(d.0.path().join("calls")).unwrap(),
+        "a\nb\n"
+    );
 }
 
 #[test]
