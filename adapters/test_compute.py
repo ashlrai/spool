@@ -1653,6 +1653,19 @@ class ComputeTests(unittest.TestCase):
                                          "Choose another output file or raise the file size limit and try again.\n")
         output.close.assert_called_once_with()
 
+    def test_read_only_output_filesystem_explains_how_to_retry(self):
+        output = Mock()
+        output.write.side_effect = OSError(errno.EROFS, "private output path")
+        err = io.StringIO()
+        with patch.object(m.sys, "stdout", output), \
+                contextlib.redirect_stderr(err), \
+                patch.object(m, "collect", return_value={"version": 1}):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                         "because the output filesystem is read-only. "
+                                         "Choose an output destination on a writable filesystem and try again.\n")
+        output.close.assert_called_once_with()
+
     def test_denied_output_explains_how_to_retry(self):
         for code in (errno.EACCES, errno.EPERM):
             output = Mock()

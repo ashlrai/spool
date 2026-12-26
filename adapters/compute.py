@@ -890,6 +890,8 @@ def main(argv=()):
             reason = "the output device is full. Free space on that device and try again"
         elif getattr(error, "errno", None) == getattr(errno, "EDQUOT", -1):
             reason = "the output quota is exhausted. Free space within your quota or choose another output destination and try again"
+        elif getattr(error, "errno", None) == errno.EROFS:
+            reason = "the output filesystem is read-only. Choose an output destination on a writable filesystem and try again"
         elif getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
             reason = "permission to write the output was denied. Choose a writable output destination and try again"
         else:
