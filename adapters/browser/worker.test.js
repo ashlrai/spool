@@ -601,7 +601,7 @@ test("missing site access explains how to re-enable it and recovers on the next 
   assert.equal(w.sent[0].payload.rows, null);
   assert.deepEqual(w.session, {});
   assert.equal(w.badges.at(-1), "!");
-  assert.match(w.titles.at(-1), /claude: dashboard unavailable\. Site access is off\. Allow it in chrome:\/\/extensions\./);
+  assert.match(w.titles.at(-1), /claude: dashboard unavailable\. Site access is off\. In chrome:\/\/extensions, open Spool Usage details and allow site access\./);
   denied.length = 0;
   await w.tick();
   assert.deepEqual(w.sent[1].payload.rows, rows);
@@ -1096,7 +1096,7 @@ test("losing site access during a read stops retries and names the cause", async
   assert.deepEqual(w.closed, [1]);
   assert.equal(w.sent[0].payload.rows, null);
   assert.match(w.titles.at(-1),
-    /claude: dashboard unavailable\. Site access is off\. Allow it in chrome:\/\/extensions\./);
+    /claude: dashboard unavailable\. Site access is off\. In chrome:\/\/extensions, open Spool Usage details and allow site access\./);
   assert.doesNotMatch(w.titles.at(-1), /private/);
   denied.length = 0;
   await w.tick();
