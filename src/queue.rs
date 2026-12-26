@@ -433,10 +433,22 @@ impl Snapshot {
         Self::frozen(mission, parent, pool)
     }
 
-    fn frozen(mut mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
+    fn frozen(mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
+        Self::with_history(mission, parent, pool, None)
+    }
+
+    fn with_history(
+        mut mission: Mission,
+        parent: &Path,
+        pool: &Pool,
+        history: Option<(&str, &str)>,
+    ) -> Result<Self> {
         let root = parent.join(&mission.root).canonicalize()?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
+        if let Some((history, hint)) = history {
+            improve::fit_history(&mut mission, &files, pool, history, hint)?;
+        }
         let verifier = mission.verifier(parent)?;
         let definition_sha256 = hash(&(&mission, &verifier))?;
         // Preserve the verifier command as exact argv. Bind the declared
@@ -1084,9 +1096,17 @@ impl Queue<'_> {
             .saturating_mul(3)
             .max(proof_ms)
             .min(3_600_000);
+        // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
+        // On the original files, prove always returns this hint before the first call.
+        let hint = if tests.is_empty() {
+            "not-shorter"
+        } else {
+            "no-new-test"
+        };
+        let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
         let parent = path.parent().context("missing parent")?;
-        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        let mut snapshot = Snapshot::with_history(mission, parent, pool, history)?;
         snapshot.identity.trial = project.and_then(|(_, lot, _)| lot);
         self.publish(id.into(), 0, snapshot)
     }
