@@ -505,7 +505,10 @@ class Door(BaseHTTPRequestHandler):
         if not empty and (
             answer.status == 206
             or answer.getheader("Content-Range")
-            or answer.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "multipart/byteranges"
+            or any(
+                value.split(";", 1)[0].strip().lower() == "multipart/byteranges"
+                for value in answer.headers.get_all("Content-Type", ())
+            )
         ):
             raise Refused(502, "the service sent a part of an answer, where a key could not be seen; configure the service to send the whole answer")
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
