@@ -763,6 +763,16 @@ class InventoryTests(unittest.TestCase):
             self.assertNotEqual(child.wait(timeout=5), 0)
             self.assertEqual(kill.call_args[0][0][0], str(Path(r"C:\Windows") / "System32/taskkill.exe"))
 
+    def test_windows_systemroot_rejects_parent_traversal(self):
+        from pathlib import PureWindowsPath
+
+        cloud.validated_system_root.cache_clear()
+        self.addCleanup(cloud.validated_system_root.cache_clear)
+        with patch.object(cloud, "Path", PureWindowsPath):
+            self.assertIsNone(cloud.validated_system_root(r"C:\Windows\..\other"))
+            self.assertEqual(cloud.validated_system_root(r"C:\Windows"),
+                             PureWindowsPath(r"C:\Windows"))
+
     def test_windows_environment_ignores_untrusted_systemroot(self):
         for bad in ("", "relative", r"\\evil\share"):
             with patch.dict(os.environ, SystemRoot=bad), patch.object(cloud, "WINDOWS", True):
