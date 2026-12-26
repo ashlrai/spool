@@ -533,9 +533,7 @@ fn prune(entries: &mut Map<Entry>, id: &str, since: u64, standing: Option<&BTree
             e.source == id
                 && e.text.is_none()
                 && match standing {
-                    Some(standing) => {
-                        !standing.contains(*key) || e.at.is_none_or(|at| at < since)
-                    }
+                    Some(standing) => !standing.contains(*key) || e.at.is_none_or(|at| at < since),
                     None => e.at.is_some_and(|at| at < since),
                 }
         })
