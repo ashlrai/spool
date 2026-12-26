@@ -492,8 +492,7 @@ def read_codex(child, *, want_models=True):
     send, ask = rpc_client(
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
     )
-    client = {"name": "spool", "title": "Spool", "version": "1"}
-    ask("initialize", 1, {"clientInfo": client})
+    ask("initialize", 1, {"clientInfo": {"name": "spool", "title": "Spool", "version": "1"}})
     send("initialized")
     limits, models = ask("account/rateLimits/read", 2, {}), {}
     if want_models and os.environ.get("SPOOL_MODELS") == "1":
