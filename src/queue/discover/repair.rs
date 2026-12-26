@@ -275,15 +275,11 @@ impl Options {
         let exe_arg = self.verify[0].as_str();
         let exe_is_path = exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..");
         let exe = if exe_is_path {
-            let exe = root
-                .join(exe_arg)
-                .canonicalize()
-                .with_context(|| format!("invalid repair verifier executable {exe_arg:?}"))?;
-            ensure!(
-                exe.is_file(),
-                "repair verifier executable {exe_arg:?} is not a file"
-            );
-            Some(exe)
+            Some(
+                root.join(exe_arg)
+                    .canonicalize()
+                    .with_context(|| format!("invalid repair verifier executable {exe_arg:?}"))?,
+            )
         } else {
             root.join(exe_arg)
                 .canonicalize()
@@ -321,9 +317,7 @@ impl Options {
             }
             pins.insert(file);
         }
-        if let Some(exe) = exe
-            && exe.is_file()
-        {
+        if let Some(exe) = exe {
             if exe.starts_with(&root) {
                 ensure!(
                     pins.iter().any(|p| same_file(p, &exe)),
