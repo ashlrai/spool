@@ -384,7 +384,7 @@ def main(argv):
                         f"No reading. The input is larger than {MAX_BYTES} bytes. "
                         "Send only the included balance shown in --demo."
                     )
-                if not raw.strip():
+                if not raw or raw.isspace():
                     raise Failure(
                         "No reading. Standard input contains no balance. "
                         "Send the included balance shown in --demo, then close standard input."

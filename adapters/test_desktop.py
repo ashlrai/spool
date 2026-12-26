@@ -1083,6 +1083,31 @@ class IncludedTests(unittest.TestCase):
         for payload in (b"", b" \t\r\n"):
             self.read(payload, error=message)
 
+    def test_stdin_blank_check_does_not_copy_input(self):
+        copies = []
+
+        class Buffer(bytearray):
+            def strip(self):
+                copies.append(len(self))
+                return super().strip()
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.bytearray", Buffer, create=True),
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(payload))),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertGreater(len(payload), 100)
+        self.assertEqual(copies, [])
+
     def test_unparseable_stdin_is_named(self):
         message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
         for payload in (b"\xff", b"{", b"[]\n{}"):
