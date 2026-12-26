@@ -1056,6 +1056,20 @@ for (const tag of ["iframe", "object", "embed"])
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_pagination_controls_count_when_not_visible(self):
+        harness = r"""
+function project() {
+    const org = {value:"Selected Org", getAttribute:()=>null, querySelector:()=>null, closest:()=>null};
+    const pager = {value:"Next page", getAttribute:()=>null, querySelector:()=>null, closest:()=>null};
+    const visible = b => b === org, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [org, pager]};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project() !== "") process.exit(1);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_irrelevant_buttons_skip_visibility_checks(self):
         harness = r"""
 function project() {

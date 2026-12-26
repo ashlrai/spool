@@ -208,8 +208,8 @@ _BUTTONS = r"""
         const candidate = name && Array.from(name).length <= 128 &&
             !b.closest('form,table,[role="menu"],[role="listbox"]') &&
             !b.querySelector('iframe,object,embed,input,textarea,select,[contenteditable]');
-        if ((!paging && !candidate) || !visible(b)) continue;
         if (paging) return '';
+        if (!candidate || !visible(b)) continue;
         accounts.push(name);
         if (accounts.length > 64) return '';
     }
