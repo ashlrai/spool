@@ -240,6 +240,12 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+    def test_codex_look_recognizes_an_escaped_event_name(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.\\u0063ompleted"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
