@@ -190,7 +190,7 @@ def codex_window(window, now):
     require_codex_access(window)
     duration = window.get("windowDurationMins")
     # The report repeats this number, so bound it like a reset time.
-    require(duration is None or (type(duration) is int and 0 < duration <= 253402300799))
+    require(duration is None or (type(duration) is int and 0 < duration <= 10080))
     reset = window["resetsAt"]
     require(type(reset) is int and now < reset <= 253402300799)
     used = window["usedPercent"]

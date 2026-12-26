@@ -1116,6 +1116,9 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.reject({"rateLimits": {"primary": bad}}, *CODEX)
             self.reject({"rateLimits": {"limitId": "codex", "primary": bad}}, *CODEX_INVENTORY)
 
+        with self.assertRaises(ValueError):
+            usage.codex_window(dict(row, windowDurationMins=10081), RESET - 1)
+
         default = {"limitId": "codex", "primary": dict(row, windowDurationMins=300)}
         named = dict(row, usedPercent=5, resetsAt=RESET + 1)
         for selector in ((), ("--limit-id", "codex")):
