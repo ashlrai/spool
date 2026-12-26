@@ -1151,34 +1151,29 @@ fn run_repair(
         !path.is_empty(),
         "repair needs Git and the ecosystem toolchain on PATH"
     );
+    let env = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
             if matches!(ecosystem, RepairEcosystem::Pypi) {
                 for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) = std::env::var_os(key)
-                        .filter(|value| !value.is_empty())
-                        .and_then(|value| std::path::absolute(value).ok())
+                    if let Some(value) =
+                        env(key).and_then(|value| std::path::absolute(value).ok())
                     {
                         child.env(key, value);
                     }
                 }
             }
             if matches!(ecosystem, RepairEcosystem::Cargo) {
-                let rustup = std::env::var_os("RUSTUP_HOME")
-                    .filter(|value| !value.is_empty())
+                let rustup = env("RUSTUP_HOME")
                     .map(PathBuf::from)
                     .or_else(|| {
-                        std::env::var_os("HOME")
-                            .filter(|value| !value.is_empty())
-                            .map(|home| PathBuf::from(home).join(".rustup"))
+                        env("HOME").map(|home| PathBuf::from(home).join(".rustup"))
                     });
                 if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
                     child.env("RUSTUP_HOME", rustup);
                 }
-                if let Some(toolchain) =
-                    std::env::var_os("RUSTUP_TOOLCHAIN").filter(|value| !value.is_empty())
-                {
+                if let Some(toolchain) = env("RUSTUP_TOOLCHAIN") {
                     child.env("RUSTUP_TOOLCHAIN", toolchain);
                 }
             }
