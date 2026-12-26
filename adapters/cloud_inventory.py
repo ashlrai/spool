@@ -177,10 +177,9 @@ def search_path(entries):
 def environment_for(folder, entries, windows, root):
     # A tool's starts share one disposable folder: build its settings once.
     # Copy the shared mapping to add to it; never write into it.
-    home = str(folder)
     clean = dict.fromkeys(
         "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
-        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
+        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), str(folder))
     if windows and validated_system_root(root):
         clean["SystemRoot"] = root
     clean.update(PATH=search_path(entries),
