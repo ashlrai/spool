@@ -896,6 +896,29 @@ fn invalid_pin_before_conflicting_pins_still_reports_all_conflicting_pins() {
 }
 
 #[test]
+fn one_refusal_names_all_invalid_existing_repair_pins() {
+    let r = Repo::new();
+    let dirs: Vec<_> = (0..12).map(|i| format!("invalid-pin-{i:02}")).collect();
+    let mut args = Vec::new();
+    for dir in &dirs {
+        fs::create_dir(r.root().join(dir)).unwrap();
+        args.extend(["--pin", dir.as_str()]);
+    }
+    args.extend(["--pin", dirs[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert_eq!(
+        dirs.iter()
+            .filter(|dir| error.matches(dir.as_str()).count() == 1)
+            .count(),
+        12,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn worker_file_linked_to_a_pin_is_refused_before_checking() {
     use std::os::unix::fs::symlink;

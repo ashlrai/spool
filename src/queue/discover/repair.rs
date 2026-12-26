@@ -472,7 +472,8 @@ impl Options {
         let mut pins = BTreeSet::<PathBuf>::new();
         let mut conflicts = BTreeSet::new();
         let mut duplicates = BTreeSet::new();
-        let mut first_error = None;
+        let mut pin_errors = Vec::new();
+        let mut seen_pin_errors = BTreeSet::new();
         for (name, result) in resolved_pins {
             let file = result
                 .with_context(|| format!("invalid repair pin {name:?}"))
@@ -490,7 +491,9 @@ impl Options {
             let file = match file {
                 Ok(file) => file,
                 Err(error) => {
-                    first_error.get_or_insert(error);
+                    if seen_pin_errors.insert(format!("{error:#}")) {
+                        pin_errors.push(error);
+                    }
                     continue;
                 }
             };
@@ -505,7 +508,9 @@ impl Options {
             let path = match file.to_str().context("expected a UTF-8 checker path") {
                 Ok(path) => path,
                 Err(error) => {
-                    first_error.get_or_insert(error);
+                    if seen_pin_errors.insert(format!("{error:#}")) {
+                        pin_errors.push(error);
+                    }
                     continue;
                 }
             };
@@ -531,8 +536,18 @@ impl Options {
             conflicts.is_empty(),
             "keep checker pins separate from worker files: {conflicts:?}"
         );
-        if let Some(error) = first_error {
-            return Err(error);
+        if pin_errors.len() == 1 {
+            return Err(pin_errors.remove(0));
+        }
+        if !pin_errors.is_empty() {
+            anyhow::bail!(
+                "{}",
+                pin_errors
+                    .iter()
+                    .map(|e| format!("{e:#}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
         }
         if duplicates.len() == 1 {
             anyhow::bail!(
