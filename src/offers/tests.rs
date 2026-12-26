@@ -1579,6 +1579,15 @@ fn invalid_browser_captures_do_not_lock_or_load_the_ledger() {
 }
 
 #[test]
+fn a_clock_rollback_keeps_an_unresolved_reset_hold() {
+    let (_, l) = claimed();
+    let e = l.claude_offer.unwrap();
+    assert_eq!(e.hold("claude", 130), Some(221));
+    assert_eq!(e.hold("other", 130), None);
+    assert_eq!(e.hold("claude", 221), None);
+}
+
+#[test]
 fn reserve_waits_for_an_active_reset_hold_to_end() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();

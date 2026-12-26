@@ -213,8 +213,7 @@ impl Evidence {
     pub(crate) fn hold(&self, group: &str, at: u64) -> Option<u64> {
         let c = self.claim.as_ref()?;
         let end = c.requested_at.saturating_add(90);
-        (group == "claude" && c.requested_at <= at && end > at && c.status != "observed")
-            .then_some(end)
+        (group == "claude" && end > at && c.status != "observed").then_some(end)
     }
     pub(crate) fn deadline(&self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
         if !matches!(id, "claude-week" | "claude-short" | "fable")
