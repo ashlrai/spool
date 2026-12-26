@@ -209,11 +209,15 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4,0]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,256]}"#,
         r#"[1,"alias-1",[1,2,1,4]]"#,
-        &format!("{record}{}", " ".repeat(4096)),
     ] {
         fs::write(root.join("input"), data).unwrap();
         invoke(root, &check, 2);
     }
+    fs::write(root.join("input"), format!("{record}{}", " ".repeat(4096))).unwrap();
+    assert_eq!(
+        refusal(root, &check),
+        "case exceeds 4096 bytes. Remove extra whitespace and try again."
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(root.join("input"), root.join("linked")).unwrap();

@@ -237,7 +237,10 @@ impl Packet {
             .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))
             .ok()
             .context("could not read community case file")?;
-        ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
+        ensure!(
+            input.len() as u64 <= LIMIT,
+            "case exceeds 4096 bytes. Remove extra whitespace and try again."
+        );
         // Some editors start a UTF-8 file with a byte order mark.
         let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
         ensure!(
