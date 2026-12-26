@@ -1475,6 +1475,29 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(model["bytes"], 70_000)
         self.assertEqual(model["ids"], [["Ollama", "plain:latest"]])
 
+    def test_an_ollama_scan_does_not_recheck_known_layers_for_every_model(self):
+        models = storage.Models(str(self.home))
+        store = self.home / ".ollama/models"
+        for n in range(40):
+            self.pulled(store, f"m{n}:latest", ("x", 1))
+        hashes = {}
+
+        class Counting(str):
+            def __hash__(self):
+                hashes[id(self)] = hashes.get(id(self), 0) + 1
+                return super().__hash__()
+
+        digests = [Counting(f"layer-{n}") for n in range(40)]
+
+        def layers(path):
+            number = int(os.path.basename(os.path.dirname(path))[1:])
+            return {"layers": [dict(digest=digests[number], size=20_000)]}
+
+        with patch.object(storage, "told", layers):
+            models.ollama(str(self.home / ".ollama"))
+        self.assertEqual(len(models.found), 40)
+        self.assertLessEqual(hashes[id(digests[0])], 8)
+
     def test_an_empty_ollama_store_only_asks_for_tags(self):
         self.given["OLLAMA"] = [[11435, str(self.root / "models")]]
         with patch.object(storage, "ask", return_value=[]) as asked:

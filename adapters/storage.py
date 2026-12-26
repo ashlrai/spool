@@ -370,7 +370,8 @@ class Models:
                     name = ":".join(name.rsplit("/", 1))
                     try:
                         layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
-                        more = sum(layers[digest] for digest in layers.keys() - owner.keys())
+                        missing = [digest for digest in layers if digest not in owner]
+                        more = sum(layers[digest] for digest in missing)
                         row = owner.get(max(layers, key=layers.get))
                     except (OSError, KeyError, TypeError, ValueError):
                         self.refused["~/.ollama"] = "keeps its models in a way that Spool does not know"
@@ -381,7 +382,7 @@ class Models:
                         if ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
                             row["ids"].append(("Ollama", name))
                         row["bytes"] += more
-                    owner.update((digest, row) for digest in layers.keys() - owner.keys())
+                    owner.update((digest, row) for digest in missing)
                     named[name] = row
         here = [11434] if os.path.isdir(base) or os.path.isdir(SERVICE) else []
         for port in sorted({*here, *(port for port, _ in given)}):
