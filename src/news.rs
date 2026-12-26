@@ -700,7 +700,9 @@ fn picks(raw: &[u8], changes: usize) -> Option<Vec<Pick>> {
     let line = |s: &str, max: usize| {
         !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden) && {
             let lower = s.to_ascii_lowercase();
-            !["://", "www.", "]("].iter().any(|bad| lower.contains(bad))
+            !["://", "www.", "mailto:", "]("]
+                .iter()
+                .any(|bad| lower.contains(bad))
         }
     };
     let picked = transport::object::<Picked>(raw)?.findings;

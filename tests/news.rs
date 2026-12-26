@@ -1652,6 +1652,19 @@ fn a_reading_with_an_uppercase_web_link_is_refused() {
 }
 
 #[test]
+fn a_reading_with_an_email_link_in_its_advice_is_refused() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v0.40", "A flag.")]);
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A flag.",
+        "advice":"Contact MAILTO:help@example.org", "spool":false}]));
+    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+    assert!(!out.status.success());
+    let status = f.json(&["news", "status"]);
+    assert_eq!(status["unread"], 1);
+    assert_eq!(status["findings"], json!([]));
+}
+
+#[test]
 fn smaller_entries_fit_after_a_large_entry_does_not() {
     let f = Factory::new();
     let large = "x".repeat(4_000);
