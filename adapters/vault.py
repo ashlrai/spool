@@ -178,9 +178,7 @@ class Scrub:
                 found = self.part.search(data, max(0, stop - self.cut))
                 if found:
                     start = found.start()
-                    for _, begin, end, _ in sorted(
-                        spans, key=lambda span: span[1], reverse=True
-                    ):
+                    for _, begin, end, _ in reversed(spans):
                         if begin < start < end:
                             start = begin
                     stop = start

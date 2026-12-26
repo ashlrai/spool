@@ -413,6 +413,13 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(scrub.feed(b"secret " * 20, True), b"[KEY] " * 20)
         self.assertEqual(sort.call_count, 0)
 
+    def test_holding_a_partial_key_at_a_chunk_end_needs_no_sorting(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        with patch("builtins.sorted", wraps=sorted) as sort:
+            self.assertEqual(scrub.feed(b"secret " * 20 + b"sec"), b"[KEY] " * 20)
+            self.assertEqual(scrub.feed(b"ret", True), b"[KEY]")
+        self.assertEqual(sort.call_count, 0)
+
     def test_separate_key_matches_need_no_heap_removals(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
         with patch.object(vault.heapq, "heappop", wraps=vault.heapq.heappop) as pop:
