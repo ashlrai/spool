@@ -293,7 +293,7 @@ def inventory(included_only=False):
         def __exit__(self, *exc):
             try:
                 return self.storage.__exit__(*exc)
-            except OSError:
+            except (OSError, ValueError):
                 raise FailedCommand(storage_failure) from None
 
     with Storage(scratch) as tmp:
