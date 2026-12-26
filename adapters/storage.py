@@ -454,7 +454,8 @@ class Models:
                         ancestors.update(path[:end + 1] for end, char in enumerate(path) if char == os.sep)
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
-        kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
+        cache = settings.get("cache", {})
+        kept = (cache.get("ssd_cache_dir") if isinstance(cache, dict) else None) or os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 

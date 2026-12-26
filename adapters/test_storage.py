@@ -1909,6 +1909,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit", "own"])
         self.assertEqual(report["refused"], {})
 
+    def test_malformed_cache_settings_hide_no_omlx_prompts(self):
+        base = self.home / ".omlx"
+        self.file(base / "models/own/model.safetensors")
+        self.file(base / "kvcache/1")
+        for cache in (None, [], "cache"):
+            with self.subTest(cache=cache):
+                self.file(base / "settings.json", json.dumps({"cache": cache}).encode())
+                report = self.sweep("--free", 0)
+                self.assertEqual({row["name"] for row in report["models"]}, {"own", "Earlier prompts"})
+                self.assertEqual(report["refused"], {})
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")
