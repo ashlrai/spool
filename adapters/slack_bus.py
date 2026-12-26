@@ -378,7 +378,8 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(packet["expect"] == digest, "preview_changed")
     root = packet.get("thread")
     if root is not None:
-        check(isinstance(root, str) and re.fullmatch(STAMP, root) and stamp != root)
+        check(isinstance(root, str) and re.fullmatch(STAMP, root)
+              and tuple(map(int, stamp.split("."))) > tuple(map(int, root.split("."))))
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     floor = packet.get("service_time")
     if floor is None:
