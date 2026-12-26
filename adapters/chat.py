@@ -96,7 +96,10 @@ def call(host, method, path, headers, body=None, timeout=20):
                     conn.close()
                     continue
         else:
-            conn, reused = factory(host, 443, timeout=timeout, context=trust()), False
+            try:
+                conn, reused = factory(host, 443, timeout=timeout, context=trust()), False
+            except (OSError, http.client.HTTPException):
+                raise Trouble("offline") from None
         try:
             conn.request(method, path, payload, headers)
             response = conn.getresponse()

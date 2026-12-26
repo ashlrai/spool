@@ -1734,6 +1734,15 @@ class ChatTests(unittest.TestCase):
                 30,
             )
 
+    def test_a_failed_https_connection_is_offline_and_the_next_request_works(self):
+        with patch.object(chat.http.client, "HTTPSConnection", side_effect=OSError("unavailable")):
+            self.trouble("offline", lambda: chat.call("discord.com", "GET", "/api/v10/x", {}))
+        wire, on = through((200, dict(ok=True)))
+        with on:
+            self.assertEqual(chat.call("discord.com", "GET", "/api/v10/x", {}),
+                             (200, dict(ok=True)))
+        self.assertEqual(len(wire.sent), 1)
+
     def test_call_reuses_https_connection_across_requests(self):
         class CountingWire(Wire):
             opens = 0
