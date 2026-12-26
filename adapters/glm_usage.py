@@ -302,6 +302,7 @@ def observe(argv):
             or not WINDOW_NAME.fullmatch(target)
             or target in mappings.values()
         ):
+            parse_arguments.cache_clear()
             raise QuotaError(
                 "A --map value was not accepted. Use --map 5h=WINDOW or --map weekly=WINDOW, "
                 "with each period and window once. Name windows with 1 to 96 letters, digits, "

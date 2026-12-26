@@ -434,6 +434,11 @@ class GlmTests(unittest.TestCase):
         self.https.assert_not_called()
         self.stdin.buffer.read.assert_not_called()
 
+    def test_rejected_map_is_not_retained_in_argument_cache(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.invoke(envelope(SHORT), "--map", "5h=../../" + PRIVATE)
+        self.assertEqual(glm_usage.parse_arguments.cache_info().currsize, 0)
+
     def test_rejected_map_explains_the_argument_not_the_response(self):
         for args in (
             ("--map", "daily=short"),
