@@ -318,16 +318,17 @@ impl Options {
             );
         }
         let mut pins = BTreeSet::<PathBuf>::new();
+        let mut duplicates = BTreeSet::new();
         for name in &self.pin {
             let file = checked_file(&root, state, pool_file, name, "repair pin", "checker pins")?;
             ensure!(
                 !has_file(&files, &file),
                 "keep checker pins separate from worker files: {name:?}"
             );
-            ensure!(
-                !pins.iter().any(|other| same_file(other, &file)),
-                "duplicate repair pin {name:?}"
-            );
+            if pins.iter().any(|other| same_file(other, &file)) {
+                duplicates.insert(name);
+                continue;
+            }
             let path = file.to_str().context("expected a UTF-8 checker path")?;
             for arg in self.verify.iter_mut().filter(|arg| {
                 root.join(arg.as_str())
@@ -338,6 +339,10 @@ impl Options {
             }
             pins.insert(file);
         }
+        if duplicates.len() == 1 {
+            anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
+        }
+        ensure!(duplicates.is_empty(), "duplicate repair pins {duplicates:?}");
         if let Some(exe) = exe {
             if exe.starts_with(&root) {
                 ensure!(

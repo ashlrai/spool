@@ -709,6 +709,28 @@ fn one_refusal_names_all_unpinned_verifier_files() {
 }
 
 #[test]
+fn one_refusal_names_all_duplicate_repair_pins() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("pin-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for file in &files {
+        r.write(file, "data\n");
+        args.extend(["--pin", file.as_str(), "--pin", file.as_str()]);
+    }
+    args.extend(["--pin", files[0].as_str()]);
+    r.write("count", "");
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn conflicting_repair_pin_is_named_before_checking() {
     let r = Repo::new();
     // One is already a worker file, the other is already pinned.
