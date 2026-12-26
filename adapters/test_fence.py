@@ -323,6 +323,16 @@ class CommandTests(unittest.TestCase):
                     fence.on_linux({room: held}, ["true"])
                 which.assert_not_called()
 
+    def test_bubblewrap_only_in_a_writable_folder_says_what_to_do(self):
+        with tempfile.TemporaryDirectory() as place:
+            room = os.path.realpath(place)
+            Path(room, "bwrap").write_text(NO_FENCE)
+            Path(room, "bwrap").chmod(0o755)
+            with patch.dict(os.environ, PATH=room), self.assertRaises(OSError) as error:
+                fence.on_linux({room: 0}, ["true"])
+        self.assertIn("install bubblewrap", str(error.exception))
+        self.assertIn("outside those folders to PATH", str(error.exception))
+
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))

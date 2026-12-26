@@ -202,7 +202,7 @@ def on_linux(folders, program, local=False):
         place.is_relative_to(folder) or target.is_relative_to(folder) for folder in folders)]
     bwrap = path and shutil.which("bwrap", path=os.pathsep.join(path))
     if not bwrap:
-        raise OSError("no bwrap on PATH outside the folders to write in")
+        raise OSError("no bwrap on PATH outside the folders to write in; install bubblewrap or add its folder outside those folders to PATH")
     status, ours = os.pipe()
     os.set_inheritable(ours, True)
     aside(wait_for_the_rest, status, ours)
