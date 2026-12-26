@@ -627,6 +627,14 @@ class Readiness(unittest.TestCase):
         self.assertEqual(access.join_search_path([first, second]), expected)
         self.assertEqual(access.join_search_path(search), expected)
 
+    def test_empty_search_does_not_restore_working_folder_lookup(self):
+        with patch.object(access, "SEARCH", ()):
+            for status in (False, True):
+                env = access.environment(self.root, status)
+                self.assertEqual(env["PATH"], os.devnull)
+                self.assertTrue(all(Path(entry).is_absolute()
+                                    for entry in env["PATH"].split(os.pathsep)))
+
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
