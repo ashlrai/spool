@@ -445,6 +445,16 @@ class CodexTests(unittest.TestCase):
         path.write_bytes(line.encode())
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
 
+    def test_codex_refuses_a_task_that_cannot_be_written_as_utf_8(self):
+        path = hosted.codex_log(self.job)
+        self.job["task"] = "Repair it. " + chr(0xD800)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted.subprocess, "Popen") as opened, self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("cannot be written as UTF-8", str(raised.exception))
+        opened.assert_not_called()
+        self.assertFalse(path.exists())
+
     def test_codex_says_what_is_missing_and_can_be_asked_again(self):
         for how, why in [("Not logged in. Run `codex login`.", "codex login"), ("no such environment", "published")]:
             said = self.say(how, "codex", "--environment", ENVIRONMENT, "start")

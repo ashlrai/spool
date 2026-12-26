@@ -191,6 +191,10 @@ def codex_start(args, job):
     except ValueError:
         raise Refused("The job identity is not a safe file name.") from None
     try:
+        task = job["task"].encode()
+    except UnicodeEncodeError:
+        raise Refused("The task has a lone Unicode surrogate and cannot be written as UTF-8.") from None
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as failed:
         raise Refused(f"The Codex log folder could not be created: {failed.strerror or failed}.") from None
@@ -235,7 +239,7 @@ def codex_start(args, job):
         path.unlink(missing_ok=True)
         raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     try:
-        run.stdin.write(job["task"].encode())
+        run.stdin.write(task)
         run.stdin.close()
     except BrokenPipeError:
         pass  # It has ended, and says why below.
