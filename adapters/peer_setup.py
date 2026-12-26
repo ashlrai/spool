@@ -303,12 +303,15 @@ def setup(worker_sha256, expected, payload_hex):
                 time.sleep(0.1)
 
         backup = None
+        published_fence = None
 
         def guard():
             for parent, name, seen in ((None, home, root_id), (root, FOLDER, folder_id)):
                 current = lookup(parent, name)
                 unchanged(current is not None and identity(current) == seen)
                 owned(current)
+            if published_fence is not None:
+                unchanged(read(folder, BESIDE) == published_fence)
             if backup is not None:
                 # Any write or change of mode moves ctime, so the bytes need no second read.
                 current = lookup(folder, backup_name)
@@ -368,7 +371,7 @@ def setup(worker_sha256, expected, payload_hex):
             os.fsync(root)
         if stale:
             # First, so that a new worker never meets an old one.
-            publish(folder, BESIDE, fence_data, fence, guard)
+            published_fence = publish(folder, BESIDE, fence_data, fence, guard)
         if old == worker_sha256:
             prune()
             return "upgraded", old, old
