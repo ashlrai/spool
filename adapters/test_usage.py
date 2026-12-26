@@ -1328,6 +1328,29 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(data, *CODEX, short=0)
         self.assertEqual(self.codex_inventory(data)["primary"]["remaining_bps"], 0)
 
+    def test_codex_reading_reads_each_aliased_window_once(self):
+        reads = []
+
+        class View(dict):
+            def get(self, key, default=None):
+                if key == "primary":
+                    reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                if key == "primary":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        primary = {"usedPercent": 25, "resetsAt": RESET}
+        alias = View(primary=dict(primary))
+        for _ in range(64):
+            self.assertEqual(
+                usage.codex_reading({"primary": primary}, alias, "primary", RESET - 1),
+                (7500, RESET, None),
+            )
+        self.assertEqual(reads, ["primary"] * 64)
+
     def test_codex_window_reads_each_balance_once(self):
         reads = []
 

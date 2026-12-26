@@ -220,8 +220,9 @@ def codex_sources(limits, alias):
 
 def codex_reading(limits, alias, source, now):
     remaining, reset, duration = codex_window(limits[source], now)
-    if alias is not None and alias.get(source) is not None:
-        other, deadline, minutes = codex_window(alias[source], now)
+    other_window = alias.get(source) if alias is not None else None
+    if other_window is not None:
+        other, deadline, minutes = codex_window(other_window, now)
         require(duration is None or minutes is None or duration == minutes)
         # Tolerate minor drift without granting extra time or capacity.
         remaining, reset = min(remaining, other), min(reset, deadline)
