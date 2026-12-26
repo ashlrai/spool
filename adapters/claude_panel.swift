@@ -901,7 +901,9 @@ func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
         else { return "invalid" }
         return String(range.location)
     case "AXTitle","AXDescription","AXRole","AXSubrole","AXValue","AXValueDescription": return raw as? String
-    default: return (raw as? NSNumber)?.stringValue ?? raw as? String ?? "invalid"
+    default:
+        if CFGetTypeID(raw) == CFBooleanGetTypeID() { return "invalid" }
+        return (raw as? NSNumber)?.stringValue ?? raw as? String ?? "invalid"
     }
 }
 
