@@ -70,13 +70,32 @@ LOCAL = fence_starts("--unshare-net", "--bind-fd", "0", __file__)
 
 
 class CommandTests(unittest.TestCase):
+    def test_starting_a_command_scans_the_path_once(self):
+        places = [f"/tools/{number}" for number in range(100)]
+        scans = []
+
+        def which(command, path=None):
+            scanned = os.environ["PATH"].split(os.pathsep) if path is None else [path]
+            scans.extend(scanned)
+            return os.path.join(places[-1], "bwrap") if places[-1] in scanned else None
+
+        with patch("sys.platform", "linux"), patch.dict(os.environ, PATH=os.pathsep.join(places)), \
+                patch("sys.argv", ["fence.py", "--", "true"]), patch("os.listdir", return_value=[]), \
+                patch("shutil.which", side_effect=which), patch("fence.aside") as aside, \
+                patch("os.execv"), patch("signal.signal"):
+            fence.main()
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual(len(scans), 100)
+
     def test_without_bubblewrap_it_says_what_to_install(self):
         said = io.StringIO()
         with patch("sys.platform", "linux"), patch("shutil.which", return_value=None), \
                 patch("sys.argv", ["fence.py", "--", "true"]), redirect_stderr(said), self.assertRaises(SystemExit) as end:
             fence.main()
         self.assertEqual(end.exception.code, 69)
-        self.assertIn("Install bubblewrap", said.getvalue())
+        self.assertIn("install bubblewrap", said.getvalue())
 
     def test_the_server_can_wait_for_the_children_it_starts(self):
         was = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
