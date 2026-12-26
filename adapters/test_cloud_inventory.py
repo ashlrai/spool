@@ -398,6 +398,17 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_profile_probe_requires_a_platform_with_write_protection(self):
+        for windows in (False, True):
+            with self.subTest(windows=windows), \
+                    patch.object(cloud, "MAC", False), \
+                    patch.object(cloud, "WINDOWS", windows), \
+                    patch.object(subprocess, "Popen") as popen:
+                with self.assertRaises(cloud.Invalid):
+                    cloud.run(self.root / "claude", list(ACTIVE), self.root,
+                              time.monotonic() + 5, profile=self.root / ".claude")
+                popen.assert_not_called()
+
     def test_macos_profile_probe_requires_a_sandbox(self):
         with patch.object(cloud, "MAC", True), \
                 patch.object(cloud, "sandbox_exec", return_value=False), \
