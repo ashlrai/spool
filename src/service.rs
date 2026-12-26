@@ -619,7 +619,10 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
         commands.insert(name.clone(), kept.row(alive));
-        let name: String = name.chars().map(|c| if c.is_control() { '�' } else { c }).collect();
+        let name: String = name
+            .chars()
+            .map(|c| if c.is_control() { '�' } else { c })
+            .collect();
         lines += &kept.text(&name, wide, alive);
     }
     let pool = pool_flag(pool, env::current_dir().ok().as_deref());
@@ -644,7 +647,10 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
                 } else {
                     format!(" in {}", quote(&kept.order.folder.to_string_lossy()))
                 };
-                let name: String = name.chars().map(|c| if c.is_control() { '�' } else { c }).collect();
+                let name: String = name
+                    .chars()
+                    .map(|c| if c.is_control() { '�' } else { c })
+                    .collect();
                 format!("{lead}, run{place}: {}", kept.retry(&name))
             }
             Some(_) => "It also starts when you sign in.".into(),
