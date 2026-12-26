@@ -1279,6 +1279,19 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([change["title"] for change in sent], ["New"])
         self.assertEqual(len(read), 1)
 
+    def test_loop_changes_do_not_read_pull_requests(self):
+        fields = "\0".join(
+            "\0".join((f"{number:040x}", f"{number - 1:040x}", "Spool",
+                        f"Repair {number}", "", "2026-12-01T00:00:00+00:00"))
+            for number in range(20, 0, -1)) + "\0"
+        with patch.object(publish, "run", return_value=fields) as read:
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [])
+        self.assertEqual([row["title"] for row in own],
+                         [f"Repair {number}" for number in range(20, 0, -1)])
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(read.call_args[0][0], "git")
+
     def test_merged_reads_the_git_history_in_one_call(self):
         repo, pulls, git_calls = self.root / "repo", [], []
         repo.mkdir()

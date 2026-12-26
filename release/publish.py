@@ -323,7 +323,9 @@ def merged(since):
     day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
     try:
         rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
-                              "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
+                              "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository")) if any(
+                                  row[2] != "Spool" and " " not in row[1] and not row[3].startswith("Spool v")
+                                  for row in commits) else []
         told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
     except (ReleaseError, ValueError, KeyError, TypeError):
         told = {}  # The commits say most of it too.
