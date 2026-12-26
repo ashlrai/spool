@@ -712,6 +712,13 @@ class Dashboard(unittest.TestCase):
             with self.subTest(scope=scope), self.assertRaises(ValueError):
                 D["grants"]("anthropic", [other, active], ZONE, NOW, "Promo")
 
+    def test_empty_grant_tables_report_no_eligible_or_missing_grant(self):
+        with self.assertRaises(D["NoEligibleGrant"]):
+            D["grants"]("openai", [], ZONE, NOW, None)
+        with self.assertRaises(D["GrantMissing"]) as raised:
+            D["grants"]("anthropic", [], ZONE, NOW, "Promo")
+        self.assertEqual(str(raised.exception), "Promo")
+
     def test_inactive_grants_have_no_authority(self):
         inactive = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]

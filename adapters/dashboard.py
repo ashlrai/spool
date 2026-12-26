@@ -333,7 +333,7 @@ class ObservationUnwritten(ValueError):
 def grants(source, rows, zone, now, grant, *, evidence=None):
     """Choose one independently attributable grant from a complete table."""
     require(source in ("anthropic", "openai"))
-    require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+    require(isinstance(rows, list) and len(rows) <= 32)
     if source == "anthropic":
         require_text(grant)
     seen = set()
@@ -397,7 +397,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
         issued[end] = (left, start, total, scopes)
         if left and (first is None or end < first):
             first = end
-    if not matched:
+    if not matched and source == "anthropic":
         raise GrantMissing(grant)
     if first is None:
         raise NoEligibleGrant()
