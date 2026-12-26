@@ -1102,6 +1102,16 @@ class CommandTests(unittest.TestCase):
         self.assertIn("nettop did not list", str(error.exception))
         self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
 
+    def test_macos_reports_a_nettop_that_cannot_start(self):
+        missing = FileNotFoundError(2, "No such file or directory", "/usr/bin/nettop")
+        with patch("socket.create_server") as server, patch("subprocess.run", side_effect=missing), \
+                patch("fence.aside") as aside, self.assertRaises(OSError) as error:
+            server.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 5000)
+            fence.on_mac({}, ["true"], True)
+        aside.assert_not_called()
+        self.assertIn("nettop did not start", str(error.exception))
+        self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
+
     def test_macos_reports_a_failed_nettop_as_a_fence_error(self):
         failed = subprocess.CalledProcessError(1, ["/usr/bin/nettop"])
         with patch("subprocess.run", side_effect=failed), patch("fence.aside"), self.assertRaises(OSError) as error:

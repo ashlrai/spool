@@ -157,7 +157,10 @@ def on_mac(folders, program, local=False):
         try:
             with socket.create_server(("127.0.0.1", 0)) as server:
                 own = "tcp", str(server.getsockname()[1])
-                listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
+                try:
+                    listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
+                except OSError as error:
+                    raise OSError(f"nettop did not start: {error}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
         except subprocess.CalledProcessError as error:
             raise OSError(f"nettop exited with status {error.returncode}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
         taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
