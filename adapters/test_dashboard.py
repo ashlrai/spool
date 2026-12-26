@@ -535,6 +535,25 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
 
+    def test_command_builds_output_suppression_once_per_reading(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        discard = mock.Mock(wraps=D["discard_output"])
+        visible = {"capture_dashboard": lambda *args: rows}
+        output = io.StringIO()
+        with mock.patch.dict(D["main"].__globals__, {"discard_output": discard}), \
+                mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+        self.assertEqual(discard.call_count, 1)
+
     def test_unusable_mappings_never_capture_the_page(self):
         captures = []
 
