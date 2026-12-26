@@ -1344,6 +1344,40 @@ if (project(week(), hidden) !== "") process.exit(6);
 """
         self.node(harness, visible._METERS)
 
+    def test_excess_meter_cards_stop_before_their_text_is_read(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest:s => {
+            if (s.includes('busy')) return null;
+            for (let e = self; e; e = e.parentElement) if (e.dialog) return e;
+            return null;
+        },
+        querySelector:() => null,
+        get innerText() { reads++; return all(self).map(e => e.text).filter(Boolean).join('\n'); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+let reads = 0;
+const card = () => {
+    const meter = Object.assign(node(''), {meter:true, getAttribute:() => '38% used'});
+    return node('', node('This week'), meter, node('Resets Monday 3:30 PM'));
+};
+const cards = Array.from({length:40}, card);
+const heading = node('Usage');
+const dialog = node('', heading, ...cards);
+dialog.dialog = true;
+const meters = dialog.querySelectorAll;
+dialog.querySelectorAll = s => s.startsWith('h1') ? [heading] : meters();
+const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+const document = {querySelectorAll:() => [dialog]};
+const result = (() => { BODY return 'accepted'; })();
+if (result !== '') process.exit(1);
+if (reads !== 33) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_non_matching_dialogs_skip_visibility_checks(self):
         harness = r"""
 function project() {

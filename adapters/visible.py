@@ -242,6 +242,7 @@ _METERS = r"""
             if (names.length === 1 && resets.length === 1) {
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
+                if (rows.length > 32) return '';
                 break;
             }
         }
