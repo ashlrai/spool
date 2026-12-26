@@ -1680,13 +1680,28 @@ fn blank_or_malformed_repair_hint_is_refused_before_checking() {
     for hint in ["missing-equals", "=missing-id", "missing-text=", "  =  "] {
         let refused = r.repair(&["--hint", hint], 2);
         let error = refused["error"].as_str().unwrap();
+        let shown = if hint.starts_with('=') || hint.starts_with(' ') {
+            "<blank ID>"
+        } else {
+            hint
+        };
         assert!(
-            error.contains("expected --hint ID=TEXT") && error.contains(&format!("{hint:?}")),
+            error.contains("expected --hint ID=TEXT") && error.contains(shown),
             "{hint:?}: {error}"
         );
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn malformed_hint_text_is_not_reported() {
+    let r = Repo::new();
+    let refused = r.repair(&["--hint", "=PRIVATE_SECRET"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("expected --hint ID=TEXT"), "{error}");
+    assert!(!error.contains("PRIVATE_SECRET"));
+    assert!(!r.root().join("count").exists());
 }
 
 #[test]

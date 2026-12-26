@@ -340,6 +340,13 @@ impl Options {
                     .split_once('=')
                     .is_some_and(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
             })
+            .map(|hint| {
+                if hint.split_once('=').is_some_and(|(id, _)| id.trim().is_empty()) {
+                    "<blank ID>".to_owned()
+                } else {
+                    hint.clone()
+                }
+            })
             .collect();
         if malformed.len() == 1 {
             anyhow::bail!("expected --hint ID=TEXT: {:?}", malformed.first().unwrap());
