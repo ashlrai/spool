@@ -99,8 +99,11 @@ def decode(raw):
 
 def remaining_bps(value, *, fraction=False):
     # Avoid binary floats and rounded subtraction near a basis-point boundary.
-    require(type(value) in (int, Decimal))
-    number = Decimal(value)
+    if type(value) is int:
+        require(0 <= value <= (1 if fraction else 100))
+        return value * 10000 if fraction else 10000 - value * 100
+    require(type(value) is Decimal)
+    number = value
     require(0 <= number <= (1 if fraction else 100))
     require(abs(number.as_tuple().exponent) <= 128)
     exact = Fraction(number)

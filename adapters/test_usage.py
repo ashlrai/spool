@@ -752,6 +752,19 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_integer_balances_need_no_fraction_objects(self):
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as exact:
+            readings = [usage.remaining_bps(i) for i in range(64)]
+            self.assertEqual(readings, [10000 - i * 100 for i in range(64)])
+            self.assertEqual(usage.remaining_bps(100), 0)
+            self.assertEqual(usage.remaining_bps(0, fraction=True), 0)
+            self.assertEqual(usage.remaining_bps(1, fraction=True), 10000)
+            for fraction, invalid in ((False, 101), (True, 2)):
+                for value in (-1, invalid, True):
+                    with self.assertRaises(ValueError):
+                        usage.remaining_bps(value, fraction=fraction)
+        self.assertEqual(exact.call_count, 0)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
