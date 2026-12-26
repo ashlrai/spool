@@ -1022,6 +1022,9 @@ table.fields["AXRowCount"] = nil
 table.items = [headers]+Array(repeating:active,count:33)
 precondition(grantError() == .partialGrants)
 table.items = [headers]
+table.fields["AXRowCount"] = "14"
+precondition(grantError() == .partialGrants)
+table.fields["AXRowCount"] = nil
 precondition(grantError() == .unavailable)
 table.items = complete
 precondition(capture() == expected)
