@@ -2836,4 +2836,32 @@ char *realpath(const char *path, char *resolved) {
     let many = run(&pins);
     assert_eq!(few, 3);
     assert_eq!(many, 3);
+
+    let _ = fs::remove_file(&log);
+    let mut args = vec![
+        "--pool", "repo in space/pool.json", "queue", "repair",
+        "--root", "repo in space", "--write", "src/quota.py",
+        "--failure-line", "PRIVATE_FAILURE", "--resource", "rule",
+        "--budget", "2", "--goal", "Check quota",
+    ];
+    for _ in 0..12 {
+        args.extend(["--pin", "counted-arg-missing-1"]);
+    }
+    args.extend(["--", PYTHON]);
+    let preload = if cfg!(target_os = "macos") {
+        "DYLD_INSERT_LIBRARIES"
+    } else {
+        "LD_PRELOAD"
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .env(preload, &lib)
+        .env("SPOOL_REALPATH_LOG", &log)
+        .args(&args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(error["error"].as_str().unwrap().contains("counted-arg-missing-1"));
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
 }

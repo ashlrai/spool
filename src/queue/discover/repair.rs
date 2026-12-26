@@ -460,6 +460,9 @@ impl Options {
         let mut missing_pins = BTreeSet::new();
         let mut resolved_pins = Vec::with_capacity(self.pin.len());
         for name in &self.pin {
+            if missing_pins.contains(name) {
+                continue;
+            }
             match root.join(name).canonicalize() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     missing_pins.insert(name);
