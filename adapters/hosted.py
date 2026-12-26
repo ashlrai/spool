@@ -381,8 +381,8 @@ def api(host, name, method, path, body=None, headers=None):
         raise InvalidReply(f"{host} did not send a complete answer.") from None
     finally:
         line.close()
-    # 409 says that it knows this job, so a session may work on it.
-    if 400 <= reply.status < 500 and reply.status != 409:
+    # A timeout or conflict does not prove that no session started.
+    if 400 <= reply.status < 500 and reply.status not in (408, 409):
         raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
                       "plan has left.")
     if not 200 <= reply.status < 300:

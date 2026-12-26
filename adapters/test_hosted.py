@@ -1328,6 +1328,14 @@ class ServiceTests(unittest.TestCase):
                 self.replies = replies
                 self.assertEqual(self.say("grok", "start")["state"], state)
 
+    def test_a_timed_out_start_response_remains_unclear(self):
+        self.replies = [(408, {})]
+        said = self.say(*self.DEVIN, "start")
+        self.assertEqual(said["state"], "unclear")
+        self.assertIn(hosted.PAGES["devin"], said["why"])
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.asked[0][0], "POST")
+
     def test_a_failed_connection_says_how_to_retry(self):
         said = self.say("grok", "start")
         self.assertEqual(said["state"], "refused")
