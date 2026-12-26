@@ -1567,6 +1567,17 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
         self.assertEqual(scan.call_count, 0)
 
+    def test_pull_request_skips_remote_scans_for_missing_or_external_links(self):
+        items = [None, "bad", {}, dict(pr_url=None),
+                 dict(pr_url="https://elsewhere.example/pull/1")] * 100
+        with patch.object(hosted, "repository", wraps=hosted.repository) as scan:
+            for _ in range(16):
+                self.assertIsNone(hosted.pull_request(items, "pr_url", self.job["remote"]))
+            self.assertEqual(scan.call_count, 0)
+            self.assertEqual(hosted.pull_request(items + [dict(pr_url=PULL)],
+                                                 "pr_url", self.job["remote"]), PULL)
+            self.assertEqual(scan.call_count, 1)
+
     def test_pull_request_skips_unrelated_links_before_matching(self):
         items = [dict(pr_url="https://elsewhere.example/pull/1")] * 100 + [dict(pr_url=PULL)]
         with patch.object(hosted.re, "fullmatch", wraps=hosted.re.fullmatch) as match, \

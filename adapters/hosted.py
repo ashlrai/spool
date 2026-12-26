@@ -421,12 +421,15 @@ def pull_request(items, field, remote):
     if not isinstance(items, list) or not items:
         return
     base = "https://github.com/"
-    expected = repository(remote).casefold() + "/pull/"
-    end = len(base) + len(expected)
+    expected = None
     for item in items:
         link = item.get(field) if isinstance(item, dict) else None
-        if (not isinstance(link, str) or not link.startswith(base)
-                or link[len(base):end].casefold() != expected):
+        if not isinstance(link, str) or not link.startswith(base):
+            continue
+        if expected is None:
+            expected = repository(remote).casefold() + "/pull/"
+            end = len(base) + len(expected)
+        if link[len(base):end].casefold() != expected:
             continue
         if re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+", link):
             return link
