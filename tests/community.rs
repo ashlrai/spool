@@ -1282,6 +1282,20 @@ fn hourly_demos_return_the_direct_examples() {
 }
 
 #[test]
+fn changed_file_map_formats_each_name_once() {
+    let source = include_str!("../src/community/cases.rs");
+    let files = source
+        .split_once("let files: checks::Files = (1..=a)")
+        .unwrap()
+        .1
+        .split_once(".collect();")
+        .unwrap()
+        .0;
+    let calls = files.matches("name(k)").count();
+    assert_eq!(calls, 1, "formatted each file name {calls} times");
+}
+
+#[test]
 fn changed_file_fixtures_import_only_files_that_exist() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);

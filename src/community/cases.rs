@@ -707,7 +707,10 @@ fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
     let files: checks::Files = (1..=a)
-        .map(|k| (name(k), (name(k), String::new())))
+        .map(|k| {
+            let file = name(k);
+            (file.clone(), (file, String::new()))
+        })
         .collect();
     let text = (1..=a)
         .map(|k| {
