@@ -719,7 +719,7 @@ let counted = try grokRows(area,account:label,field:{ node, key in
     return node.field(key)
 },descend:{ $0.items })
 // Check the meter title for a conflicting name too.
-precondition(counted.rows == expected && titleReads == 3)
+precondition(counted.rows == expected && titleReads == 4)
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"
@@ -772,6 +772,7 @@ button.fields["AXDescription"] = nil
 invalid(nav,"AXRole",["AXScrollArea"])
 invalid(panel,"AXRole",["AXScrollArea"])
 invalid(panel,"AXDescription",["API usage",nil])
+invalid(panel,"AXTitle",["API usage"])
 invalid(bar,"AXRole",["AXProgressIndicator","AXSlider"])
 invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
 invalid(bar,"AXDescription",["Used",nil])

@@ -341,8 +341,9 @@ func grokRows<Element>(
             next = .navigation
         case "AXLandmarkRegion":
             try check(scope != .weekly)
-            if hasName(node,label) {
-                try check(scope == .page)
+            let names = ["AXDescription","AXTitle"].compactMap { field(node,$0) }.filter { !$0.isEmpty }
+            if names.contains(where: { $0.utf8.elementsEqual(label.utf8) }) {
+                try check(scope == .page && names.allSatisfy { $0.utf8.elementsEqual(label.utf8) })
                 panels.append(node)
                 next = .weekly
             }
