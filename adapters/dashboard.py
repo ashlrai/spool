@@ -456,6 +456,8 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 )
                 require(match)
                 end = date_time(match[1], ZoneInfo("UTC"))
+                if end // 60 == now // 60:
+                    raise ResetDue()
                 require(now < end <= now + 7 * 86400)
                 bps = claude_meter(value)
         else:

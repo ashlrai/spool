@@ -222,6 +222,13 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
 
+    def test_grok_reset_minute_is_reported_as_reset_due(self):
+        due = int(datetime.datetime(2030, 1, 7, tzinfo=ZoneInfo("UTC")).timestamp())
+        rows = [["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"]]
+        for second in (0, 1, 59):
+            with self.assertRaises(D["ResetDue"]):
+                D["normalize"]("grok", rows, ZONE, due + second, ["weekly=plan"])
+
     def test_grok_reads_the_mapped_meter_beside_unmapped_meters(self):
         rows = [
             ["5-hour limit", "100% used", "Resets Jan 2, 2030 (UTC)"],
