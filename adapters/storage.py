@@ -501,6 +501,8 @@ class Storage:
         row.bytes = top.st_size if WINDOWS else top.st_blocks * 512
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
+        if row.kind == "leftovers" and not stat.S_ISDIR(top.st_mode):
+            row.used = max(row.used, top.st_atime)
         if row.build and not moved:
             taken, row.listed = laid(path)
             if row.laid is not None:
@@ -529,8 +531,8 @@ class Storage:
                     if row.kind == "caches":
                         # Somebody works in a checkout there, and that is no cache.
                         row.active = row.active or checkout
-                        if not folder and item.name != TAG:
-                            row.used = max(row.used, s.st_atime)
+                    if not folder and (row.kind == "leftovers" or row.kind == "caches" and item.name != TAG):
+                        row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
                     row.active = row.active or key(s) in busy
                     if moved and (row.active or since is not None and row.used > since):

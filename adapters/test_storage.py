@@ -965,6 +965,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
         self.assertEqual(list(self.temp.iterdir()), [small])
 
+    def test_recently_read_leftovers_stay_until_they_are_idle(self):
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        download = self.file(self.temp / "download/image.iso", BLOCK * 6)
+        recent = time.time() + 23 * 3600
+        for file in (image, download):
+            os.utime(file, (recent, file.stat().st_mtime))
+        self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
+        self.assertTrue(image.exists() and download.exists())
+        self.assertEqual(self.freed("--free", "all", "--leftovers", hours=36), {"leftovers"})
+        self.assertFalse(image.exists() or download.exists())
+
     def test_leftovers_that_belong_to_somebody_else_are_not_errors(self):
         foreign = self.file(self.temp / "large.iso", BLOCK * 6)
         with patch.object(storage, "USER", storage.USER + 1):
