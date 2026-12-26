@@ -1722,6 +1722,23 @@ test("reject missing, duplicate, malformed, stale and unmapped readings", () => 
   }
 });
 
+test("an inherited setter cannot intercept a weekly reading", () => {
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "claude-week");
+  let calls = 0;
+  Object.defineProperty(Object.prototype, "claude-week", {
+    configurable: true,
+    set() { calls++; },
+  });
+  try {
+    const windows = observation(report([week]), {}, 1).windows;
+    assert.equal(windows["claude-week"].remaining_bps, 3998);
+    assert.equal(calls, 0);
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "claude-week", original);
+    else delete Object.prototype["claude-week"];
+  }
+});
+
 test("an inherited weekly property is not a plan limit", () => {
   const original = Object.getOwnPropertyDescriptor(Object.prototype, "claude-week");
   Object.defineProperty(Object.prototype, "claude-week", {

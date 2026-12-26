@@ -111,7 +111,9 @@ export function observation(report, options, now) {
       throw new Error("Unmapped usage window");
     }
     check(!Object.hasOwn(windows, id));
-    windows[id] = reading(row, now);
+    Object.defineProperty(windows, id, {
+      value: reading(row, now), enumerable: true, configurable: true, writable: true,
+    });
   }
   check(Object.hasOwn(windows, "claude-week"));
   const why = [];
