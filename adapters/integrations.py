@@ -300,7 +300,7 @@ def python_sdks():
             entries = os.scandir(root)
         except (FileNotFoundError, NotADirectoryError):
             return
-        with entries:
+        with entries, suppress(FileNotFoundError, NotADirectoryError):
             for entry in entries:
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):

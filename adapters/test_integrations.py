@@ -319,6 +319,20 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(()))
                 entries.assert_not_called()
 
+    def test_python_sdks_recover_when_site_enumeration_disappears(self):
+        for error in (FileNotFoundError, NotADirectoryError):
+            with (
+                patch("integrations.sysconfig.get_path", return_value=os.path.abspath("site")),
+                patch("integrations.site.getusersitepackages", return_value=None),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.path.islink", return_value=False),
+                patch("integrations.os.scandir") as entries,
+            ):
+                entries.return_value.__enter__.return_value = entries.return_value
+                entries.return_value.__iter__.side_effect = error(PRIVATE)
+                self.assertEqual(scan.python_sdks(), scan.sdks(()))
+
     def test_python_sdks_with_no_global_site_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "openai-1.dist-info").mkdir()
