@@ -401,6 +401,12 @@ def path_key(value, platform_name=None):
     return macos_key(value)
 
 
+def young_process(age):
+    # Days are before a dash.
+    hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
+    return "-" not in age and not hours and minutes < 15
+
+
 def quiet(install, cwd, now):
     """Refuse while something works in an app. Whatever works there starts a program now
     and then. In an app that rests, the same ones run for hours."""
@@ -409,11 +415,12 @@ def quiet(install, cwd, now):
     rows = {}
     children = {}
     seen = {}
+    ages = {}
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        # Days are before a dash.
-        hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
-        young = "-" not in age and not hours and minutes < 15
+        if age not in ages:
+            ages[age] = young_process(age)
+        young = ages[age]
         own = seen.get(image)
         if own is None:
             norm = path_key(image)

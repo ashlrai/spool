@@ -1223,6 +1223,18 @@ class UpkeepTests(unittest.TestCase):
             u.quiet(bot, self.root, False)
         self.assertEqual(calls, [str(bot.path), main, "/usr/bin/python3"])
 
+    def test_quiet_parses_each_process_age_once(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [f"10 1 01:00:00 {main}"]
+        lines.extend(f"{100 + i} 1 01:00:00 /usr/bin/worker-{i}" for i in range(49))
+        with (
+            patch.object(u, "command", return_value="\n".join(lines).encode()),
+            patch.object(u, "young_process", wraps=u.young_process) as parse_age,
+        ):
+            u.quiet(bot, self.root, False)
+        parse_age.assert_called_once_with("01:00:00")
+
     def test_quiet_refuses_a_process_table_with_reused_process_ids(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
         main = str(bot.path / "Contents/MacOS/Grok Bot")
