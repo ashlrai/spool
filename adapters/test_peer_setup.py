@@ -335,6 +335,24 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 2)
         self.assertGreaterEqual(len(args), 10 * normalize.call_count)
 
+    def test_linux_process_scan_bounds_process_arguments(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+            def read(self, size=-1):
+                self_test.assertEqual(size, peer.LIMIT + 1)
+                return super().read(size)
+
+        self_test = self
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", return_value=Cmdline(b"x" * (peer.LIMIT + 2))):
+            with self.assertRaises(ValueError):
+                self.works()
+
     def test_linux_process_scan_checks_the_owner_again_after_reading(self):
         class Cmdline(io.BytesIO):
             def fileno(self):
@@ -1179,9 +1197,9 @@ class PeerSetupTests(unittest.TestCase):
             def fileno(self):
                 return int(self.path.split("/")[2])
 
-            def read(self):
+            def read(self, size=-1):
                 self.reads += 1
-                return worker
+                return worker[:size] if size >= 0 else worker
 
         def cmdline(path, *args, **kwargs):
             opened[path] = Cmdline(path)
@@ -1498,9 +1516,9 @@ class PeerSetupTests(unittest.TestCase):
             def fileno(self):
                 return 123
 
-            def read(self):
+            def read(self, size=-1):
                 time.sleep(1)
-                return super().read()
+                return super().read(size)
 
         def listing(path):
             time.sleep(1)

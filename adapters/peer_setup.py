@@ -211,7 +211,8 @@ def works():
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
                     owner = os.fstat(called.fileno()).st_uid
                     if owner == uid:
-                        cmdline = called.read()
+                        cmdline = called.read(LIMIT + 1)
+                        require(len(cmdline) <= LIMIT)
                         require(os.fstat(called.fileno()).st_uid == owner)
                         for arg in cmdline.split(b"\0"):
                             if matches(arg):
