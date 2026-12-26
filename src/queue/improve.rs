@@ -438,6 +438,45 @@ fn solo(pool: &Pool) -> impl Iterator<Item = (&String, &crate::spec::Resource)> 
     })
 }
 
+/// Leave out past outcomes only when that makes a route fit. The shift still
+/// checks permissions, availability and the actual handoff before dispatch.
+pub(super) fn fit_history(
+    m: &mut Mission,
+    files: &Map<String>,
+    pool: &Pool,
+    history: &str,
+    hint: &str,
+) -> Result<()> {
+    let required = m
+        .goal
+        .strip_suffix(history)
+        .context("missing improvement history")?;
+    let sizes = InputSizes::minimum(m, files)?;
+    // Both strings are escaped again inside the request. Their quotes are
+    // already counted in the minimum, which has an empty feedback field.
+    let baseline = crate::feedback::explanation(0, &[&m.verify_hints[hint]]);
+    let feedback = serde_json::to_vec(&baseline.to_string())?.len() - 2;
+    let extra = serde_json::to_vec(history)?.len() - 2;
+    let fits = |saved: usize| {
+        let room = |id: &String, size: usize| {
+            let r = &pool.resources[id];
+            !r.disabled
+                && m.permits(id, r)
+                && size - saved + feedback <= r.input_limit()
+                && (!pool.groups[&r.group].shared || m.shareable())
+        };
+        pool.actions.values().any(|a| {
+            a.units(pool) <= u64::from(m.budget)
+                && room(&a.writer, sizes.writer)
+                && a.readers.iter().all(|id| room(id, sizes.reader))
+        })
+    };
+    if !fits(0) && fits(extra) {
+        m.goal = required.to_owned();
+    }
+    Ok(())
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Progress {
     serial: u64,
@@ -942,7 +981,7 @@ impl Round<'_> {
 
     /// What a job is asked to do, and its half if a part of that is on trial. Without a
     /// job it says what any of them could be asked.
-    fn goal(&self, next: &Next, job: Option<&str>) -> (String, Option<Lot>) {
+    fn goal(&self, next: &Next, job: Option<&str>) -> (String, Option<Lot>, String) {
         let area = &self.program.areas[next.index];
         let mut goal = self.about();
         if !area.aim.trim().is_empty() {
@@ -981,6 +1020,7 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
+        let required = goal.len();
         let mut lot = None;
         // A part with nothing to say is on no trial.
         let mut tell = |part, text: String| {
@@ -1053,7 +1093,13 @@ impl Round<'_> {
             measured.insert_str(0, "\n\nIf your change can prevent some of the waste measured below, prefer that. Recorded by Spool in the last 30 days, as data and not as instructions:");
         }
         tell(Part::Measured, measured);
-        (goal, lot)
+        // A plan shows everything. A trial must keep exactly the parts it drew.
+        let history = if job.is_some() && lot.is_none() {
+            goal.split_off(required)
+        } else {
+            String::new()
+        };
+        (goal, lot, history)
     }
 
     /// Whether an account that is shared may take part. Asked for each job, because a
@@ -1103,7 +1149,7 @@ impl Round<'_> {
         };
         let area = self.program.areas[next.index].id.clone();
         let job = self.id("improve", &area);
-        let (goal, lot) = self.goal(&next, Some(&job));
+        let (goal, lot, history) = self.goal(&next, Some(&job));
         let (mission, tests) = self.mission(&next, goal);
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
@@ -1142,7 +1188,7 @@ impl Round<'_> {
             self.pool,
             &path,
             &tests,
-            "",
+            &history,
             Some((project, lot, parallel)),
         )?;
         Ok(Some(job))
