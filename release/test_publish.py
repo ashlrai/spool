@@ -447,6 +447,22 @@ class PublishTests(unittest.TestCase):
             publish.state(after, "")
         self.assertEqual({name: self.workers(name) for name in now}, now)
 
+    def test_a_release_reads_its_worker_list_once(self):
+        self.work("print(2)")
+        reads = 0
+        real = Path.read_text
+
+        def read(path, *args, **kwargs):
+            nonlocal reads
+            if path == self.root / publish.WORKERS:
+                reads += 1
+            return real(path, *args, **kwargs)
+
+        with patch.multiple(publish, ROOT=self.root, check_versions=lambda *args: None):
+            with patch.object(Path, "read_text", read):
+                publish.state(f"v{self.now}", "")
+        self.assertEqual(reads, 1)
+
     def test_a_missing_worker_file_says_what_to_restore(self):
         (self.root / publish.SENT["PREVIOUS"]).unlink()
         with patch.object(publish, "ROOT", self.root):

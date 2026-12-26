@@ -533,9 +533,10 @@ def entry(tag, before):
     return (written(before, sent + own) or changelog.titles(sent + own, before, tag)).strip()
 
 
-def unlisted():
+def unlisted(known=None):
     """What goes out now and later versions would not know, for each list."""
-    known = (ROOT / WORKERS).read_text(encoding="utf-8")
+    if known is None:
+        known = (ROOT / WORKERS).read_text(encoding="utf-8")
     sent = {}
     for name, file in SENT.items():
         try:
@@ -557,10 +558,11 @@ def unlisted():
 def state(tag, text):
     """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
-    missing = unlisted()
+    known = (ROOT / WORKERS).read_text(encoding="utf-8")
+    missing = unlisted(known)
     if missing:
         path = ROOT / WORKERS
-        old = path.read_text(encoding="utf-8")
+        old = known
         for name, digest in missing.items():
             first = f"const {name}: &[&str] = &[\n"
             require(first in old, f"{WORKERS} has no list {name}.")
