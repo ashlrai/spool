@@ -611,5 +611,9 @@ if (isMain()) {
     const { message: reason, exitCode = 1 } = error instanceof Told ? error : told(UNKNOWN);
     process.stdout.write(JSON.stringify({ version: 1, reason }) + "\n");
     process.exitCode = exitCode;
+  }).finally(() => {
+    // A client that did not close can keep this process alive until Spool stops it and
+    // loses the answer. Leave once the answer is written.
+    process.stdout.write("", () => process.exit());
   });
 }

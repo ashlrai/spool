@@ -507,6 +507,36 @@ test("probe each Windows shim candidate only once", (t) => {
   assert.equal(end.stderr, "2");
 });
 
+test("a client that stays alive does not keep the collector running", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-alive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  for (const [commands, status] of [[[builtin], 0], [[], 1]]) {
+    writeFileSync(join(sdk, "read.mjs"), `
+      export function query({prompt}) {
+        setInterval(() => {}, 1000);
+        return {
+          async supportedCommands() { return ${JSON.stringify(commands)} },
+          async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+          close() { throw new Error("still running") },
+        };
+      }
+    `);
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, status, end.stdout + end.stderr);
+    assert.equal(JSON.parse(end.stdout).version, 1);
+  }
+});
+
 test("join a repeated PATH folder only once", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-join-dedup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
