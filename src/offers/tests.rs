@@ -2657,7 +2657,13 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     assert_eq!(rejected["offer"], initial["offer"]);
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
     let saved = Ledger::load(dir.path()).unwrap();
-    assert!(saved.claude_page.unwrap().why.contains("do not fit the last ones"));
+    assert!(
+        saved
+            .claude_page
+            .unwrap()
+            .why
+            .contains("do not fit the last ones")
+    );
     assert!(saved.unavailable.contains("duet-day"));
     assert_eq!(saved.failures["duet-day"].at, at);
     assert!(saved.failures["duet-day"].passive);
