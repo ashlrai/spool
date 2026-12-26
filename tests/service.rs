@@ -2437,6 +2437,22 @@ fn status_tells_a_person_how_the_last_run_ended() {
 }
 
 #[test]
+fn a_saved_command_name_cannot_control_service_status() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage\u{1b}[2J":{"args":["usage"]}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let summary = status["summary"].as_str().unwrap();
+    assert!(summary.contains("usage�[2J"), "{summary}");
+    assert!(!summary.contains('\u{1b}'), "{summary}");
+    assert_eq!(place.record(), record);
+}
+
+#[test]
 fn last_run_status_cannot_control_the_terminal() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
