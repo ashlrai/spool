@@ -717,6 +717,13 @@ class CodexTests(unittest.TestCase):
         for name in keys:
             self.assertNotIn(name, environment)
 
+    def test_codex_look_explains_a_missing_log(self):
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "look")
+        self.assertEqual(said["state"], "unknown")
+        self.assertIn("The Codex job log is missing", said["why"])
+        self.assertIn("Session completion cannot be confirmed", said["why"])
+        self.assertEqual(self.called(), [])
+
     def test_codex_look_does_not_scan_path_for_the_cli(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

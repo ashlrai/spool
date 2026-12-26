@@ -259,7 +259,10 @@ def codex_look(args, job):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
-    size = codex_stat(path).st_size
+    try:
+        size = codex_stat(path).st_size
+    except FileNotFoundError:
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
     if size == seen:
         return dict(state="working")
     if seen is None or seen > size:
