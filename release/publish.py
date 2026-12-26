@@ -593,6 +593,7 @@ def notes(tag, before, release, sent=()):
     rows = "\n".join(f"| {system} | [{app}]({files}/{app_name(tag, target)}) | [spool]({files}/{names(tag, target)[0]}) |"
                      for target, (system, app) in SYSTEMS.items())
     docs = f"https://github.com/{REPO}/blob/{tag}/docs"
+    rest = re.sub(r"^### ", "## ", rest, flags=re.M)
     return f"""Spool turns the coding agents, models and computers you already have into one team. {first}
 
 ## Get it
@@ -611,7 +612,7 @@ On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`.
 
 To update the app, put the new one in the place of the old one, or [let Spool do it]({docs}/releases.md#keep-spool-up-to-date). Your pool, limits and jobs stay. Your system may ask before it opens the app: [what to do then]({docs}/releases.md#open-the-app-for-the-first-time).
 
-{rest.replace("### ", "## ")}{thanks(sent)}
+{rest}{thanks(sent)}
 
 [Read the docs](https://github.com/{REPO}/tree/{tag}/docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 

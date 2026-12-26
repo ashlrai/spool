@@ -1707,6 +1707,13 @@ class PublishTests(unittest.TestCase):
         self.assertLess(consumed * 10, len(history))
         self.assertEqual(publish.entry_for(path, "v0.1.49"), f"Entry 49 {'x' * 90}.")
 
+    def test_publishing_promotes_headings_without_changing_inline_hashes(self):
+        text = "A repair.\n\n### Repaired\n\n- Keep `### text` in a command."
+        with patch.object(publish, "entry_for", return_value=text):
+            page = publish.notes("v9.8.7", "v9.8.6", self.draft("v9.8.7"))
+        self.assertIn("\n## Repaired\n", page)
+        self.assertIn("- Keep `### text` in a command.", page)
+
     def test_a_first_release_without_an_entry_has_no_missing_comparison_base(self):
         with patch.object(publish, "ROOT", self.root):
             page = publish.notes("v9.8.7", None, self.draft("v9.8.7"))
