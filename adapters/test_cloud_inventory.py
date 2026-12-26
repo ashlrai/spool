@@ -901,6 +901,24 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(calls, ["    exec  Run"])
 
+    def test_command_rows_skip_blank_detection_stripping(self):
+        strips = []
+
+        class Line(str):
+            def strip(self):
+                strips.append(self)
+                return super().strip()
+
+        class Text(str):
+            def splitlines(self):
+                return list(map(Line, super().splitlines()))
+
+        text = Text("Usage: codex\nCommands:\n" + "  exec  Run\n" * 16
+                    + "   \n  cloud  Outside the table\n")
+        _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(strips, ["Usage: codex", "Commands:"])
+
     def test_blank_line_ends_a_command_table(self):
         top = ("Commands:\n  sessions  List sessions\n\n"
                "  cloud  mentioned outside the table\nOptions:\n  -p, --single [prompt]\n")
