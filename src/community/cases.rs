@@ -892,7 +892,7 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
     let calls = |id| mix["calls"][id].as_u64();
     // A worker whose only slot is taken is not in the mix at all.
     let b_calls = if busy {
-        ensure!(calls("b").is_none(), "a busy worker gets calls");
+        ensure!(mix["calls"].get("b").is_none(), "a busy worker gets calls");
         0
     } else {
         calls("b").context("no calls for B")?

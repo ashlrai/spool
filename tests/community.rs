@@ -1759,8 +1759,8 @@ fn hourly_mix_reports_missing_b_calls_separately_from_busy_b() {
         "{mix}"
     );
     assert!(
-        !mix.contains("ensure!(calls(\"b\").is_none() == busy"),
-        "{mix}"
+        mix.contains("mix[\"calls\"].get(\"b\").is_none()"),
+        "a malformed count must not pass for an absent busy worker: {mix}"
     );
 }
 
