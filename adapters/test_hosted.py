@@ -599,6 +599,24 @@ class CodexTests(unittest.TestCase):
         with self.assertRaises(OSError):
             hosted.codex_start(args, self.job)
 
+    def test_codex_retry_checks_its_log_before_using_a_cached_thread(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        other = self.root / "other-job"
+        other.write_text("keep this")
+        hosted.codex_write_json(hosted.codex_thread(path), "thread-1")
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted.subprocess, "Popen") as opened:
+            path.symlink_to(other)
+            with self.assertRaisesRegex(OSError, "symbolic link"):
+                hosted.codex_start(args, self.job)
+            path.unlink()
+            path.mkdir()
+            with self.assertRaisesRegex(OSError, "not a regular file"):
+                hosted.codex_start(args, self.job)
+        opened.assert_not_called()
+        self.assertEqual(other.read_text(), "keep this")
+
     def test_codex_look_does_not_follow_a_symlinked_log(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

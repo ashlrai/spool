@@ -183,6 +183,7 @@ def codex_start(args, job):
     try:
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
+        codex_stat(path)
         try:
             return started("codex", json.loads(codex_read_text(codex_thread(path))))
         except (OSError, ValueError, TypeError):
