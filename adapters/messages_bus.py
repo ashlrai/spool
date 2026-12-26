@@ -86,8 +86,8 @@ def packet(args, action, reviewed=None):
           and (len(body) <= 1024 or body.isascii()
                or len(body.encode("utf-8", "surrogatepass")) <= 4096)
           and not re.search(INVISIBLE, body))
-    # Printable characters need no category lookup; the rest are looked up once each.
-    if not body.isprintable() and not (
+    # ASCII controls were checked above; printable characters need no category lookup.
+    if not body.isprintable() and not body.isascii() and not (
             ("\t" in body or "\n" in body or "\r" in body)
             and body.translate({9: None, 10: None, 13: None}).isprintable()):
         check(not any(unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
