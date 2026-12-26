@@ -241,13 +241,14 @@ def inventory(included_only=False):
         else {"start_new_session": True}
     )
     deadline = time.monotonic() + 20
+    storage_failure = (
+        "Could not create temporary storage for Devin output; "
+        "check the temporary directory and free disk space and try again"
+    )
     try:
         scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
     except OSError as err:
-        raise FailedCommand(
-            "Could not create temporary storage for Devin output; "
-            "check the temporary directory and free disk space and try again"
-        ) from err
+        raise FailedCommand(storage_failure) from err
     with scratch as tmp:
 
         def call(*args, stderr=False):
@@ -257,10 +258,7 @@ def inventory(included_only=False):
             try:
                 output = tempfile.TemporaryFile(dir=tmp)
             except OSError as err:
-                raise FailedCommand(
-                    "Could not create temporary storage for Devin output; "
-                    "check the temporary directory and free disk space and try again"
-                ) from err
+                raise FailedCommand(storage_failure) from err
             with output as f:
                 try:
                     result = subprocess.run(
@@ -291,13 +289,12 @@ def inventory(included_only=False):
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 if not (0 < len(raw) <= LIMIT):
-                    if stderr:
-                        reason = "produced no output" if not raw else "produced too much output"
-                        raise FailedCommand(
-                            f"`devin {' '.join(args[:2])}` {reason}; "
-                            "check the Devin CLI installation and try again"
-                        )
-                    require(False)
+                    require(stderr)
+                    reason = "produced no output" if not raw else "produced too much output"
+                    raise FailedCommand(
+                        f"`devin {' '.join(args[:2])}` {reason}; "
+                        "check the Devin CLI installation and try again"
+                    )
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
         modern = "--process-model" in call("--help", stderr=True)
@@ -310,8 +307,7 @@ def inventory(included_only=False):
             "sign in with a Pro, Max, or Team plan and try again",
         )
         try:
-            catalog = call("models", "list", "--format", "json", *mode)
-            report = project(catalog, plan)
+            return project(call("models", "list", "--format", "json", *mode), plan), modern
         except FailedCommand:
             raise
         except ValueError as err:
@@ -319,7 +315,6 @@ def inventory(included_only=False):
                 "Devin returned an unusable model catalog; "
                 "update the Devin CLI and try again"
             ) from err
-        return report, modern
 
 
 def newest(report, name):
