@@ -104,6 +104,14 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_invisible_khmer_vowels_are_rejected_before_the_shortcut(self):
+        for text in ["approve\u17b4now", "approve\u17b5now"]:
+            data = json.dumps(dict(self.row, text=text)).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            with patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+
     def test_mongolian_variation_selectors_are_rejected_before_the_shortcut(self):
         for text in ["approve\u180b now", "approve\u180c now",
                      "approve\u180d now", "approve\u180f now"]:
