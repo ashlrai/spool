@@ -1065,6 +1065,19 @@ class PacketTests(unittest.TestCase):
             runner.assert_not_called()
             self.assertNotIn("PRIVATE", errors.getvalue())
 
+    def test_misplaced_target_explains_argument_order(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "preview", "--target", "PRIVATE"]
+        with patch.object(bus.subprocess, "run") as runner, \
+                redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as exited:
+                bus.main(cmd)
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn("--target before preview or submit", errors.getvalue())
+        self.assertIn("submit --help", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+        runner.assert_not_called()
+
     def test_preview_rejects_abbreviated_flags(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]

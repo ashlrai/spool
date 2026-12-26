@@ -29,7 +29,9 @@ class Hold(Exception):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse includes unrecognized arguments verbatim by default.
-        self.exit(2, "Invalid arguments. Use --help and a local alias only.\n")
+        self.exit(2, "Invalid arguments. Put --spool, --pool, --expect-pool, --id, and --target "
+                  "before preview or submit. Use --help for required options and submit --help "
+                  "for --expect and --confirm. Use a local alias only.\n")
 
 
 def check(condition, reason="invalid_packet"):
