@@ -859,6 +859,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.assertEqual(readings, [6799] * 64)
             self.assertEqual(exact.call_count, 1)
 
+    def test_an_expired_claude_reset_says_to_pipe_a_fresh_snapshot(self):
+        why = ("The snapshot's reset time has already passed. Pipe a fresh Claude Code "
+               "status-line snapshot into this command.")
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0,
+                                              "resets_at": int(time.time()) - 1}}}
+        self.assertEqual(self.reject(data, *CLAUDE, why=why), 1)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
