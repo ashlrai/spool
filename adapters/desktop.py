@@ -90,7 +90,7 @@ def regular_file(path):
         or not os.access(path, os.R_OK)
     ):
         return False
-    for i, folder in enumerate(path.parents):
+    for i, folder in enumerate(path.absolute().parents):
         try:
             info = folder.lstat()
         except OSError:

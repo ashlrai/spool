@@ -486,6 +486,24 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_relative_helper_with_writable_working_directory_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp).resolve() / "shared"
+            shared.mkdir()
+            folder = shared / "folder"
+            folder.mkdir(mode=0o700)
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            previous = os.getcwd()
+            shared.chmod(0o777)
+            try:
+                os.chdir(folder)
+                self.assertIs(desktop.regular_file(Path("desktop.swift")), False)
+            finally:
+                os.chdir(previous)
+                shared.chmod(0o700)
+
     def test_symlink_in_writable_helper_ancestor_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
