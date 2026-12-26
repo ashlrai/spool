@@ -666,8 +666,10 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path, pool: &Path) -> Result<
         if !alive || !stopped.is_empty() || book.version == 0 {
             store(state, &mut book)?;
         }
-    } else {
-        let _ = fs::remove_file(state.join(RECORD));
+    } else if let Err(err) = fs::remove_file(state.join(RECORD))
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err).context("cannot remove service.json, so nothing was stopped");
     }
     if !left {
         entry.remove()?;

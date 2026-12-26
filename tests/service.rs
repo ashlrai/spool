@@ -1106,6 +1106,26 @@ fn repeated_stops_leave_the_record_in_place_while_work_finishes() {
 }
 
 #[test]
+fn stop_says_when_the_record_cannot_be_removed() {
+    let place = Place::new();
+    let state = place.at(".spool");
+    fs::create_dir(&state).unwrap();
+    for lock in ["service.lock", "service-edit.lock"] {
+        fs::write(state.join(lock), "").unwrap();
+    }
+    let record = r#"{"version":1,"commands":{"usage":{"args":["usage","--watch","60"]}}}"#;
+    fs::write(state.join("service.json"), record).unwrap();
+    let closed = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    closed(0o500);
+    let mut command = place.command(&place.program(), &["service", "stop"]);
+    support::like_anyone(&mut command);
+    let out = command.output().unwrap();
+    closed(0o700);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("service.json"));
+}
+
+#[test]
 fn a_stopped_command_has_no_next_start() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
