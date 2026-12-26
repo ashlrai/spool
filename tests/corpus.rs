@@ -196,6 +196,13 @@ fn tabs_separate_words_in_odd_text() {
 }
 
 #[test]
+fn form_feeds_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"a\x0c123", 0), 0..1);
+    assert_eq!(odd::word(b"a\x0c123", 3), 2..5);
+    assert_eq!(odd::word(b"\"a b\"\x0c\"c\"", 5), 0..5);
+}
+
+#[test]
 fn equals_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"a=123", 0), 0..1);
     assert_eq!(odd::word(b"a=123", 3), 2..5);
