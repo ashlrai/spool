@@ -438,6 +438,21 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
         self.assertEqual(bot.after, "1002.000001")
 
+    def test_slack_malformed_timestamps_do_not_reach_the_stored_cursor(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        for ts in ("1001.000001\n", " 1001.000001", "nan", "1e3",
+                   1001.000001, True):
+            row = dict(ts=ts, user=SLACK["person"], text="stop")
+            with patch.object(bot, "api", return_value=dict(messages=[row])):
+                with self.assertRaises(TypeError):
+                    list(bot.read())
+            self.assertEqual(bot.after, "1000.000000")
+        row = dict(ts="1001.000001", user=SLACK["person"], text="status")
+        with patch.object(bot, "api", return_value=dict(messages=[row])):
+            self.assertEqual([m["text"] for m in bot.read()], ["status"])
+        self.assertEqual(bot.after, "1001.000001")
+
     def test_discord_converts_each_snowflake_once(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)

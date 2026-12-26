@@ -437,7 +437,15 @@ class Slack:
         start, found = self.after, []
         after = float(self.after)
         latest = self.after
-        stamped = ((float(m["ts"]), m) for m in rows)
+
+        def stamp(m):
+            ts = m["ts"]
+            if (not isinstance(ts, str)
+                    or not re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,6}", ts)):
+                raise TypeError("bad timestamp")
+            return float(ts), m
+
+        stamped = (stamp(m) for m in rows)
         for ts, m in sorted(stamped, key=lambda pair: pair[0]):
             if ts <= after:
                 continue
