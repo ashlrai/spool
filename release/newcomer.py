@@ -335,11 +335,11 @@ def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
     # Lazy, so no thread is read after the issue in use.
     ours = ((number, last) for number, said in issues if (last := latest(said)) is not None)
+    calls = []
     if not failing:
         empty = state(failing)
         done = (f"<!-- newcomer {empty} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
-        calls = []
         for number, last in ours:
             if last != empty:
                 calls.append(("POST", f"issues/{number}/comments", {"body": done}))
@@ -348,7 +348,6 @@ def decide(failing, issues, link):
     number, last = next(ours, (None, None))
     if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    calls = []
     if last != state(failing):
         calls.append(("POST", f"issues/{number}/comments", {"body": describe(failing, link)}))
     for extra, _ in ours:
