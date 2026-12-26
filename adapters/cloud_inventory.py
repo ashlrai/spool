@@ -273,7 +273,7 @@ def help_fields(text, usage):
         plain = plain.replace("\r\n", "\n")
     require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", plain))
     require(usage_pattern(usage, WINDOWS).search(plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
         if section and (not line or line.isspace()):

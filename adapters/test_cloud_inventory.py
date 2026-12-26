@@ -1025,6 +1025,11 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["cloud"])
         self.assertEqual(self.calls, [("--version",), ("--help",)])
 
+    def test_short_alias_cannot_advertise_a_flag_on_another_line(self):
+        row = self.inspect("claude", "Options:\n  -p,\n--print\n")
+        self.assertFalse(row["local"])
+        self.assertEqual(row["evidence"], [])
+
     def test_long_flags_with_trailing_short_aliases_are_parsed(self):
         flags, _ = cloud.help_fields(
             "Usage: claude [OPTIONS]\nOptions:\n  --print, -p  Print response\n  --cloud, -c  Cloud\n",
