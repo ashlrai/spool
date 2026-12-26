@@ -285,6 +285,8 @@ def outside(before, head):
     if not before:
         return []
     inside = set(run("git", "log", "--format=%H", f"{before}..{head}").split())
+    if not inside:
+        return []
     began = datetime.fromisoformat(run("git", "log", "-1", "--format=%cI", before))
     found = {}
     for page in range(1, 51):

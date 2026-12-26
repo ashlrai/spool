@@ -328,6 +328,15 @@ class PublishTests(unittest.TestCase):
                     # A person who has read it need not wait.
                     self.assertEqual(self.run_all(at_once=True)[3], tag)
 
+    def test_an_empty_commit_range_reads_no_pull_request_pages(self):
+        row = dict(merged_at=None, head=dict(repo=None), updated_at="2026-12-02T00:00:00+00:00")
+        pages = [[row] * 100 for _ in range(9)] + [[]]
+        with patch.object(publish, "run", side_effect=["", "2026-12-01T00:00:00+00:00"]) as run, \
+                patch.object(publish, "api", side_effect=pages) as read:
+            self.assertEqual(publish.outside("v0.1.0", NEW), [])
+        self.assertEqual(read.call_count, 0)
+        run.assert_called_once_with("git", "log", "--format=%H", f"v0.1.0..{NEW}")
+
     def test_without_an_answer_about_strangers_nothing_goes_out(self):
         last = f"v{self.now}"
         self.rows, self.tags = [self.draft(last, False)], {last: OLD}
