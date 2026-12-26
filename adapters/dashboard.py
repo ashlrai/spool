@@ -219,8 +219,8 @@ def discard_output():
     try:
         for fd in (1, 2):
             try:
-                copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
                 inheritable[fd] = os.get_inheritable(fd)
+                copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
             except OSError as error:
                 if error.errno != errno.EBADF:
                     raise

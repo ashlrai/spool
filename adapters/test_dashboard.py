@@ -1819,6 +1819,14 @@ class Dashboard(unittest.TestCase):
                 with D["discard_output"]():
                     self.fail("reader must not run without output suppression")
 
+    def test_discard_output_does_not_leak_copy_if_inheritance_check_fails(self):
+        with mock.patch.object(D["os"], "get_inheritable", side_effect=OSError(5, "io error")), \
+                mock.patch.object(D["fcntl"], "fcntl", wraps=D["fcntl"].fcntl) as dup:
+            with self.assertRaises(OSError):
+                with D["discard_output"]():
+                    self.fail("reader must not run without output suppression")
+        dup.assert_not_called()
+
     def test_discard_output_finishes_cleanup_after_restoration_failure(self):
         real_dup2 = os.dup2
         saved = {fd: os.dup(fd) for fd in (1, 2)}
