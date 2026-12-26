@@ -392,7 +392,7 @@ test("user intervention, unrelated navigation or mismatched documents relinquish
     assert.ok(w.reads.length <= 2);
     await w.tick();
     assert.equal(w.opened.length, 1);
-    assert.match(w.titles.at(-1), /paused/);
+    assert.match(w.titles.at(-1), /paused\. The dashboard tab was used or changed\./);
   }
 });
 
@@ -827,7 +827,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   assert.equal(pausedAndMissing.badges.at(-1), "!");
   assert.match(
     pausedAndMissing.titles.at(-1),
-    /claude: paused\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
+    /claude: paused\. The dashboard tab was used or changed\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
 });

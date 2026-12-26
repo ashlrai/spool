@@ -10,7 +10,7 @@ const pages = {
 };
 const alarmName = "spool-usage";
 const marker = source => "paused." + source;
-const paused = "paused. Check sign-in, then toggle off and on.";
+const paused = "paused. The dashboard tab was used or changed. Check sign-in, then toggle off and on.";
 const owned = new Map();
 const waiting = new Map();
 let generation = 0;
