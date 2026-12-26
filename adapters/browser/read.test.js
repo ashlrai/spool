@@ -1242,6 +1242,15 @@ test("non-HTML controls and headings without innerText do not break reads", () =
   assert.deepEqual(run("claude", [p]), [week]);
 });
 
+test("an unrelated meter wrapper without innerText does not break Claude usage", () => {
+  const p = panel();
+  const wrapper = element("svg", {}, [element("div", { role: "meter", "aria-valuetext": "10% used" })]);
+  delete wrapper.innerText;
+  wrapper.parentElement = p;
+  p.children.push(wrapper);
+  assert.deepEqual(run("claude", [p]), [week]);
+});
+
 test("account matching rejects unsafe controls and buttons inside them", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";

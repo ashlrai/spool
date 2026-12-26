@@ -168,7 +168,7 @@ function readDashboard(source, account, labels, offers) {
         if (!p || p === panel || counts.get(p) !== bar ||
             deep.some(m => m !== bar && p.contains(m)) || under.has(p)) break;
         if (!rendered(p)) continue;
-        const lines = p.innerText.split(/\r?\n/).map(clean);
+        const lines = (p.innerText ?? "").split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
         const resets = lines.filter(line => /^Resets\b/.test(line));
         if (!keys.some(k => labels.includes(k))) continue;
