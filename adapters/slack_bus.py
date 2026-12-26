@@ -259,14 +259,17 @@ class Local:
         return item
 
 
+def _scoped_row(packet, row):
+    return (row.get("team", packet["workspace"]) == packet["workspace"]
+            and all(row.get(key) in (None, packet["workspace"]) for key in ("source_team", "user_team"))
+            and row.get("channel", packet["target"]) == packet["target"])
+
+
 def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and (row.get("hidden") is None or row.get("hidden") is False)
-          and row.get("team", packet["workspace"]) == packet["workspace"]
-          and row.get("source_team") in (None, packet["workspace"])
-          and row.get("user_team") in (None, packet["workspace"])
-          and row.get("channel", packet["target"]) == packet["target"]
+          and _scoped_row(packet, row)
           and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
@@ -409,10 +412,7 @@ def receive(local, token, msg, after=None, replay=False):
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and not (thread == root and row.get("edited"))
                   and row.get("thread_ts") in (None, thread)
-                  and row.get("team", packet["workspace"]) == packet["workspace"]
-                  and row.get("source_team") in (None, packet["workspace"])
-                  and row.get("user_team") in (None, packet["workspace"])
-                  and row.get("channel", packet["target"]) == packet["target"])
+                  and _scoped_row(packet, row))
             continue
         item = proof(packet, row, True, senders)
         current = stamp(item["external_id"])
