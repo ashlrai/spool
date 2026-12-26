@@ -1201,6 +1201,10 @@ page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[deepMai
 parentReads = [:]
 precondition((try? View())?.rows == [week])
 precondition(parentReads.values.reduce(0,+) == 0)
+let boundary = node("AXGroup",[:],(0..<4).map { _ in
+    node("AXGroup",[:],(0..<449).map { _ in node("AXStaticText") })
+})
+precondition((try? descendants(boundary).count) == 1800)
 // Never enumerate chats, forms, input fields or nested web areas on Claude.
 let chat = node("AXStaticText",["AXValue":"Secret chat"])
 let chatList = node("AXList",[:],[chat])

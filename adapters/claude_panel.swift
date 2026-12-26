@@ -118,7 +118,8 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
             todo.append(contentsOf:items)
         }
     }
-    throw PanelError.unavailable
+    try check(todo.isEmpty)
+    return out
 }
 func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     // A previous reading must not answer this one.
