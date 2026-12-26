@@ -2026,6 +2026,22 @@ fn free_weekly_reset_requires_a_claude_week_collector() {
 }
 
 #[test]
+fn pruning_before_a_day_skips_directory_checks() {
+    let d = tempfile::tempdir().unwrap();
+    let receipt = d.path().join("claude-week-0.json");
+    fs::write(&receipt, "{}").unwrap();
+    RECEIPT_DIR_STATS.with(|count| count.set(0));
+    for _ in 0..20 {
+        prune(d.path(), 86_399);
+    }
+    assert_eq!(RECEIPT_DIR_STATS.with(|count| count.get()), 0);
+    assert!(receipt.exists());
+    prune(d.path(), 86_400);
+    assert_eq!(RECEIPT_DIR_STATS.with(|count| count.get()), 1);
+    assert!(!receipt.exists());
+}
+
+#[test]
 fn recent_receipts_skip_number_parsing() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..20 {

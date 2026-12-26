@@ -321,6 +321,7 @@ thread_local! {
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_DIR_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SWIFT_CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static META_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -754,12 +755,14 @@ fn prune_single_link(metadata: impl FnOnce() -> std::io::Result<fs::Metadata>) -
 fn prune(dir: &Path, at: u64) {
     #[cfg(test)]
     RECEIPT_SCANS.with(|count| count.set(count.get() + 1));
-    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return;
-    }
     let Some(cutoff) = at.checked_sub(86_400) else {
         return;
     };
+    #[cfg(test)]
+    RECEIPT_DIR_STATS.with(|count| count.set(count.get() + 1));
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
     let cutoff = cutoff.to_string();
     let Ok(entries) = fs::read_dir(dir) else {
         return;
