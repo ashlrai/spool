@@ -733,28 +733,18 @@ final class ChromeUsage {
         self.compile = compile
     }
 
+    // Chrome having quit explains more than whatever the step returned or threw.
+    private func whileAlive<T>(_ step: () throws -> T) throws -> T {
+        let result = Result { try step() }
+        try check(alive(), .chromeNotRunning)
+        return try result.get()
+    }
+
     func execute(_ source: String) throws -> NSAppleEventDescriptor {
         try check(alive(), .chromeNotRunning)
-        let run: () throws -> NSAppleEventDescriptor
-        if let cached = scripts[source] {
-            run = cached
-        } else {
-            do { run = try compile(source) }
-            catch {
-                try check(alive(), .chromeNotRunning)
-                throw error
-            }
-            try check(alive(), .chromeNotRunning)
-            scripts[source] = run
-        }
-        let result: NSAppleEventDescriptor
-        do { result = try run() }
-        catch {
-            try check(alive(), .chromeNotRunning)
-            throw error
-        }
-        try check(alive(), .chromeNotRunning)
-        return result
+        let run = try scripts[source] ?? whileAlive({ try self.compile(source) })
+        scripts[source] = run
+        return try whileAlive(run)
     }
 
     func lookup() throws -> UsageTab? {
