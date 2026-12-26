@@ -1209,6 +1209,12 @@ test("Claude usage measures only dialogs that contain a Usage heading", () => {
   assert.equal(measures, 1);
 });
 
+test("reject grant tables inside progress bars", () => {
+  assert.equal(run("openai", [button(), element("div", { role: "progressbar" }, [table()])]), null);
+  assert.equal(run("anthropic", [button(), element("div", { role: "progressbar" }, [table([promo], true)])],
+    { labels: [] }), null);
+});
+
 test("reject grant tables marked as text boxes or progress bars", () => {
   for (const role of ["textbox", "progressbar"]) {
     const fake = table();

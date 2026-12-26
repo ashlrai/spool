@@ -271,7 +271,7 @@ function readDashboard(source, account, labels, offers) {
     const tables = [];
     for (const table of document.querySelectorAll("table")) {
       if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="searchbox"],[role="combobox"],[role="progressbar"]') ||
-          table.parentElement?.closest(unsafe + "," + modal) ||
+          table.parentElement?.closest(unsafe + "," + modal + ',[role="progressbar"]') ||
           table.tHead?.rows.length !== 1) continue;
       const cells = [...table.tHead.rows[0].cells];
       if (cells.length === headers.length && cells.every((cell, i) =>
