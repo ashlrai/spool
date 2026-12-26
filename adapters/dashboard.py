@@ -47,8 +47,9 @@ def dollars(value):
         )
     )
     whole, _, cents = value[1:].partition(".")
-    require(len(whole.replace(",", "")) <= 10)
-    return int(whole.replace(",", "")) * 100 + int(cents or "0")
+    whole = whole.replace(",", "")
+    require(len(whole) <= 10)
+    return int(whole) * 100 + int(cents or "0")
 
 
 def cents_pair(text, separator, *, parse):

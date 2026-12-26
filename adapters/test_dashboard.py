@@ -982,6 +982,25 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("page-secret-token", raised.exception.code)
         self.assertIn("Check the focused page", raised.exception.code)
 
+    def test_dollar_grouping_is_removed_once_per_amount(self):
+        replacements = []
+
+        class Amount(str):
+            def __getitem__(self, key):
+                return Amount(super().__getitem__(key))
+
+            def partition(self, separator):
+                return tuple(Amount(part) for part in super().partition(separator))
+
+            def replace(self, old, new):
+                replacements.append((old, new))
+                return super().replace(old, new)
+
+        for cents in range(20):
+            value = Amount(f"$1,234.{cents:02d}")
+            self.assertEqual(D["dollars"](value), 123400 + cents)
+        self.assertEqual(replacements, [(",", "")] * 20)
+
     def test_dollar_limit_does_not_depend_on_comma_grouping(self):
         for value in ("$9999999999.99", "$9,999,999,999.99"):
             self.assertEqual(D["dollars"](value), 999999999999)
