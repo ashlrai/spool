@@ -711,6 +711,8 @@ class IssueTests(unittest.TestCase):
                 message = newcomer.main(["report", room])
                 self.assertIn("GITHUB_RUN_ID", message)
                 self.assertIn("digits", message)
+                self.assertIn("Set it to the numeric GitHub Actions run ID", message)
+                self.assertIn("then run report again", message)
 
     def test_report_explains_when_folder_is_not_a_directory(self):
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
