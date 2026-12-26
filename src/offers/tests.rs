@@ -2575,6 +2575,34 @@ fn reserve_reports_the_path_and_remedy_for_a_receipt_that_is_not_a_file() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn reserve_rejects_a_receipt_linked_to_another_file() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    fs::create_dir(d.path().join("offers")).unwrap();
+    let path = receipt(d.path(), 1200);
+    fs::hard_link(&victim, &path).unwrap();
+
+    let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "offer receipt path {} has multiple links; remove it and retry",
+            path.display()
+        )
+    );
+    assert!(e.claim.is_none());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+}
+
 #[test]
 fn touching_the_reset_marker_stats_it_only_once() {
     let d = tempfile::tempdir().unwrap();

@@ -691,6 +691,15 @@ fn reserve(
             "offer receipt path {} is not a regular file; remove it and retry",
             path.display()
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                m.nlink() == 1,
+                "offer receipt path {} has multiple links; remove it and retry",
+                path.display()
+            );
+        }
         claim.status = "review".into();
     } else {
         save(&path, &claim)?;
