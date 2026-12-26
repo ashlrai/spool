@@ -352,7 +352,9 @@ def downloaded(install):
     roots = {}
     for root in dict.fromkeys(root for _, _, root in apps):
         with suppress(Exception):
-            roots[root] = root.resolve(strict=True)
+            resolved = root.resolve(strict=True)
+            require(resolved == caches.resolve(strict=True) / root.relative_to(caches))
+            roots[root] = resolved
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):

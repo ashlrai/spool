@@ -990,6 +990,16 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps({**said, key: said[key].replace("file://", "https://example.com")}))
                 self.assertIsNone(u.downloaded(u.mac_app("grok-bot")))
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_rejects_a_cache_root_linking_outside(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        outside = self.root / "outside"
+        self.bundle(outside / "a/b/Aibo.app", "claude-duet", "1.261220")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        sparkle.parent.mkdir(parents=True)
+        sparkle.symlink_to(outside, target_is_directory=True)
+        self.assertIsNone(u.downloaded(u.mac_app("claude-duet")))
+
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
