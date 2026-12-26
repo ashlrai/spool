@@ -618,7 +618,11 @@ impl Options {
                     .into();
             } else if let Some(file) = files.iter().find(|file| same_file(&root.join(file), &path))
             {
-                *arg = file.clone();
+                *arg = if file.starts_with('-') {
+                    format!("./{file}")
+                } else {
+                    file.clone()
+                };
             } else if path.is_file() {
                 unpinned.insert(arg.clone());
             }

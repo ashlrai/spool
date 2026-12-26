@@ -765,6 +765,45 @@ fn unpinned_verifier_file_argument_is_refused_before_checking() {
 }
 
 #[test]
+fn dashed_worker_file_verifier_argument_is_not_reparsed_as_an_option() {
+    let r = Repo::new();
+    r.write("-data.txt", "data\n");
+    r.write(
+        "check script.py",
+        "import sys\nsys.exit(0 if sys.argv[1:] == ['./-data.txt'] else 2)\n",
+    );
+    let report = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context=-data.txt",
+            "--pin",
+            "check script.py",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            "./-data.txt",
+        ],
+        0,
+    );
+    assert_eq!(report["state"], "clean");
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn one_refusal_names_all_unpinned_verifier_files() {
     let r = Repo::new();
     let files: Vec<_> = (0..12).map(|i| format!("data-{i:02}.txt")).collect();
