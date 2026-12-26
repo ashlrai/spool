@@ -327,7 +327,7 @@ def merged(since):
                                   row[2] != "Spool" and not row[3].startswith("Spool v")
                                   for row in commits) else []
         told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
-    except (ReleaseError, ValueError, KeyError, TypeError):
+    except (OSError, ReleaseError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         told = {}  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
 

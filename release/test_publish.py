@@ -1288,6 +1288,13 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([change["title"] for change in sent], ["Change"])
         self.assertEqual(own, [])
 
+    def test_a_pull_request_lookup_timeout_leaves_commit_titles_for_release_notes(self):
+        fields = "\0".join((NEW, OLD, "a", "Change", "", "2026-12-01T00:00:00+00:00", ""))
+        with patch.object(publish, "run", side_effect=[fields, subprocess.TimeoutExpired("gh", 60)]):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(sent, [dict(commit=NEW[:8], title="Change", text="")])
+        self.assertEqual(own, [])
+
     def test_a_pull_request_without_a_body_is_used_for_release_notes(self):
         repo = self.root / "repo"
         repo.mkdir()
