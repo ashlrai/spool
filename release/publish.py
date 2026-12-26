@@ -172,7 +172,12 @@ def red():
 def newest_main():
     """Fetch main and go to its newest commit."""
     run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
-    run("git", "merge", "--quiet", "--ff-only", "origin/main")
+    try:
+        run("git", "merge", "--quiet", "--ff-only", "origin/main")
+    except (ReleaseError, subprocess.SubprocessError) as error:
+        raise ReleaseError(f"Git could not fast-forward this checkout to the newest main. {error}\n"
+                           "Rebase your own commits onto it and push them, "
+                           "or move them aside, then run this again.") from error
     head = run("git", "rev-parse", "origin/main")
     require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
     return head

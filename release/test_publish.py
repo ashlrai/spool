@@ -814,6 +814,21 @@ class PublishTests(unittest.TestCase):
         self.since = ""
         self.assertIsNone(self.run_all())
 
+    def test_a_checkout_that_cannot_fast_forward_says_what_to_do(self):
+        failures = (
+            publish.ReleaseError("fatal: Not possible to fast-forward, aborting."),
+            subprocess.CalledProcessError(1, ["git", "merge"]),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                with patch.object(publish, "run", side_effect=["", failure]):
+                    with self.assertRaises(publish.ReleaseError) as stopped:
+                        publish.newest_main()
+                self.assertEqual(str(stopped.exception),
+                                 f"Git could not fast-forward this checkout to the newest main. {failure}\n"
+                                 "Rebase your own commits onto it and push them, "
+                                 "or move them aside, then run this again.")
+
     def test_a_dirty_checkout_names_what_blocks_the_release(self):
         with patch.object(publish, "run", return_value=" M release/publish.py") as status:
             with self.assertRaises(publish.ReleaseError) as stopped:
