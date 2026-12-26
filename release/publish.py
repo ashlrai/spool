@@ -319,16 +319,16 @@ def merged(since):
     commits = list(zip(*[iter(fields)] * 6))
     if not commits:
         return [], []
-    # Nothing in this range was merged before its oldest commit was made.
-    day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
-    try:
-        rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
-                              "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository")) if any(
-                                  row[2] != "Spool" and not row[3].startswith("Spool v")
-                                  for row in commits) else []
-        told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
-    except (OSError, ReleaseError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        told = {}  # The commits say most of it too.
+    told = {}
+    if any(row[2] != "Spool" and not row[3].startswith("Spool v") for row in commits):
+        # Nothing in this range was merged before its oldest commit was made.
+        day = min(datetime.fromisoformat(row[5]) for row in commits).astimezone(timezone.utc).date()
+        try:
+            rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
+                                  "--search", f"merged:>={day}", "--json", "mergeCommit,title,body,isCrossRepository"))
+            told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
+        except (OSError, ReleaseError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            pass  # The commits say most of it too.
     # Who cannot write here could still change this text after the merge. Their commits stay as they were.
 
     def plain(text):

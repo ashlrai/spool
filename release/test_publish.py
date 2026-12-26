@@ -1343,8 +1343,10 @@ class PublishTests(unittest.TestCase):
             "\0".join((f"{number:040x}", f"{number - 1:040x}", "Spool",
                         f"Repair {number}", "", "2026-12-01T00:00:00+00:00"))
             for number in range(20, 0, -1)) + "\0"
-        with patch.object(publish, "run", return_value=fields) as read:
+        with patch.object(publish, "run", return_value=fields) as read, \
+                patch.object(publish, "datetime", wraps=datetime) as dates:
             sent, own = publish.merged("v0.1.0")
+        dates.fromisoformat.assert_not_called()
         self.assertEqual(sent, [])
         self.assertEqual([row["title"] for row in own],
                          [f"Repair {number}" for number in range(20, 0, -1)])
