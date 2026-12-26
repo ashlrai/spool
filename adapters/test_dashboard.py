@@ -1498,6 +1498,20 @@ class Dashboard(unittest.TestCase):
                 os.dup2(copy, fd)
                 os.close(copy)
 
+    def test_closed_descriptor_noise_cannot_reach_a_reused_file(self):
+        saved = os.dup(2)
+        try:
+            os.close(2)
+            with D["discard_output"]():
+                with tempfile.TemporaryFile() as reused:
+                    with contextlib.suppress(OSError):
+                        os.write(2, b"page secret")
+                    reused.seek(0)
+                    self.assertEqual(reused.read(), b"")
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+
     def test_discard_output_preserves_open_and_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:

@@ -203,6 +203,7 @@ def fingerprint(data):
 @contextlib.contextmanager
 def discard_output():
     copies = {}
+    reclose = set()
     try:
         for fd in (1, 2):
             try:
@@ -218,6 +219,19 @@ def discard_output():
                 null = duplicate
             for fd in copies:
                 os.dup2(null, fd)
+            missing = [fd for fd in (1, 2) if fd not in copies]
+            if missing:
+                guard = os.open(os.devnull, os.O_RDONLY)
+                try:
+                    if guard < 3:
+                        duplicate = fcntl.fcntl(guard, fcntl.F_DUPFD_CLOEXEC, 3)
+                        os.close(guard)
+                        guard = duplicate
+                    for fd in missing:
+                        os.dup2(guard, fd)
+                        reclose.add(fd)
+                finally:
+                    os.close(guard)
             with open(null, "w", closefd=False) as sink, \
                     contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 yield
@@ -227,6 +241,9 @@ def discard_output():
         for fd, copy in copies.items():
             os.dup2(copy, fd)
             os.close(copy)
+        for fd in reclose:
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 class InvalidCommand(ValueError):
