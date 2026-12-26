@@ -1008,6 +1008,24 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(hasattr(self.service, "seen"))
         self.assertTrue(stale.closed)
 
+    def test_a_stale_pooled_connection_is_not_retried_for_a_put(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        class Stale(http.client.HTTPConnection):
+            def __init__(self, host):
+                super().__init__(host, timeout=10)
+                self.sock = left
+
+            def endheaders(self, *args, **kwargs):
+                raise BrokenPipeError
+
+        self.door.pool[self.host] = [Stale(self.host)]
+        reply = self.ask(method="PUT", body=b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+        self.assertFalse(hasattr(self.service, "seen"))
+
     def test_an_answer_given_before_the_upload_ended_is_passed_on(self):
         class HungUp(http.client.HTTPConnection):
             def send(self, data):
