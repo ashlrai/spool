@@ -515,7 +515,8 @@ def grok_run(job):
     try:
         return f"{agent}/runs/" + identity(grok("GET", agent)["latestRunId"])
     except (KeyError, TypeError, ValueError):
-        raise InvalidReply(f"{GROK} did not return a usable latest run identity.") from None
+        raise InvalidReply(f"{GROK} did not return a usable latest run identity. "
+                           f"Open {PAGES['grok']} to check or stop the session.") from None
 
 
 def grok_look(args, job):

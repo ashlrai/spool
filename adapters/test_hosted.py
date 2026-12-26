@@ -1635,6 +1635,7 @@ class ServiceTests(unittest.TestCase):
                     said = self.say("grok", action)
                     self.assertEqual(said["state"], state)
                     self.assertIn("latest run", said["why"])
+                    self.assertIn(f"Open {hosted.PAGES['grok']} to check or stop the session", said["why"])
 
     def test_a_failed_grok_run_has_ended(self):
         self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="FAILED"))]
