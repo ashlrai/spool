@@ -113,10 +113,9 @@ class Whole:
             spans = self.spans(data)
         if not spans:
             return data
-        ordered = sorted(spans, key=lambda span: span[1])
-        if all(left[2] <= right[1] for left, right in zip(ordered, ordered[1:])):
+        if all(left[2] <= right[1] for left, right in zip(spans, spans[1:])):
             out, at = [], 0
-            for _, start, end, form in ordered:
+            for _, start, end, form in spans:
                 out += [data[at:start], replace(form)]
                 at = end
             out.append(data[at:])
