@@ -296,6 +296,18 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_unsupported_archive_version_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        entry = raw.rfind(b"PK\x01\x02")
+        # The directory requires an extraction version zipfile cannot read.
+        bundle.write_bytes(raw[:entry + 6] + b"\x64" + raw[entry + 7:])
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        self.assertFalse(self.output.exists())
+
     def test_archive_member_unexpected_eof_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("summary.md", ANS)]))
