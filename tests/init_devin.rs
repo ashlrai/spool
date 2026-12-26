@@ -1329,6 +1329,42 @@ fn unreadable_devin_workspace_names_the_flag_and_path() {
     assert!(!root.join("kit").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn inaccessible_devin_workspace_reports_a_permission_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let locked = root.join("locked");
+    let nested = locked.join("trusted");
+    fs::create_dir_all(&nested).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            nested.to_str().unwrap(),
+        ],
+        2,
+    );
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("--devin-workspace") && text.contains("cannot be accessed"),
+        "{text}"
+    );
+    assert!(!text.contains("must be an existing directory"), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
 #[test]
 fn opus_and_fable_without_track_also_name_all_in() {
     let tmp = tempfile::tempdir().unwrap();

@@ -941,17 +941,32 @@ pub fn init(options: Options) -> Result<Value> {
             path.is_absolute(),
             "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
         );
+        let info = match fs::symlink_metadata(path) {
+            Ok(info) => info,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(
+                    "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
+                    path.display()
+                );
+            }
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!(
+                    "--devin-workspace {} cannot be accessed; check its permissions",
+                    path.display()
+                )));
+            }
+        };
         ensure!(
-            !path.is_symlink(),
+            !info.file_type().is_symlink(),
             "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
         );
         ensure!(
-            !path.is_file(),
+            !info.is_file(),
             "--devin-workspace {} is a file; choose an empty directory trusted by Devin",
             path.display()
         );
         ensure!(
-            path.is_dir(),
+            info.is_dir(),
             "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
             path.display()
         );
