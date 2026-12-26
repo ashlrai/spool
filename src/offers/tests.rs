@@ -89,13 +89,23 @@ fn a_closed_chrome_read_says_to_open_chrome_and_retry() {
 #[test]
 fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
     assert_eq!(
-        swift_failure(&["--redeem-free", "1200", "2000"], Some(41), None),
+        swift_error(&["--redeem-free", "1200", "2000"], Some(41), None).to_string(),
         "Open the Claude Usage dialog in Chrome and check Accessibility access"
     );
     assert_eq!(
-        swift_failure(&["--reload"], Some(41), None),
+        swift_error(&["--reload"], Some(41), None).to_string(),
         "Claude reader reported missing Accessibility for its launcher. Allow the launcher in System Settings > Privacy & Security > Accessibility and retry."
     );
+}
+
+#[test]
+fn failed_reads_classify_arguments_once() {
+    SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let error = swift_error(&["--reload"], Some(41), None);
+        assert!(error.downcast_ref::<ClaudeReadFailure>().is_some());
+    }
+    assert_eq!(SWIFT_CLASSIFICATIONS.with(|count| count.get()), 20);
 }
 
 #[test]

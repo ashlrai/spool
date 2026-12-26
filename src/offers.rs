@@ -284,6 +284,7 @@ thread_local! {
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SWIFT_CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn update_duet(pool: &Pool, l: &mut Ledger, at: u64, p: &Panel) -> bool {
@@ -476,15 +477,9 @@ fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
 }
 
 fn swift_reads_only(args: &[&str]) -> bool {
+    #[cfg(test)]
+    SWIFT_CLASSIFICATIONS.with(|count| count.set(count.get() + 1));
     args == ["--reload"] || args == ["--open", "--reload"] || args == ["--behind", "--reload"]
-}
-
-fn swift_failure(args: &[&str], code: Option<i32>, signal: Option<i32>) -> &'static str {
-    if swift_reads_only(args) {
-        claude_read_failure(code, signal)
-    } else {
-        "Open the Claude Usage dialog in Chrome and check Accessibility access"
-    }
 }
 
 /// A fixed reason from the reader itself, not the result of another launcher probe.
@@ -500,11 +495,10 @@ impl std::fmt::Display for ClaudeReadFailure {
 impl std::error::Error for ClaudeReadFailure {}
 
 fn swift_error(args: &[&str], code: Option<i32>, signal: Option<i32>) -> anyhow::Error {
-    let why = swift_failure(args, code, signal);
     if swift_reads_only(args) {
-        ClaudeReadFailure(why).into()
+        ClaudeReadFailure(claude_read_failure(code, signal)).into()
     } else {
-        anyhow::anyhow!("{why}")
+        anyhow::anyhow!("Open the Claude Usage dialog in Chrome and check Accessibility access")
     }
 }
 
