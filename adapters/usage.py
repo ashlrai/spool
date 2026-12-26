@@ -490,8 +490,9 @@ def read_codex(child, *, want_models=True):
                 uses["efforts"] = efforts
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
-                require(type(row.get("isDefault", False)) is bool)
-                if row.get("isDefault") is True:
+                default = row.get("isDefault", False)
+                require(type(default) is bool)
+                if default is True:
                     require("default" not in found)
                     found["default"] = uses
             require("default" in found)
