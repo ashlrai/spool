@@ -109,6 +109,21 @@ class Import(unittest.TestCase):
         self.assertEqual(other["memories"][0]["source"], "chatgpt-user")
         self.assertNotIn("PRIVATE", str(other))
 
+    def test_chatgpt_visits_each_conversation_row_once(self):
+        class Rows(list):
+            visits = 0
+
+            def __iter__(self):
+                for row in super().__iter__():
+                    self.visits += 1
+                    yield row
+
+        rows = Rows([conversation(), *({"id": f"other-{i}"} for i in range(200))])
+        with mock.patch.object(converter, "decode", return_value=rows):
+            result = self.convert(*self.args("chatgpt", self.chat, *SCOPE))
+        self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+        self.assertEqual(rows.visits, len(rows))
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
