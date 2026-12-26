@@ -1325,7 +1325,7 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
 
 /// 10 seconds at first, then twice as long each time.
 fn pause(last: u64) -> u64 {
-    (last * 2).clamp(10, LONGEST_PAUSE)
+    last.saturating_mul(2).clamp(10, LONGEST_PAUSE)
 }
 
 #[cfg(test)]

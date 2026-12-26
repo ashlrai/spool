@@ -609,6 +609,26 @@ fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
 }
 
 #[test]
+fn a_large_saved_pause_stays_bounded_after_a_failure() {
+    let place = Place::new();
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    book["commands"]["improve"]["pause"] = json!(1_u64 << 63);
+    book["commands"]["improve"]["next_at"] = json!(1);
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    place.system("sign-in");
+    place.until("another failure", || {
+        place.record()["commands"]["improve"]["pause"] == 600
+    });
+    place.end();
+}
+
+#[test]
 fn stop_lets_the_work_finish_and_answers_at_once() {
     let place = Place::new();
     place.hold();
