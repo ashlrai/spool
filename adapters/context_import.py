@@ -482,8 +482,7 @@ def convert(args):
         # without publishing an account, project or conversation ID.
         key += "-" + digest(encode([args.project, args.conversation, args.message]))[:8]
     require(KEY.fullmatch(key), "invalid_provenance")
-    note = dict(id=key, author=args.author, source=source, text=text)
-    packet = dict(version=1, agents=[], memories=[note])
+    packet = dict(version=1, agents=[], memories=[dict(id=key, author=args.author, source=source, text=text)])
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",
                                                "message", "heading", "lines")}
     packet_raw = encode(packet)
