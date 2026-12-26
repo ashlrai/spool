@@ -81,7 +81,12 @@ impl Odd {
     ) {
         text.clear();
         if len == 0 || self.below(16) == 0 {
-            for _ in 0..self.below(12) {
+            let pieces = if len == 0 {
+                1 + self.below(12)
+            } else {
+                self.below(12)
+            };
+            for _ in 0..pieces {
                 text.extend(self.pick(&PIECES).bytes());
                 text.push(self.below(256) as u8);
             }

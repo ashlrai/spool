@@ -1766,10 +1766,13 @@ fn an_empty_range_names_the_bound_to_correct() {
 
 #[test]
 fn odd_text_generates_pieces_when_given_no_valid_examples() {
-    let mut rng = odd::Odd::new(1);
     let empty: &[&[u8]] = &[];
-    let any_non_empty = (0..32).any(|_| !rng.text(empty).is_empty());
-    assert!(any_non_empty);
+    for seed in 0..64 {
+        assert!(
+            !odd::Odd::new(seed).text(empty).is_empty(),
+            "seed {seed} generated empty text"
+        );
+    }
 }
 
 #[test]
