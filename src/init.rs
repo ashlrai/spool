@@ -137,7 +137,9 @@ try:
         if info.st_nlink != 1 or info.st_size != size or info.st_mtime_ns != modified or info.st_ctime_ns != changed:
             mismatch()
         info = os.lstat(path)
-        if (info.st_dev, info.st_ino) != identity:
+        if ((info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or info.st_size != size
+                or info.st_mtime_ns != modified or info.st_ctime_ns != changed):
             mismatch()
     finally:
         os.close(fd)
