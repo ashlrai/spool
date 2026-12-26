@@ -1036,6 +1036,21 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.reject(data, *CODEX)
             self.reject(data, *CODEX_INVENTORY)
 
+    def test_codex_outer_access_blocks_never_authorize_work(self):
+        limit = {"limitId": "codex", "primary": {"usedPercent": 0, "resetsAt": RESET}}
+        data = {"result": {"rateLimits": limit}}
+        self.check(data, *CODEX, short=10000)
+        for block in (
+            {"permissionDenied": True},
+            {"spendControlReached": True},
+            {"disabled": True},
+            {"hasPermission": False},
+            {"enabled": False},
+        ):
+            with self.subTest(block=block):
+                self.reject(dict(data, **block), *CODEX)
+                self.reject(dict(data, **block), *CODEX_INVENTORY)
+
     def test_codex_window_reads_each_balance_once(self):
         reads = []
 
