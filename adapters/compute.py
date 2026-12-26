@@ -829,7 +829,7 @@ def main(argv=()):
         if isinstance(error, BrokenPipeError):
             reason = "the reader closed the pipe"
         elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = "the output device is full"
+            reason = "the output device is full. Free space on that device and try again"
         else:
             reason = "the output is not writable"
         print(f"Compute sampling could not write its report because {reason}.", file=sys.stderr)
