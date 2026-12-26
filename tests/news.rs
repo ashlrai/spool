@@ -1933,3 +1933,32 @@ fn duplicate_findings_in_a_reading_are_counted_once() {
     assert_eq!(read["findings"].as_array().unwrap().len(), 1);
     assert_eq!(read["read"]["found"], 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn undated_entries_do_not_accumulate_on_their_page() {
+    let f = Factory::new();
+    let names: Vec<_> = (0..700).map(|n| format!("v{n}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    let undated = |rows: &[(&str, &str)]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+            entry["at"] = Value::Null;
+        }
+        page.to_string()
+    };
+    serve_changelog(f.root(), &undated(&rows));
+    let view = check_news(&f);
+    assert_eq!(view["unread"], 2);
+    let kept = saved_news(&f)["entries"].as_object().unwrap().len();
+    assert_eq!(kept, 64);
+    assert!(kept * 10 <= rows.len());
+
+    // A repeat check sees nothing new, and a new top entry is the only new one.
+    assert_eq!(check_news(&f)["unread"], 2);
+    let mut next = vec![("new", "v700")];
+    next.extend_from_slice(&rows);
+    serve_changelog(f.root(), &undated(&next));
+    assert_eq!(check_news(&f)["unread"], 3);
+    assert_eq!(saved_news(&f)["entries"].as_object().unwrap().len(), 65);
+}

@@ -362,6 +362,9 @@ impl News {
                 let row_at = row.at.map(|t| t.min(at));
                 let recent = row_at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
+                if row_at.is_none() && !wanted && n >= 64 {
+                    continue;
+                }
                 // The content id is the identity. The same title can be two notes.
                 let mut title: String = row.title.chars().filter(|c| !hidden(*c)).collect();
                 let keep = floor(&title, 200);
@@ -411,7 +414,10 @@ impl News {
                 .entries
                 .iter()
                 .filter(|(key, e)| {
-                    let outdated = e.at.is_some_and(|at| at < since);
+                    let outdated = match e.at {
+                        Some(at) => at < since,
+                        None => true,
+                    };
                     e.source == id && e.text.is_none() && (!standing.contains(*key) || outdated)
                 })
                 .map(|(key, e)| (std::cmp::Reverse((e.found_at, e.age())), key.clone()))
