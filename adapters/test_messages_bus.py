@@ -719,6 +719,17 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.bridge(self.args)[0], 0)
             self.assertEqual(stated.call_count + listed.call_count, 2)
 
+    def test_root_owned_paths_skip_effective_user_lookup(self):
+        self.args.__dict__.update(action="preview", spool=Path("/trusted/spool"),
+                                  pool=Path("/trusted/pool.json"))
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        with patch.object(bus.os, "lstat", return_value=info), \
+                patch.object(bus.os, "geteuid", wraps=bus.os.geteuid) as geteuid, \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus, "packet", return_value=self.row):
+            self.assertEqual(bus.bridge(self.args)[0], 0)
+        self.assertEqual(geteuid.call_count, 0)
+
     def test_relative_paths_are_rejected_without_lstat(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

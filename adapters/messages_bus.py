@@ -111,7 +111,7 @@ def bridge(args):
         try:
             info = os.lstat(path)
             valid = (stat.S_ISREG(info.st_mode)
-                     and info.st_uid in (0, os.geteuid())
+                     and (info.st_uid == 0 or info.st_uid == os.geteuid())
                      and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         except (OSError, ValueError):
             valid = False
