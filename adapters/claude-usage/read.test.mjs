@@ -939,6 +939,30 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   assert.deepEqual(state, { closed: true });
 });
 
+test("answering without finishing is not the same as never answering", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const [init, usage] = events();
+  let open = false;
+  async function* data() {
+    yield init;
+    yield usage;
+    open = true;
+    await new Promise(() => {});
+  }
+  const state = {};
+  const reading = collect(mock([builtin], data(), state), {}, {});
+  while (!open) await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(30000);
+  const end = await reading.catch((e) => e);
+  assert.equal(end.exitCode, 75);
+  assert.equal(
+    end.message,
+    "Claude Code did not finish /usage in 30 seconds. The computer or the network may be busy. Run " +
+      "spool usage --refresh again in a few minutes. Until then the last reading counts while it is fresh.",
+  );
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("a client that closes before answering is late, which is no bad report", async () => {
   const state = {};
   const [init] = events();

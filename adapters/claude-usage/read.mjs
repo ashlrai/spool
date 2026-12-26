@@ -252,6 +252,7 @@ export async function collect(query, options, config) {
     },
   });
   let timer;
+  let answered;
   const run = async () => {
     const commands = await stream.supportedCommands();
     check(Array.isArray(commands));
@@ -280,7 +281,6 @@ export async function collect(query, options, config) {
       "cc-plugin-verbs",
     ]);
     let session;
-    let answered;
     let report;
     let observed;
     let skipped = 0;
@@ -342,9 +342,12 @@ export async function collect(query, options, config) {
   };
   try {
     const timeout = new Promise((_, reject) => {
-      const why =
-        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. " + RETRY;
-      timer = setTimeout(() => reject(late(why)), 30000);
+      timer = setTimeout(() => {
+        const what = answered ? "finish /usage" : "answer";
+        const why =
+          `Claude Code did not ${what} in 30 seconds. The computer or the network may be busy. ` + RETRY;
+        reject(late(why));
+      }, 30000);
     });
     return await Promise.race([run(), timeout]);
   } finally {
