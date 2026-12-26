@@ -1231,6 +1231,21 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(sent, [dict(commit=sha[:8], title="Show it[2K", text="Now[31m red")])
         self.assertEqual(own, [])
 
+    def test_a_linked_private_file_cannot_be_published_as_release_notes(self):
+        with tempfile.TemporaryDirectory() as room:
+            for folder in (self.root, Path(room)):
+                with self.subTest(folder=folder):
+                    secret = folder / "private.md"
+                    secret.write_text("## v0.1.0 (2026-01-01)\n\nPrivate account key.\n", encoding="utf-8")
+                    path = self.root / publish.CHANGELOG
+                    path.unlink()
+                    path.symlink_to(secret)
+                    with patch.object(publish, "ROOT", self.root), \
+                            patch.object(Path, "open", side_effect=AssertionError("read a private file")):
+                        with self.assertRaisesRegex(publish.ReleaseError,
+                                                    "The changelog is not the file in this checkout"):
+                            publish.notes("v0.1.0", None, self.draft("v0.1.0"))
+
     def test_a_private_file_cannot_be_sent_as_the_changelog(self):
         with tempfile.TemporaryDirectory() as room:
             secret = Path(room) / "private.md"

@@ -432,6 +432,8 @@ def entries(path, count):
 
 def entry_for(path, tag):
     """One entry of the changelog, without reading what follows it."""
+    require(path.resolve() == path.parent.resolve() / path.name,
+            "The changelog is not the file in this checkout.")
     parts = []
     prefix = f"## {tag} "
     match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
