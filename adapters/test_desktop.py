@@ -287,6 +287,18 @@ class DesktopTests(unittest.TestCase):
                 self.test_oversized_helper_output_is_named()
                 self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
 
+    def test_oversized_helper_output_stops_group_before_context_exit(self):
+        self.read.return_value = b" " * 513
+
+        def exit_child(*args):
+            self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+            return False
+
+        self.launch.return_value.__exit__.side_effect = exit_child
+        with self.assertRaisesRegex(desktop.Failure, "printed more than 512 bytes"):
+            desktop.read_rows()
+        self.launch.return_value.__exit__.assert_called_once()
+
     def test_unreadable_helper_output_is_named(self):
         self.read.side_effect = OSError(PRIVATE)
         out, err = io.StringIO(), io.StringIO()

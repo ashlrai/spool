@@ -158,13 +158,13 @@ def read_rows():
             if not chunk:
                 break
             raw += chunk
-    if len(raw) > 512:
-        stop()
-        # Oversized helper output is a desktop.swift problem, not a panel problem.
-        raise Failure(
-            "No display reading. desktop.swift printed more than 512 bytes. "
-            "Restore the original file or use an offline mode listed in --help."
-        )
+        if len(raw) > 512:
+            stop()
+            # Oversized helper output is a desktop.swift problem, not a panel problem.
+            raise Failure(
+                "No display reading. desktop.swift printed more than 512 bytes. "
+                "Restore the original file or use an offline mode listed in --help."
+            )
     return json.loads(raw.decode("utf-8"))
 
 
