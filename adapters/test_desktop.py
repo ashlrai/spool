@@ -1538,12 +1538,14 @@ class IncludedTests(unittest.TestCase):
 
             def __init__(self):
                 self.buffer = self
-                self.chunks = iter((payload, b""))
+                self.chunks = iter((payload, b"{}"))
 
             def read(self, _limit):
-                entered.set()
-                release.wait()
-                return next(self.chunks, b"")
+                chunk = next(self.chunks)
+                if chunk != payload:
+                    entered.set()
+                    release.wait()
+                return chunk
 
         real_join = threading.Thread.join
         real_is_alive = threading.Thread.is_alive
@@ -1578,8 +1580,8 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(
             err.getvalue(),
-            "No reading. Standard input contains no balance. "
-            "Send the included balance shown in --demo, then close standard input.\n",
+            "No reading. Standard input did not finish within 15 seconds. "
+            "Close it after the included balance shown in --demo.\n",
         )
 
     def test_open_stdin_pipe_exits_cleanly(self):

@@ -361,18 +361,23 @@ def main(argv):
                     stream = getattr(stream, "raw", stream)
                     read = stream.read
                     error = [None]
+                    finished = []
                     stopped = threading.Event()
                     is_stopped = stopped.is_set
 
                     def read_stdin():
                         try:
-                            while not is_stopped() and len(raw) <= MAX_BYTES:
+                            while not is_stopped():
                                 chunk = read(MAX_BYTES + 1 - len(raw))
                                 if chunk is None:
                                     raise OSError("Standard input would block")
-                                if not chunk or is_stopped():
+                                if is_stopped():
                                     break
-                                extend(chunk)
+                                if chunk:
+                                    extend(chunk)
+                                if not chunk or len(raw) > MAX_BYTES:
+                                    finished.append(True)
+                                    break
                         except BaseException as exc:
                             error[0] = exc
 
@@ -382,7 +387,8 @@ def main(argv):
                         reader.join(15)
                     finally:
                         stopped.set()
-                    timed_out = reader.is_alive()
+                    # A stopped reader also exits, so only its own record shows complete input.
+                    timed_out = reader.is_alive() or not (finished or error[0])
                     if not timed_out and error[0] is not None:
                         raise OSError("Standard input could not be read") from None
                 except (AttributeError, OSError, ValueError, RuntimeError):
