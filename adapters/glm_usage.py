@@ -42,6 +42,10 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
+MISSING_FIELD = (
+    "The quota response is missing a required field. "
+    "Pipe in the original JSON response or try again with --fetch."
+)
 TOO_LARGE = (
     "The quota response is too large. "
     "Pipe in the original JSON response or try again with --fetch."
@@ -354,7 +358,10 @@ def observe(argv):
         if problem:
             raise QuotaError(problem + suffix)
     now = int(time.time())
-    windows = readings(limits(raw), now, summary=args.summary)
+    try:
+        windows = readings(limits(raw), now, summary=args.summary)
+    except KeyError:
+        raise QuotaError(MISSING_FIELD)
     sample = {"version": 1, "observed_at": now}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.

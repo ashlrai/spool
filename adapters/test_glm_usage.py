@@ -384,6 +384,12 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, reason="--fetch")
                 self.invoke(bad, "--fetch", reason="--fetch")
 
+    def test_a_missing_model_row_field_is_named(self):
+        data = envelope({"type": "TOKENS_LIMIT"})
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(data, *args, reason="missing a required field")
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (
