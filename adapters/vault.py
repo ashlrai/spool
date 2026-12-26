@@ -363,8 +363,7 @@ class Door(BaseHTTPRequestHandler):
             pass
 
     def forward(self):
-        self.started = False
-        self.sent = False
+        self.started = self.sent = False
         try:
             self.through()
         except Refused as error:
