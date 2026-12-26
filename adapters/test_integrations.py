@@ -1557,6 +1557,19 @@ class Integrations(unittest.TestCase):
             self.assertFalse(scan.real_directory("node_modules"))
         check.assert_called_once_with("node_modules", follow_symlinks=False)
 
+    def test_node_sdks_reject_reparse_point_package_files(self):
+        for attributes, expected in (
+            (0, True),
+            (scan.stat.FILE_ATTRIBUTE_REPARSE_POINT, False),
+        ):
+            marker = SimpleNamespace(
+                st_mode=scan.stat.S_IFREG,
+                st_file_attributes=attributes,
+            )
+            with patch("integrations.os.stat", return_value=marker) as check:
+                self.assertEqual(scan.real_file("package.json"), expected)
+            check.assert_called_once_with("package.json", follow_symlinks=False)
+
     def test_node_sdks_check_shared_scope_once(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

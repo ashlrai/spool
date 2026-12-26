@@ -268,7 +268,10 @@ def real_directory(path):
 
 def real_file(path):
     try:
-        return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        return stat.S_ISREG(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
     except (FileNotFoundError, NotADirectoryError):
         return False
 
