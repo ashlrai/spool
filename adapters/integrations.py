@@ -330,12 +330,14 @@ def python_sdks():
 
 
 def search_path():
-    for raw in (os.environ.get("PATH"), os.defpath):
-        if raw:
-            filtered = os.pathsep.join(filter(os.path.isabs, dict.fromkeys(raw.split(os.pathsep))))
-            if filtered:
-                return filtered
-    raise ValueError()
+    path = os.environ.get("PATH")
+    entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
+    filtered = os.pathsep.join(filter(os.path.isabs, entries))
+    filtered = filtered or os.pathsep.join(
+        filter(os.path.isabs, dict.fromkeys(os.defpath.split(os.pathsep)))
+    )
+    require(filtered)
+    return filtered
 
 
 def executable(name, path=None):

@@ -1428,6 +1428,14 @@ class Integrations(unittest.TestCase):
             self.assertEqual(result["codex_plugins"], scan.source("failed"))
             cli.assert_not_called()
 
+    def test_valid_path_does_not_require_a_system_default(self):
+        fixed = os.path.abspath(os.sep)
+        path = os.pathsep.join(["", ".", fixed, "bin", fixed])
+        with patch("integrations.os", SimpleNamespace(
+            environ={"PATH": path}, pathsep=os.pathsep, path=os.path
+        )):
+            self.assertEqual(scan.search_path(), fixed)
+
     def test_duplicate_path_entries_are_not_resolved_repeatedly(self):
         fixed = os.path.abspath(os.sep)
         repeated = os.pathsep.join([fixed] * 10)
