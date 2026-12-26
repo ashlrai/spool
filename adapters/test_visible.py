@@ -954,6 +954,21 @@ if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_account_buttons_with_embedded_frames_are_ignored(self):
+        harness = r"""
+function project(embedded) {
+    const button = {value:"Selected Org", getAttribute:()=>null, closest:()=>null,
+        querySelector:s => embedded && s.split(",").includes("iframe") ? {} : null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project(false) !== '["Selected Org"]') process.exit(1);
+if (project(true) !== "[]") process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_irrelevant_buttons_skip_visibility_checks(self):
         harness = r"""
 function project() {
