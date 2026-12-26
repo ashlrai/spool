@@ -698,21 +698,20 @@ def fetch(provider, timeout, *, want_models=True):
         try:
             if read:
                 result = read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
-                if time.monotonic() >= deadline:
-                    raise TimeoutError()
-                return result
-            result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
-            require(child.wait() == 0)
-            if want_models and os.environ.get("SPOOL_MODELS") == "1":
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError()
-                with suppress(Exception):  # The limits count without it.
-                    models = agy_models(command[0], cwd, env, min(10, remaining))
+            else:
+                data, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
+                require(child.wait() == 0)
+                if want_models and os.environ.get("SPOOL_MODELS") == "1":
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError()
+                    with suppress(Exception):  # The limits count without it.
+                        models = agy_models(command[0], cwd, env, min(10, remaining))
+                result = data, models
             # A late reply or model list can reach the deadline before the timer fires.
             if time.monotonic() >= deadline:
                 raise TimeoutError()
-            return result, models
+            return result
         except (Reason, TimeoutError):
             raise
         except Exception:
