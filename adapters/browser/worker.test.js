@@ -1103,3 +1103,33 @@ test("losing site access during a read stops retries and names the cause", async
   assert.deepEqual(w.sent[1].payload.rows, rows);
   assert.match(w.titles.at(-1), /claude: accepted/);
 });
+
+test("incognito pause keeps its guidance across alarms, restarts, and host errors", async () => {
+  const incognito = worker({ open: tab => { tab.incognito = true; } });
+  await incognito.click();
+  const msg = /claude: paused\. Chrome opened an incognito tab\. Open a normal Chrome window, then toggle off and on\./;
+  assert.match(incognito.titles.at(-1), msg);
+  await incognito.tick();
+  assert.match(incognito.titles.at(-1), msg);
+
+  const wake = worker({ local: incognito.local, session: incognito.session });
+  await wake.chrome.alarms.onAlarm.fire(incognito.timer());
+  assert.match(wake.titles.at(-1), msg);
+  assert.deepEqual(wake.opened, []);
+
+  await wake.click();
+  assert.deepEqual(wake.session, {});
+  await wake.click();
+  assert.match(wake.titles.at(-1), /claude: accepted/);
+
+  const broken = worker({
+    open: tab => { tab.incognito = true; },
+    send: () => { throw Error("sensitive detail"); },
+  });
+  await broken.click();
+  assert.match(
+    broken.titles.at(-1),
+    /claude: paused\. Chrome opened an incognito tab\. Open a normal Chrome window, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./,
+  );
+  assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
+});

@@ -10,7 +10,9 @@ const pages = {
 };
 const alarmName = "spool-usage";
 const marker = source => "paused." + source;
+const incognitoMarker = source => "incognito." + source;
 const paused = "paused. The dashboard tab was used or changed. Check sign-in, then toggle off and on.";
+const pausedIncognito = "paused. Chrome opened an incognito tab. Open a normal Chrome window, then toggle off and on.";
 const owned = new Map();
 const waiting = new Map();
 let generation = 0;
@@ -215,7 +217,10 @@ async function sample(profile, ticket) {
   // changes, a later alarm cannot accumulate unattended tabs for this source.
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  if ((await chrome.storage.session.get(key))[key]) return paused;
+  const inc = incognitoMarker(profile.source);
+  if ((await chrome.storage.session.get(key))[key]) {
+    return (await chrome.storage.session.get(inc))[inc] ? pausedIncognito : paused;
+  }
   if (generation !== ticket) return "off";
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
@@ -224,7 +229,8 @@ async function sample(profile, ticket) {
   const open = lease.id !== undefined && lease.closed !== true &&
     await chrome.tabs.get(lease.id).then(() => true, () => false);
   if (generation !== ticket) return "off";
-  if (!open) await chrome.storage.session.remove(key);
+  if (!open) await chrome.storage.session.remove([key, inc]);
+  else if (lease.incognito) await chrome.storage.session.set({ [inc]: true }).catch(() => {});
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,
@@ -232,10 +238,10 @@ async function sample(profile, ticket) {
     rows: reading?.rows ?? null,
   };
   if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
+  const note = lease.incognito ? pausedIncognito : paused;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
-    if (open && lease.incognito) return "paused. Chrome opened an incognito tab. Open a normal Chrome window, then toggle off and on.";
-    if (open) return paused;
+    if (open) return note;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
     if (!reading) {
@@ -249,7 +255,7 @@ async function sample(profile, ticket) {
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {
     const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
-    return (open ? paused + " Native host unavailable." : "native host unavailable.") + next;
+    return (open ? note + " Native host unavailable." : "native host unavailable.") + next;
   }
 }
 
@@ -299,7 +305,8 @@ function configure(toggle) {
     if (!enabled) await chrome.alarms.clear(alarmName);
     if (toggle) {
       await chrome.storage.local.set({ enabled });
-      await chrome.storage.session.remove(SPOOL.profiles.map(p => marker(p.source)));
+      await chrome.storage.session.remove(
+        SPOOL.profiles.flatMap(p => [marker(p.source), incognitoMarker(p.source)]));
     }
     if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
     await display(ticket, enabled);
