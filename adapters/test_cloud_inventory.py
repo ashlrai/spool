@@ -1241,6 +1241,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(reads, [missing])
         self.assertEqual(stats, [])
 
+    def test_windows_search_builds_filenames_once_across_path_folders(self):
+        additions = []
+
+        class Name(str):
+            def __add__(self, suffix):
+                additions.append(suffix)
+                return super().__add__(suffix)
+
+        entries = tuple(self.root / str(index) for index in range(16))
+        with patch.object(os, "listdir", side_effect=PermissionError()), \
+                patch.object(Path, "is_file", return_value=False) as checked:
+            self.assertIsNone(cloud.executable_in(Name("codex"), entries, True))
+        self.assertEqual(checked.call_count, 32)
+        self.assertEqual(additions, [".exe", ".cmd"])
+
     def test_executable_checks_duplicate_path_entries_once(self):
         blocked = self.root / "blocked"
         checked = []
