@@ -54,6 +54,7 @@ class PublishTests(unittest.TestCase):
         self.unread = ""
         self.pulls, self.landed = [], [NEW]
         self.pull_reads = 0
+        self.run_reads = 0
         self.since = "src/main.rs"
         # The website and Homebrew know the last release, unless a test says something else.
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
@@ -247,11 +248,17 @@ class PublishTests(unittest.TestCase):
             if "status=completed" in route:
                 stopped = dict(conclusion="cancelled", html_url="u")
                 return dict(workflow_runs=[stopped, dict(conclusion=checks, html_url="u")])
-            sha = re.search(r"head_sha=([a-f0-9]+)", route)
             rows = list(self.runs)
             if self.building:
                 rows.append(dict(id=1, html_url="u", head_sha=OLD, display_title="Draft release", **self.building))
-            return dict(workflow_runs=[row for row in rows if not sha or row["head_sha"] == sha[1]])
+            one = re.fullmatch(r"/actions/runs/(\d+)", route)
+            if one:
+                self.run_reads += 1
+                return next(row for row in rows if row["id"] == int(one[1]))
+            sha = re.search(r"head_sha=([a-f0-9]+)", route)
+            found = [row for row in rows if not sha or row["head_sha"] == sha[1]]
+            self.run_reads += len(found)
+            return dict(workflow_runs=found)
 
         def edit(argv, input, **_):
             self.page = input.decode()
@@ -304,6 +311,27 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish.time, "sleep"), self.assertRaisesRegex(publish.ReleaseError, "Run this again"):
             self.run_all()
         self.assertEqual(self.out, [])
+
+    def test_a_long_build_is_watched_one_run_at_a_time(self):
+        tag = f"v{self.now}"
+        build = dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
+                     status="in_progress", conclusion=None)
+        noise = [dict(id=number + 10, html_url="u", head_sha=NEW, display_title=f"Build v9.9.{number}",
+                      status="completed", conclusion="success") for number in range(99)]
+        self.runs = [build, *noise]
+        waits = 0
+
+        def finish(_):
+            nonlocal waits
+            waits += 1
+            if waits == 30:
+                build.update(status="completed", conclusion="success")
+                self.rows.insert(0, dict(self.draft(tag), target_commitish=NEW))
+
+        with patch.object(publish.time, "sleep", side_effect=finish):
+            self.assertEqual(self.run_all()[3], tag)
+        self.assertEqual(waits, 30)
+        self.assertLess(self.run_reads, 350)
 
     def test_a_merge_before_dispatch_is_taken_along(self):
         self.merges = [NEW, OLD]

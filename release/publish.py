@@ -723,14 +723,16 @@ def publish(given, every=0, at_once=False):
             row = newest_build(tag, head, legacy=bool(at))
             return row if row and row["id"] != last else None
         if not release:
+            row = None
             for _ in range(24):
-                if look():
+                row = look()
+                if row:
                     break
                 time.sleep(5)
             else:
                 raise ReleaseError(f"GitHub does not build {tag} from {head[:12]}. Run this again.")
             # They become a draft only if every check of this commit is green.
-            wait("the packages and the checks", look, 90)
+            wait("the packages and the checks", lambda: api(f"/actions/runs/{row['id']}"), 90)
             release = drafted(tag)
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
