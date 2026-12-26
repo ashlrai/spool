@@ -209,6 +209,8 @@ class Telegram:
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
         try:
+            if isinstance(setup.get("cursor"), bool):
+                raise ValueError("boolean cursor")
             self.after = max(0, int(setup.get("cursor") or 0))
         except (TypeError, ValueError, OverflowError):
             self.after = 0

@@ -155,6 +155,22 @@ class ChatTests(unittest.TestCase):
             api.assert_called_once_with("getUpdates", offset=0, timeout=25,
                                         allowed_updates=["message"])
 
+    def test_telegram_boolean_cursors_do_not_discard_pending_messages(self):
+        row = dict(update_id=0, message={
+            "from": dict(id=7, is_bot=False),
+            "chat": dict(id=70, type="private"),
+            "date": 1000, "text": "status"})
+        for cursor in (True, False):
+            bot = chat.Telegram(dict(TELEGRAM, cursor=cursor))
+            with patch.object(bot, "api", return_value=[row]) as api:
+                got = list(bot.read())
+            self.assertEqual([m["text"] for m in got], ["status"])
+            api.assert_called_once_with("getUpdates", offset=0, timeout=25,
+                                        allowed_updates=["message"])
+            self.assertEqual(bot.after, 0)
+            bot.confirm(got[0]["cursor"])
+            self.assertEqual(bot.after, 1)
+
     def test_telegram_ignores_an_infinite_acknowledgment(self):
         bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
         bot.pending = 6
