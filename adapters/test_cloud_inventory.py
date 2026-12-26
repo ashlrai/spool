@@ -804,6 +804,12 @@ class InventoryTests(unittest.TestCase):
         self.assertIn(b"run it again without any", r.stderr)
         self.assertNotIn(b"PRIVATE", r.stderr)
 
+    def test_colon_separated_ansi_colors_preserve_capabilities(self):
+        row = self.inspect("claude", "Options:\n  \x1b[38:2::255:0:0m--print\x1b[0m  Print response\n")
+        self.assertEqual(row["state"], "ok")
+        self.assertTrue(row["local"])
+        self.assertEqual(row["evidence"], ["claude_print"])
+
     def test_crlf_help_output_is_parsed(self):
         flags, commands = cloud.help_fields(
             "Usage: claude agents\r\nCommands:\r\n  list  List agents\r\nOptions:\r\n  --json\r\n",
