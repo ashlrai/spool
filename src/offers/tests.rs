@@ -2574,3 +2574,33 @@ fn reserve_reports_the_path_and_remedy_for_a_receipt_that_is_not_a_file() {
         assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
     }
 }
+
+#[test]
+fn touching_the_reset_marker_stats_it_only_once() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(OWN);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_605);
+
+    META_STATS.with(|count| count.set(0));
+    touch(d.path()).unwrap();
+    assert_eq!(META_STATS.with(|count| count.get()), 1);
+
+    for _ in 0..20 {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        touch(d.path()).unwrap();
+    }
+    assert_eq!(META_STATS.with(|count| count.get()), 21);
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    META_STATS.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert!(touch(d.path()).is_err());
+    }
+    assert_eq!(META_STATS.with(|count| count.get()), 20);
+}

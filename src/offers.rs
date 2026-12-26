@@ -119,8 +119,7 @@ impl Panel {
     }
 }
 
-fn marker_age(state: &Path) -> Option<u64> {
-    let marker = fs::symlink_metadata(state.join(OWN)).ok()?;
+fn marker_age_of(marker: &fs::Metadata) -> Option<u64> {
     // The clock can have been set back since.
     (marker.file_type().is_file() && marker.len() == 0).then_some(())?;
     #[cfg(unix)]
@@ -131,7 +130,13 @@ fn marker_age(state: &Path) -> Option<u64> {
     Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
 }
 
+fn marker_age(state: &Path) -> Option<u64> {
+    marker_age_of(&meta(&state.join(OWN)).ok()??)
+}
+
 fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
+    #[cfg(test)]
+    META_STATS.with(|count| count.set(count.get() + 1));
     match path.symlink_metadata() {
         Ok(meta) => Ok(Some(meta)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -140,15 +145,17 @@ fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
 }
 
 fn touch(state: &Path) -> Result<()> {
-    if marker_age(state).is_some_and(|ago| ago < 3_600) {
-        return Ok(());
-    }
     let path = state.join(OWN);
-    ensure!(
-        meta(&path)?.is_none_or(|m| !m.is_dir()),
-        "reset marker path {} is a directory; remove it and retry",
-        path.display()
-    );
+    if let Some(m) = meta(&path)? {
+        if marker_age_of(&m).is_some_and(|ago| ago < 3_600) {
+            return Ok(());
+        }
+        ensure!(
+            !m.is_dir(),
+            "reset marker path {} is a directory; remove it and retry",
+            path.display()
+        );
+    }
     #[cfg(test)]
     MARKER_WRITES.with(|count| count.set(count.get() + 1));
     tempfile::NamedTempFile::new_in(state)
@@ -291,6 +298,7 @@ thread_local! {
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SWIFT_CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static META_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn update_duet(pool: &Pool, l: &mut Ledger, at: u64, p: &Panel) -> bool {
