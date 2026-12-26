@@ -253,7 +253,8 @@ impl Options {
         let mut files = self.write.clone();
         files.extend(self.context);
         let exe_arg = self.verify[0].as_str();
-        let exe = if exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..") {
+        let exe_is_path = exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..");
+        let exe = if exe_is_path {
             let exe = root
                 .join(exe_arg)
                 .canonicalize()
@@ -294,14 +295,20 @@ impl Options {
             pins.insert(file);
         }
         if let Some(exe) = exe
-            && exe.starts_with(&root)
             && exe.is_file()
         {
-            ensure!(
-                pins.iter().any(|p| same_file(p, &exe)),
-                "verifier executable {:?} is an unpinned file; list it with --pin",
-                self.verify[0]
-            );
+            if exe.starts_with(&root) {
+                ensure!(
+                    pins.iter().any(|p| same_file(p, &exe)),
+                    "verifier executable {:?} is an unpinned file; list it with --pin",
+                    self.verify[0]
+                );
+            } else if exe_is_path {
+                self.verify[0] = exe
+                    .to_str()
+                    .context("expected a UTF-8 verifier executable path")?
+                    .into();
+            }
         }
         #[cfg(unix)]
         for name in &self.write {

@@ -1623,3 +1623,52 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+#[cfg(unix)]
+fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    let runner = r.0.path().join("run-python.sh");
+    fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let preview = |exe: &str| {
+        r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--context",
+                "private.txt",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "PRIVATE_FAILURE",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "PRIVATE_GOAL",
+                "--",
+                exe,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            0,
+        )
+    };
+    let relative = preview("../run-python.sh");
+    assert_eq!(relative["state"], "finding");
+    let absolute = preview(runner.to_str().unwrap());
+    assert_eq!(absolute["state"], "finding");
+    assert_eq!(relative["job"], absolute["job"]);
+}
