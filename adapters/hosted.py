@@ -375,16 +375,16 @@ ACTIONS = {
 
 def missing_settings(args):
     checks = {
-        "claude": [(token(CLAUDE_KEY), CLAUDE_KEY),
-                   (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""), "--routine (trig_...)")],
-        "codex": [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""), "--environment (asenvcfg_...)"),
-                  ((args.seconds or 0) > 0, "--seconds (> 0)")],
-        "devin": [(token(DEVIN_KEY), DEVIN_KEY),
-                  (re.fullmatch(r"[\w-]{1,128}", args.organization or ""), "--organization"),
-                  ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
-        "grok": [(token(GROK_KEY), GROK_KEY)],
+        "claude": lambda: [(token(CLAUDE_KEY), CLAUDE_KEY),
+                           (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""), "--routine (trig_...)")],
+        "codex": lambda: [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""), "--environment (asenvcfg_...)"),
+                          ((args.seconds or 0) > 0, "--seconds (> 0)")],
+        "devin": lambda: [(token(DEVIN_KEY), DEVIN_KEY),
+                          (re.fullmatch(r"[\w-]{1,128}", args.organization or ""), "--organization"),
+                          ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
+        "grok": lambda: [(token(GROK_KEY), GROK_KEY)],
     }
-    return [name for ok, name in checks[args.maker] if not ok]
+    return [name for ok, name in checks[args.maker]() if not ok]
 
 
 def lacks(args):

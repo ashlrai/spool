@@ -826,6 +826,12 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(401, {})]
         self.assertEqual(self.say(*self.DEVIN, "look")["state"], "unknown")
 
+    def test_a_probe_checks_only_its_makers_key(self):
+        with patch.object(hosted, "token", wraps=hosted.token) as checked:
+            self.assertEqual(self.say("grok", "--probe")["state"], "available")
+        self.assertEqual(checked.call_count, 1)
+        checked.assert_called_once_with(hosted.GROK_KEY)
+
     def test_a_probe_rejects_malformed_api_keys(self):
         for key, args in [
             (hosted.CLAUDE_KEY, ["claude", "--routine", ROUTINE]),
