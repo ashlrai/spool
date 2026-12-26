@@ -421,6 +421,11 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("codex", 0, "\n".join(lines)), IN)
         self.assertEqual(len(fullmatches), 1)
 
+    def test_codex_sign_out_with_a_path_warning_and_keychain_error_is_unknown(self):
+        text = "WARNING: could not create PATH; keychain locked\nNot logged in"
+        with self.assertRaises(access.Unavailable):
+            access.classify("codex", 1, text)
+
     def test_codex_status_accepts_crlf_and_trailing_newlines(self):
         warning = "WARNING: proceeding, could not create PATH PRIVATE"
         for code, text, expected in [
