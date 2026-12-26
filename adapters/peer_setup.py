@@ -1,5 +1,11 @@
 """Fixed-path POSIX peer installer. The coordinator appends a single main(...) call."""
 
+import sys
+
+# Read from stdin, Python looks for modules first where it starts: HOME over SSH.
+if __name__ == "__main__" and sys.path[:1] == [""]:
+    del sys.path[0]
+
 from contextlib import ExitStack, suppress
 import errno
 import hashlib
@@ -10,7 +16,6 @@ import secrets
 import signal
 import stat
 import subprocess
-import sys
 import time
 
 FOLDER = "spool-home"
