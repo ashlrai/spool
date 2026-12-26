@@ -308,9 +308,14 @@ impl Packet {
                 .ok()
                 .context(OUTPUT_FAILED)?;
             if let Some(diff) = diff {
-                tmp.as_file_mut().write_all(&diff).ok().context(OUTPUT_FAILED)?;
+                tmp.as_file_mut()
+                    .write_all(&diff)
+                    .ok()
+                    .context(OUTPUT_FAILED)?;
             } else {
-                writeln!(tmp.as_file_mut(), "{record}").ok().context(OUTPUT_FAILED)?;
+                writeln!(tmp.as_file_mut(), "{record}")
+                    .ok()
+                    .context(OUTPUT_FAILED)?;
             }
             tmp.as_file().sync_all().ok().context(OUTPUT_FAILED)?;
             tmp.persist_noclobber(&path).map_err(|e| {

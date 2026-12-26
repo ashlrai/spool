@@ -2016,7 +2016,11 @@ fn free_weekly_reset_requires_a_claude_week_collector() {
 fn recent_receipts_skip_number_parsing() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..20 {
-        fs::write(d.path().join(format!("claude-week-{}.json", 14_000 + i)), "{}").unwrap();
+        fs::write(
+            d.path().join(format!("claude-week-{}.json", 14_000 + i)),
+            "{}",
+        )
+        .unwrap();
     }
     let expired = d.path().join("claude-week-13600.json");
     fs::write(&expired, "{}").unwrap();

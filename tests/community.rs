@@ -1187,7 +1187,9 @@ fn output_write_and_sync_errors_have_a_clear_message() {
         .unwrap()
         .0;
     assert!(emit.contains("write_all(&diff).ok().context(OUTPUT_FAILED)?"));
-    assert!(emit.contains("writeln!(tmp.as_file_mut(), \"{record}\").ok().context(OUTPUT_FAILED)?"));
+    assert!(
+        emit.contains("writeln!(tmp.as_file_mut(), \"{record}\").ok().context(OUTPUT_FAILED)?")
+    );
     assert!(emit.contains("sync_all().ok().context(OUTPUT_FAILED)?"));
 }
 
