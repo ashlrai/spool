@@ -70,8 +70,8 @@ def full(home, path):
 
 
 def within(path, paths):
-    while path not in paths and os.path.dirname(path) != path:
-        path = os.path.dirname(path)
+    while path not in paths and (parent := os.path.dirname(path)) != path:
+        path = parent
     return path in paths
 
 

@@ -1786,6 +1786,15 @@ class StorageTests(unittest.TestCase):
         inside = [path for path in scanned if path == str(model) or path.startswith(str(model) + os.sep)]
         self.assertEqual(len(inside), 0)
 
+    def test_finding_a_containing_folder_reads_each_parent_once(self):
+        path = str(self.work / "a/b/c")
+        with patch.object(storage.os.path, "dirname", wraps=os.path.dirname) as parent:
+            self.assertTrue(storage.within(path, {str(self.work)}))
+        self.assertEqual(parent.call_args_list, [
+            ((str(self.work / "a/b/c"),), {}),
+            ((str(self.work / "a/b"),), {}),
+            ((str(self.work / "a"),), {})])
+
     def test_a_cache_root_inside_a_model_is_left_alone(self):
         folder = self.target("model/parts/cache")
         model = self.work / "model"
