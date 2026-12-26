@@ -341,10 +341,8 @@ export async function collect(query, options, config) {
       const models = names && (await Promise.race([names, undefined]));
       return models ? { ...sample, models: { claude: models } } : sample;
     }
-    if (!answered) {
-      throw late("Claude Code closed the connection before it answered /usage. " + RETRY);
-    }
-    throw late("Claude Code closed the connection before it finished /usage. " + RETRY);
+    const what = answered ? "finished" : "answered";
+    throw late(`Claude Code closed the connection before it ${what} /usage. ` + RETRY);
   };
   try {
     const timeout = new Promise((_, reject) => {
