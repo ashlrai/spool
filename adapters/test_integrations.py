@@ -1413,6 +1413,21 @@ class Integrations(unittest.TestCase):
         self.assertEqual(find.call_count, 3)
         self.assertEqual(checked, 3)
 
+    def test_duplicate_default_path_entries_are_not_resolved_repeatedly(self):
+        fixed = os.path.abspath(os.sep)
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            patch("integrations.os.defpath", os.pathsep.join([fixed] * 10)),
+            patch("integrations.shutil.which", return_value=None) as find,
+        ):
+            for name in ("node", "codex", "claude"):
+                scan.executable(name)
+        checked = sum(
+            len(call[1]["path"].split(os.pathsep)) for call in find.call_args_list
+        )
+        self.assertEqual(find.call_count, 3)
+        self.assertEqual(checked, 3)
+
     def test_cli_falls_back_to_default_path_when_no_absolute_entries_remain(self):
         fixed = os.path.abspath(os.sep)
         for path in ("", os.pathsep.join([".", "bin", ""])):

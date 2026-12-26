@@ -333,7 +333,9 @@ def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
     filtered = os.pathsep.join(filter(os.path.isabs, entries))
-    filtered = filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
+    filtered = filtered or os.pathsep.join(
+        filter(os.path.isabs, dict.fromkeys(os.defpath.split(os.pathsep)))
+    )
     require(filtered)
     return filtered
 
