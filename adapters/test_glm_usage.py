@@ -816,6 +816,21 @@ class GlmTests(unittest.TestCase):
                 )
         self.assertEqual(fraction.call_count, 0)
 
+    def test_repeated_periods_build_one_lookup_for_fresh_resets(self):
+        glm_usage.quota_period.cache_clear()
+        self.addCleanup(glm_usage.quota_period.cache_clear)
+        for offset in range(100):
+            reset = NOW + 600 + offset
+            raw = json.dumps(envelope(dict(SHORT, nextResetTime=reset * 1000))).encode()
+            self.assertEqual(
+                glm_usage.readings(glm_usage.limits(raw), NOW + offset),
+                {"5h": {"remaining_bps": 8765, "reset_at": reset}},
+            )
+        info = glm_usage.quota_period.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertEqual(info.hits, 99)
+        self.assertEqual(info.maxsize, 8)
+
     def test_repeated_percentages_build_one_decimal_for_fresh_readings(self):
         glm_usage.number.cache_clear()
         self.addCleanup(glm_usage.number.cache_clear)

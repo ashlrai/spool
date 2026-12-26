@@ -257,6 +257,11 @@ def remaining_bps(used):
     return (100 * denominator - numerator) * 100 // denominator
 
 
+@lru_cache(maxsize=8)
+def quota_period(unit, count):
+    return {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
+
+
 def readings(rows, now, *, summary=False):
     windows = {}
     for row in rows:
@@ -272,7 +277,7 @@ def readings(rows, now, *, summary=False):
             # Only a weekly row may omit its count.
             count = row["number"] if unit == 3 else row.get("number", 1)
             require(type(count) is int)
-            period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
+            period = quota_period(unit, count)
         if period is None:
             raise QuotaError(
                 "An unrecognized model quota is present. Check the plan in Z.ai before retrying."
