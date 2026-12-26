@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -117,6 +117,49 @@ exit 1
             thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+#[test]
+fn standby_review_discovery_uses_the_pool_at_takeover() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args(["queue", "work"]);
+        cmd
+    };
+    let mut primary = command()
+        .args(["--coordinator", "primary", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|status| status["consumer_active"] == true);
+    let log = d.0.path().join("waiting");
+    let standby = command()
+        .args(["--coordinator", "standby", "--feed", "fresh=one"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(13);
+    d.write("pool.json", &pool.to_string());
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", fs::read_to_string(log).unwrap());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["feeds"]["fresh"]["counts"], json!({"queued":1}));
+    assert_eq!(result["finished"], 1);
 }
 
 #[test]

@@ -967,7 +967,6 @@ impl Drop for Cancel<'_> {
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
-    let source = Source::new(pool_path, opts, pool)?;
     fs::create_dir_all(&queue.dir)?;
     let primary = queue.dir.join("primary.lock");
     let _preference = if opts.coordinator == Some(Coordinator::Primary) {
@@ -981,9 +980,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     } else {
         None
     };
-    let (consumer, stops) = {
+    let (consumer, stops, refreshed, source) = {
         let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary)? else {
             return Ok(json!({"version":1,"status":"stopped","finished":0}));
+        };
+        let (source, refreshed) = if opts.coordinator.is_some() {
+            let (source, current) = Source::refresh(pool_path, opts)?;
+            (source, Some(current))
+        } else {
+            (Source::new(pool_path, opts, pool)?, None)
         };
         queue.init_active()?;
         queue.forget_dead_shifts();
@@ -998,8 +1003,9 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         if progress.try_exists()? {
             fs::remove_file(progress)?;
         }
-        (guard, stops)
+        (guard, stops, refreshed, source)
     };
+    let pool = refreshed.as_ref().unwrap_or(pool);
     // Whoever runs a newer Spool beside this one can write what it wants.
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;

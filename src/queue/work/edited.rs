@@ -12,15 +12,19 @@ pub(super) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// `pool` is what the program read when it started.
-    pub(super) fn new(path: &'a Path, opts: &'a Options, pool: &Pool) -> Result<Self> {
-        let mut new = Self {
+    fn empty(path: &'a Path, opts: &'a Options) -> Self {
+        Self {
             path,
             opts,
             seen: None,
             raw: vec![],
             waits: None,
-        };
+        }
+    }
+
+    /// `pool` is what the program read when it started.
+    pub(super) fn new(path: &'a Path, opts: &'a Options, pool: &Pool) -> Result<Self> {
+        let mut new = Self::empty(path, opts);
         let seen = PoolStamp::read(path);
         let raw = fs::read(path)?;
         crate::io_counts::read(raw.len());
@@ -30,6 +34,16 @@ impl<'a> Source<'a> {
             (new.seen, new.raw) = (seen, raw);
         }
         Ok(new)
+    }
+
+    pub(super) fn refresh(path: &'a Path, opts: &'a Options) -> Result<(Self, Pool)> {
+        let mut source = Self::empty(path, opts);
+        let seen = PoolStamp::read(path);
+        let raw = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        crate::io_counts::read(raw.len());
+        let pool = source.load(&raw)?;
+        (source.seen, source.raw) = (seen, raw);
+        Ok((source, pool))
     }
 
     /// Whether the shift has what the file says.
