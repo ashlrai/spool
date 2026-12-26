@@ -1136,6 +1136,7 @@ var onPress: (() -> Void)? = nil
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0
+var busyReads = [AXUIElement:Int](), slowPolls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
@@ -1147,6 +1148,10 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     attrReads += 1
     if key == "AXRole" { reads[node,default:0] += 1 }
+    if key == kAXElementBusyAttribute, let left = busyReads[node], left > 0 {
+        busyReads[node] = left - 1
+        return kCFBooleanTrue
+    }
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     if key == "AXValue" { valueReads[node,default:0] += 1 }
@@ -1386,6 +1391,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog","AXTitle":title],
                  [node("AXStaticText",["AXValue":"Use your weekly reset?"]),branch] + extra)
     guard let view = try? View() else { return false }
+    busyReads[modal] = slowPolls
     pressed = []
     parentReads = [:]
     valueReads = [:]
@@ -1396,6 +1402,12 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+// A confirmation that is still loading is read again, never confirmed while busy.
+slowPolls = 2
+precondition(confirms([]))
+slowPolls = 100
+precondition(!confirms([]))
+slowPolls = 0
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
