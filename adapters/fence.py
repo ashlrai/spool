@@ -222,7 +222,7 @@ def wait_for_the_rest(status, ours):
             time.sleep(0.001)
 
 
-def on_linux(folders, program, local=False):
+def find_bubblewrap(folders):
     # An earlier command could have left a bwrap of its own where PATH looks.
     bwrap, seen = None, set()
     writable = tuple(map(Path, folders))
@@ -244,6 +244,12 @@ def on_linux(folders, program, local=False):
                 break
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in; install bubblewrap or add its folder outside those folders to PATH")
+    return bwrap
+
+
+def on_linux(folders, program, local=False, bwrap=None):
+    if bwrap is None:
+        bwrap = find_bubblewrap(folders)
     status, ours = os.pipe()
     try:
         os.set_inheritable(ours, True)
@@ -282,10 +288,13 @@ def end_inheritance():
                 os.set_inheritable(fd, False)
 
 
-def enter(folders, program, local, environment=None):
+def enter(folders, program, local, environment=None, bwrap=None):
     """Become this program, in the fence."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-    argv = (on_mac if sys.platform == "darwin" else on_linux)(folders, program, local)
+    if sys.platform == "darwin":
+        argv = on_mac(folders, program, local)
+    else:
+        argv = on_linux(folders, program, local, bwrap)
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and `| head` relies on it.
     if environment is None:
         os.execv(argv[0], argv)
@@ -296,7 +305,7 @@ def enter(folders, program, local, environment=None):
 class Call:
     """A command in the fence, until all that it started is gone."""
 
-    def __init__(self, request, folders, room, command, seconds, running=()):
+    def __init__(self, request, folders, room, command, seconds, running=(), bwrap=None):
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
         self.size, self.kept, self.length = 0, deque(), 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
@@ -325,7 +334,7 @@ class Call:
                 os.chdir(room)
                 inherit = "HOME", "LANG", "LC_ALL", "LC_CTYPE", "PATH", "TERM", "TMPDIR", "TZ", "USER", "LOGNAME"
                 environment = {key: os.environ[key] for key in inherit if key in os.environ}
-                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True, environment=environment)
+                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True, environment=environment, bwrap=bwrap)
             except Exception as error:
                 print(error, file=sys.stderr, flush=True)
             finally:
@@ -373,7 +382,7 @@ class Call:
         return {"content": [{"type": "text", "text": text + "\n" + kept}], "isError": late or code != 0}
 
 
-def serve(folders, room):
+def serve(folders, room, bwrap=None):
     """Give an agent the tool until its input ends. Commands start in the room."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     calls, by_id, rest, rest_size, cancelled = set(), {}, [], 0, object()
@@ -429,7 +438,7 @@ def serve(folders, room):
             elif name == "run" and isinstance(command, str) and "\0" not in command and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
                     key = frozen(frame["id"])
-                    call = Call(frame["id"], folders, room, command, seconds, calls)
+                    call = Call(frame["id"], folders, room, command, seconds, calls, bwrap)
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
@@ -559,7 +568,11 @@ def main():
             os.close(held)
         parser.exit(69, f"Could not open a folder to write in: {error}. Check its access permissions or name another folder, then retry.\n")
     if args.serve:
-        serve(folders, folders[given[0]])
+        try:
+            bwrap = None if sys.platform == "darwin" else find_bubblewrap(folders)
+        except OSError as error:
+            parser.exit(69, f"Could not start the fence: {error}\n")
+        serve(folders, folders[given[0]], bwrap)
     else:
         try:
             enter(folders, args.program, args.local)

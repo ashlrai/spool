@@ -445,6 +445,31 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(resolve.call_count, 2)
         which.assert_called_once_with("bwrap", path="/tools/0")
 
+    def test_a_server_resolves_bubblewrap_once_before_serving(self):
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("sys.argv", ["fence.py", "--write", "/room", "--serve"]), \
+                patch("os.path.exists", return_value=True), patch("os.path.isdir", return_value=True), \
+                patch("os.path.realpath", return_value="/room"), patch("os.open", return_value=7), \
+                patch("fence.find_bubblewrap", return_value="/tools/bwrap") as find, patch("fence.serve") as serve:
+            fence.main()
+        find.assert_called_once_with({"/room": 7})
+        serve.assert_called_once_with({"/room": 7}, 7, "/tools/bwrap")
+
+    def test_every_command_uses_the_bubblewrap_found_before_serving(self):
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        running = [
+            Mock(request=number, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+            for number in range(100)
+        ]
+        with patch("fence.Call", side_effect=running) as start, patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0, "/tools/bwrap")
+        self.assertEqual(len(start.call_args_list), 100)
+        self.assertEqual({call.args[6] for call in start.call_args_list}, {"/tools/bwrap"})
+
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
             room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))
