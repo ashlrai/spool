@@ -1015,6 +1015,21 @@ class PacketTests(unittest.TestCase):
             self.assertNotIn("PRIVATE", stdout.getvalue())
             runner.assert_not_called()
 
+    def test_rejected_path_syntax_explains_how_to_fix_it(self):
+        for spool in ["/trusted/../spool", "//trusted/spool"]:
+            cmd = ["--spool", spool, "--pool", "/trusted/pool.json", "--expect-pool",
+                   "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+            stdout = io.StringIO()
+            with patch.object(bus.os, "lstat") as listed, \
+                    patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_paths")
+            self.assertIn("single leading slash and no '..' components", result["next"])
+            self.assertIn("wrote no claim and sent nothing", result["next"])
+            listed.assert_not_called()
+            runner.assert_not_called()
+
     def test_null_byte_paths_are_held_as_invalid_paths(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

@@ -214,7 +214,7 @@ def main(argv=None):
                                       "remove or rename any duplicates, then submit again."),
             "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, not symlinks, "
                               "not writable by the group or others, and owned by the operator or root, so this run %s. "
-                              "Resolve both paths to real files, ensure they are owned by the operator or root, "
+                              "Resolve both paths to real files with a single leading slash and no '..' components, ensure they are owned by the operator or root, "
                               "remove write permission for the group and others, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this run %s. "
                                "Point --spool at that file, remove set-user-ID and set-group-ID permissions, make it executable if needed, then retry."),
