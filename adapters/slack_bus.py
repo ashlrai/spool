@@ -429,6 +429,8 @@ def receive(local, token, msg, after=None, replay=False):
         if row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and not (thread == root and row.get("edited"))
+                  and row.get("type") in (None, "message")
+                  and row.get("subtype") in (None, "bot_message")
                   and (row.get("hidden") is None or row.get("hidden") is False)
                   and row.get("thread_ts") in (None, thread)
                   and _scoped_row(packet, row))

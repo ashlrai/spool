@@ -801,6 +801,28 @@ class SlackTests(unittest.TestCase):
                     bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
             self.assertEqual(calls, ["thread"])
 
+    def test_deleted_thread_parents_hold_the_whole_reply_page(self):
+        root, answer = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root,
+                      thread=None, text=BODY, page_sha256="1" * 64,
+                      after=None, expect="2" * 64)
+        calls = []
+
+        def call(action, msg, digest=None, data=None):
+            calls.append(action)
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(type="message", subtype="tombstone", ts=root,
+                     text="This message was deleted."),
+                dict(ts=answer, thread_ts=root, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(calls, ["thread"])
+
     def test_hidden_replies_never_enter_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")
