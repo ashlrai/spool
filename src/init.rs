@@ -164,7 +164,7 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     for spec in specs {
         let (alias, model) = spec
             .split_once('=')
-            .context("use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")?;
+            .with_context(|| format!("missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL"))?;
         let (host, port) = if let Some((host, raw)) = alias.split_once('@') {
             let port = if raw.bytes().all(|b| b.is_ascii_digit()) {
                 raw.parse::<u16>().ok().filter(|&port| port > 0)

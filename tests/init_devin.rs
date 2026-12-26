@@ -1349,6 +1349,23 @@ fn starter_check_does_not_read_an_oversized_file() {
 }
 
 #[test]
+fn missing_peer_assignment_names_the_bad_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &["init", "kit", "--model", "writer", "--peer", "cedar=reader,mini"],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("missing '=' in mini; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
 fn invalid_peer_port_names_the_peer_and_valid_range() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
