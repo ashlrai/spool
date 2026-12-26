@@ -735,6 +735,18 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(bus.available(name))
         self.assertEqual(access.call_count, 0)
 
+    def test_ascii_shortcut_lists_skip_utf8_decoder_construction(self):
+        name = "Spool iMessage - instinct"
+        for count in (1, 20000):
+            names = b"Other shortcut\n" * count + name.encode() + b"\n"
+            listed = SimpleNamespace(returncode=0, stdout=names)
+            with patch.object(bus.sys, "platform", "darwin"), \
+                    patch.object(bus.subprocess, "run", return_value=listed), \
+                    patch.object(bus.codecs, "getincrementaldecoder",
+                                 wraps=bus.codecs.getincrementaldecoder) as decoder:
+                self.assertTrue(bus.available(name))
+            self.assertEqual(decoder.call_count, 0)
+
     def test_shortcut_list_requires_complete_utf8(self):
         name = "Spool iMessage - instinct"
         needle = name.encode() + b"\n"
