@@ -1039,6 +1039,15 @@ class GlmTests(unittest.TestCase):
                         self.invoke(envelope(SHORT, WEEK), *args, reason="standard input")
         self.stdin.buffer.read.assert_not_called()
 
+    def test_fetch_rejects_oversized_body_without_content_length(self):
+        self.response.length = None
+        self.response.read.return_value = b" " * (glm_usage.MAX_BYTES + 1)
+        with self.assertRaises(glm_usage.QuotaError) as failure:
+            glm_usage.fetch()
+        self.assertEqual(str(failure.exception), glm_usage.TOO_LARGE)
+        self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+        self.connection.close.assert_called_once_with()
+
     def test_oversize_response_says_it_is_too_large(self):
         oversize = b" " * (glm_usage.MAX_BYTES + 1)
         self.invoke(oversize, reason="too large")

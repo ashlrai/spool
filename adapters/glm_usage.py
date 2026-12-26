@@ -136,6 +136,8 @@ def fetch(connections=None, *, key=None):
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
             raise QuotaError(CUT_SHORT)
+        if len(raw) > MAX_BYTES:
+            raise QuotaError(TOO_LARGE)
         if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
             raise QuotaError(CUT_SHORT)
