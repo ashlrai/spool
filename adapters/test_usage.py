@@ -816,6 +816,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(raw.encode(), *CLAUDE, short=6799)
         self.check(json.dumps(data).replace("32.001", "32.01").encode(), *CLAUDE, short=6799)
 
+    def test_claude_window_error_never_authorizes_work(self):
+        window = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
+        self.reject({"rate_limits": {"five_hour": window}}, *CLAUDE)
+
     def test_codex_single_and_rpc_with_explicit_bucket(self):
         default = {"limitId": "codex", "primary": {"usedPercent": 5, "resetsAt": RESET}}
         self.check({"rateLimits": default}, *CODEX, short=9500)
