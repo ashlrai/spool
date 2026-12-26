@@ -212,9 +212,7 @@ def prepare(keys):
 def unlock(keys, host, headers, prepared=None, used_keys=None):
     """The headers with every stand-in replaced, and the pairs that hold a key."""
     used, pairs, out = [], [], []
-    if prepared is None:
-        prepared = prepare(keys)
-    standins, scan, boundary = prepared
+    standins, scan, boundary = prepare(keys) if prepared is None else prepared
 
     units = []
     for name, value in headers:
