@@ -2109,6 +2109,27 @@ fn a_failed_software_check_reports_why_it_failed() {
 }
 
 #[test]
+fn status_counts_entries_in_one_pass() {
+    let source = include_str!("../src/news.rs");
+    let view = source.split("    fn view(&self, pool: &Pool) -> Value {").nth(1).unwrap()
+        .split("\n}\n\n/// Many pages").next().unwrap();
+    assert_eq!(view.matches("self.entries.values()").count(), 1);
+
+    let f = Factory::new();
+    f.arrive(&[("ollama", "new", "A change."), ("ollama", "old", "Another change.")]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    news["entries"]["e1"].as_object_mut().unwrap().remove("text");
+    fs::write(path, news.to_string()).unwrap();
+    let status = f.json(&["news", "status"]);
+    let ollama = status["sources"].as_array().unwrap().iter()
+        .find(|s| s["id"] == "ollama").unwrap();
+    assert_eq!(status["unread"], 1);
+    assert_eq!(ollama["unread"], 1);
+    assert_eq!(ollama["latest"]["title"], "new");
+}
+
+#[test]
 fn status_lists_only_followed_tools_before_any_check() {
     let f = Factory::new();
     let status = f.json(&["news", "status"]);

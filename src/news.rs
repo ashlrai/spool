@@ -485,11 +485,17 @@ impl News {
         if listed.is_empty() {
             listed = SOURCES.iter().collect();
         }
+        let mut rows: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        let mut unread = 0;
+        for e in self.entries.values() {
+            rows.entry(&e.source).or_default().push(e);
+            unread += usize::from(e.text.is_some());
+        }
         let mut view = json!({
             "version":1, "checked_at":self.checked_at,
             "sources":listed.iter().map(|s| {
                 let feed = self.sources.get(s.id);
-                let rows = self.entries.values().filter(|e| e.source == s.id);
+                let rows = rows.get(s.id).into_iter().flatten().copied();
                 json!({
                     "id":s.id, "name":s.name, "used":mine.contains(s.id),
                     "url":feed.map(|f| &f.url), "read_at":feed.map(|f| f.read_at),
@@ -498,7 +504,7 @@ impl News {
                     "latest":rows.min_by_key(|e| std::cmp::Reverse(e.age())).map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
                 })
             }).collect::<Vec<_>>(),
-            "unread":self.entries.values().filter(|e| e.text.is_some()).count(),
+            "unread":unread,
             "findings":findings.iter().map(|f| {
                 let mut row = json!(f);
                 row["name"] = json!(known(&f.source).map(|s| s.name));
