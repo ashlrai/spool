@@ -777,6 +777,25 @@ fn expired_weekly_does_not_hide_an_active_boost() {
 }
 
 #[test]
+fn the_report_for_a_person_shows_a_reset_only_if_there_is_one() {
+    let more = text(&json!({"as_of":100,"state":"unknown","offer":null,"more":[]}));
+    for (end, at, state) in [
+        (None, 100, "none"),
+        (Some(500), 501, "expired"),
+        (Some(1200), 100, "available"),
+    ] {
+        let (p, mut l, mut view) = fixture();
+        view.weekly_expires_at = end;
+        view.boost_until = None;
+        view.holiday_weekly = false;
+        let e = decide(&p, &mut l, &view, 100, false).unwrap();
+        assert_eq!(e.state(at), state);
+        let said = text(&json!({"as_of":100,"state":state,"offer":e,"more":[]}));
+        assert_eq!(said == more, state != "available", "{state}: {said}");
+    }
+}
+
+#[test]
 fn a_reading_is_stale_once_its_week_has_reset() {
     let (p, mut l, view) = fixture();
     let mut e = decide(&p, &mut l, &view, 100, false).unwrap();
