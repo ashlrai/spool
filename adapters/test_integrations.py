@@ -1278,8 +1278,23 @@ class Integrations(unittest.TestCase):
 
         with patch("integrations.run_cli", side_effect=fake_run) as cli:
             result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
-        self.assertEqual(result["claude_plugins"], scan.source("failed"))
+        self.assertEqual(result["claude_plugins"], scan.source("timed_out"))
         self.assertEqual(cli.call_count, 2)
+
+    def test_inventory_jobs_that_miss_the_deadline_are_reported_as_timed_out(self):
+        def overdue(timeout=None):
+            raise FutureTimeout()
+
+        pending = SimpleNamespace(result=overdue)
+        with (
+            patch("integrations.background", return_value=pending),
+            patch("integrations.wait"),
+            patch("integrations.search_path", return_value=os.path.abspath(os.sep)),
+            patch("integrations.executable", return_value="/bin/foo"),
+        ):
+            result = scan.inventory(True)
+        for name in SOURCES:
+            self.assertEqual(result["sources"][name], scan.source("timed_out"))
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_denied_claude_plugin_list_does_not_recheck_help_options(self):

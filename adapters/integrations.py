@@ -564,6 +564,8 @@ def scan(cli, binary, keys, deadline, path=None):
                         raise Unsupported()
                     raise
                 found[keys[0]] = claude_plugins(raw)
+    except FutureTimeout:
+        fallback = "timed_out"
     except Unsupported:
         fallback = "unsupported"
     except FileNotFoundError:
@@ -609,6 +611,8 @@ def inventory(refresh):
     for keys, job in jobs.items():
         try:
             sources.update(job.result(timeout=0))
+        except FutureTimeout:
+            sources.update({key: source("timed_out") for key in keys})
         except Exception:
             sources.update({key: source("failed") for key in keys})
     return dict(version=1, observed_at=int(time.time()), refresh=refresh, sources=sources)
