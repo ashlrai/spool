@@ -397,6 +397,22 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify("grok", 0, f"{error}\nYou are not authenticated.")
 
+    def test_grok_status_reads_a_long_model_list(self):
+        lines = ["You are logged in with PRIVATE.",
+                 *[f"Model {i}: PRIVATE" for i in range(1200)]]
+        text = "\n".join(lines)
+        body = text.encode("utf8")
+        self.assertGreater(len(body), 16 * 1024)
+        self.assertLess(len(body), 96 * 1024)
+        fake = Mock(returncode=0, stdout=io.BytesIO(body + b"\n"))
+        fake.wait.return_value = 0
+        fake.poll.return_value = None
+        with patch.object(access.subprocess, "Popen", return_value=fake):
+            code, output = access.run(self.root, "grok", ("models",), self.root,
+                                      time.monotonic() + 2)
+        self.assertEqual((code, output), (0, text))
+        self.assertEqual(access.classify("grok", code, output), IN)
+
     def test_grok_status_accepts_crlf_line_endings(self):
         for text, expected in [
             ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),

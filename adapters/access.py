@@ -189,7 +189,7 @@ def run(exe, tool, args, folder, deadline):
                              stderr=subprocess.STDOUT if status or tool == "agy" else subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
-    limit = 16 * 1024 if status else 96 * 1024
+    limit = 96 * 1024 if not status or tool == "grok" else 16 * 1024
 
     def read(pieces, lock):
         with child.stdout as stream:
