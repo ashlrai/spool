@@ -530,6 +530,13 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+fn prefixed_model(name: &str, prefix: &str) -> bool {
+    crate::providers::public_id(name)
+        && name
+            .strip_prefix(prefix)
+            .is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric))
+}
+
 fn console_worker(
     pool: &mut Pool,
     worker: [&str; 2],
@@ -539,11 +546,7 @@ fn console_worker(
 ) -> Result<()> {
     ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
     ensure!(
-        crate::providers::public_id(model)
-            && model
-                .strip_prefix("claude-")
-                .is_some_and(|id| { id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) })
-            && crate::providers::pinned(model),
+        prefixed_model(model, "claude-") && crate::providers::pinned(model),
         "pin an exact claude- model for {CONSOLE}"
     );
     ensure!(
@@ -868,14 +871,7 @@ pub fn init(options: Options) -> Result<Value> {
         );
         if let Some(name) = model {
             let prefix = if *id == "openai" { "gpt-" } else { "claude-" };
-            ensure!(
-                crate::providers::public_id(name)
-                    && name.strip_prefix(prefix).is_some_and(|s| s
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_alphanumeric)),
-                "expected a {prefix} model for {id}"
-            );
+            ensure!(prefixed_model(name, prefix), "expected a {prefix} model for {id}");
         }
     }
     ensure!(
