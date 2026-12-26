@@ -849,6 +849,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data = agy()
         data["command"]["data"]["groups"][-1]["error"] = PRIVATE
         self.reject(data, *AGY)
+        self.reject(data, *INVENTORY)
 
     def test_agy_inventory_reports_a_bucket_error_as_unknown(self):
         data = agy()

@@ -309,6 +309,7 @@ def agy_inventory(data, now):
     groups = agy_groups(data, inventory=True)
     rows = []
     for group in groups:
+        require("error" not in group)
         name = group["name"]
         require(_GROUP.fullmatch(name))
         require(name == name.strip())
