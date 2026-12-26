@@ -286,10 +286,9 @@ def readings(rows, now, *, summary=False):
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        remaining = remaining_bps(used)
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
-        windows[period] = {"remaining_bps": remaining, "reset_at": reset}
+        windows[period] = {"remaining_bps": remaining_bps(used), "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
