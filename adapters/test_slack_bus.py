@@ -958,6 +958,16 @@ class SlackTests(unittest.TestCase):
                         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                             local.call("preview", "issue")
 
+    def test_missing_thread_external_id_holds_as_invalid_receipt(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        with patch.object(bus, "connected") as connected, patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(local, TOKEN, "issue")
+        connected.assert_not_called()
+        api.assert_not_called()
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):

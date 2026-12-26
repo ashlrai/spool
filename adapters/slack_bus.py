@@ -388,7 +388,7 @@ def stamp(value):
 
 def receive(local, token, msg, after=None, replay=False):
     packet = local.call("thread", msg)
-    root = packet["external_id"]
+    root = packet.get("external_id")
     thread = packet.get("thread")
     if thread is None:
         thread = root
