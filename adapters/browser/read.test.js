@@ -331,6 +331,25 @@ test("offer capture scans usage dialog nodes once for both group titles", () => 
   assert.equal(scans, extra.length + 1);
 });
 
+test("offer capture stops measuring groups after a second visible match", () => {
+  for (const title of ["Weekly reset", "2x usage and a free reset"]) {
+    const p = panel();
+    let checks = 0;
+    for (let i = 0; i < 20; i++) {
+      const g = element("div", { role: "group", "aria-label": title });
+      const measure = g.getBoundingClientRect;
+      g.getBoundingClientRect = function () {
+        checks++;
+        return measure.call(this);
+      };
+      g.parentElement = p;
+      p.children.push(g);
+    }
+    assert.equal(run("claude", [p], { offers: true }), null);
+    assert.equal(checks, 2);
+  }
+});
+
 test("offer capture ignores reset buttons inside nested dialogs", () => {
   for (const nested of [false, true]) {
     const p = panel([week]);
