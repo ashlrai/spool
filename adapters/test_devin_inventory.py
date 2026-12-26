@@ -302,6 +302,23 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan(text), "unknown")
         self.assertEqual(produced, 1)
 
+    def test_project_skips_name_regex_for_oversize_model_ids(self):
+        models = [model("a" * 128) for _ in range(100)] + [model(HIGH)]
+        calls = 0
+        real = devin.NAME
+
+        def fullmatch(label):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(label)
+
+        with patch.object(devin, "NAME", SimpleNamespace(fullmatch=fullmatch)):
+            report = devin.project(payload(family("swe", *models)), "max")
+        self.assertEqual(calls, 2)
+        self.assertEqual(report["other"], 100)
+        self.assertEqual(report["families"], [{"id": "swe", "tiers": {"free": [HIGH]}}])
+        self.assertTrue(devin.eligible(report, HIGH, None))
+
     def test_project_skips_swe_matching_for_free_models_that_cannot_be_swe(self):
         models = [model(f"glm-{i}") for i in range(100)]
         calls = 0

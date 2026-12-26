@@ -148,7 +148,7 @@ def project(raw, plan):
         tiers = {}
         for item in models:
             uid = field(item, "model_uid", str)
-            if NAME.fullmatch(uid):
+            if len(uid) <= 127 and NAME.fullmatch(uid):
                 # Even a hidden family must not mask a conflicting paid variant.
                 require(uid not in ids and len(ids) < 8192)
                 ids.add(uid)
