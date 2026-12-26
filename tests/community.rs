@@ -2826,6 +2826,21 @@ fn case_merge_test_isolates_git_from_outer_repositories() {
 }
 
 #[test]
+fn case_merge_test_isolates_git_from_host_attributes() {
+    let source = include_str!("../src/community/cases.rs");
+    let merge = source
+        .split_once("let mut git = Command::new(\"git\");")
+        .unwrap()
+        .1
+        .split_once("let conflicts = git.status()")
+        .unwrap()
+        .0;
+    assert!(merge.contains("\"GIT_ATTR_NOSYSTEM\""), "{merge}");
+    assert!(merge.contains("\"HOME\""), "{merge}");
+    assert!(merge.contains("\"XDG_CONFIG_HOME\""), "{merge}");
+}
+
+#[test]
 fn paused_account_replay_reuses_worker_names_across_ledger_probes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
