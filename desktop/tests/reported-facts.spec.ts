@@ -115,3 +115,166 @@ for(const failure of ['missing','rejected'] as const){
     expect(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')))).toEqual([])
   })
 }
+
+for(const ending of ['confirmed','revoked','removed'] as const){
+  test('warm cached accounts wait for current bootstrap and snapshot: '+ending,async({page})=>{
+    const replies:Record<string,unknown>={...calm}
+    await demo(page,replies)
+    const open=()=>page.getByRole('button',{name:'Customize',exact:true}).click()
+    const close=()=>page.getByRole('button',{name:'Close customize',exact:true}).click()
+    const section=page.getByRole('region',{name:'Reported account details',exact:true})
+    const choice=section.getByLabel('Account',{exact:true})
+    const fee=section.getByLabel('Monthly plan fee')
+    const save=section.getByRole('button',{name:'Save reported details'})
+    await open();await choice.selectOption({label:'Claude subscription (Subscription)'})
+    await fee.fill('24.50');await save.click()
+    await expect(section.getByText('Saved on this computer.')).toBeVisible()
+    await close()
+    // Ask the existing app for its real warm cache, not a guessed build module URL.
+    await expect.poll(()=>page.evaluate(()=>!!localStorage.getItem('spool.last'))).toBe(true)
+    const cached=await page.evaluate(()=>JSON.parse(localStorage.getItem('spool.last')!))
+    expect(cached.session.access.trusted).toBe(true)
+    const before=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))
+    expect(Object.keys(before)).toHaveLength(1)
+    let allowBootstrap!:(value:unknown)=>void,allowSnapshot!:(value:unknown)=>void
+    const heldBootstrap=new Promise(resolve=>{allowBootstrap=resolve}),heldSnapshot=new Promise(resolve=>{allowSnapshot=resolve})
+    let bootReads=0,poolReads=0
+    Object.defineProperty(replies,'bootstrap',{get:()=>{bootReads++;return heldBootstrap},configurable:true})
+    Object.defineProperty(replies,'snapshot',{get:()=>{poolReads++;return heldSnapshot},configurable:true})
+    try{
+      await page.reload()
+      await expect.poll(()=>bootReads).toBeGreaterThan(0)
+      await open()
+      await expect(section.getByText('Waiting for a fresh pool reading. Reported details are not available yet.')).toBeVisible()
+      await expect(choice.locator('option')).toHaveCount(1)
+      await expect(save).toHaveCount(0)
+      await close()
+      const row=page.locator('[data-account="claude"]')
+      await row.hover()
+      await expect(page.locator('.accountTip')).toBeVisible()
+      await expect(page.locator('.accountTip')).not.toContainText('Reported monthly plan fee')
+      const session=ending==='revoked'?{...cached.session,access:{...cached.session.access,trusted:false}}:cached.session
+      allowBootstrap(session)
+      await expect.poll(()=>poolReads).toBeGreaterThan(0)
+      await open();await expect(choice.locator('option')).toHaveCount(1)
+      await expect(save).toHaveCount(0)
+      allowSnapshot(ending==='removed'?{...calm.snapshot,accounts:calm.snapshot.accounts!.filter(a=>a.id!=='claude')}:
+        ending==='revoked'?{...calm.snapshot,accounts:calm.snapshot.accounts!.map(a=>a.id==='claude'?{...a,name:'Current Claude subscription'}:a)}:calm.snapshot)
+      if(ending==='confirmed'){
+        await choice.selectOption({label:'Claude subscription (Subscription)'})
+        await expect(fee).toHaveValue('24.50')
+        await expect(save).toBeEnabled()
+      }else if(ending==='revoked'){
+        await close();await expect(page.locator('[data-account="claude"]')).toContainText('Current Claude')
+        await open();await expect(choice.locator('option')).toHaveCount(1)
+        await expect(save).toHaveCount(0)
+      }else{
+        await expect(choice.locator('option').filter({hasText:/^Codex subscription/})).toHaveCount(1)
+        await expect(choice.locator('option').filter({hasText:/^Claude subscription/})).toHaveCount(0)
+        await expect(save).toHaveCount(0)
+      }
+      expect(await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))).toEqual(before)
+    }finally{allowBootstrap(cached.session);allowSnapshot(calm.snapshot)}
+  })
+}
+
+test('same-workspace revoked bootstrap keeps reported details hidden after a passive snapshot recovers',async({page})=>{
+  await demo(page,calm)
+  const open=()=>page.getByRole('button',{name:'Customize',exact:true}).click()
+  const close=()=>page.getByRole('button',{name:'Close customize',exact:true}).click()
+  const section=page.getByRole('region',{name:'Reported account details',exact:true})
+  const choice=section.getByLabel('Account',{exact:true})
+  const fee=section.getByLabel('Monthly plan fee')
+  const save=section.getByRole('button',{name:'Save reported details'})
+  await open();await choice.selectOption({label:'Claude subscription (Subscription)'})
+  await fee.fill('24.50');await save.click()
+  await expect(section.getByText('Saved on this computer.')).toBeVisible()
+  const before=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))
+  await fee.fill('30')
+  await page.evaluate(()=>{
+    const shell=window as unknown as {demoFactory:Mock['demoFactory'];reportPhase:'revoke'|'recover';revokedReceipts:number;recoveredReads:number}
+    const original=shell.demoFactory
+    shell.reportPhase='revoke';shell.revokedReceipts=0;shell.recoveredReads=0
+    shell.demoFactory=async frame=>{
+      if(frame.request.op==='snapshot'&&shell.reportPhase==='revoke')throw Error('Synthetic pool unavailable')
+      if(frame.request.op==='bootstrap'&&shell.reportPhase==='revoke'){
+        const ws=await original(frame) as import('../src/types').Workspace
+        shell.revokedReceipts++
+        return {...ws,access:{...ws.access,trusted:false}}
+      }
+      if(frame.request.op==='snapshot'&&shell.reportPhase==='recover'){
+        const snapshot=await original(frame) as import('../src/types').Snapshot
+        if(!frame.request.refresh)shell.recoveredReads++
+        return {...snapshot,as_of:snapshot.as_of+1,accounts:snapshot.accounts?.map(a=>a.id==='claude'?{...a,name:'Current Claude subscription'}:a)}
+      }
+      return original(frame)
+    }
+  })
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as {revokedReceipts:number}).revokedReceipts),{timeout:15000}).toBeGreaterThan(0)
+  await expect(choice.locator('option')).toHaveCount(1)
+  await expect(save).toHaveCount(0)
+  await page.evaluate(()=>{(window as unknown as {reportPhase:string}).reportPhase='recover'})
+  await close()
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as {recoveredReads:number}).recoveredReads),{timeout:15000}).toBeGreaterThan(0)
+  const row=page.locator('[data-account="claude"]')
+  await expect(row).toContainText('Current Claude')
+  await row.hover();await expect(page.locator('.accountTip')).toBeVisible()
+  await expect(page.locator('.accountTip')).not.toContainText('Reported monthly plan fee')
+  await open();await expect(choice.locator('option')).toHaveCount(1)
+  await expect(save).toHaveCount(0)
+  expect(await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))).toEqual(before)
+})
+
+test('barred recovery with a same-token revoked workspace does not rebind reported details',async({page})=>{
+  await demo(page,calm)
+  const open=()=>page.getByRole('button',{name:'Customize',exact:true}).click()
+  const close=()=>page.getByRole('button',{name:'Close customize',exact:true}).click()
+  const section=page.getByRole('region',{name:'Reported account details',exact:true})
+  const choice=section.getByLabel('Account',{exact:true})
+  const fee=section.getByLabel('Monthly plan fee')
+  const save=section.getByRole('button',{name:'Save reported details'})
+  await open();await choice.selectOption({label:'Claude subscription (Subscription)'})
+  await fee.fill('24.50');await save.click()
+  await expect(section.getByText('Saved on this computer.')).toBeVisible()
+  const before=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))
+  await close()
+  await page.evaluate(()=>{
+    const shell=window as unknown as {demoFactory:Mock['demoFactory'];barredReceipts:number;barredRevokedReceipts:number;postBarredReads:number;resumePool:()=>void}
+    const original=shell.demoFactory
+    shell.barredReceipts=0;shell.barredRevokedReceipts=0;shell.postBarredReads=0
+    const held=new Promise<void>(resolve=>{shell.resumePool=resolve})
+    let failed=false
+    shell.demoFactory=async frame=>{
+      if(frame.request.op==='snapshot'&&!frame.request.refresh){
+        if(!failed){failed=true;throw Error('Synthetic pool unavailable')}
+        await held
+        const snapshot=await original(frame) as import('../src/types').Snapshot
+        shell.postBarredReads++
+        return {...snapshot,as_of:snapshot.as_of+1,accounts:snapshot.accounts?.map(a=>a.id==='claude'?{...a,name:'Current Claude subscription'}:a)}
+      }
+      if(frame.request.op==='bootstrap'&&failed){
+        if(!shell.barredReceipts){
+          shell.barredReceipts++
+          return {barred:{id:'synthetic-other-target',name:'Synthetic target',folder:null,denied:false}}
+        }
+        const ws=await original(frame) as import('../src/types').Workspace
+        shell.barredRevokedReceipts++
+        return {...ws,access:{...ws.access,trusted:false}}
+      }
+      return original(frame)
+    }
+  })
+  try{
+    await expect.poll(()=>page.evaluate(()=>(window as unknown as {barredReceipts:number}).barredReceipts),{timeout:15000}).toBe(1)
+    await expect.poll(()=>page.evaluate(()=>(window as unknown as {barredRevokedReceipts:number}).barredRevokedReceipts),{timeout:15000}).toBeGreaterThan(0)
+    // Release the passive read only after the separately retried barred bootstrap returned.
+    await page.evaluate(()=>(window as unknown as {resumePool:()=>void}).resumePool())
+    await expect.poll(()=>page.evaluate(()=>(window as unknown as {postBarredReads:number}).postBarredReads),{timeout:15000}).toBeGreaterThan(0)
+    const row=page.locator('[data-account="claude"]')
+    await expect(row).toContainText('Current Claude')
+    await row.hover();await expect(page.locator('.accountTip')).not.toContainText('Reported monthly plan fee')
+    await open();await expect(choice.locator('option')).toHaveCount(1)
+    await expect(save).toHaveCount(0)
+    expect(await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))).toEqual(before)
+  }finally{await page.evaluate(()=>(window as unknown as {resumePool:()=>void}).resumePool())}
+})

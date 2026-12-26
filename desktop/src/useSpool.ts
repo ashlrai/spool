@@ -91,6 +91,9 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [barred,setBarred]=useState<{of:Barred;again:Operation}|null>(null)
   const [catalog,setCatalog]=useState<Catalog|null>(null)
   const [snapshot,setSnapshot]=useState(last?.snapshot??null)
+  // Cached Home is a display convenience, not a fresh account selection for local notes.
+  const [confirmedToken,setConfirmedToken]=useState('')
+  const [readBinding,setReadBinding]=useState<{token:string;pool:string}|null>(null)
   learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
@@ -149,15 +152,21 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   },[textSize])
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),4400);return()=>clearTimeout(t)}},[notice])
 
+  // Only actual Workspace receipts for the selected token can affect the local notes binding.
+  // A passive trusted receipt does not re-authorize a previously invalidated binding.
+  const observeFactsWorkspace=useCallback((ws:Workspace,selected=false)=>{
+    if(ws.token!==active.current)return
+    if(selected||!ws.access.trusted){setConfirmedToken(selected&&ws.access.trusted?ws.token:'');setReadBinding(null)}
+  },[])
   const select=useCallback((ws:Workspace,reset=true)=>{
     epoch.current++
     active.current=ws.token
-    setSession(ws);setBarred(null)
+    setSession(ws);setBarred(null);observeFactsWorkspace(ws,true)
     setError('');setReadError('');setNotice('')
     setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token));setCarried(carriedOf(ws.token))
     lastLive.current=0
     if(reset){forget();navigate('overview')}
-  },[navigate])
+  },[navigate,observeFactsWorkspace])
   const show=useCallback((said:Opened,again?:Operation)=>{
     if(!said||!('barred' in said)){if(said)select(said,again?.op!=='bootstrap'||!stood);return}
     setBarred({of:said.barred,again:again??{op:'openFactory',id:said.barred.id}})
@@ -174,23 +183,23 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       if(done)return
       if(typeof said==='string'){setBarred(null);report(said)}
       else if(said&&'barred' in said&&same(said.barred,of))wait()
-      else if(!said||'token' in said&&said.token===active.current)setBarred(null)
+      else if(!said||'token' in said&&said.token===active.current){if(said)observeFactsWorkspace(said);setBarred(null)}
       else show(said,again)
     }
     const wait=()=>{timer=setTimeout(look,1000)}
     wait()
     return()=>{done=true;clearTimeout(timer)}
-  },[barred,show,report])
+  },[barred,show,report,observeFactsWorkspace])
   useEffect(()=>{
     let mounted=true
     opened.then(ws=>{
       if(!mounted)return
-      if(ws&&'barred' in ws){setSession(null);show(ws,{op:'bootstrap'})}
+      if(ws&&'barred' in ws){setSession(null);setConfirmedToken('');show(ws,{op:'bootstrap'})}
       else if(ws&&ws.token!==last?.session.token)select(ws,!stood)
-      else setSession(was=>same(was,ws)?was:ws)
+      else {setSession(was=>same(was,ws)?was:ws);if(ws)observeFactsWorkspace(ws,true);else setConfirmedToken('')}
     }).catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
-  },[last,opened,select,show,report])
+  },[last,opened,select,show,report,observeFactsWorkspace])
   // Little shows the public cases, so they are read only for that.
   const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session&&!barred)
   useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
@@ -233,6 +242,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       const had=latest.current,since=had&&total(had.queue)===had.queue.jobs.length+(had.queue.older??0)?Math.max(0,had.as_of-60):0
       const result=await call<Snapshot>({op:'snapshot',refresh,since})
       if(generation!==epoch.current)return
+      const shown=latest.current
       setSnapshot(prev=>{
         if(prev&&prev.as_of>result.as_of)return prev
         const queue=since&&prev?{...result.queue,...prev.queue.older&&{older:prev.queue.older},jobs:merge(prev.queue.jobs,result.queue.jobs)}:result.queue
@@ -242,6 +252,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
         prev.as_of=next.as_of
         return prev
       })
+      // Do not qualify a cached, newer snapshot from an older response.
+      if(!shown||shown.as_of<=result.as_of)setReadBinding(was=>was?.token===token&&was.pool===result.pool_sha256?was:{token,pool:result.pool_sha256})
       setReadError('')
       return total(result.queue)
     }catch(e){
@@ -252,11 +264,14 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       if(generation!==epoch.current)return
       if(now&&typeof now==='object'&&'barred' in now)show(now,{op:'bootstrap'})
       else if(now&&typeof now==='object'&&now.token!==token)select(now,false)
-      else setReadError(typeof now==='string'?now:errorText(e))
+      else {
+        if(now&&typeof now==='object')observeFactsWorkspace(now)
+        setReadError(typeof now==='string'?now:errorText(e))
+      }
     }finally{
       if(refresh){refreshingRef.current=false;setRefreshing(false)}
     }
-  },[call,session,token,open,report,select,show])
+  },[call,session,token,open,report,select,show,observeFactsWorkspace])
   useEffect(()=>{
     if(!session)return
     let done=false
@@ -324,7 +339,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     if(!requireTrust())return
     const ws=await call<Workspace>(request)
     if(active.current!==token||ws.token!==token)return
-    setSession(ws)
+    observeFactsWorkspace(ws);setSession(ws)
     const meter=request.op==='grokMonitor'?'Grok':ownName(request.source)+' grant'
     tell(request.bindingSha256?'Watching the reviewed '+meter+' meter on this Mac.':meter+' monitoring stopped.')
   })
@@ -415,7 +430,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
-  return {outside,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,now,
+  const reportedFactsBound=!!token&&confirmedToken===token&&readBinding!==null&&readBinding.token===token&&readBinding.pool===snapshot?.pool_sha256
+  return {outside,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,reportedFactsBound,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
     pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,

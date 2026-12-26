@@ -5,11 +5,11 @@ import type {App} from './useSpool'
 const changed='spool-reported-facts-changed'
 function scope(app:App,a:Account|undefined){
   const s=app.snapshot,ws=app.session
-  return ws?.access.trusted&&a&&s?.accounts?
+  return app.reportedFactsBound&&ws?.access.trusted&&a&&s?.accounts?
     uniqueIdentity(ws.token,s.pool_sha256,a,s.accounts):''
 }
 function useFacts(app:App,a:Account|undefined){
-  const id=scope(app,a),usable=!!id&&!app.loading&&!app.readError
+  const id=scope(app,a),usable=!!id&&!app.loading&&!app.readError&&!app.barred
   const [saved,setSaved]=useState<{scope:string;k:string;facts:Facts|null;unavailable:boolean}>({scope:'',k:'',facts:null,unavailable:false})
   useEffect(()=>{
     let live=true
@@ -42,6 +42,7 @@ export function ReportedFacts({app}:{app:App}){
   const {k,facts,usable,save,unavailable}=useFacts(app,a)
   return <section aria-labelledby={heading}><h3 id={heading}>Reported account details</h3>
     <p>Optional notes on this computer. They do not change what Spool can use.</p>
+    {!app.reportedFactsBound&&app.session?.access.trusted&&<p role="status">Waiting for a fresh pool reading. Reported details are not available yet.</p>}
     <label><span id={label}>Account</span><select aria-labelledby={label} value={at<0?'':option(at)} onChange={e=>setSelected(choices.find((_,i)=>option(i)===e.target.value)?.id??'')}><option value="">Choose an account</option>{choices.map(({a},i)=><option key={i} value={option(i)}>{a.name} ({a.kind})</option>)}</select></label>
     {a&&unavailable&&<p role="status">This computer could not prepare a secure identity for the reported details. Nothing was changed.</p>}
     {a&&k&&<Editor key={k} facts={facts} save={save} usable={usable}/>}
