@@ -371,6 +371,21 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan(text), "unknown")
         self.assertEqual(produced, 1)
 
+    def test_plan_skips_line_matches_for_unrelated_status_lines(self):
+        produced = 0
+        real_finditer = devin.re.finditer
+
+        def finditer(*args, **kwargs):
+            nonlocal produced
+            for match in real_finditer(*args, **kwargs):
+                produced += 1
+                yield match
+
+        lines = ["Workspace busy"] * 100 + ["Logged in", "Plan: Max"]
+        with patch.object(devin.re, "finditer", side_effect=finditer):
+            self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
+        self.assertEqual(produced, 2)
+
     def test_project_skips_name_regex_for_oversize_family_labels(self):
         calls = 0
         real = devin.NAME
