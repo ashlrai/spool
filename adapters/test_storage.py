@@ -370,6 +370,25 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 1), {"caches"})
         self.assertEqual(list((self.work / "app").iterdir()), [source.parent])
 
+    def test_many_removals_do_not_shift_the_remaining_rows(self):
+        folders = [self.target(f"{n}/target") for n in range(40)]
+        shifted = []
+
+        class Counting(list):
+            def pop(self, index=-1):
+                at = index if index >= 0 else len(self) + index
+                shifted.append(len(self) - at - 1)
+                return super().pop(index)
+
+        def counting(*args, **kwargs):
+            return Counting(sorted(*args, **kwargs))
+
+        with patch.object(storage, "sorted", counting, create=True):
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(any(folder.exists() for folder in folders))
+        self.assertEqual(len(shifted), 40)
+        self.assertEqual(sum(shifted), 0)
+
     def test_many_removals_ask_once_what_is_open(self):
         folders = [self.target(f"{n}/target") for n in range(20)]
         with patch.object(storage, "opened", wraps=set) as asked:

@@ -827,11 +827,11 @@ def main():
         if want is None or not allowed:
             return
         storage.begin()
-        idle = sorted(idle, key=lambda row: (not row.dead, row.used))
+        idle = sorted(idle, key=lambda row: (not row.dead, row.used), reverse=True)
         while idle:
             batch, ahead = [], freed
             while idle and len(batch) < BATCH and sum(len(row.locks) for row in batch) < 100:
-                row = idle[0]
+                row = idle[-1]
                 # Another disk gains nothing when this one is short of room.
                 enough = ahead >= want or want < float("inf") and row.key[0] != disk
                 if row.dead or not enough:
@@ -843,7 +843,7 @@ def main():
                     ahead += row.bytes if row.key[0] == disk else 0
                 elif ahead > freed:
                     break  # See first whether the batch frees enough.
-                idle.pop(0)
+                idle.pop()
             for row, done in zip(batch, storage.together(batch) if batch else []):
                 kinds[row.kind]["freed"] += done
                 freed += done if row.key[0] == disk else 0
