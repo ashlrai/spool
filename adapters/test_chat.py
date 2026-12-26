@@ -1206,6 +1206,38 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(left.wait(5))
         self.assertLessEqual(link.opens, 1)
 
+    def test_a_lasting_trouble_is_said_once_until_the_service_answers(self):
+        done, left = chat.threading.Event(), chat.threading.Event()
+
+        class Fake:
+            pause, reads = 0, 0
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                self.reads += 1
+                if self.reads == 41:
+                    return []
+                if self.reads == 42:
+                    done.set()
+                raise chat.Trouble("offline", 0)
+
+        class Engine:
+            def __iter__(self):
+                done.wait(5)
+                return iter(())
+
+        with patch.dict(chat.SERVICES, fake=lambda _setup: Fake()), \
+             patch.object(chat.sys, "stdin", Engine()), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say") as said:
+            chat.serve(dict(service="fake"))
+            self.assertTrue(left.wait(5))
+        states = [call.kwargs["state"] for call in said.call_args_list
+                  if call.kwargs["event"] == "trouble"]
+        self.assertEqual(states, ["offline", "offline"])
+
     def test_input_waits_until_the_link_is_open(self):
         calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
 

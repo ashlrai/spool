@@ -894,7 +894,7 @@ def serve(setup):
         poster = threading.Thread(target=post, daemon=True)
         poster.start()
         threading.Thread(target=listen, daemon=True).start()
-    tried = False
+    tried, told = False, None
     # Input that ends early still gets one attempt to open and deliver it.
     try:
         while not (tried and ended.is_set()):
@@ -903,6 +903,7 @@ def serve(setup):
                 if not opened.is_set():
                     about = link.open()
                     say(event="ready", **about)
+                    told = None
                     if setup.get("check"):
                         return
                     opened.set()
@@ -910,14 +911,19 @@ def serve(setup):
                     if "event" not in row:
                         row = {"event": "message", **row, "text": row["text"][:TEXT]}
                     say(**row)
+                told = None
                 ended.wait(link.pause)
             except Trouble as e:
-                say(event="trouble", state=str(e))
+                if told != str(e):
+                    told = str(e)
+                    say(event="trouble", state=told)
                 if setup.get("check") or str(e) in ("bad_secret", "bad_person"):
                     return
                 ended.wait(e.wait)
             except STRANGE:
-                say(event="trouble", state="unexpected_reply")
+                if told != "unexpected_reply":
+                    told = "unexpected_reply"
+                    say(event="trouble", state=told)
                 if setup.get("check"):
                     return
                 ended.wait(30)
