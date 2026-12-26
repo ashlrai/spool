@@ -505,6 +505,24 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_duplicate_heading_stops_scanning_at_the_second_match(self):
+        class Lines(list):
+            visits = 0
+
+            def __iter__(self):
+                for line in super().__iter__():
+                    self.visits += 1
+                    yield line
+
+        for size in (20, 200):
+            lines = Lines(["# Summary", ANS, "# Summary", *(["Plain body line."] * size)])
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(converter.Refused, "^select_one_heading$"):
+                    converter.section(lines, "Summary")
+                self.assertEqual(lines.visits, 3)
+        self.assertEqual(converter.section(["# Summary", ANS, "# Other"], "Summary"),
+                         ["# Summary", ANS])
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \

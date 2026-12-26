@@ -361,7 +361,6 @@ def chatgpt(raw, args):
 def section(lines, title):
     require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
     start = depth = end = None
-    duplicate = False
     fence = None
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
@@ -392,7 +391,7 @@ def section(lines, title):
                     if start is None:
                         start, depth = i, level
                     else:
-                        duplicate = True
+                        raise Refused("select_one_heading")
         elif (i and start is not None and end is None and stripped.startswith(("=", "-"))
               and (1 if stripped[0] == "=" else 2) <= depth):
             # An underlined heading also ends a section, but has no selectable title.
@@ -404,7 +403,7 @@ def section(lines, title):
                 while first and re.match(text, lines[first - 1]):
                     first -= 1
                 end = first
-    require(start is not None and not duplicate, "select_one_heading")
+    require(start is not None, "select_one_heading")
     return lines[start:len(lines) if end is None else end]
 
 
