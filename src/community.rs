@@ -432,10 +432,8 @@ fn search(c: Challenge, probe: bool) -> Result<Value> {
             && req["files"] == json!({&name:"[]\n"}),
         "expected a fresh community mission"
     );
-    Ok(
-        json!({"brief":"Found a numerical example.",
-        "edits":{name:format!("{:?}\n",c.example()?)}}),
-    )
+    Ok(json!({"brief":"Found a numerical example.",
+        "edits":{name:format!("{:?}\n",c.example()?)}}))
 }
 
 struct Prepared {
