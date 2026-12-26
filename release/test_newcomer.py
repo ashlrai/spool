@@ -206,6 +206,26 @@ class IssueTests(unittest.TestCase):
         visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
         self.assertNotIn("The same log as for", visible)
 
+    def test_a_shared_blank_log_is_only_tailed_once(self):
+        blank = "\x1b[0m" * 100
+        failing = {
+            system: {"demo": blank, "install": f"only on {system}"}
+            for system in newcomer.SYSTEMS
+        }
+        calls = 0
+        real_tail = newcomer.tail
+
+        def counted(log, most):
+            nonlocal calls
+            if log == blank:
+                calls += 1
+            return real_tail(log, most)
+
+        with patch.object(newcomer, "tail", counted):
+            visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        self.assertEqual(calls, 1)
+        self.assertNotIn("The same log as for", visible)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
