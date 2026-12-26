@@ -2460,10 +2460,7 @@ fn an_advisory_error_loses_invisible_and_control_characters() {
     let root = tempfile::tempdir().unwrap();
     let shim = root.path().join("python3");
     for (raw, expected) in [
-        (
-            "bad\u{1b}[31m\u{200b}\u{202e} lockfile",
-            "bad[31m lockfile",
-        ),
+        ("bad\u{1b}[31m\u{200b}\u{202e} lockfile", "bad[31m lockfile"),
         (" \u{200b}\u{1b} ", "the advisory check did not finish"),
     ] {
         let page = json!({"error": raw}).to_string();
