@@ -390,7 +390,7 @@ class Mission:
             except subprocess.TimeoutExpired:
                 return None, 124, "spool_timeout"
             except OSError as error:
-                if error.errno in (errno.ENOEXEC, errno.ENOENT, errno.EACCES):
+                if error.errno in (errno.ENOEXEC, errno.ENOENT, errno.ENOTDIR, errno.EACCES):
                     raise Refused("not_executable", "spool") from None
                 # Retry temporary failures to launch Spool on the next tick.
                 transient = (

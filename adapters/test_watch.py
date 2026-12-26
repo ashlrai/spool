@@ -1074,6 +1074,22 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_spool_start_non_directory_error_is_explained(self):
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(subprocess, "run", side_effect=OSError(errno.ENOTDIR, "PRIVATE")):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_spool_path_drops_relative_command_directories(self):
         real = subprocess.run
         paths = []
