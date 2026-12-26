@@ -935,6 +935,13 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_plain_output_needs_no_unicode_category_lookups(self):
+        plain = "plain output " * 1000
+        with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:
+            self.assertEqual(newcomer.visible(plain + "\u202e"), plain)
+        self.assertEqual(category.call_count, 1)
+        category.assert_called_once_with("\u202e")
+
     def test_command_output_cannot_control_the_log_terminal(self):
         text = "\x1b]52;c;c2VjcmV0\x07\x1b[31merror\x1b[0m\x08\n::error::bad\n"
         printed = io.StringIO()
