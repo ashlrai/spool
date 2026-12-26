@@ -119,7 +119,7 @@ def parse_plan(text):
 def included(plan, uid, tier):
     # Paid priority and ultrafast variants can share the same family.
     # Require the plan, literal UID and the CLI's *current* cost tier.
-    return plan in INCLUDED_PLANS and tier == "free" and bool(SWE.fullmatch(uid))
+    return plan in INCLUDED_PLANS and tier == "free" and uid.startswith("swe-") and bool(SWE.fullmatch(uid))
 
 
 class Projection(dict):

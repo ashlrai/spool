@@ -450,6 +450,21 @@ class DevinCatalogTests(unittest.TestCase):
         data = devin.project(payload(family("swe", {"model_uid": HIGH})), "pro")
         self.assertIn("unknown", data["families"][0]["tiers"])
 
+    def test_included_skips_swe_matching_for_unrelated_model_ids(self):
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            for i in range(100):
+                self.assertFalse(devin.included("max", f"glm-{i}", "free"))
+            self.assertTrue(devin.included("max", HIGH, "free"))
+        self.assertEqual(calls, 1)
+
     def test_tier_plan_and_exact_variant_must_all_match(self):
         for plan in ("max", "pro", "team", "teams"):
             for uid in (
