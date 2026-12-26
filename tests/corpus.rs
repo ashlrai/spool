@@ -440,7 +440,9 @@ fn closed_quotes_can_contain_control_separators() {
 #[test]
 fn unfinished_quote_does_not_consume_the_next_quoted_field() {
     for separator in [b'\n', b'\0'] {
-        let text = [b'"', b'j', b'o', b'b', separator, b'"', b'n', b'e', b'x', b't', b'"'];
+        let text = [
+            b'"', b'j', b'o', b'b', separator, b'"', b'n', b'e', b'x', b't', b'"',
+        ];
         assert_eq!(odd::word(&text, 2), 0..4);
         assert_eq!(odd::word(&text, 7), 5..11);
     }
