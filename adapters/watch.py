@@ -245,13 +245,20 @@ class Mission:
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
         raw = pins.contents.get(path)
-        fd = os.open(self.path, open_flags())
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(fd)
-            require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
-            if raw is None:
-                raw = stream.read(MAX + 1)
-        require(stamp(self.path) == before)
+        try:
+            fd = os.open(self.path, open_flags())
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+                if raw is None:
+                    raw = stream.read(MAX + 1)
+            require(stamp(self.path) == before)
+        except PermissionError:
+            raise Refused("unreadable", "mission") from None
+        except (FileNotFoundError, NotADirectoryError):
+            raise Refused("missing", "mission") from None
+        except (OSError, ValueError, RuntimeError):
+            raise Refused("trusted_input_changed", "mission") from None
         try:
             require(len(raw) <= MAX)
             spec = decode(raw)

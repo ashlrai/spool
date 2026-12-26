@@ -2232,8 +2232,16 @@ class WatchTests(unittest.TestCase):
             io.StringIO()
         ):
             with patch.object(watch.Pins, "pin", swap):
-                with self.assertRaises(OSError):
+                with self.assertRaises(watch.Refused) as raised:
                     watch.main()
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="mission",
+                action="review or revert the change, then restart watch",
+            ),
+        )
         self.assertFalse(self.calls.exists())
 
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for queue integration")
