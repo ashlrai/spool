@@ -302,6 +302,25 @@ class PacketTests(unittest.TestCase):
                     bus.packet(self.args, "preview")
         self.assertEqual(counted.call_count, 0)
 
+    def test_utf8_budget_is_checked_before_scanning_characters(self):
+        for text in ["💡" * 1025, "a" + "\ud800" * 2049]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, text=text)).encode())
+            with patch.object(bus.subprocess, "run", return_value=output), \
+                    patch.object(bus.re, "search", wraps=bus.re.search) as scan:
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+            self.assertEqual(sum(len(call.args[1]) for call in scan.call_args_list), 0)
+        for text, held in [("💡" * 1024, False), ("a" * 1024 + "\ud800", True)]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, text=text)).encode())
+            with patch.object(bus.subprocess, "run", return_value=output):
+                if held:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                        bus.packet(self.args, "preview")
+                else:
+                    self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+
     def test_short_non_ascii_body_is_not_encoded_to_count_utf8_bytes(self):
         class Counted(str):
             calls = []
