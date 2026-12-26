@@ -272,9 +272,9 @@ function run(argv) {
     const script = page.replace('EXPECTED_URL', () => JSON.stringify(before.url));
     const text = chrome ? before.tab.execute({javascript:script}) :
                           app.doJavaScript(script, {in:before.tab});
+    if (typeof text !== 'string' || !text || text.length > 8192) return '';
     const after = current();
-    if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index ||
-        typeof text !== 'string' || !text || text.length > 8192) return '';
+    if (!after || before.url !== after.url || before.window !== after.window || before.index !== after.index) return '';
     let data;
     try { data = JSON.parse(text); } catch (_) { return ''; }
     PROJECT_RESULT
