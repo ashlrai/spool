@@ -889,6 +889,21 @@ fn repair_pin_outside_root_is_refused_before_checking() {
 }
 
 #[test]
+#[cfg(unix)]
+fn literal_backslash_cannot_redirect_a_repair_to_another_file() {
+    let r = Repo::new();
+    let name = r"src\handoff.py";
+    r.write(name, "unrelated file\n");
+    for flag in ["--write", "--context"] {
+        let refused = r.repair(&[flag, name], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("backslash"), "{flag}: {error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn resolved_source_paths_fund_one_repair_of_a_file() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);

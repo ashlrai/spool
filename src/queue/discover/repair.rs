@@ -141,6 +141,11 @@ impl Options {
                 .ok()
                 .and_then(|item| item.to_str())
                 .context("expected a UTF-8 path")?;
+            #[cfg(unix)]
+            ensure!(
+                !rel.contains('\\'),
+                "repair file {rel:?} contains a literal backslash"
+            );
             *name = rel.replace('\\', "/");
         }
         // Option order has no meaning and must not fund the same repair twice.
