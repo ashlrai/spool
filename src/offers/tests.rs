@@ -1,5 +1,46 @@
 use super::*;
 use crate::store::Reservation;
+use std::alloc::{GlobalAlloc, Layout, System};
+
+struct OfferAllocator;
+
+#[global_allocator]
+static OFFER_ALLOCATOR: OfferAllocator = OfferAllocator;
+
+thread_local! {
+    static LARGE_ALLOCATIONS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+unsafe impl GlobalAlloc for OfferAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() >= 8193 {
+            let _ = LARGE_ALLOCATIONS.try_with(|count| {
+                if let Some(n) = count.get() {
+                    count.set(Some(n + 1));
+                }
+            });
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[test]
+fn empty_browser_readings_do_not_allocate_large_heap_buffers() {
+    LARGE_ALLOCATIONS.with(|count| count.set(Some(0)));
+    for _ in 0..20 {
+        assert!(capture(&b""[..]).is_err());
+    }
+    let allocated = LARGE_ALLOCATIONS.with(|count| {
+        let allocated = count.get().unwrap();
+        count.set(None);
+        allocated
+    });
+    assert_eq!(allocated, 0);
+}
 
 #[test]
 fn claude_read_failure_reports_only_fixed_child_exit_categories() {

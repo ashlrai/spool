@@ -594,11 +594,18 @@ fn panel(options: &Options) -> Result<Panel> {
     transport::object(&result.stdout).context("invalid offer reading")
 }
 fn capture(input: impl Read) -> Result<Panel> {
-    let mut bytes = Vec::with_capacity(8193);
-    input
-        .take(8193)
-        .read_to_end(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("browser reader output could not be read; run it again"))?;
+    let mut bytes = [0; 8193];
+    let mut input = input.take(8193);
+    let mut len = 0;
+    while len < bytes.len() {
+        match input.read(&mut bytes[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => bail!("browser reader output could not be read; run it again"),
+        }
+    }
+    let bytes = &bytes[..len];
     ensure!(
         bytes.len() <= 8192,
         "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
@@ -607,7 +614,7 @@ fn capture(input: impl Read) -> Result<Panel> {
         !bytes.trim_ascii().is_empty(),
         "browser reader closed without a reading; run it again"
     );
-    transport::object(&bytes).context("invalid browser offer reading; run the browser reader again")
+    transport::object(bytes).context("invalid browser offer reading; run the browser reader again")
 }
 
 /// Whether anybody wants to know what Duet has left. Only this page says it.
