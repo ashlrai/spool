@@ -92,8 +92,9 @@ def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
-    check(isinstance(token, str) and token and token.isascii() and token.isprintable()
-          and not any(c.isspace() for c in token) and len(token) < 2048, "missing_oauth")
+    if not (isinstance(token, str) and token and token.isascii() and token.isprintable()
+            and not any(c.isspace() for c in token) and len(token) < 2048):
+        raise Hold("missing_oauth", variable="SPOOL_SLACK_TOKEN", next="set_token")
     conn = _connection()
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}

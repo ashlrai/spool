@@ -399,8 +399,10 @@ class SlackTests(unittest.TestCase):
     def test_blank_or_whitespace_tokens_hold_as_missing_oauth_before_connecting(self):
         for token in (None, "", "   ", "xoxb-token ", " xoxb-token", "xoxb token", "xoxb\ntoken"):
             with self.subTest(token=token), patch.object(bus.http.client, "HTTPSConnection") as http:
-                with self.assertRaisesRegex(bus.Hold, "missing_oauth"):
+                with self.assertRaisesRegex(bus.Hold, "missing_oauth") as held:
                     bus.api(token, "auth.test", {})
+                self.assertEqual(held.exception.details,
+                                 {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"})
                 http.assert_not_called()
 
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
