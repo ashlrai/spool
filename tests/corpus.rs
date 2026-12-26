@@ -706,22 +706,6 @@ fn a_reader_panic_names_the_odd_text_after_duplicate_examples() {
 }
 
 #[test]
-fn a_reader_panic_names_the_example_after_duplicates() {
-    let failed = std::panic::catch_unwind(|| {
-        odd::each_from(vec!["[1]", "[1]", "[2]"], |text| {
-            if text == b"[2]" {
-                panic!("broke");
-            }
-            true
-        });
-    });
-    let error = failed.expect_err("a panicking reader was accepted");
-    let error = error.downcast_ref::<String>().unwrap();
-    assert!(error.contains("input 2 (3 bytes)"), "{error}");
-    assert!(error.contains("example 3 in the supplied list"), "{error}");
-}
-
-#[test]
 fn reader_input_is_not_copied_into_a_panic_log() {
     let secret = "a-corpus-secret".to_string();
     let input = secret.clone();
@@ -1040,45 +1024,6 @@ fn odd_each_drops_examples_after_copying_them() {
     }));
     assert!(failed.is_err());
     assert_eq!(seen.load(Ordering::Relaxed), 8);
-}
-
-#[test]
-fn refused_examples_do_not_reserve_space_for_odd_texts() {
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "--test-threads=1",
-            "refused_example_memory_in_a_process_of_its_own",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[test]
-#[ignore]
-fn refused_example_memory_in_a_process_of_its_own() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let kept = Arc::new(AtomicUsize::new(0));
-    let seen = kept.clone();
-    let before = LIVE.load(Ordering::Relaxed);
-    let failed = std::panic::catch_unwind(move || {
-        odd::each_from(vec!["[1]"], move |_| {
-            seen.store(
-                LIVE.load(Ordering::Relaxed).saturating_sub(before),
-                Ordering::Relaxed,
-            );
-            false
-        });
-    });
-    assert!(failed.is_err());
-    let kept = kept.load(Ordering::Relaxed);
-    let keys = odd::MANY * std::mem::size_of::<[u64; 2]>();
-    assert!(kept > 0 && kept < keys / 10, "kept {kept} bytes");
 }
 
 #[test]

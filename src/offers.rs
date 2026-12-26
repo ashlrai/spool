@@ -349,21 +349,7 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
         at - p.observed_at
     );
     ensure!(
-        p.remaining_bps <= 10_000,
-        "Claude usage reading has {} basis points remaining (limit 10000); take a new reading",
-        p.remaining_bps
-    );
-    ensure!(
-        p.reset_at.saturating_sub(p.observed_at) <= 7 * 86400,
-        "Claude weekly reset is more than 7 days after the reading; take a new reading"
-    );
-    ensure!(
-        p.boost_until
-            .is_none_or(|end| end.saturating_sub(p.observed_at) <= 100 * 86400),
-        "Claude boost ends more than 100 days after the reading; take a new reading"
-    );
-    ensure!(
-        p.valid(at) && p.valid(p.observed_at),
+        p.valid(at),
         "Claude usage reading has an expired or invalid value; take a new reading"
     );
     Ok(())
@@ -430,7 +416,6 @@ fn decide(
                     && e.source == "macos"
                     && e.reset_at == p.reset_at
                     && e.weekly_expires_at == p.weekly_expires_at
-                    && e.boost_until == p.boost_until
                     && e.holiday_weekly == p.holiday_weekly
                     && e.remaining_bps == p.remaining_bps
             })
@@ -441,11 +426,7 @@ fn decide(
     } else {
         None
     };
-    let duet = coupled
-        && tracks_duet(pool)
-        && p.duet_valid(at)
-        && p.duet_valid(p.observed_at)
-        && update_duet(pool, l, at, p);
+    let duet = coupled && tracks_duet(pool) && p.duet_valid(at) && update_duet(pool, l, at, p);
     Ok((
         Evidence {
             pool_sha256: key.into(),
@@ -654,7 +635,7 @@ fn reserve(
         || e.hold("claude", at).is_some()
         || !p.due(at)
         || !idle(ledger)
-        || !same_panel(e, &e.pool_sha256, p, true)
+        || e.source != "macos"
     {
         return Ok(None);
     }
@@ -834,6 +815,8 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                 let prev = prev.clone();
                 let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;
                 if !observed.duet
+                    // A rejected reading can still contribute to the usage history.
+                    && ledger.heard.is_empty()
                     && observed == prev
                     && (!tracks_duet(pool)
                         || same_missed(

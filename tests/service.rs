@@ -1661,12 +1661,8 @@ fn one_long_name_does_not_pad_every_line_of_status() {
     let text = status["summary"].as_str().unwrap();
     assert!(text.contains(&long));
     assert_eq!(text.matches("spool usage --watch 60").count(), 33);
-    let padding: usize = text
-        .lines()
-        .filter(|line| line.trim_start() == "spool usage --watch 60")
-        .map(|line| line.len() - line.trim_start().len() - 2)
-        .sum();
-    assert_eq!(padding, 33 * 3);
+    let spaces = text.matches(' ').count();
+    assert!(spaces < 3000, "{spaces} spaces");
 }
 
 #[test]

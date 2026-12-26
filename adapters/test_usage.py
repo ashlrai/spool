@@ -1930,27 +1930,6 @@ print(json.dumps(%r))
             },
         )
 
-    def test_agy_models_decodes_a_repeated_model_once(self):
-        decoded = []
-
-        class Rows(bytes):
-            def decode(self, errors="strict"):
-                decoded.append(1)
-                return super().decode(errors=errors)
-
-            def __getitem__(self, key):
-                part = super().__getitem__(key)
-                return type(self)(part) if isinstance(key, slice) else part
-
-        rows = Rows(b"gemini-neon\tLabel\n" * 64)
-        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
-        with _DIRECT, patch.multiple(
-            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
-        ):
-            models = usage.agy_models("agy", ".", {})
-        self.assertEqual(models, {"gemini-neon": {"model": "gemini-neon", "place": 0}})
-        self.assertEqual(len(decoded), 1)
-
     def test_agy_models_reuses_compiled_model_pattern(self):
         payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))

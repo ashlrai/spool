@@ -226,7 +226,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         !valid.is_empty(),
         "no valid examples were given; pass at least one valid example"
     );
-    let given = Arc::new(Mutex::new((0usize, 0usize, None::<usize>, false)));
+    let given = Arc::new(Mutex::new((0usize, 0usize, false)));
     let stop = Arc::new(AtomicBool::new(false));
     let (done, end) = mpsc::channel();
     let now = given.clone();
@@ -239,28 +239,25 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             let (bytes, ranges, runs) = pack(valid);
             packed_runs.store(runs, Ordering::Release);
             let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
-            let mut known = HashMap::with_capacity(runs);
-            let mut give = |known: &mut HashMap<[u64; 2], ()>, text: &[u8], example| {
+            let mut known = HashMap::with_capacity(runs.saturating_add(MANY));
+            let mut give = |text: &[u8]| {
                 let input = known.len() + 1;
-                unseen(known, fingerprint(text), |_| {
-                    *now.lock().unwrap() = (input, text.len(), example, false);
+                unseen(&mut known, fingerprint(text), |_| {
+                    *now.lock().unwrap() = (input, text.len(), false);
                     read(text)
                 })
             };
             for (i, &text) in valid.iter().enumerate() {
-                if stopped.load(Ordering::Acquire)
-                    || give(&mut known, text, Some(i + 1)) == Some(false)
-                {
-                    return Err(());
+                if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
+                    return Err(i + 1);
                 }
             }
-            known.reserve(MANY);
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill(&valid, &mut text);
-                    give(&mut known, &text, None)
+                    give(&text)
                 })
             })
             .flatten()
@@ -268,36 +265,32 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             .filter(|&took| took)
             .count())
         }));
-        now.lock().unwrap().3 = true;
+        now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
         let _ = done.send(result.ok());
     });
     let last = || {
-        let (input, bytes, example, _) = *given.lock().unwrap();
+        let (input, bytes, _) = *given.lock().unwrap();
         if input == 0 {
             return "the first input while preparing examples".to_string();
         }
+        let runs = runs.load(Ordering::Acquire);
         let mut name = format!("input {input} ({bytes} bytes)");
-        if let Some(example) = example {
-            name.push_str(&format!(", example {example} in the supplied list"));
-        } else {
-            let runs = runs.load(Ordering::Acquire);
-            if input > runs {
-                name.push_str(&format!(
-                    ", odd text {} (rerun with the same examples in the same order)",
-                    input - runs
-                ));
-            }
+        if input > runs {
+            name.push_str(&format!(
+                ", odd text {} (rerun with the same examples in the same order)",
+                input - runs
+            ));
         }
         name
     };
-    let mut progress = (0, 0, None, false);
+    let mut progress = (0, 0, false);
     let mut idle = Instant::now();
     let took = loop {
         match end.recv_timeout(Duration::from_millis(10)) {
             Ok(Some(Ok(took))) => break took,
-            Ok(Some(Err(()))) => panic!(
-                "an example is no longer valid: {}; broaden the reader or correct the example",
+            Ok(Some(Err(example))) => panic!(
+                "an example is no longer valid: {}, example {example} in the supplied list; broaden the reader or correct the example",
                 last()
             ),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -312,7 +305,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                     } else {
                         format!("{patience:?}")
                     };
-                    if now.3 {
+                    if now.2 {
                         panic!(
                             "reader did not finish cleaning up within {limit} after {}; make reader cleanup return",
                             last()

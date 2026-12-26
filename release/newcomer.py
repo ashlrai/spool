@@ -149,9 +149,9 @@ class Person:
             # Every desktop does this by itself once a day.
             need("sudo", "apt-get", "update")
 
-    def install(self, line, program, again=False):
+    def install(self, line, program):
         code, _, log = start(*self.inside, *self.shell, line, **self.at)
-        return code, None if code and not again else self.look(program), log
+        return code, None if code else self.look(program), log
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
@@ -183,6 +183,14 @@ def proven(out):
         return False
 
 
+def after_failed_repeat(person, program):
+    """Best-effort inspection must not discard the failed installer's log."""
+    try:
+        return person.look(program)
+    except (OSError, RuntimeError) as error:
+        return f"Unknown: {error}"
+
+
 def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
@@ -199,7 +207,9 @@ def attempt(person, newest):
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
-    code, second, log = person.install(person.line, person.program, again=True)
+    code, second, log = person.install(person.line, person.program)
+    if code:
+        second = after_failed_repeat(person, person.program)
     if code or second != first:
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
@@ -211,7 +221,9 @@ def attempt(person, newest):
         code, first, log = person.install(person.app_line, person.app)
         second = first
         if not code and first:
-            code, second, log = person.install(person.app_line, person.app, again=True)
+            code, second, log = person.install(person.app_line, person.app)
+            if code:
+                second = after_failed_repeat(person, person.app)
         if code or not first or second != first:
             if not code and not first:
                 log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"

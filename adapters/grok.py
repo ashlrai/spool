@@ -46,10 +46,6 @@ def require(condition, reason="invalid_response"):
         raise Problem(reason)
 
 
-def safe_path(path):
-    return path and os.path.isabs(path) and os.pardir not in Path(path).parts
-
-
 def decode(raw):
     def integer(s):
         require(len(s) <= 24)
@@ -297,7 +293,7 @@ def inventory(usage):
             dict.fromkeys(
                 os.path.normpath(entry)
                 for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-                if safe_path(entry)
+                if os.path.isabs(entry) and os.pardir not in Path(entry).parts
             )
         )
         name = "grok.exe" if WINDOWS else "grok"
@@ -314,7 +310,7 @@ def inventory(usage):
             env = {"HOME": cwd, "PATH": os.pathsep.join(entries), "TMPDIR": cwd}
             if WINDOWS:
                 systemroot = os.environ.get("SYSTEMROOT")
-                require(safe_path(systemroot) and os.path.isdir(systemroot))
+                require(systemroot and os.path.isabs(systemroot) and os.path.isdir(systemroot))
                 env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot, TEMP=cwd, TMP=cwd)
 
             def run(*args):
@@ -330,7 +326,11 @@ def inventory(usage):
             if not usage:
                 return info
             homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
-            absolute = (path for path in homes if safe_path(path))
+            absolute = (
+                path
+                for path in homes
+                if path and os.path.isabs(path) and os.pardir not in Path(path).parts
+            )
             home = next(filter(os.path.isdir, absolute), None)
             if not home:
                 info["usage"] = "missing_home"

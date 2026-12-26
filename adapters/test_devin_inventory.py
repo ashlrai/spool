@@ -510,19 +510,6 @@ class DevinCatalogTests(unittest.TestCase):
                         devin.permit(uid)
                 self.assertEqual(load.call_count, 3)
 
-    def test_permit_explains_an_unlisted_or_paid_model(self):
-        for tier in (None, "Low cost"):
-            models = [model(MAX)] if tier is None else [model(HIGH, tier)]
-            report = devin.project(payload(family("swe", *models)), "max")
-            with patch("devin_inventory.inventory", return_value=(report, True)):
-                with self.assertRaises(ValueError) as stopped:
-                    devin.permit(HIGH)
-            self.assertEqual(
-                str(stopped.exception),
-                "Devin could not confirm that the model is free and eligible; "
-                "check the model and its current cost tier and try again",
-            )
-
     def test_permit_skips_alias_resolution_for_exact_and_preview_models(self):
         uid = "glm-5.3"
         report = devin.project(
@@ -1074,21 +1061,6 @@ class DevinCommandTests(unittest.TestCase):
                     ["models", "list", "--format", "json", *mode],
                 ],
             )
-
-    def test_similarly_named_help_options_do_not_enable_process_model(self):
-        self.modern = False
-        real = self.command
-        for option in ("--process-models", "--process-model-old"):
-            def cli(argv, **options):
-                if argv[1:] == ["--help"]:
-                    options["stdout"].write(option.encode())
-                    return subprocess.CompletedProcess(argv, 0)
-                return real(argv, **options)
-
-            with self.subTest(option=option), patch("subprocess.run", side_effect=cli):
-                report, modern = devin.inventory()
-            self.assertFalse(modern)
-            self.assertEqual(report["plan"], "max")
 
     def test_help_ending_in_an_error_still_shows_its_features(self):
         real = self.command

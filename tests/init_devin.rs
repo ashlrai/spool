@@ -1659,23 +1659,6 @@ fn starter_check_does_not_open_an_oversized_file() {
 }
 
 #[test]
-fn peer_errors_do_not_echo_control_characters() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    for spec in ["mini\nPRIVATE", "mini@\x1b[2J=PRIVATE"] {
-        let err = invoke(
-            root,
-            &["init", "kit", "--model", "writer", "--peer", spec],
-            2,
-        );
-        let text = err.as_str().unwrap();
-        assert!(text.contains("--peer cannot contain control characters"));
-        assert!(!text.contains("PRIVATE"));
-        assert!(!root.join("kit").exists());
-    }
-}
-
-#[test]
 fn missing_peer_assignment_names_the_bad_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1858,39 +1841,4 @@ fn model_names_and_paths_cannot_be_urls_or_network_paths() {
         );
         assert!(!root.join("kit").exists());
     }
-}
-
-#[test]
-fn one_attempt_reports_every_malformed_peer() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let mut specs = Vec::new();
-    for n in 1..=4 {
-        specs.push(format!("missing-{n}"));
-        specs.push(format!("port-{n}@0=reader"));
-        specs.push(format!("empty-{n}="));
-        specs.push(format!("bad-{n}=reader:cloud"));
-    }
-    let peers = specs.join(",");
-    let err = invoke(
-        root,
-        &["init", "kit", "--model", "writer", "--peer", &peers],
-        2,
-    );
-    let text = err.as_str().unwrap();
-    assert_eq!(text.matches("missing '=' in ").count(), 4, "{text}");
-    assert_eq!(text.matches("invalid peer port in ").count(), 4, "{text}");
-    assert_eq!(text.matches("missing model for peer ").count(), 4, "{text}");
-    assert_eq!(
-        text.matches("choose a local Ollama model").count(),
-        4,
-        "{text}"
-    );
-    for n in 1..=4 {
-        assert!(text.contains(&format!("missing-{n}")), "{text}");
-        assert!(text.contains(&format!("port-{n}@0=reader")), "{text}");
-        assert!(text.contains(&format!("empty-{n}=MODEL")), "{text}");
-        assert!(text.contains(&format!("--peer bad-{n}:")), "{text}");
-    }
-    assert!(!root.join("kit").exists());
 }

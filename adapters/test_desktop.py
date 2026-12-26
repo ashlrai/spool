@@ -577,8 +577,8 @@ class DesktopTests(unittest.TestCase):
                 with patch("desktop.HELPER", helper), redirect_stdout(out), redirect_stderr(err):
                     self.assertEqual(desktop.main(["devin"]), 1)
                 self.assertEqual(out.getvalue(), "")
-                self.assertIn("ancestor folders", err.getvalue())
-                self.assertIn("offline mode listed in --help", err.getvalue())
+                self.assertIn("ancestor directory", err.getvalue())
+                self.assertNotIn(str(shared), err.getvalue())
             finally:
                 shared.chmod(0o700)
         self.tools.assert_not_called()
@@ -680,10 +680,8 @@ class DesktopTests(unittest.TestCase):
 
         refused = (
             "No display reading. desktop.swift beside this adapter is a link, is not "
-            "readable, or others can write or replace it. Restore the original file "
-            "and check its ownership and permissions, its folder, and ancestor folders "
-            "for links or unsafe ownership or permissions. Alternatively, use an "
-            "offline mode listed in --help.\n"
+            "readable, or the helper, its folder or an ancestor directory is not trusted. "
+            "Restore the original helper in a trusted private location, or use an offline mode listed in --help.\n"
         )
         missing = (
             "No display reading. desktop.swift is missing beside this adapter. "

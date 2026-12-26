@@ -2407,7 +2407,7 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     assert_eq!(held["scan_failed"], true);
     assert_eq!(held["fresh"], false);
     assert_eq!(held["providers"]["devin"]["state"], "signed_in");
-    for damaged in ["", "true", "\u{a0}0"] {
+    for damaged in ["", "true"] {
         write(&marker, damaged);
         let held = &p.ok(&["access"])["machines"]["local"];
         assert_eq!(held["scan_failed"], true);
@@ -4090,14 +4090,6 @@ fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
         }
     }
     assert_eq!(rewrites, 0);
-}
-
-#[test]
-fn machine_history_retries_a_failed_path_check() {
-    let source = include_str!("../src/compute.rs");
-    let owned = source.split_once("fn owned(").unwrap().1;
-    let owned = owned.split_once("\nfn owned_dir(").unwrap().0;
-    assert_eq!(owned.matches("fs::symlink_metadata(path)").count(), 2);
 }
 
 #[test]

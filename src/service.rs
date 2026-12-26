@@ -590,9 +590,9 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
         .commands
         .keys()
         .map(String::len)
-        .filter(|len| *len <= 32)
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(32);
     let (mut commands, mut lines) = (Map::new(), String::new());
     for (name, kept) in &book.commands {
         commands.insert(name.clone(), kept.row(alive));

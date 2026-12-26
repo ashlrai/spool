@@ -163,11 +163,9 @@ fn marker_started(failed: &Path) -> Result<Option<Option<u64>>> {
         meta.file_type().is_file() && meta.len() <= 64,
         "invalid sign-in marker: expected a regular file of at most 64 bytes; remove or replace it"
     );
-    Ok(Some(
-        fs::read_to_string(failed)
-            .ok()
-            .and_then(|text| serde_json::from_str::<u64>(&text).ok()),
-    ))
+    Ok(Some(fs::read_to_string(failed).ok().and_then(|text| {
+        serde_json::from_str::<u64>(text.trim()).ok()
+    })))
 }
 
 fn cleared(path: &Path, failed: &Path, saved: &Access, prior: u64) -> bool {

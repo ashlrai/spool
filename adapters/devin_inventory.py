@@ -322,7 +322,7 @@ def inventory(included_only=False):
                     )
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
-        modern = bool(re.search(r"(?<![\w-])--process-model(?![\w-])", call("--help", stderr=True)))
+        modern = "--process-model" in call("--help", stderr=True)
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
@@ -377,11 +377,7 @@ def permit(uid, preview=None):
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)
-    require(
-        eligible(report, uid, preview),
-        "Devin could not confirm that the model is free and eligible; "
-        "check the model and its current cost tier and try again",
-    )
+    require(eligible(report, uid, preview))
     return uid, modern
 
 

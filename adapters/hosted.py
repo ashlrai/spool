@@ -40,6 +40,10 @@ class Refused(Exception):
     """Nothing was started, so the job can still go to somebody else."""
 
 
+class InvalidReply(Exception):
+    """The request succeeded, but its response cannot establish what happened."""
+
+
 def repository(remote):
     found = re.fullmatch(
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
@@ -303,9 +307,7 @@ def api(host, name, method, path, body=None, headers=None):
     try:
         return json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):
-        if method == "POST":
-            raise OSError(f"{host} returned invalid JSON.") from None
-        raise Refused(f"{host} returned invalid JSON.") from None
+        raise InvalidReply(f"{host} returned invalid JSON.") from None
 
 
 def pull_request(items, field, remote):
@@ -458,13 +460,15 @@ def answer(args):
             return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
-    fallback = dict(start="refused", look="unknown", stop="by_hand")[args.action]
     try:
         job = json.load(sys.stdin)
         if not isinstance(job, dict):
             raise ValueError("expected a JSON object")
     except ValueError as failed:
-        return dict(state=fallback, why=f"The job is not valid JSON: {failed}.")
+        why = f"The job is not valid JSON: {failed}."
+        if args.action == "start":
+            return dict(state="refused", why=why)
+        return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
@@ -486,19 +490,20 @@ def answer(args):
                            f"the smallest safe choice and go on; if no choice is safe, stop and say why.\n\n{job['task']}")
             return act(args, job)
         except Refused as no:
-            return dict(state=fallback, why=str(no))
-        except Exception:
-            return dict(state="unclear", why=f"{args.maker} did not say whether it started a session. "
+            return dict(state="refused", why=str(no))
+        except Exception as failed:
+            detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
+            return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
         if act:
             said = act(args, job)
             return said if args.action == "look" else dict(state="stopped")
     except Refused as no:
-        return dict(state=fallback, why=str(no))
+        return dict(state="unknown" if args.action == "look" else "by_hand", why=str(no))
     except Exception:
         pass
-    return dict(state=fallback)
+    return dict(state="unknown" if args.action == "look" else "by_hand")
 
 
 def main():

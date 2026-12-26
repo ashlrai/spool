@@ -400,8 +400,11 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        ensure!(meta.nlink() == 1, "expected a regular case file");
+        use std::os::unix::fs::FileTypeExt;
+        ensure!(
+            !meta.file_type().is_socket(),
+            "expected a regular case file"
+        );
     }
     ensure!(meta.is_file(), "expected a regular case file");
     // One byte over the limit is enough for `numbers` to refuse the file.

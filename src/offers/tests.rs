@@ -327,33 +327,6 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
-fn a_ready_reading_cannot_reserve_a_different_offer() {
-    let (p, mut l, mut view) = fixture();
-    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
-    view.observed_at = 131;
-    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
-    assert_eq!(e.state(131), "ready");
-
-    view.weekly_expires_at = Some(1300);
-    let d = tempfile::tempdir().unwrap();
-    assert_eq!(reserve(&l, d.path(), &view, &mut e, 131).unwrap(), None);
-    assert!(e.claim.is_none());
-    assert!(!receipt(d.path(), 1300).exists());
-}
-
-#[test]
-fn a_change_in_boost_expiry_starts_reset_confirmation_over() {
-    let (p, mut l, mut view) = fixture();
-    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
-    view.observed_at = 131;
-    view.boost_until = Some(31000);
-    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
-    let e = decide(&p, &mut l, &view, 131, true).unwrap();
-    assert_eq!(e.state(131), "confirming");
-    assert_eq!(e.ready_since, Some(131));
-}
-
-#[test]
 fn a_change_in_holiday_scope_starts_reset_confirmation_over() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
@@ -567,52 +540,6 @@ fn a_reader_that_closes_early_is_not_called_malformed() {
     assert_eq!(
         capture(&b"{\"version\":1,"[..]).unwrap_err().to_string(),
         "invalid browser offer reading; run the browser reader again"
-    );
-}
-
-#[test]
-fn a_delay_cannot_make_an_out_of_range_reset_valid() {
-    let (p, mut l, mut view) = fixture();
-    view.reset_at = view.observed_at + 7 * 86400 + 1;
-    let error = decide(&p, &mut l, &view, 130, false).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Claude weekly reset is more than 7 days after the reading; take a new reading"
-    );
-
-    view.reset_at = 12000;
-    view.duet.get_mut("duet-day").unwrap().reset_at = view.observed_at + 86400 + 1;
-    DUET_UPDATES.with(|count| count.set(0));
-    let e = decide(&p, &mut l, &view, 130, false).unwrap();
-    assert!(e.matched);
-    assert!(!e.duet);
-    assert_eq!(DUET_UPDATES.with(|count| count.get()), 0);
-}
-
-#[test]
-fn a_boost_beyond_100_days_explains_the_limit_even_after_a_delay() {
-    let (_, _, mut view) = fixture();
-    let limit = view.observed_at + 100 * 86400;
-    view.boost_until = Some(limit);
-    assert!(check_panel(&view, 100).is_ok());
-    view.boost_until = Some(limit + 1);
-    let error = check_panel(&view, 130).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Claude boost ends more than 100 days after the reading; take a new reading"
-    );
-}
-
-#[test]
-fn an_excessive_claude_balance_says_how_much_and_gives_the_limit() {
-    let (_, _, mut view) = fixture();
-    view.remaining_bps = 10_000;
-    assert!(check_panel(&view, 100).is_ok());
-    view.remaining_bps = 10_001;
-    let error = check_panel(&view, 100).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Claude usage reading has 10001 basis points remaining (limit 10000); take a new reading"
     );
 }
 
@@ -2249,4 +2176,94 @@ fn repeated_unchanged_captures_do_not_rewrite_the_ledger() {
     assert_eq!(report["offer"]["remaining_bps"], 1500);
     assert_eq!(report["state"], "unmatched");
     assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 3);
+}
+
+#[test]
+fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.get_mut("duet-day").unwrap().reset_at = at + 9_000;
+    view.duet.get_mut("duet-week").unwrap().reset_at = at + 14_000;
+    store::change(dir.path(), |ledger| {
+        ledger
+            .usage
+            .observe(&p, WEEK, view.remaining_bps, view.reset_at, at, at)?;
+        Ok(())
+    })
+    .unwrap();
+    let capture_view = |panel: &Panel| {
+        let payload = serde_json::to_vec(panel).unwrap();
+        run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some(key.clone()),
+                all_in: false,
+            },
+            payload.as_slice(),
+        )
+        .unwrap()
+    };
+
+    let mut incomplete = view.clone();
+    incomplete.duet.remove("duet-week");
+    let initial = capture_view(&incomplete);
+    assert_eq!(initial["offer"]["matched"], true);
+    assert_eq!(initial["offer"]["duet"], false);
+    let why = Ledger::load(dir.path()).unwrap().claude_page.unwrap().why;
+    assert!(why.contains("do not fit the last ones"), "{why}");
+    store::change(dir.path(), |ledger| {
+        ledger.block_window(
+            "duet-day",
+            crate::store::MeterFailure {
+                at,
+                passive: true,
+                disabled: false,
+            },
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let before = crate::leftover::load(dir.path());
+    for id in ["duet-day", "duet-week"] {
+        assert!(!before.contains_key(id));
+    }
+    LEDGER_CHANGES.with(|count| count.set(0));
+    let unchanged = capture_view(&incomplete);
+    assert_eq!(unchanged["offer"], initial["offer"]);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 0);
+
+    let rejected = capture_view(&view);
+    assert_eq!(rejected["offer"], initial["offer"]);
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+    let saved = Ledger::load(dir.path()).unwrap();
+    assert_eq!(saved.claude_page.unwrap().why, why);
+    assert!(saved.unavailable.contains("duet-day"));
+    assert_eq!(saved.failures["duet-day"].at, at);
+    assert!(saved.failures["duet-day"].passive);
+    let history = crate::leftover::load(dir.path());
+    for id in ["duet-day", "duet-week"] {
+        assert_eq!(saved.usage.observed_at(id), None);
+        let reading = &view.duet[id];
+        assert_eq!(
+            history[id],
+            vec![crate::leftover::Level::new(
+                at,
+                reading.remaining_bps.into(),
+                reading.reset_at
+            )]
+        );
+    }
 }

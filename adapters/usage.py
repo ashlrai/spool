@@ -553,7 +553,6 @@ def agy_models(binary, cwd, env, timeout=10):
         stop(child)
     require(not expired)
     models = {}
-    seen = set()
     start = 0
     while True:
         hit = said.find(b"gemini-", start)
@@ -566,7 +565,7 @@ def agy_models(binary, cwd, env, timeout=10):
             end = len(said)
         start = end + 1
         prefix = _AGY_PREFIX.match(said, line_start, end)
-        if prefix is None or prefix.group(1) in seen:
+        if prefix is None:
             continue
         # Include a whole UTF-8 character so text whitespace rules still apply.
         line = said[line_start:min(end, prefix.end() + 3)]
@@ -577,7 +576,6 @@ def agy_models(binary, cwd, env, timeout=10):
         if "orchestrator" in name or name in models:
             continue
         models[name] = {"model": name, "place": len(models)}
-        seen.add(prefix.group(1))
         if len(models) == _MODEL_ROWS:
             break
     return models

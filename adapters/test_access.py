@@ -172,8 +172,6 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)."
              " Token expired\nLogged in (via Devin)."),
             ("devin", 0, "Logged in as   "), ("devin", 0, "Authenticated as   "),
-            ("devin", 0, "Logged in as ."), ("devin", 0, "Authenticated as ."),
-            ("devin", 0, "Logged in as   ."), ("devin", 0, "Authenticated as   ."),
             ("devin", 0, "Authentication failed"), ("devin", 1, "Logged in"),
             ("devin", 2, "Not logged in."), ("devin", 0, ""),
             ("grok", 0, "You are logged in with   ."),
@@ -608,13 +606,6 @@ class Readiness(unittest.TestCase):
                 access.environment(self.root, False)
         self.assertEqual(len(joins), 1)
 
-    def test_search_path_cache_uses_list_identity(self):
-        search = ["first"]
-        self.assertEqual(access.join_search_path(search), "first")
-        search.append("second")
-        self.assertEqual(access.join_search_path(search), "first")
-        self.assertEqual(access.join_search_path(list(search)), os.pathsep.join(search))
-
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
@@ -867,36 +858,6 @@ class Readiness(unittest.TestCase):
             link.unlink()
             link.symlink_to(second)
             access.run(self.root, "codex", ("--version",), self.root, time.monotonic() + 2)
-        self.assertEqual(len(calls), 2)
-        self.assertIn("PROFILE=" + str(first), calls[0])
-        self.assertIn("PROFILE=" + str(second), calls[1])
-
-    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
-    def test_observe_protects_the_retargeted_home_on_a_later_probe(self):
-        first, second = self.root / "first", self.root / "second"
-        link = self.root / "link"
-        first.mkdir()
-        second.mkdir()
-        link.symlink_to(first)
-        calls = []
-
-        def popen(argv, *args, **kwargs):
-            calls.append(argv)
-            return Mock(returncode=0, wait=Mock(return_value=0),
-                        stdout=io.BytesIO(b"codex-cli 0.179.0"))
-
-        def fake_inspect(tool, deadline):
-            access.run(self.root, tool, ("--version",), self.root, deadline)
-            link.unlink()
-            link.symlink_to(second)
-            access.run(self.root, tool, ("--version",), self.root, deadline)
-            return IN
-
-        with patch.object(access, "MAC", True), patch.dict(os.environ, HOME=str(link)), \
-                patch.object(access.subprocess, "Popen", side_effect=popen), \
-                patch.object(access, "inspect", side_effect=fake_inspect):
-            report = access.observe(["codex"])
-        self.assertEqual(report["providers"], {"codex": IN})
         self.assertEqual(len(calls), 2)
         self.assertIn("PROFILE=" + str(first), calls[0])
         self.assertIn("PROFILE=" + str(second), calls[1])

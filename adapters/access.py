@@ -80,27 +80,19 @@ def posix_user():
         return str(os.geteuid())
 
 
-def macos_profile():
-    profile = Path.home()
-    require(profile.is_absolute())
-    # The sandbox matches resolved paths, so a symlinked home needs its target.
-    return os.path.realpath(profile)
-
-
-def cached(fn, identity=False):
+def cached(fn):
     cache, lock = [], Lock()
 
     def call(*args):
         with lock:
-            if not cache or (any(a is not b for a, b in zip(cache[0], args)) or len(cache[0]) != len(args)
-                             if identity else cache[0] != args):
+            if not cache or cache[0] != args:
                 cache[:] = [args, fn(*args)]
             return cache[1]
 
     return call
 
 
-join_search_path = cached(lambda search: os.pathsep.join(map(str, search)), identity=True)
+join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
 
 
 def executable(name):
@@ -180,8 +172,10 @@ def run(exe, tool, args, folder, deadline):
         # its current sign-in with Google. Help probes stay offline.
         if not (tool == "agy" and status):
             rule += " (deny network*)"
-        profile = macos_profile()
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + profile, "-p", rule, *argv]
+        profile = Path.home()
+        require(profile.is_absolute())
+        # The sandbox matches resolved paths, so a symlinked home needs its target.
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     require(until > time.monotonic())
@@ -312,7 +306,7 @@ def classify(tool, code, text):
         require(lines)
         first, *rest = lines
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
-            re.fullmatch(r"(?:Logged in|Authenticated)(?: as (?=.*[^\s.]).{1,512})?\.?", first))
+            re.fullmatch(r"(?:Logged in|Authenticated)(?: as (?=.*\S).{1,512})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)

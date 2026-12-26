@@ -175,56 +175,39 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     let mut peers = Vec::new();
     let mut errors = Vec::new();
     for spec in specs {
-        if spec.chars().any(char::is_control) {
-            errors.push("--peer cannot contain control characters".to_owned());
-            continue;
-        }
-        let Some((alias, model)) = spec.split_once('=') else {
-            errors.push(format!(
-                "missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL"
-            ));
-            continue;
-        };
+        let (alias, model) = spec.split_once('=').with_context(|| {
+            format!("missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")
+        })?;
         let (host, port) = if let Some((host, raw)) = alias.split_once('@') {
             let port = if raw.bytes().all(|b| b.is_ascii_digit()) {
                 raw.parse::<u16>().ok().filter(|&port| port > 0)
             } else {
                 None
-            };
-            let Some(port) = port else {
-                errors.push(format!(
+            }
+            .with_context(|| {
+                format!(
                     "invalid peer port in {spec}; use ALIAS@PORT=MODEL with port 1 through 65535"
-                ));
-                continue;
-            };
+                )
+            })?;
             (host, Some(port))
         } else {
             (alias, None)
         };
-        if let Err(error) = crate::spec::ssh_alias(host) {
-            errors.push(error.to_string());
-            continue;
-        }
-        if !host
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        {
-            errors.push("expected an SSH alias starting with a letter or digit".to_owned());
-            continue;
-        }
-        if !hosts.insert(host.to_ascii_lowercase()) {
-            errors.push(format!(
-                "duplicate SSH alias {host}; remove or rename one --peer"
-            ));
-            continue;
-        }
-        if model.is_empty() {
-            errors.push(format!(
-                "missing model for peer {host}; use --peer {alias}=MODEL"
-            ));
-            continue;
-        }
+        crate::spec::ssh_alias(host)?;
+        ensure!(
+            host.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric()),
+            "expected an SSH alias starting with a letter or digit"
+        );
+        ensure!(
+            hosts.insert(host.to_ascii_lowercase()),
+            "duplicate SSH alias {host}; remove or rename one --peer"
+        );
+        ensure!(
+            !model.is_empty(),
+            "missing model for peer {host}; use --peer {alias}=MODEL"
+        );
         if port.is_none() && model.starts_with('/') && !model.starts_with("//") && model.len() > 1 {
             errors.push(format!(
                 "--peer {host}: an absolute model path needs a peer port; use --peer {host}@PORT=MODEL"
