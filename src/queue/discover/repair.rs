@@ -479,8 +479,10 @@ pub(in crate::queue) fn run(
         let item = scanner
             .inspect(&campaign, 0, &mut Capacity::default())
             .and_then(|item| {
-                // Refuse inputs that changed while the checks ran.
-                scanner.reload()?;
+                // inspect already reloaded the inputs before reporting a check error.
+                if item["state"] != "check_error" {
+                    scanner.reload()?;
+                }
                 Ok(item)
             })
             .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?;

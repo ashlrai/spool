@@ -195,6 +195,43 @@ fn preview_locks_inputs_pins_pool_goal_permissions_and_argv_before_invoking_chec
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn preview_check_error_reads_the_pool_as_often_as_a_clean_check() {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn inotify_init1(flags: i32) -> i32;
+        fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, mask: u32) -> i32;
+    }
+
+    let r = Repo::new();
+    let path = std::ffi::CString::new(r.root().join("pool.json").as_os_str().as_bytes()).unwrap();
+    let opens = |code: i32, state: &str| {
+        r.write("check script.py", &format!("import sys\nsys.exit({code})\n"));
+        // Watch closes too so consecutive opens cannot coalesce.
+        let fd = unsafe { inotify_init1(0) };
+        assert!(fd >= 0);
+        let mut watch = unsafe { fs::File::from_raw_fd(fd) };
+        let mask = 0x20 | 0x10; // IN_OPEN | IN_CLOSE_NOWRITE
+        assert!(unsafe { inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), mask) } >= 0);
+        assert_eq!(r.repair(&[], 0)["state"], state);
+        // A watch on a single file emits 16-byte events without names.
+        let mut events = [0u8; 4096];
+        let n = watch.read(&mut events).unwrap();
+        assert!(n < events.len());
+        events[..n]
+            .chunks_exact(16)
+            .filter(|event| u32::from_ne_bytes(event[4..8].try_into().unwrap()) & 0x20 != 0)
+            .count()
+    };
+    let clean = opens(0, "clean");
+    assert!(clean > 0);
+    assert_eq!(opens(2, "check_error"), clean);
+}
+
+#[test]
 fn normal_exit_one_must_have_the_complete_approved_line_on_both_runs() {
     let r = Repo::new();
     for wrong in [
