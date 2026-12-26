@@ -346,19 +346,15 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 .footer-terminal {max-width: 48rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
 .footer-terminal .views {margin: 0; justify-content: center}
 .footer-terminal label:hover {color: var(--ink)}
-.footer-terminal pre {--station-a: 5ch; --station-v: 16ch; --station-s: 27ch; position: relative; width: max-content; max-width: 100%; margin: 18px auto 12px; padding: 0; white-space: pre; color: #a2afff; font: 400 clamp(10px, 3.5vw, 13px)/1.25 monospace}
-.footer-terminal pre .factory-wide {display: none}
-.footer-terminal pre b {position: absolute; left: var(--station-a); top: 12.5em; font: inherit; color: #fff; text-shadow: 0 0 .8em #a2afff}
-.footer-terminal:has(#sf-v:checked) pre b {left: var(--station-v)}
-.footer-terminal:has(#sf-s:checked) pre b {left: var(--station-s)}
-@media (min-width: 760px) {
-  .footer-terminal pre {--station-a: 10ch; --station-v: 34ch; --station-s: 58ch; font-size: 14px}
-  .footer-terminal pre .factory-compact {display: none}
-  .footer-terminal pre .factory-wide {display: inline}
+.sf-art {position: relative; max-width:23rem; margin:auto; aspect-ratio:35/44}
+details[open] .sf-art {background:url(/factory/compact.svg) center/contain no-repeat}
+.sf-art b {position:absolute; left:16%; top:47.727%; width:1.5%; aspect-ratio:1; border-radius:50%; background:#fff; translate:-50% -50%}
+.footer-terminal:has(#sf-v:checked) b {left:47.5%}
+.footer-terminal:has(#sf-s:checked) b {left:79%}
+@media (min-width:760px) {
+  .sf-art {max-width:none; aspect-ratio:72/44}
+  details[open] .sf-art {background-image:url(/factory/wide.svg)}
 }
-.factory-caption {max-width: 35ch; margin-inline: auto; color: #f1f3fe}
-.footer-terminal details summary {color: inherit; padding: 12px 0}
-@media (prefers-reduced-motion: no-preference) {.footer-terminal pre b {transition: left .3s ease}}
 
 @media (max-width: 900px) {
   .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
