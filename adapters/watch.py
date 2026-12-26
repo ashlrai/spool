@@ -161,7 +161,11 @@ class Pins:
             if kind == "mission" and before[2] > MAX:
                 raise Refused("invalid", "mission")
             if kind == "verify_file" and before[5] != 1:
-                raise Refused("invalid", "mission")
+                raise Refused(
+                    "invalid",
+                    "mission",
+                    action="use a verify file with a single link, then restart watch",
+                )
             self.files[path] = (target, *fingerprint(target, contents, before), kind)
         except PermissionError:
             raise Refused("unreadable", kind) from None

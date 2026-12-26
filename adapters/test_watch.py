@@ -1319,6 +1319,21 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(refusal["component"], "mission")
         self.assertFalse(self.calls.exists())
 
+    def test_hardlinked_verify_file_explains_the_next_step(self):
+        os.link(self.guard, self.root / "guard_link.py")
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="use a verify file with a single link, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
         real_os = watch.os
