@@ -734,6 +734,15 @@ class PublishTests(unittest.TestCase):
         self.assertFalse((repo / "interrupted.txt").exists())
         self.assertEqual(git(repo, "status", "--porcelain"), "")
 
+        git(repo, "rm", "--quiet", "new.txt")
+        before = git(repo, "write-tree")
+        with patch.multiple(publish, ROOT=repo, run=failed):
+            with self.assertRaisesRegex(OSError, "commit failed"):
+                publish.put("Recreated", "new.txt", "replacement\n")
+        self.assertFalse((repo / "new.txt").exists())
+        self.assertEqual(git(repo, "write-tree"), before)
+        self.assertEqual(git(repo, "status", "--porcelain"), "D  new.txt\n")
+
     def test_a_refused_push_leaves_no_commit_behind(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         self.refused = publish.ReleaseError("git push failed")

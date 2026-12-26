@@ -203,6 +203,8 @@ def commit(message, files, change):
             saved[name] = (ROOT / name).read_bytes()
         except FileNotFoundError:
             saved[name] = None
+    # Missing working files may already have staged changes, including deletions.
+    index = run("git", "write-tree") if None in saved.values() else head
     created = []
     try:
         change()
@@ -214,7 +216,7 @@ def commit(message, files, change):
     except BaseException:
         # Also after Ctrl-C. Changes left here would block the next run.
         if created:
-            run("git", "reset", "--quiet", head, "--", *created)
+            run("git", "reset", "--quiet", index, "--", *created)
         for name, data in saved.items():
             path = ROOT / name
             if data is None:
