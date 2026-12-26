@@ -2380,6 +2380,24 @@ print(json.dumps(%r))
                     usage.emit("{}", 75)
         self.assertEqual(stopped.exception.code, 75)
 
+    def test_stop_bounds_the_last_reap_after_sigkill(self):
+        now = 0.0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        child = Mock(pid=1234)
+        child.wait.side_effect = [subprocess.TimeoutExpired("cli", 0.5), 0]
+        with _DIRECT, patch.multiple(
+            usage,
+            WINDOWS=False,
+            os=Mock(killpg=Mock(return_value=None)),
+            time=Mock(monotonic=lambda: now, sleep=sleep),
+        ):
+            usage.stop(child)
+        self.assertEqual(child.wait.call_args_list[-1][1], {"timeout": 0.5})
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)

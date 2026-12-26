@@ -626,7 +626,8 @@ def stop(child):
                 return
             time.sleep(min(delay, remaining))
             delay *= 4
-    child.wait()
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=0.5)
 
 
 def fetch(provider, timeout, *, want_models=True):
