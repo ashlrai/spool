@@ -228,7 +228,8 @@ def main(argv=None):
                                "Use an agent ID of 1 to 64 ASCII letters, digits, underscores, or hyphens "
                                "starting with a letter or digit. Confirm that --spool is a compatible spool binary and that the queued message "
                                "text is neither empty nor whitespace-only, stays within 4096 UTF-8 bytes, "
-                               "and has no invisible characters or control characters other than tab, "
+                               "has no invisible or private-use characters or characters newer than this "
+                               "Python's Unicode data, and has no control characters other than tab, "
                                "line feed, or carriage return, then retry.")
         }[str(reason)] % (args.target if str(reason) == "shortcuts_unavailable" else "wrote no claim and sent nothing")}
     except (Exception, KeyboardInterrupt):

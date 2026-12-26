@@ -446,8 +446,9 @@ class PacketTests(unittest.TestCase):
                              "letters, digits, underscores, or hyphens starting with a letter or digit. "
                              "Confirm that --spool is a "
                              "compatible spool binary and that the queued message text is neither empty "
-                             "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
-                             "characters or control characters other than tab, line feed, or carriage "
+                             "nor whitespace-only, stays within 4096 UTF-8 bytes, has no invisible or "
+                             "private-use characters or characters newer than this Python's Unicode data, "
+                             "and has no control characters other than tab, line feed, or carriage "
                              "return, then retry.")})
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
@@ -492,6 +493,24 @@ class PacketTests(unittest.TestCase):
                       "starting with a letter or digit", result["next"])
         self.assertIn("wrote no claim and sent nothing", result["next"])
         self.assertEqual(runner.call_count, 1)
+
+    def test_rejected_character_guidance_names_private_use_and_newer_characters(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        for text in ["approve \uf8ff now", "approve \u0378 now"]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, text=text)).encode())
+            stdout = io.StringIO()
+            with patch.object(bus.os, "lstat", return_value=info), \
+                    patch.object(bus.os, "access", return_value=True), \
+                    patch.object(bus.subprocess, "run", return_value=output), \
+                    redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_packet")
+            self.assertIn("private-use characters", result["next"])
+            self.assertIn("newer than this Python's Unicode data", result["next"])
 
     def test_blank_body_guidance_mentions_whitespace_only_text(self):
         with tempfile.TemporaryDirectory() as root:
