@@ -188,9 +188,10 @@ function inventory(rows) {
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
 // The limits count without it.
-async function aliases(stream) {
+async function aliases(stream, isClosed) {
   try {
-    return inventory(await stream.supportedModels());
+    const rows = await stream.supportedModels();
+    return isClosed() ? undefined : inventory(rows);
   } catch {
     return undefined;
   }
@@ -291,7 +292,7 @@ export async function collect(query, options, config) {
       usage = true;
     }
     if (!usage) throw told(NO_PLAN);
-    const names = options.names ? aliases(stream) : undefined;
+    const names = options.names ? aliases(stream, () => closed) : undefined;
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",

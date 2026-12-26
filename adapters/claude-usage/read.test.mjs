@@ -615,6 +615,24 @@ test("a slow model inventory never holds back the reading", async () => {
   assert.ok(!("models" in sample));
 });
 
+test("do not scan a model list that arrives after the reading", async () => {
+  let reply;
+  let reads = 0;
+  const query = (spec) => {
+    const stream = mock([builtin], events(), {})(spec);
+    stream.supportedModels = () => new Promise((done) => { reply = done; });
+    return stream;
+  };
+  const sample = await collect(query, { names: true }, {});
+  assert.ok(!("models" in sample));
+  reply(Array.from({ length: 256 }, () => ({
+    get value() { reads++; return "opus"; },
+    resolvedModel: "claude-opus-5-6",
+  })));
+  await new Promise((done) => setImmediate(done));
+  assert.equal(reads, 0);
+});
+
 test("a full model id stays in the list beside an alias that resolves to it", async () => {
   const rows = [
     { value: "opus", resolvedModel: "claude-opus-5-6" },
