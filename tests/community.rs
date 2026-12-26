@@ -1177,6 +1177,21 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
 }
 
 #[test]
+fn output_write_and_sync_errors_have_a_clear_message() {
+    let source = include_str!("../src/community.rs");
+    let emit = source
+        .split_once("fn emit(self, Output { patch, out }: Output) -> Result<Value> {")
+        .unwrap()
+        .1
+        .split_once("tmp.persist_noclobber(&path)")
+        .unwrap()
+        .0;
+    assert!(emit.contains("write_all(&diff).ok().context(OUTPUT_FAILED)?"));
+    assert!(emit.contains("writeln!(tmp.as_file_mut(), \"{record}\").ok().context(OUTPUT_FAILED)?"));
+    assert!(emit.contains("sync_all().ok().context(OUTPUT_FAILED)?"));
+}
+
+#[test]
 fn output_preflight_rejects_an_empty_path() {
     let source = include_str!("../src/community.rs");
     let check = source
