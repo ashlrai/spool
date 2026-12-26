@@ -275,7 +275,8 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(
             err.getvalue(),
-            "No display reading. desktop.swift printed more than 512 bytes.\n",
+            "No display reading. desktop.swift printed more than 512 bytes. "
+            "Restore the original file or use an offline mode listed in --help.\n",
         )
 
     def test_unreadable_helper_output_is_named(self):
