@@ -1267,3 +1267,44 @@ test("read no model target for a name outside every model group", async () => {
   assert.deepEqual(Object.keys(sample.models.claude), ["opus"]);
   assert.equal(reads, 0);
 });
+
+test("match each model name once without rewriting or scanning aliases", async () => {
+  const rows = [
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]" },
+    { value: "claude-opus-5-6[1m]" },
+    { value: "haiku" },
+    ...Array.from({ length: 253 }, (_, i) => ({ value: `claude-sonnet-${i}` })),
+  ];
+  const origExec = RegExp.prototype.exec;
+  const origReplace = String.prototype.replace;
+  const origIncludes = Array.prototype.includes;
+  let modelMatches = 0;
+  let rewrites = 0;
+  let aliasScans = 0;
+  RegExp.prototype.exec = function (text) {
+    if (this.source.includes("claude-")) modelMatches++;
+    return origExec.call(this, text);
+  };
+  String.prototype.replace = function (...args) {
+    rewrites++;
+    return origReplace.apply(this, args);
+  };
+  Array.prototype.includes = function (...args) {
+    aliasScans++;
+    return origIncludes.apply(this, args);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    RegExp.prototype.exec = origExec;
+    String.prototype.replace = origReplace;
+    Array.prototype.includes = origIncludes;
+  }
+  assert.equal(Object.keys(sample.models.claude).length, 255);
+  assert.equal(sample.models.claude.opus.model, "claude-opus-5-6");
+  assert.equal(sample.models.claude["claude-opus-5-6"].model, "claude-opus-5-6");
+  assert.equal(modelMatches, 255);
+  assert.equal(rewrites, 0);
+  assert.equal(aliasScans, 0);
+});

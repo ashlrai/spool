@@ -142,19 +142,24 @@ function efforts(row) {
   return copy;
 }
 
+const MODEL_ALIASES = new Set(["opus", "sonnet", "fable", "haiku", "default"]);
+const EXACT_MODEL = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
+const stripContext = (name) => (name.endsWith("[1m]") ? name.slice(0, -4) : name);
+
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const groups = new Map();
   const seen = new Map();
-  const order = ["opus", "sonnet", "fable", "haiku", "default"];
-  const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
   for (const row of rows) {
     const { value } = row;
     check(typeof value === "string");
-    const key = value.replace(/\[1m\]$/, "");
-    if (!order.includes(key) && !exact.test(key)) continue;
-    const id = (row.resolvedModel ?? key).replace(/\[1m\]$/, "");
-    const match = id.length <= 128 && exact.exec(id);
+    const key = stripContext(value);
+    const alias = MODEL_ALIASES.has(key);
+    const keyMatch = alias ? null : EXACT_MODEL.exec(key);
+    if (!alias && !keyMatch) continue;
+    const resolved = row.resolvedModel;
+    const id = resolved == null ? key : stripContext(resolved);
+    const match = id.length <= 128 && (id === key ? keyMatch : EXACT_MODEL.exec(id));
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);
