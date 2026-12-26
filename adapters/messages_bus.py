@@ -194,7 +194,7 @@ def main(argv=None):
                                    "Confirm that the trusted spool binary runs, then retry."),
             "review_required": ("The reviewed values were not confirmed, so this run %s. "
                                 "Run preview again, then pass its expect digest as --expect "
-                                "and its target as --confirm."),
+                                "and its target as --confirm after submit."),
             "preview_changed": ("The queued message no longer matches --expect, so this run %s. Run preview "
                                 "again, review the current message, and submit with the new expect digest."),
             "shortcuts_unavailable": ("The Shortcut could not be verified before claiming, so no claim was "

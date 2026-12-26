@@ -807,6 +807,19 @@ class PacketTests(unittest.TestCase):
             self.assertIn("--confirm", result["next"])
             runner.assert_not_called()
 
+    def test_review_guidance_places_confirmation_after_submit(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit",
+               "--expect", "b" * 64, "--confirm", "other"]
+        stdout = io.StringIO()
+        with patch.object(bus, "bridge", side_effect=bus.Hold("review_required")), \
+                redirect_stdout(stdout):
+            self.assertEqual(bus.main(cmd), 2)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["reason"], "review_required")
+        self.assertIn("pass its expect digest as --expect", result["next"])
+        self.assertIn("and its target as --confirm after submit", result["next"])
+
     def test_changed_preview_says_nothing_was_sent_and_how_to_retry(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
