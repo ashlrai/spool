@@ -1214,6 +1214,21 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
 
+    def test_relative_or_linked_path_reason_says_what_path_to_use(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        cases = [(self.args("markdown", "note.md"), "source"),
+                 ([*args, "--expect", key, "--out", "project-note.json"], "output")]
+        if os.name != "nt":
+            linked = self.root / "linked"
+            linked.symlink_to(self.root, target_is_directory=True)
+            cases.append((self.args("markdown", linked / "note.md"), "source"))
+        for case, kind in cases:
+            with self.subTest(case=case):
+                self.assertEqual(self.run_adapter(case, ok=False)["reason"],
+                                 kind + "_path_use_absolute_path_without_links")
+        self.assertFalse(self.output.exists())
+
     def test_nul_byte_in_source_or_output_path_is_refused(self):
         with self.assertRaisesRegex(converter.Refused, "source_path"):
             self.convert(*self.args("markdown", str(self.root / "bad\x00.md")))

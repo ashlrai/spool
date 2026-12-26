@@ -133,8 +133,10 @@ def safe_text(text):
 
 
 def resolve_exact(path, reason):
+    hint = reason + "_use_absolute_path_without_links"
+    require(path.is_absolute(), hint)
     try:
-        require(path.is_absolute() and path.resolve(strict=True) == path, reason)
+        require(path.resolve(strict=True) == path, hint)
     except (OSError, ValueError):
         raise Refused(reason)
 
