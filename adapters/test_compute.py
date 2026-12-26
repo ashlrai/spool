@@ -431,7 +431,7 @@ class ComputeTests(unittest.TestCase):
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)
-        for left, battery in ((-2.0, False), (-1.0, True), (3600.0, True)):
+        for left, battery in ((-2.0, False), (-1.0, None), (3600.0, True)):
             lib = Mock(IOPSGetTimeRemainingEstimate=Mock(return_value=left))
             with patch.object(m.c, "CDLL", return_value=lib):
                 self.assertIs(new(m.Mac).on_battery(), battery)
