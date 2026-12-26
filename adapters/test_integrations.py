@@ -2161,6 +2161,33 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_cleanup_failure_does_not_discard_a_completed_scan(self):
+        real_tempdir = scan.tempfile.TemporaryDirectory
+
+        class FailedCleanup:
+            def __init__(self, *args, **kwargs):
+                self.scratch = real_tempdir(*args, **kwargs)
+                self.name = self.scratch.name
+
+            def __enter__(self):
+                return self.scratch.__enter__()
+
+            def __exit__(self, *exc):
+                self.cleanup()
+
+            def cleanup(self):
+                self.scratch.cleanup()
+                raise PermissionError(PRIVATE)
+
+        with (
+            patch("integrations.tempfile.TemporaryDirectory", FailedCleanup),
+            patch("integrations.run_cli", return_value=b"not a supported command"),
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
 
 FAKE = (
     "#!"

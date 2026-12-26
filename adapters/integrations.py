@@ -556,7 +556,9 @@ def scan(cli, binary, keys, deadline, path=None):
             systemroot = os.environ.get("SYSTEMROOT")
             require(systemroot and os.path.isabs(systemroot))
             env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
-        with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
+        scratch = tempfile.TemporaryDirectory(prefix="spool-integrations-")
+        try:
+            cwd = scratch.name
             # Scratch files must not land in the shared system temp directory.
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
@@ -584,6 +586,9 @@ def scan(cli, binary, keys, deadline, path=None):
                         raise Unsupported()
                     raise
                 found[keys[0]] = claude_plugins(raw)
+        finally:
+            with suppress(OSError):
+                scratch.cleanup()
     except FutureTimeout:
         fallback = "timed_out"
     except Unsupported:
