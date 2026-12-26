@@ -137,7 +137,12 @@ def api(token, method, params):
                 # The same state as an HTTP 5xx: Slack failed, it did not refuse.
                 code = "service_unavailable"
             if code in ("invalid_auth", "token_revoked", "missing_scope"):
-                raise Hold(code, variable="SPOOL_SLACK_TOKEN", next="set_token")
+                details = {"variable": "SPOOL_SLACK_TOKEN", "next": "set_token"}
+                needed = data.get("needed")
+                if (code == "missing_scope" and isinstance(needed, str)
+                        and re.fullmatch(r"[a-z][a-z0-9:._-]{0,63}", needed)):
+                    details["needed_scope"] = needed
+                raise Hold(code, **details)
             raise Hold(code if code in ("not_in_channel", "channel_not_found",
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
