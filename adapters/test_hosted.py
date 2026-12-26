@@ -1025,6 +1025,22 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(loads.call_count, 1)
 
+    def test_codex_uses_the_end_pattern_only_for_lines_that_can_end_a_turn(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        noise = (json.dumps(dict(type="item.completed", text="x" * 100)) + "\n") * 200
+        path.write_text(noise + json.dumps(dict(type="turn.completed")) + "\n")
+        searches, real = [], hosted.TURN_ENDS
+
+        class Counted:
+            def search(self, data):
+                searches.append(len(data))
+                return real.search(data)
+
+        with patch.object(hosted, "TURN_ENDS", Counted()):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(len(searches), 2)
+
     def test_codex_skips_lines_that_only_mention_a_needed_event(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

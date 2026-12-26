@@ -154,14 +154,17 @@ def codex_escaped(line, need):
 def codex_events(lines, *kinds):
     need = tuple(kind.encode() for kind in kinds)
     if kinds == ("thread.started",):
-        typed = THREAD_STARTS
+        typed, mention = THREAD_STARTS, b"thread.started"
     elif kinds == ("turn.completed", "turn.failed"):
-        typed = TURN_ENDS
+        typed, mention = TURN_ENDS, b"turn."
     else:
         typed = re.compile(rb'"type"\s*:\s*"(?:' + b"|".join(re.escape(part) for part in need) + rb')"') if need else None
+        mention = None
     for line in lines:
         # An escaped key or event name can still match after JSON decoding.
-        if typed and not typed.search(line) and not codex_escaped(line, (b"type", *need)):
+        mentioned = mention is None or mention in line
+        if (typed and (not mentioned or not typed.search(line))
+                and not codex_escaped(line, (b"type", *need))):
             continue
         text = line.decode("utf-8", "replace")
         if any(end in text for end in ("\x85", "\u2028", "\u2029")):
