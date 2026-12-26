@@ -1540,6 +1540,22 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its usage: standard output is closed",
                       stderr.getvalue())
 
+    def test_a_stdout_closed_before_the_start_is_not_a_success(self):
+        source = Path(access.__file__).read_text()
+        for args, kind in (([], "report"), (["--help"], "usage")):
+            with self.subTest(kind=kind):
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", [access.__file__, *args]), \
+                        patch.object(sys, "stdout", None), \
+                        patch.object(sys, "stderr", stderr), \
+                        patch.dict(os.environ, PATH=str(self.root)):
+                    with self.assertRaises(SystemExit) as ended:
+                        exec(compile(source, access.__file__, "exec"),
+                             {"__name__": "__main__"})
+                self.assertEqual(ended.exception.code, 1)
+                self.assertIn(f"could not write its {kind}: standard output is closed",
+                              stderr.getvalue())
+
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
             def write(self, s):

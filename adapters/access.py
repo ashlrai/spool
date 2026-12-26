@@ -480,12 +480,15 @@ if __name__ == "__main__":
         with suppress(OSError, ValueError):
             print(f"access.py could not write its {kind}: {why or 'output failed'}. Run it again with a writable output.",
                   file=sys.stderr)
-        with suppress(OSError):
+        with suppress(AttributeError, OSError):
             sys.stdout.close()
         raise SystemExit(1)
 
     def write(kind, text):
         try:
+            # Closed before Python started, it is None and print() drops the text without an error.
+            if sys.stdout is None:
+                raise BrokenPipeError()
             print(text(), flush=True)
         except BrokenPipeError:
             closed_pipe(kind)
