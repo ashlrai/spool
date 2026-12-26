@@ -682,7 +682,11 @@ def main():
         raise SystemExit(1) from None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
-    sys.stdin.read()
+    try:
+        sys.stdin.read()
+    except OSError:
+        print("Spool vault: input pipe failed; the vault stopped; check the pipe and restart it", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

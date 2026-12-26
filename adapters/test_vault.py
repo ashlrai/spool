@@ -1803,6 +1803,19 @@ class VaultTests(unittest.TestCase):
         self.assertIn("Spool vault: could not read startup input", message)
         self.assertIn("check the input pipe and try again", message)
 
+    def test_a_failed_input_read_after_startup_exits_with_a_clear_message(self):
+        with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors, \
+             patch.object(sys, "stdout"), patch.object(vault, "serve"), \
+             patch.object(vault.threading, "Thread"):
+            source.readline.return_value = '{"keys":[]}\n'
+            source.read.side_effect = OSError("read failed")
+            with self.assertRaises(SystemExit) as stopped:
+                vault.main()
+        self.assertEqual(stopped.exception.code, 1)
+        message = "".join(call.args[0] for call in errors.write.call_args_list)
+        self.assertIn("Spool vault: input pipe failed", message)
+        self.assertIn("the vault stopped; check the pipe and restart it", message)
+
     def test_unreadable_startup_config_exits_with_a_clear_message(self):
         with patch.object(sys, "stdin") as source, patch.object(sys, "stderr") as errors:
             source.readline.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
