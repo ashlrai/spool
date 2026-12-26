@@ -411,6 +411,14 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.read.call_count, 513)
         self.killpg.assert_not_called()
 
+    def test_fragmented_helper_output_checks_length_once_per_read(self):
+        payload = json.dumps([WEEK]).encode().ljust(512)
+        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
+        with patch("desktop.len", wraps=len, create=True) as length:
+            self.assertEqual(desktop.read_rows(), [WEEK])
+        self.assertEqual(self.read.call_count, 513)
+        self.assertEqual(length.call_count, 514)
+
     def test_fragmented_helper_output_looks_up_stdout_fd_once(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [bytes([value]) for value in payload] + [b""]

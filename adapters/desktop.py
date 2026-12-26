@@ -146,11 +146,11 @@ def read_rows():
                 wait_ready = select.select
                 fds = [fd]
                 empty = []
-                while len(raw) <= 512:
+                while (size := len(raw)) <= 512:
                     remaining = deadline - monotonic()
                     if remaining <= 0 or not wait_ready(fds, empty, empty, remaining)[0]:
                         raise subprocess.TimeoutExpired(child.args, 15)
-                    chunk = read(fd, 513 - len(raw))
+                    chunk = read(fd, 513 - size)
                     if not chunk:
                         break
                     extend(chunk)
