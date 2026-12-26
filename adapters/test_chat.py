@@ -143,6 +143,18 @@ class ChatTests(unittest.TestCase):
         bot.confirm("8")
         self.assertEqual(bot.after, 8)
 
+    def test_telegram_negative_cursor_does_not_discard_pending_messages(self):
+        for cursor in (-1, "-100"):
+            bot = chat.Telegram(dict(TELEGRAM, cursor=cursor))
+            row = dict(update_id=5, message={
+                "from": dict(id=7, is_bot=False),
+                "chat": dict(id=70, type="private"),
+                "date": 1000, "text": "status"})
+            with patch.object(bot, "api", return_value=[row]) as api:
+                self.assertEqual([m["text"] for m in bot.read()], ["status"])
+            api.assert_called_once_with("getUpdates", offset=0, timeout=25,
+                                        allowed_updates=["message"])
+
     def test_telegram_ignores_an_infinite_acknowledgment(self):
         bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
         bot.pending = 6
