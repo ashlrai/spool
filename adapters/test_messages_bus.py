@@ -486,6 +486,7 @@ class PacketTests(unittest.TestCase):
         self.assertIn("claim was written", result["next"])
         self.assertIn("may or may not have been sent", result["next"])
         self.assertIn("Do not submit again", result["next"])
+        self.assertIn("SPOOL --pool POOL bus status", result["next"])
         self.assertIn("queue it as a new message only if it is absent", result["next"])
 
     def test_unexpected_error_after_claim_reports_submitted(self):
@@ -501,7 +502,7 @@ class PacketTests(unittest.TestCase):
                     "check_local_receipt": True,
                     "next": ("The claim was written, but the Shortcut did not confirm completion, "
                              "so the message may or may not have been sent. Do not submit again. "
-                             "Check the local receipt, then look in Messages for the reviewed text; "
+                             "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for the reviewed text; "
                              "queue it as a new message only if it is absent.")}))
 
     def test_submit_scans_the_body_once_and_still_rejects_a_changed_claim(self):

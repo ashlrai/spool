@@ -152,7 +152,7 @@ def bridge(args):
         pass
     result["next"] = ("The claim was written, but the Shortcut did not confirm completion, "
                       "so the message may or may not have been sent. Do not submit again. "
-                      "Check the local receipt, then look in Messages for the reviewed text; "
+                      "Check the local receipt with SPOOL --pool POOL bus status, then look in Messages for the reviewed text; "
                       "queue it as a new message only if it is absent.")
     return 2, dict(result, check_local_receipt=True)
 
