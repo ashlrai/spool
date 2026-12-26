@@ -92,6 +92,13 @@ class PacketTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                 bus.packet(self.args, "preview")
 
+    def test_null_notehead_is_rejected_before_the_shortcut(self):
+        data = json.dumps(dict(self.row, text="approve\U0001d159 now")).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                bus.packet(self.args, "preview")
+
     def test_braille_blank_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u2800now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
