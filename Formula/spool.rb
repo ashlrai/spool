@@ -5,23 +5,23 @@ class Spool < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/ashlrai/spool/releases/download/v0.1.25/spool-v0.1.25-aarch64-apple-darwin"
-      sha256 "1777f1542c614a783a68600eea7716954be9597f921bfc0945757fd4c1634411"
+      url "https://github.com/ashlrai/spool/releases/download/v0.1.26/spool-v0.1.26-aarch64-apple-darwin"
+      sha256 "51475480739ed70804a21010fdddb0c9cc45bd5f97fa6a2264d1c027ac042c5f"
     end
     on_intel do
-      url "https://github.com/ashlrai/spool/releases/download/v0.1.25/spool-v0.1.25-x86_64-apple-darwin"
-      sha256 "374f2f2bda854a9951d0fa1c7b976f8362f307282e68021b0bbcdf6fb28eff55"
+      url "https://github.com/ashlrai/spool/releases/download/v0.1.26/spool-v0.1.26-x86_64-apple-darwin"
+      sha256 "0b45d50bd7483d2fd77f5d2d7f823c07bd814ff842c6394ad81ad20f66b2cca1"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/ashlrai/spool/releases/download/v0.1.25/spool-v0.1.25-aarch64-unknown-linux-gnu"
-      sha256 "597a91e77cf7e7f987f526cdd0bca1c8c32c6a5c0edf44d915d8ac1ceb2bf99d"
+      url "https://github.com/ashlrai/spool/releases/download/v0.1.26/spool-v0.1.26-aarch64-unknown-linux-gnu"
+      sha256 "f2d30f057ff82ba2b28d1accfbedafad86afe89a5c7ed375c9d35cdb55036700"
     end
     on_intel do
-      url "https://github.com/ashlrai/spool/releases/download/v0.1.25/spool-v0.1.25-x86_64-unknown-linux-gnu"
-      sha256 "4c774219f6f3718fbe654d31b4d817c35195b65aed31db23909f2cfe8c5c1fc1"
+      url "https://github.com/ashlrai/spool/releases/download/v0.1.26/spool-v0.1.26-x86_64-unknown-linux-gnu"
+      sha256 "6da4d95465c5544b43ce2b674e101c94cb0c625da198907f89fcb0fde423f8b8"
     end
   end
 
