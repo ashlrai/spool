@@ -215,6 +215,9 @@ struct Feed {
     read_at: u64,
     /// The last check could not read this page.
     failing: bool,
+    /// Undated entries still on the page whose full records were dropped.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    undated: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -342,8 +345,14 @@ impl News {
             let fresh = page
                 .entries
                 .iter()
-                .position(|row| self.entries.contains_key(&row.id))
+                .position(|row| self.entries.contains_key(&row.id) || feed.undated.contains(&row.id))
                 .unwrap_or(2);
+            feed.undated = page
+                .entries
+                .iter()
+                .filter(|row| row.at.is_none())
+                .map(|row| row.id.clone())
+                .collect();
             for (n, row) in page.entries.into_iter().enumerate() {
                 if let Some(e) = self.entries.get_mut(&row.id) {
                     if let Some(entry_at) = &mut e.at {
@@ -426,6 +435,7 @@ impl News {
             for (_, key) in old.into_iter().skip(64) {
                 self.entries.remove(&key);
             }
+            feed.undated.retain(|key| !self.entries.contains_key(key));
         }
         self.checked_at = fetched.observed_at.min(at);
     }

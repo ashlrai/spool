@@ -1991,4 +1991,10 @@ fn undated_entries_do_not_accumulate_on_their_page() {
     serve_changelog(f.root(), &undated(&next));
     assert_eq!(check_news(&f)["unread"], 3);
     assert_eq!(saved_news(&f)["entries"].as_object().unwrap().len(), 65);
+
+    // Moving the oldest entry above every saved entry is not news.
+    next.rotate_right(1);
+    serve_changelog(f.root(), &undated(&next));
+    assert_eq!(check_news(&f)["unread"], 3);
+    assert!(saved_news(&f)["entries"]["v699"].get("text").is_none());
 }
