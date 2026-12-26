@@ -651,6 +651,27 @@ class ChatTests(unittest.TestCase):
         page = "<p>status</p><div hidden><p>stop</p></div><p>done</p>"
         self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
 
+    def test_nested_hidden_html_does_not_search_each_stack(self):
+        class Counted(list):
+            searched = 0
+
+            def __contains__(self, value):
+                Counted.searched += len(self)
+                return super().__contains__(value)
+
+        real = chat.HTMLParser.feed
+
+        def counting(parser, data):
+            if not isinstance(parser.hidden, Counted):
+                parser.hidden = Counted(parser.hidden)
+            return real(parser, data)
+
+        page = "<blockquote>" + "<div>" * 100 + "stop" + "</div>" * 100
+        page += "</blockquote><p>status</p>"
+        with patch.object(chat.HTMLParser, "feed", counting):
+            self.assertEqual(chat.html_text(page), "status")
+        self.assertEqual(Counted.searched, 0)
+
     def test_html_void_elements_do_not_hide_the_following_words(self):
         box = chat.Email(EMAIL)
         for tag in ("area", "base", "col", "embed", "input", "param", "source", "track"):
