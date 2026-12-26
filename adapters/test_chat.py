@@ -410,6 +410,20 @@ class ChatTests(unittest.TestCase):
             self.assertIsNone(box.parse(raw), verdict)
         self.assertEqual(box.subjects, {})
 
+    def test_mail_reads_the_first_verdict_without_collecting_all_verdicts(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box, Authentication_Results="mx.google.com; dmarc=pass")
+        m = chat.email.message_from_bytes(raw, policy=chat.email.policy.default)
+        for _ in range(100):
+            m["Authentication-Results"] = "other; dmarc=fail"
+        with patch.object(chat.email, "message_from_bytes", return_value=m), \
+             patch.object(m, "get_all", wraps=m.get_all) as scanned:
+            self.assertEqual(box.parse(raw)["text"], "status")
+        self.assertEqual(sum(
+            call.args[0].lower() == "authentication-results"
+            for call in scanned.call_args_list
+        ), 0)
+
     def test_mail_with_an_impossible_date_is_ignored(self):
         box = chat.Email(EMAIL)
         raw = re.sub(rb"Date: [^\r\n]*", b"Date: Mon, 1 Jan 99999999999 00:00:00 +0000",

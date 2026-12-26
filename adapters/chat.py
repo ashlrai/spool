@@ -672,7 +672,7 @@ class Email:
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
             # The provider writes the first one. Later ones came with the mail.
-            verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
+            verdict = str(m.get("Authentication-Results", "")).lower()
             automatic = any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
             ) or bool(m.get_all("X-Spool"))
