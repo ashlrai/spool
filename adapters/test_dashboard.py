@@ -1101,6 +1101,18 @@ class Dashboard(unittest.TestCase):
             self.assertIn("not a valid IANA time zone", str(raised.exception))
             self.assertEqual(keys, [])
 
+    def test_help_explains_the_required_time_zone(self):
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as raised:
+            D["main"]()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn(
+            "IANA time zone matching the page, for example America/New_York",
+            " ".join(output.getvalue().split()),
+        )
+
     def test_help_explains_credit_mapping_for_api_grants(self):
         output = io.StringIO()
         with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \

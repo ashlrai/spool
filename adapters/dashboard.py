@@ -471,7 +471,10 @@ def main():
     cli = Parser(description=__doc__, allow_abbrev=False)
     cli.add_argument("source", choices=("claude", "grok", "anthropic", "openai"))
     cli.add_argument("--browser", required=True, choices=("chrome", "safari"))
-    cli.add_argument("--timezone", required=True)
+    cli.add_argument(
+        "--timezone", required=True,
+        help="IANA time zone matching the page, for example America/New_York",
+    )
     cli.add_argument("--account", help="exact organization button label for API grants")
     cli.add_argument("--grant", help="exact Anthropic API grant name")
     cli.add_argument(
