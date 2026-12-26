@@ -117,9 +117,15 @@ def move(folder, source, target, exchange):
 
 
 def publish(folder, name, payload, previous, guard):
-    stage = ".worker-stage-" + secrets.token_hex(16)
     flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY
-    fd = os.open(stage, flags, 0o600, dir_fd=folder)
+    for retries in range(10):
+        stage = ".worker-stage-" + secrets.token_hex(16)
+        try:
+            fd = os.open(stage, flags, 0o600, dir_fd=folder)
+            break
+        except FileExistsError:
+            if retries == 9:
+                raise
     cleanup = None
     try:
         with os.fdopen(fd, "wb") as output:

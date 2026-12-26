@@ -850,6 +850,20 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_stage_name_collision_retries_without_overwriting(self):
+        self.folder.mkdir(mode=0o700)
+        stage = self.folder / f".worker-stage-{'0' * 32}"
+        stage.write_bytes(b"earlier attempt")
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with patch.object(peer.secrets, "token_hex", side_effect=["0" * 32, "1" * 32]):
+                peer.publish(fd, peer.WORKER, NEW, None, lambda: None)
+        finally:
+            os.close(fd)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(stage.read_bytes(), b"earlier attempt")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, stage})
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
