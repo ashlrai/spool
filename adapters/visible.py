@@ -371,14 +371,17 @@ def _read(browser, script, url, limit, *extra):
                 except OSError as error:
                     errors.append(error)
 
+            deadline = time.monotonic() + 5
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             try:
-                status = process.wait(timeout=5)
+                status = process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 process.kill()
                 raise
-            reader.join()
+            reader.join(max(0, deadline - time.monotonic()))
+            if reader.is_alive():
+                raise subprocess.TimeoutExpired(argv, 5)
             if errors:
                 raise errors[0]
             if status != 0:

@@ -1241,7 +1241,8 @@ class VisibleTests(unittest.TestCase):
         self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
-        self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
+        self.assertGreater(self.child.wait.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(self.child.wait.call_args.kwargs["timeout"], 5)
 
     def test_untrusted_label_never_reaches_the_browser_command(self):
         for label in ("", " credits", "Promotional credits\n", "a" * 97,
@@ -1395,6 +1396,29 @@ class VisibleTests(unittest.TestCase):
         self.read.side_effect = read
         self.child.wait.side_effect = wait
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+
+    def test_dashboard_times_out_if_stdout_stays_open(self):
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def read(fd, count):
+            started.set()
+            release.wait()
+            finished.set()
+            return b""
+
+        def wait(timeout):
+            self.assertTrue(started.wait(1))
+            return 0
+
+        self.read.side_effect = read
+        self.child.wait.side_effect = wait
+        self.mock("visible.time.monotonic", side_effect=[0, 0, 5])
+        try:
+            with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+                visible.capture_dashboard("safari", "claude")
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
 
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
