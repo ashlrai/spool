@@ -1170,6 +1170,24 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
 
+    def test_a_lock_replaced_while_opening_is_refused(self):
+        lock = self.file(self.root / "lock", b"old")
+        replacement = self.file(self.root / "replacement", b"new")
+        opened = os.open
+
+        def meanwhile(path, flags):
+            if path == str(lock):
+                lock.rename(self.root / "old-lock")
+                replacement.rename(lock)
+            return opened(path, flags)
+
+        with patch.object(storage.os, "open", meanwhile):
+            with self.assertRaises(OSError):
+                handle = storage.hold(str(lock))
+                os.close(handle)
+        self.assertEqual(lock.read_bytes(), b"new")
+        self.assertEqual((self.root / "old-lock").read_bytes(), b"old")
+
     def test_another_users_lock_is_not_opened(self):
         lock = self.file(self.root / "lock", b"x")
         with patch.object(storage, "USER", storage.USER + 1), \
