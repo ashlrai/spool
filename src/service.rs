@@ -855,7 +855,11 @@ impl Note {
         let (name, order) = match &self {
             Self::Started { name, order, .. } | Self::Ended { name, order, .. } => (name, order),
         };
-        let Some(kept) = book.commands.get_mut(name).filter(|kept| &kept.order == order) else {
+        let Some(kept) = book
+            .commands
+            .get_mut(name)
+            .filter(|kept| &kept.order == order)
+        else {
             return false;
         };
         match self {
