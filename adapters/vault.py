@@ -228,13 +228,17 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
     standins, scan, boundary = prepare(keys) if prepared is None else prepared
 
     units = []
+    decoded = {}
     for name, value in headers:
         scheme, _, rest = value.partition(" ")
         basic = name.lower() == "authorization" and scheme.lower() == "basic"
         if basic:
             # Git and Stripe send the key as half of a name and password.
             try:
-                value = base64.b64decode(rest.strip(), validate=True).decode()
+                encoded = rest.strip()
+                if encoded not in decoded:
+                    decoded[encoded] = base64.b64decode(encoded, validate=True).decode()
+                value = decoded[encoded]
             except (binascii.Error, UnicodeDecodeError, ValueError):
                 raise Refused(400, "the Authorization header is not valid; send Basic followed by base64-encoded UTF-8 username:password with the stand-in where the key belongs") from None
         units.append((name, value, scheme, basic))
