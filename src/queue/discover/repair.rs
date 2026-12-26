@@ -152,26 +152,23 @@ impl Options {
         self.write.sort();
         self.context.sort();
         self.resource.sort();
+        let has_file = |list: &[String], path: &Path| {
+            list.iter().any(|item| same_file(&root.join(item), path))
+        };
         for (index, name) in self.write.iter().enumerate() {
             ensure!(
-                !self.write[..index]
-                    .iter()
-                    .any(|other| same_file(&root.join(other), &root.join(name))),
+                !has_file(&self.write[..index], &root.join(name)),
                 "duplicate --write file {name:?}; list each writable file once"
             );
         }
         for (index, name) in self.context.iter().enumerate() {
+            let path = root.join(name);
             ensure!(
-                !self
-                    .write
-                    .iter()
-                    .any(|write| same_file(&root.join(write), &root.join(name))),
+                !has_file(&self.write, &path),
                 "file {name:?} is listed in both --write and --context; remove it from --context"
             );
             ensure!(
-                !self.context[..index]
-                    .iter()
-                    .any(|other| same_file(&root.join(other), &root.join(name))),
+                !has_file(&self.context[..index], &path),
                 "duplicate --context file {name:?}; list each context file once"
             );
         }
@@ -269,9 +266,9 @@ impl Options {
         } else {
             root.join(exe_arg).canonicalize().ok()
         };
-        if let Some(exe) = exe {
+        if let Some(exe) = &exe {
             ensure!(
-                !files.iter().any(|p| same_file(&root.join(p), &exe)),
+                !has_file(&files, exe),
                 "repair verifier executable cannot be a worker file: {exe_arg:?}"
             );
         }
@@ -279,10 +276,7 @@ impl Options {
         for name in &self.pin {
             let file = checked_file(&root, state, pool_file, name, "repair pin", "checker pins")?;
             ensure!(
-                !files.iter().any(|p| root
-                    .join(p)
-                    .canonicalize()
-                    .is_ok_and(|p| same_file(&p, &file))),
+                !has_file(&files, &file),
                 "keep checker pins separate from worker files: {name:?}"
             );
             ensure!(
@@ -299,10 +293,7 @@ impl Options {
             }
             pins.insert(file);
         }
-        if let Some(exe) = self
-            .verify
-            .first()
-            .and_then(|exe| root.join(exe).canonicalize().ok())
+        if let Some(exe) = exe
             && exe.starts_with(&root)
             && exe.is_file()
         {
@@ -324,10 +315,10 @@ impl Options {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;
             };
-            let worker = files.iter().any(|p| same_file(&root.join(p), &path));
-            let pinned = pins.iter().any(|p| same_file(p, &path));
             ensure!(
-                worker || pinned || !path.is_file(),
+                has_file(&files, &path)
+                    || pins.iter().any(|p| same_file(p, &path))
+                    || !path.is_file(),
                 "verifier argument {arg:?} is an unpinned file; list it with --pin or use a worker file"
             );
         }
