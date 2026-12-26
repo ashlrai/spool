@@ -1635,7 +1635,13 @@ fn starter_check_rejects_a_same_size_edit_during_read() {
         "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
     );
     let out = Command::new(verify[0].as_str().unwrap())
-        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
         .current_dir(&kit)
         .output()
         .unwrap();
