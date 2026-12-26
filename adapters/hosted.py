@@ -58,7 +58,7 @@ class CodexStartTimeout(TimeoutError):
 def repository(remote):
     found = re.fullmatch(
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
-        remote,
+        remote, re.IGNORECASE | re.ASCII,
     )
     if not found or any(part in (".", "..") for part in found[1].split("/")):
         raise Refused("The project is not on github.com, where the session would look for it.")

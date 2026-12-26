@@ -1508,6 +1508,17 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(self.say(*args, "--probe"),
                                      dict(version=1, state="unavailable", evidence="settings_missing"))
 
+    def test_github_remote_hosts_are_case_insensitive(self):
+        for remote in (
+            "https://GITHUB.COM/ashlrai/spool.git",
+            "ssh://git@GitHub.Com:22/ashlrai/spool.git",
+            "git@GITHUB.COM:ashlrai/spool.git",
+        ):
+            with self.subTest(remote=remote):
+                self.assertEqual(hosted.repository(remote), "ashlrai/spool")
+        with self.assertRaises(hosted.Refused):
+            hosted.repository("https://github.com/ashlrai/ſpool.git")
+
     def test_only_github_remotes_are_accepted(self):
         for remote in (
             "https://github.com/ashlrai/spool.git",
