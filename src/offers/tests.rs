@@ -782,6 +782,21 @@ fn a_reset_marker_link_is_not_evidence_of_a_check() {
     assert!(!by_itself(d.path()));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_another_file_is_not_evidence_of_a_reset_check() {
+    let d = tempfile::tempdir().unwrap();
+    let victim = d.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    fs::hard_link(&victim, d.path().join(OWN)).unwrap();
+    assert!(!by_itself(d.path()));
+
+    touch(d.path()).unwrap();
+    assert!(by_itself(d.path()));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(fs::read(d.path().join(OWN)).unwrap().is_empty());
+}
+
 #[test]
 fn a_reading_is_judged_without_hashing_the_pool_again() {
     let (p, mut l, view) = fixture();
