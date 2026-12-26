@@ -306,12 +306,10 @@ fn folder(path: &Path) -> &Path {
 
 /// Whether `path` ends in a `.` segment, which `Path::file_name` and `Path::parent` strip.
 fn current_dir_leaf(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    let trimmed = text.trim_end_matches(std::path::is_separator);
-    trimmed == "."
-        || trimmed
-            .strip_suffix('.')
-            .is_some_and(|head| head.ends_with(std::path::is_separator))
+    path.to_string_lossy()
+        .rsplit(std::path::is_separator)
+        .find(|part| !part.is_empty())
+        == Some(".")
 }
 
 fn filename(c: Challenge) -> String {
