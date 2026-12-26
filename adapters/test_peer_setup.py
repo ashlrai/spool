@@ -233,6 +233,22 @@ class PeerSetupTests(unittest.TestCase):
             finally:
                 child.communicate(b"\n")
 
+    def test_linux_distinguishes_worker_arguments_from_similar_names(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info):
+            for args, busy in ((b"python\0spool-home/worker.py.bak\0", False),
+                               (b"python\0other-spool-home/worker.py\0", False),
+                               (b"python\0spool-home/worker.py\0", True),
+                               (b"python\0/home/me/spool-home/worker.py\0", True)):
+                with patch("builtins.open", return_value=Cmdline(args)):
+                    self.assertEqual(self.works(), busy)
+
     def test_missing_process_table_is_unsafe_not_changed(self):
         with patch.object(peer, "works", self.works):
             with patch.object(peer.sys, "platform", "linux"), \

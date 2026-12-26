@@ -170,8 +170,10 @@ def works():
         # A small Linux has no ps.
         for number in filter(str.isdecimal, os.listdir("/proc")):
             with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                if os.fstat(called.fileno()).st_uid == os.geteuid() and name in called.read():
-                    return True
+                if os.fstat(called.fileno()).st_uid == os.geteuid():
+                    for arg in called.read().split(b"\0"):
+                        if arg == name or arg.endswith(b"/" + name):
+                            return True
     except FileNotFoundError:
         raise ValueError()
     return False
