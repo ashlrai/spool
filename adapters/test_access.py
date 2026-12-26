@@ -414,6 +414,12 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify("grok", 0, f"{error}\nYou are not authenticated.")
 
+    def test_grok_status_rejects_a_malformed_second_claim(self):
+        for claim in ("You are logged in with   .", "You are not authenticated",
+                      "You are using XAI_API_KEY. extra"):
+            with self.subTest(claim=claim), self.assertRaises(access.Unavailable):
+                access.classify("grok", 0, "You are using XAI_API_KEY.\n" + claim)
+
     def test_grok_status_reads_a_long_model_list(self):
         lines = ["You are logged in with PRIVATE.",
                  *[f"Model {i}: PRIVATE" for i in range(1200)]]
