@@ -271,6 +271,20 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.fake_cli("muse", answer % {"result": {"usage": {**used, "observedAtMs": 1_700_000_000_000}}})
         self.assertEqual(json.loads(self.invoke(*args).stdout)["observed_at"], 1_700_000_000)
 
+    def test_muse_reads_each_window_field_once(self):
+        reads = []
+
+        class Window(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        window = Window(usedPercent=37, resetsAtMs=RESET * 1000)
+        data = {"usage": {"observedAtMs": (RESET - 60) * 1000, "window": window}}
+        result = usage.normalize(data, "muse", {"window": "short"}, None, None, RESET - 60)
+        self.assertEqual(result["windows"]["short"], {"remaining_bps": 6300, "reset_at": RESET})
+        self.assertEqual(reads, ["usedPercent", "resetsAtMs"])
+
     def test_muse_rejects_expired_resets_and_non_positive_observation_times(self):
         args = ("muse", "--map", "window=short")
         fresh = {"usedPercent": 37, "resetsAtMs": RESET * 1000}

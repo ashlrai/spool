@@ -394,9 +394,10 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             remaining, reset, _ = codex_reading(limits, alias, source, now)
         elif provider == "muse":
             require("error" not in window)
-            require(type(window["usedPercent"]) is int and type(window["resetsAtMs"]) is int)
-            remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
-            reset = window["resetsAtMs"] // 1000
+            used, reset = window["usedPercent"], window["resetsAtMs"]
+            require(type(used) is int and type(reset) is int)
+            remaining = remaining_bps(min(used, 100))  # It counts on beyond the plan.
+            reset //= 1000
         else:
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
