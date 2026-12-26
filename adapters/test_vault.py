@@ -468,7 +468,10 @@ class VaultTests(unittest.TestCase):
 
     def test_non_ascii_basic_credentials_are_refused(self):
         reply = self.ask(x_api_key=TICKET, Authorization="Basic é")
-        self.assertEqual((reply.status, b"Authorization" in reply.read()), (400, True))
+        error = reply.read()
+        self.assertEqual((reply.status, b"Authorization" in error), (400, True))
+        self.assertIn(b"send Basic followed by base64-encoded UTF-8 username:password", error)
+        self.assertIn(b"with the stand-in where the key belongs", error)
         self.assertFalse(self.mark.exists())
 
     def test_an_unrelated_basic_header_is_not_treated_as_a_key(self):
