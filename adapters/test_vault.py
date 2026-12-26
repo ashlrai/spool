@@ -657,6 +657,13 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
 
+    def test_an_invalid_transfer_encoding_says_how_to_send_the_body(self):
+        reply = self.ask(Transfer_Encoding="gzip", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 400)
+        self.assertIn("use chunked once as the final coding, or omit the header", error)
+        self.assertFalse(self.mark.exists())
+
     def test_an_empty_transfer_encoding_is_refused(self):
         for encoding in ("", " , , \t"):
             with self.subTest(encoding=encoding):
