@@ -108,7 +108,7 @@ def parse_plan(text):
     if re.search(
         r"\b(?:not[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[ \t\r\n]+in)|unauthenticated|"
         r"(?:authenticated|(?:signed|logged)[ \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false|0)|"
-        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login|(?:signed|logged)[ \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)fail(?:ed|ure)|expired)\b",
+        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login|(?:signed|logged)[ \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:fail(?:ed|ure)|unsuccessful)|expired)\b",
         plain,
         re.I,
     ):
