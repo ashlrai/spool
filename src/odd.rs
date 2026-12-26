@@ -357,7 +357,6 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
 fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
     let mut bytes = Vec::new();
     let mut ranges: Vec<Range<usize>> = Vec::with_capacity(valid.len());
-    let mut runs = 0usize;
     let mut packed = HashMap::new();
     for text in valid {
         let text = text.as_ref();
@@ -377,10 +376,9 @@ fn pack<S: AsRef<[u8]>>(valid: Vec<S>) -> (Vec<u8>, Vec<Range<usize>>, usize) {
             }
         }
         packed.insert(key, ranges.len());
-        runs += 1;
         let start = bytes.len();
         bytes.extend_from_slice(text);
         ranges.push(start..bytes.len());
     }
-    (bytes, ranges, runs)
+    (bytes, ranges, packed.len())
 }
