@@ -232,10 +232,7 @@ impl Evidence {
             .chain(self.boost_until)
             .filter(|&end| end > at)
             .min()?;
-        if !account(pool) || !same_pool(pool, &self.pool_sha256) {
-            return None;
-        }
-        Some(end)
+        (account(pool) && same_pool(pool, &self.pool_sha256)).then_some(end)
     }
     fn state(&self, at: u64) -> &str {
         if let Some(c) = &self.claim
