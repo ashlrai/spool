@@ -1721,6 +1721,15 @@ do {
     preconditionFailure("Unexpected error")
 }
 _ = rows([week,credit,unused])
+let hiddenGroup = node("AXGroup")
+let visibleItems = try children(page)
+fields[page]!["AXChildren"] = visibleItems + [hiddenGroup]
+fields[hiddenGroup]!["AXParent"] = page
+fields[hiddenGroup]!["AXChildren"] = nil
+precondition((try? View()) == nil)
+fields[hiddenGroup]!["AXChildren"] = "unread"
+precondition((try? View()) == nil)
+fields[page]!["AXChildren"] = visibleItems
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """
 
