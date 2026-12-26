@@ -352,6 +352,11 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_grok_sign_out_with_an_access_error_is_unknown(self):
+        for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable"):
+            with self.assertRaises(access.Unavailable):
+                access.classify("grok", 0, f"{error}\nYou are not authenticated.")
+
     def test_grok_status_accepts_crlf_line_endings(self):
         for text, expected in [
             ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),
