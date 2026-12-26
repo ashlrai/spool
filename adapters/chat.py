@@ -181,13 +181,22 @@ def messages_or_cursor(found, cursor, moved):
     return found
 
 
+def field(setup, key, pattern, state, clean=None):
+    value = setup.get(key)
+    if not isinstance(value, str):
+        raise Trouble(state)
+    if clean:
+        value = clean(value)
+    if not re.fullmatch(pattern, value):
+        raise Trouble(state)
+    return value
+
+
 class Telegram:
     host, pause = "api.telegram.org", 0
 
     def __init__(self, setup):
-        self.token = setup.get("secret")
-        if not isinstance(self.token, str) or not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", self.token):
-            raise Trouble("bad_secret")
+        self.token = field(setup, "secret", r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", "bad_secret")
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
         self.after = int(setup.get("cursor") or 0)
@@ -268,11 +277,8 @@ class Discord:
     epoch = 1420070400000
 
     def __init__(self, setup):
-        self.person, token = setup.get("person"), setup.get("secret")
-        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{40,120}", token):
-            raise Trouble("bad_secret")
-        if not isinstance(self.person, str) or not re.fullmatch(r"[0-9]{16,20}", self.person):
-            raise Trouble("bad_person")
+        token = field(setup, "secret", r"[A-Za-z0-9._-]{40,120}", "bad_secret")
+        self.person = field(setup, "person", r"[0-9]{16,20}", "bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
         self.after = int(setup.get("cursor") or recent)
@@ -349,11 +355,8 @@ class Slack:
               "channel_not_found": "cannot_reach_you", "ratelimited": "slow_down"}
 
     def __init__(self, setup):
-        self.person, token = setup.get("person"), setup.get("secret")
-        if not isinstance(token, str) or not re.fullmatch(r"xoxb-[A-Za-z0-9-]{20,200}", token):
-            raise Trouble("bad_secret")
-        if not isinstance(self.person, str) or not re.fullmatch(r"[UW][A-Z0-9]{7,23}", self.person):
-            raise Trouble("bad_person")
+        token = field(setup, "secret", r"xoxb-[A-Za-z0-9-]{20,200}", "bad_secret")
+        self.person = field(setup, "person", r"[UW][A-Z0-9]{7,23}", "bad_person")
         self.headers = {"Authorization": "Bearer " + token}
         self.after = setup.get("cursor") or f"{int(time.time()) - 600}.000000"
 
@@ -504,27 +507,14 @@ class Email:
     }
 
     def __init__(self, setup):
-        person, secret = setup.get("person"), setup.get("secret")
-        if not isinstance(person, str):
-            raise Trouble("bad_person")
-        if not isinstance(secret, str):
-            raise Trouble("bad_secret")
-        self.me, self.secret = person.lower(), secret.replace(" ", "")
-        if not re.fullmatch(r"[!-~]+", self.secret):
-            raise Trouble("bad_secret")
-        if not re.fullmatch(r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", self.me):
-            raise Trouble("bad_person")
+        self.me = field(setup, "person", r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", "bad_person", str.lower)
+        self.secret = field(setup, "secret", r"[!-~]+", "bad_secret", lambda s: s.replace(" ", ""))
         name, domain = self.me.split("@")
         hosts = self.known.get(domain, (None, None))
         self.imap, self.smtp = setup.get("imap") or hosts[0], setup.get("smtp") or hosts[1]
         if not self.imap or not self.smtp:
             raise Trouble("unknown_mail_server")
-        tag = setup.get("tag")
-        if not isinstance(tag, str):
-            raise Trouble("bad_person")
-        tag = tag.lower()
-        if not re.fullmatch(r"[a-z0-9]+", tag):
-            raise Trouble("bad_person")
+        tag = field(setup, "tag", r"[a-z0-9]+", "bad_person", str.lower)
         self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
         self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
