@@ -865,6 +865,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(calls, ["  exec  Run"])
 
+    def test_deeply_indented_command_lines_skip_row_matching(self):
+        calls = []
+        real_match = cloud.re.match
+
+        def match(pattern, text, *args, **kw):
+            calls.append(text)
+            return real_match(pattern, text, *args, **kw)
+
+        text = ("Usage: codex [OPTIONS]\nCommands:\n    exec  Run\n"
+                + "        wrapped description\n" * 16)
+        with patch.object(cloud.re, "match", match):
+            _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(calls, ["    exec  Run"])
+
     def test_blank_line_ends_a_command_table(self):
         top = ("Commands:\n  sessions  List sessions\n\n"
                "  cloud  mentioned outside the table\nOptions:\n  -p, --single [prompt]\n")
