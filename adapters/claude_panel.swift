@@ -221,7 +221,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
     guard let label = keys.first(where:{ description == $0 || title == $0 }) else {return nil}
     try check([description,title].filter{!$0.isEmpty}.allSatisfy{$0==label})
     let value = text(bar,"AXValueDescription")
-    let readable = value.count <= 80 && matches(value,#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
+    let readable = value.count <= 80 && matches(value,#"^([0-9]+(?:\.[0-9]+)?%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
         let seen = p
