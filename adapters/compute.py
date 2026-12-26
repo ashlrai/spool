@@ -146,11 +146,11 @@ def mac_idle():
     iokit.IORegistryEntryCreateCFProperty.restype = ref
     iokit.IORegistryEntryCreateCFProperty.argtypes = [UINT, ref, ref, UINT]
     iokit.IOObjectRelease.argtypes = [UINT]
-    key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
-    service = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"IOHIDSystem"))
-    number = None
+    key = service = number = None
     value = c.c_int64()
     try:
+        key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
+        service = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"IOHIDSystem"))
         if not key or not service:
             raise ValueError
         number = iokit.IORegistryEntryCreateCFProperty(service, key, None, 0)

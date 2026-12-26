@@ -589,6 +589,19 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(events.count(("release", 11)), 1)
         self.assertEqual(events.count(("object", 44)), 1)
 
+    def test_mac_idle_releases_the_key_when_iokit_lookup_fails(self):
+        cf = Mock()
+        cf.CFStringCreateWithCString.return_value = 11
+        iokit = Mock()
+        iokit.IOServiceMatching.side_effect = OSError("lookup failed")
+        libraries = {
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation": cf,
+            "/System/Library/Frameworks/IOKit.framework/IOKit": iokit,
+        }
+        with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]):
+            self.assertIsNone(m.optional(m.mac_idle))
+        cf.CFRelease.assert_called_once_with(11)
+
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):
             self.assertIsNone(m.busy((100, 100), last))
