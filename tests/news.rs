@@ -1752,6 +1752,37 @@ fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
 }
 
 #[test]
+fn repeated_improvement_requests_save_the_job_once() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A fix.")]);
+    f.answer(
+        json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":true}]),
+    );
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    let id = read["findings"][0]["id"].as_str().unwrap();
+    let args = [
+        "news", "improve", id, "--mission", "improve.json", "--test-file", "check.py",
+    ];
+    let path = f.root().join(".spool/news.json");
+    let mut writes = 0;
+    for n in 0..11 {
+        // Extra whitespace disappears only when the record is saved.
+        let marked = format!(" {}", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &marked).unwrap();
+        let queued = f.json(&args);
+        assert_eq!(queued["job"]["id"], format!("news-{id}"));
+        if n > 0 {
+            assert_eq!(queued["job"]["duplicate"], true);
+        }
+        let saved = fs::read_to_string(&path).unwrap();
+        writes += usize::from(saved != marked);
+        let news: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(news["findings"][0]["job"], format!("news-{id}"));
+    }
+    assert_eq!(writes, 1);
+}
+
+#[test]
 fn dismissing_a_finding_again_does_not_rewrite_the_news() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v1", "A fix.")]);

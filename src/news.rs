@@ -967,8 +967,10 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
     let job = format!("news-{id}");
     let queued =
         Queue::new(state).improve(&job, pool, &with.mission, &with.test_file, &note, None)?;
-    f.job = Some(job);
-    save(&state.join("news.json"), &news)?;
+    if f.job.as_ref() != Some(&job) {
+        f.job = Some(job);
+        save(&state.join("news.json"), &news)?;
+    }
     Ok(json!({"version":1,"status":"queued","job":queued}))
 }
 
