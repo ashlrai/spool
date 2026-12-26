@@ -199,6 +199,24 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state=state))
             self.assertTrue(0 < sum(read) <= 1 << 16, sum(read))
 
+    def test_a_look_at_a_grown_codex_log_checks_its_metadata_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type": "turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b"still working\n")
+        checked, real = [], Path.lstat
+
+        def counted(target):
+            if target == path:
+                checked.append(target)
+            return real(target)
+
+        with patch.object(Path, "lstat", counted):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(checked, [path])
+
     def test_codex_looks_read_an_unchanged_log_only_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -250,7 +268,7 @@ class CodexTests(unittest.TestCase):
             log.write(b'leted"}\n')
         with patch.object(hosted, "codex_read", wraps=hosted.codex_read) as opened:
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(sum(call.args == (path,) for call in opened.call_args_list), 1)
+        self.assertEqual(sum(call.args[:1] == (path,) for call in opened.call_args_list), 1)
 
     def test_codex_look_reads_an_unfinished_line_again_only_when_it_ends(self):
         path = hosted.codex_log(self.job)

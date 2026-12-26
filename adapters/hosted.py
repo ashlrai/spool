@@ -78,8 +78,9 @@ def codex_stat(path):
     return checked
 
 
-def codex_read(path):
-    checked = codex_stat(path)
+def codex_read(path, checked=None):
+    if checked is None:
+        checked = codex_stat(path)
     file = path.open("rb")
     opened = os.fstat(file.fileno())
     if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino):
@@ -260,7 +261,8 @@ def codex_look(args, job):
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
     try:
-        size = codex_stat(path).st_size
+        checked = codex_stat(path)
+        size = checked.st_size
     except FileNotFoundError:
         raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
     if size == seen:
@@ -269,7 +271,7 @@ def codex_look(args, job):
         at = seen = max(0, size - (1 << 16))
     fresh = data = b""
     if seen < size:
-        with codex_read(path) as log:
+        with codex_read(path, checked) as log:
             log.seek(seen)
             fresh = log.read()
             if LINE_ENDS.search(fresh):
