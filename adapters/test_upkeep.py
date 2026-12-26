@@ -806,6 +806,18 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    def test_pending_recovery_blocks_a_downloaded_app_restart(self):
+        app = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        (app.parent / ".spool-recovery-grok-bot").mkdir()
+        with (
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
+            patch.object(u, "process_images", return_value=[str(app / "Contents/MacOS/main")]),
+            patch.object(u, "restart") as restart,
+        ):
+            row = self.cli("--apply", "--tool", "grok-bot")["grok-bot"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "recovery_required"))
+        restart.assert_not_called()
+
     def test_downloaded_resolves_a_shared_cache_root_once(self):
         self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
