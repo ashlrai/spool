@@ -238,8 +238,15 @@ def inventory(included_only=False):
             entries.append(str(Path(home) / ".local/bin"))
         entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
     env["PATH"] = path = os.pathsep.join(entries)
-    # Windows adds no fallback entry, and which() would search the current directory.
-    binary = shutil.which("devin.exe" if os.name == "nt" else "devin", path=path) if path else None
+    # Absolute candidates prevent Windows which() from searching the current directory.
+    if os.name == "nt":
+        binary = next(
+            (found for entry in entries
+             if (found := shutil.which(str(Path(entry) / "devin.exe"), path=path))),
+            None,
+        )
+    else:
+        binary = shutil.which("devin", path=path) if path else None
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
     require(Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe")))

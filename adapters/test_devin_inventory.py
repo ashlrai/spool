@@ -1508,6 +1508,20 @@ class DevinCommandTests(unittest.TestCase):
             self.assertEqual(str(stopped.exception), message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_windows_lookup_uses_an_absolute_candidate(self):
+        def lookup(command, path):
+            self.assertEqual(command, str(self.binary))
+            return str(self.binary)
+
+        with (
+            patch.object(devin.os, "name", "nt"),
+            patch.object(devin, "Path", type(self.home)),
+            patch("shutil.which", side_effect=lookup) as which,
+        ):
+            report, _ = devin.inventory()
+        self.assertEqual(report["plan"], "max")
+        which.assert_called_once_with(str(self.binary), path=str(self.home))
+
     def test_inventory_rejects_missing_or_relative_systemroot_on_windows(self):
         for bad in ({}, {"SYSTEMROOT": ""}, {"SYSTEMROOT": "relative"}):
             env = {k: v for k, v in self.ambient.items() if k != "SYSTEMROOT"}
