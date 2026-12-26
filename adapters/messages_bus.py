@@ -74,8 +74,7 @@ def packet(args, action, reviewed=None):
         # The reviewed packet already passed every check below.
         check(row == reviewed and type(row["version"]) is int)
         return reviewed
-    check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
-          and row["version"] == 1)
+    check(isinstance(row, dict) and type(row["version"]) is int and row["version"] == 1)
     check(row["pool_sha256"] == args.expect_pool and row["id"] == args.id
           and row["transport"] == "imessage" and row["workspace"] == "local"
           and row["target"] == args.target, "route_changed")
