@@ -1799,6 +1799,15 @@ class VisibleTests(unittest.TestCase):
                 f"The visible percentage says {shown}, but --percent-{selected} "
                 "was selected. Check --label and the percentage direction, then retry.\n"))
 
+    def test_wrong_kind_of_value_names_the_option_to_use(self):
+        self.read.return_value = b"9%\n"
+        self.observe(error="The visible value is a percentage. Check --label, or use "
+                           "--percent-used or --percent-remaining, then retry.\n")
+        self.read.return_value = b"$45\n"
+        for mode in ("--percent-used", "--percent-remaining"):
+            self.observe([mode], error="The visible value is a dollar amount. Check --label, "
+                                       "or use --limit-cents, then retry.\n")
+
     def test_balance_above_grant_says_to_check_the_limit(self):
         self.read.return_value = b"$500.01\n"
         self.observe(error="The visible balance exceeds --limit-cents. Check the original grant "
@@ -1843,10 +1852,10 @@ class VisibleTests(unittest.TestCase):
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
                        b"$1,2.0\n", b"-$12\n", b"$1.999\n",
-                       b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
+                       b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"101%\n", b"$45\n", b"-0.5%\n"):
+        for result in (b"101%\n", b"-0.5%\n"):
             self.read.return_value = result
             self.observe(["--percent-used"])
 

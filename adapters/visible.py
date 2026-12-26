@@ -490,6 +490,11 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
+    dollars = value.startswith("$")
+    if dollars != (args.limit_cents is not None):
+        shown, use = (("dollar amount", "--limit-cents") if dollars else
+                      ("percentage", "--percent-used or --percent-remaining"))
+        raise _Problem(f"The visible value is a {shown}. Check --label, or use {use}, then retry.")
     if args.limit_cents is not None:
         match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
         require(match)
