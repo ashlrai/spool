@@ -57,7 +57,7 @@ def packet(args, action, reviewed=None):
         cmd.extend(["--expect", args.expect])
     try:
         completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
         raise Hold("engine_unavailable") from None
     check(completed.returncode >= 0, "engine_unavailable")
     check(completed.returncode == 0, "local_hold")

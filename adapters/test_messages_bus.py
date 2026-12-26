@@ -403,6 +403,13 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(runner.call_count, 1)
                     self.assertIn("preview", runner.call_args[0][0])
 
+    def test_interrupted_preview_is_held_as_engine_unavailable(self):
+        with patch.object(bus.subprocess, "run", side_effect=KeyboardInterrupt()) as runner:
+            with self.assertRaisesRegex(bus.Hold, "engine_unavailable"):
+                bus.packet(self.args, "preview")
+        self.assertEqual(runner.call_count, 1)
+        self.assertIn("preview", runner.call_args[0][0])
+
     def test_signal_killed_engine_is_held_as_engine_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
