@@ -698,6 +698,26 @@ class StorageTests(unittest.TestCase):
         self.assertIn("cannot be read (Permission denied)", report["refused"][str(self.work)])
         self.assertIn("check that this cache folder is yours and can be read", report["refused"][str(self.work)])
 
+    def test_an_unreadable_inner_folder_does_not_hide_other_caches(self):
+        closed = self.work / "closed"
+        closed.mkdir()
+        folder = self.target()
+        scandir = os.scandir
+
+        def denied(path):
+            if path == str(closed):
+                raise PermissionError(13, "Permission denied")
+            return scandir(path)
+
+        with patch.object(storage.os, "scandir", denied):
+            report = self.sweep()
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["refused"], {
+            str(closed): "cannot be read (Permission denied), "
+                         "check that this cache folder is yours and can be read"})
+        self.assertEqual(report["kinds"]["caches"]["items"], 1)
+        self.assertTrue(folder.exists())
+
     def test_a_cache_root_named_home_says_to_list_a_smaller_folder(self):
         self.given["CACHES"] = ["~"]
         report = self.sweep("--free", "all")

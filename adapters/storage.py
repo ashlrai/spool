@@ -638,11 +638,10 @@ class Storage:
                     with os.scandir(path) as items:
                         items = list(items)
                 except OSError as error:
-                    if marker in roots:
-                        self.complete = False
-                        self.refused[path] = (
-                            f"cannot be read ({error.strerror}), "
-                            "check that this cache folder is yours and can be read")
+                    self.complete = False
+                    self.refused[path] = (
+                        f"cannot be read ({error.strerror}), "
+                        "check that this cache folder is yours and can be read")
                     continue
                 names = {item.name for item in items}
                 # What is on its way out is Spool's by its name alone. Its tag may be gone already.
