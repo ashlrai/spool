@@ -1014,7 +1014,8 @@ fn missing_repair_file_explains_how_to_recover() {
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
     assert!(
-        error.contains("private.txt") && error.contains("restore the file or correct --write or --context"),
+        error.contains("private.txt")
+            && error.contains("restore the file or correct --write or --context"),
         "{error}"
     );
     assert!(!r.root().join("count").exists());

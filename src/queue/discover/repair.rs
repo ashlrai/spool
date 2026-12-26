@@ -152,10 +152,11 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            let path = root
-                .join(name.as_str())
-                .canonicalize()
-                .with_context(|| format!("invalid repair file {name:?}; restore the file or correct --write or --context"))?;
+            let path = root.join(name.as_str()).canonicalize().with_context(|| {
+                format!(
+                    "invalid repair file {name:?}; restore the file or correct --write or --context"
+                )
+            })?;
             let path = checked_file(
                 &root,
                 state,
