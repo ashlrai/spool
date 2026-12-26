@@ -889,6 +889,44 @@ fn reader_thread_panic_in_a_process_of_its_own() {
 }
 
 #[test]
+fn dropping_a_reader_panic_payload_does_not_print_the_input() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "reader_panic_payload_drop_in_a_process_of_its_own",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.contains("private-payload-text"), "{log}");
+    assert!(log.contains("its message is hidden"), "{log}");
+}
+
+#[test]
+#[ignore]
+fn reader_panic_payload_drop_in_a_process_of_its_own() {
+    struct Payload(Vec<u8>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            let text = std::mem::take(&mut self.0);
+            let _ = std::thread::spawn(move || {
+                panic!("invalid input: {}", String::from_utf8_lossy(&text));
+            })
+            .join();
+        }
+    }
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["private-payload-text".to_string()], |text| {
+            std::panic::panic_any(Payload(text.to_vec()));
+        });
+    });
+    assert!(failed.is_err());
+}
+
+#[test]
 fn copying_an_example_does_not_print_its_private_text() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
