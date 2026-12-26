@@ -2780,3 +2780,28 @@ fn paused_account_replay_reuses_worker_names_across_ledger_probes() {
         "allocated {allocations} worker name strings per ledger probe"
     );
 }
+
+#[test]
+fn outcome_rejects_out_of_range_and_zero_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (id, values) in [
+        ("alias-1", [0, 2, 0, 4]),
+        ("alias-1", [1, 2, 33, 36]),
+        ("checks-2", [6, 0, 1, 2]),
+        ("pause-1", [3, 2, 0, 4]),
+    ] {
+        let case = json!({"version":1,"challenge":id,"values":values});
+        fs::write(root.join("case.json"), case.to_string()).unwrap();
+        invoke(root, &["community", "check", "case.json"], 2);
+    }
+    let source = include_str!("../src/community/cases.rs");
+    let outcome = source
+        .split_once("fn outcome(self, values: Numbers) -> Option<[[u64; 2]; 2]> {")
+        .unwrap()
+        .1
+        .split_once("\n    /// The size whose conditions these numbers meet")
+        .unwrap()
+        .0;
+    assert!(outcome.contains("if !self.covers(values)"), "{outcome}");
+}

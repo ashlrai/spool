@@ -501,6 +501,9 @@ impl Rule {
     /// Closed-form results before and after the change, for all numbers in the
     /// range that fit the setting. They share no code with the engine.
     fn outcome(self, values: Numbers) -> Option<[[u64; 2]; 2]> {
+        if !self.covers(values) {
+            return None;
+        }
         let [a, b, c, d] = values.map(u64::from);
         match self {
             Checks => {
@@ -689,8 +692,7 @@ impl Challenge {
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {
-        if self.rule.covers(values)
-            && let Some((n, results)) = self.rule.expected(values)
+        if let Some((n, results)) = self.rule.expected(values)
             && n == self.n
         {
             let shared_units = self.rule.confirm(values, results)?;
@@ -1222,5 +1224,20 @@ mod tests {
     fn weekly_plan_rejects_inputs_where_b_gets_no_calls() {
         assert_eq!(Weekly.outcome([4, 2, 4, 10]), Some([[1, 0], [1, 1]]));
         assert_eq!(Weekly.expected([4, 2, 4, 10]), None);
+    }
+
+    #[test]
+    fn outcome_rejects_out_of_range_and_zero_inputs() {
+        for (rule, values) in [
+            (Alias, [0, 2, 0, 4]),
+            (Alias, [1, 0, 1, 2]),
+            (Alias, [1, 2, 33, 36]),
+            (Checks, [6, 0, 1, 2]),
+            (Checks, [6, 2, 0, 2]),
+            (Pause, [3, 2, 0, 4]),
+        ] {
+            assert_eq!(rule.outcome(values), None);
+            assert_eq!(rule.expected(values), None);
+        }
     }
 }
