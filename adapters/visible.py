@@ -255,8 +255,9 @@ function run(argv) {
     const app = Application(bundle);
     if (!app.running()) return '';
     function current() {
-        if (!app.windows.length) return null;
-        const win = app.windows[0];
+        const windows = app.windows;
+        if (!windows.length) return null;
+        const win = windows[0];
         const tab = chrome ? win.activeTab : win.currentTab;
         if (!tab) return null;
         const url = tab.url();

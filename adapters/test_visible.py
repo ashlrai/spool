@@ -1194,6 +1194,21 @@ if (read(chat, "https://claude.ai/chat/1") !== "") process.exit(5);
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 
+    def test_window_list_is_read_once_per_focus_check(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+let reads = 0;
+const tab = {url:() => "https://claude.ai/new", index:() => 1};
+const Application = () => ({running:() => true,
+    get windows() { reads++; return [{currentTab:tab, id:() => 7}]; },
+    doJavaScript:() => '{"rows":[["This week"]],"accounts":[]}'});
+BODY
+if (run(["safari", URLS]) !== '[["This week"]]') process.exit(1);
+if (reads !== 2) process.exit(2);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
     def test_frontmost_browser_without_windows_returns_empty(self):
         harness = r"""
 const ObjC = {import() {}, unwrap:x => x};
