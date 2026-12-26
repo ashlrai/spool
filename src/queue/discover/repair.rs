@@ -219,7 +219,10 @@ impl Options {
                 if enabled.is_empty() {
                     anyhow::bail!("{problem}; no enabled resources in the pool");
                 }
-                anyhow::bail!("{problem}; choose an enabled resource: {}", enabled.join(", "));
+                anyhow::bail!(
+                    "{problem}; choose an enabled resource: {}",
+                    enabled.join(", ")
+                );
             };
             if r.disabled {
                 if enabled.is_empty() {
