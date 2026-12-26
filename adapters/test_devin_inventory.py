@@ -196,6 +196,18 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\x1b[32mLogged in\x1b[0m\nPlan: Max"), "max")
             self.assertEqual(cleanup.call_count, 1)
 
+    def test_plain_plan_does_not_scan_once_per_terminal_control(self):
+        class Counted(str):
+            def __contains__(self, item):
+                if item in "\x1b\x9b\x9d\x90\x98\x9e\x9f":
+                    self.control_reads += 1
+                return super().__contains__(item)
+
+        text = Counted("Logged in\nPlan: Max\n")
+        text.control_reads = 0
+        self.assertEqual(devin.parse_plan(text), "max")
+        self.assertLessEqual(text.control_reads, 1)
+
     def test_plan_accepts_checkmarked_plan_lines(self):
         colored = "\x1b[32m✓\x1b[0m Logged in\n\x1b[32m✓\x1b[0m Plan: Max\n"
         self.assertEqual(devin.parse_plan(colored), "max")

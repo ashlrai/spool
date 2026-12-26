@@ -30,6 +30,7 @@ TIMEOUT_MESSAGE = (
 )
 DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
+CONTROL = re.compile(r"[\x1b\x9b\x9d\x90\x98\x9e\x9f]")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
@@ -60,7 +61,7 @@ def require(ok, message="Devin inventory unavailable"):
 
 def parse_plan(text):
     plain = text
-    if any(char in text for char in "\x1b\x9b\x9d\x90\x98\x9e\x9f"):
+    if CONTROL.search(text):
         plain = re.sub(
             r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|$)|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|(?=\x1b)|$)|\x1b[ -/]*[@-~]",
             "",
