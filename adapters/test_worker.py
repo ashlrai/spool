@@ -1753,8 +1753,9 @@ print("You are not authenticated.")
     @unittest.skipIf(worker.WINDOWS, "a stand-in for Ollama needs a shebang")
     def test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too(self):
         self.fake_cli("ollama", f"""
-import json, os, sys
+import json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
 assert sys.argv[1:] == ["serve"] and "TMPDIR" not in os.environ
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
