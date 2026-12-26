@@ -101,7 +101,9 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
 
 
 def visible(text):
-    return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or unicodedata.category(c)[0] != "C")
+    categories = {}
+    return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or
+                   (categories[c] if c in categories else categories.setdefault(c, unicodedata.category(c)))[0] != "C")
 
 
 def start(*argv, **options):

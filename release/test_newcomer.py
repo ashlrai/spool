@@ -983,6 +983,13 @@ class MainTests(unittest.TestCase):
         self.assertIn(f"It took more than {newcomer.SECONDS} seconds.", log)
         self.assertIn("Check the command and output above for the cause of the delay, then run try again.", log)
 
+    def test_repeated_unicode_characters_need_one_category_lookup_each(self):
+        text = "é界\u202e" * 1000
+        with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:
+            self.assertEqual(newcomer.visible(text), "é界" * 1000)
+        self.assertEqual(category.call_count, 3)
+        self.assertEqual({call.args[0] for call in category.call_args_list}, set(text))
+
     def test_plain_output_needs_no_unicode_category_lookups(self):
         plain = "plain output " * 1000
         with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:
