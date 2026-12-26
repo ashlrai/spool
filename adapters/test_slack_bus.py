@@ -164,6 +164,32 @@ class SlackTests(unittest.TestCase):
                 bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual(pages, [])
 
+    def test_messages_from_another_source_or_user_team_hold_the_page(self):
+        root, answer = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        for key in ("source_team", "user_team"):
+            for rows in (
+                [dict(ts=root, text=BODY, **{key: "T9999999999"}),
+                 dict(ts=answer, thread_ts=root, text="answer")],
+                [dict(ts=root, text=BODY),
+                 dict(ts=answer, thread_ts=root, text="answer", **{key: "T9999999999"})],
+            ):
+                pages = []
+
+                def call(action, msg, digest=None, data=None, pages=pages):
+                    if action == "thread":
+                        return packet
+                    pages.append(data)
+                    return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+                with self.subTest(key=key, parent=key in rows[0]), \
+                        patch.object(bus, "connected", return_value=USER), \
+                        patch.object(bus, "api", return_value={"messages": rows}):
+                    with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                        bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+                self.assertEqual(pages, [])
+
     def test_an_edited_parent_from_another_author_does_not_block_the_thread(self):
         parent, posted, answer = ("1700000000.00000" + n for n in "123")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=posted, thread=parent,
