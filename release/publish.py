@@ -551,26 +551,23 @@ def entry(tag, before):
     return (written(before, changes) or changelog.titles(changes, before, tag)).strip()
 
 
-def read_workers():
+def source(file, read=Path.read_bytes):
     try:
-        return (ROOT / WORKERS).read_text(encoding="utf-8")
+        return read(ROOT / file)
     except OSError as error:
         detail = error.strerror or error
-        raise ReleaseError(f"Cannot read {WORKERS}: {detail}. Restore it, then run this again.") from error
+        raise ReleaseError(f"Cannot read {file}: {detail}. Restore it, then run this again.") from error
+
+
+def read_workers():
+    return source(WORKERS, lambda path: path.read_text(encoding="utf-8"))
 
 
 def unlisted(known=None):
     """What goes out now and later versions would not know, for each list."""
     if known is None:
         known = read_workers()
-    sent = {}
-    for name, file in SENT.items():
-        try:
-            data = (ROOT / file).read_bytes()
-        except OSError as error:
-            detail = error.strerror or error
-            raise ReleaseError(f"Cannot read {file}: {detail}. Restore it, then run this again.") from error
-        sent[name] = hashlib.sha256(data).hexdigest()
+    sent = {name: hashlib.sha256(source(file)).hexdigest() for name, file in SENT.items()}
 
     def listed(name):
         found = re.search(rf"const {name}: &\[&str\] = &\[(.*?)\];", known, re.S)
