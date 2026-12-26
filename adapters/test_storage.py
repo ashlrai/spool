@@ -676,6 +676,32 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.os.path, "realpath", meanwhile):
             self.assertEqual(list(told.caches(models)), [])
 
+    def test_a_cache_entry_that_vanishes_when_inspected_hides_no_other(self):
+        folder = self.target()
+        scandir = os.scandir
+
+        class Entry:
+            name = "gone"
+            path = str(self.work / name)
+
+            def is_dir(self, **more):
+                raise FileNotFoundError(self.path)
+
+        def entries(path):
+            if path != str(self.work):
+                return scandir(path)
+
+            def reading():
+                yield Entry()
+                with scandir(path) as items:
+                    yield from items
+            return contextlib.closing(reading())
+
+        models = storage.argparse.Namespace(found={})
+        with self.later(24), patch.object(storage.os, "scandir", entries):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual([row.path for row in rows], [str(folder)])
+
     def test_a_folder_that_vanishes_as_it_is_listed_hides_no_other(self):
         keep, gone = self.temp / "spool-keep", self.temp / "spool-gone"
         keep.mkdir()

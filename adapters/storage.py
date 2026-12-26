@@ -689,13 +689,14 @@ class Storage:
                     if row and (row.idle or self.open is None or row.bytes < 10 * MB):
                         continue
                 for item in items:
-                    if item.name != ".git" and item.is_dir(follow_symlinks=False):
-                        try:
-                            info = os.lstat(item.path)
-                        except OSError:
-                            continue  # A build took it away since it was listed.
-                        if ours(info) and info.st_dev == disk and os.path.normcase(item.path) not in model_paths:
-                            stack.append((item.path, inside))
+                    try:
+                        if item.name == ".git" or not item.is_dir(follow_symlinks=False):
+                            continue
+                        info = os.lstat(item.path)
+                    except OSError:
+                        continue  # A build took it away since it was listed.
+                    if ours(info) and info.st_dev == disk and os.path.normcase(item.path) not in model_paths:
+                        stack.append((item.path, inside))
         return found.values()
 
     def leftovers(self):
