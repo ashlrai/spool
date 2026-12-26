@@ -374,7 +374,7 @@ class Models:
                         more = sum(layers[digest] for digest in missing)
                         row = owner.get(max(layers, key=layers.get))
                     except (OSError, KeyError, TypeError, ValueError):
-                        self.refused["~/.ollama"] = "keeps its models in a way that Spool does not know"
+                        self.refused[folder or "~/.ollama"] = "keeps its models in a way that Spool does not know"
                         continue
                     if not row:
                         row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)

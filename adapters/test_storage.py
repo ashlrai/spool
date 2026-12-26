@@ -1553,6 +1553,13 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(models.found), 40)
         self.assertLessEqual(hashes[id(digests[0])], 8)
 
+    def test_a_malformed_ollama_store_is_reported_where_it_lies(self):
+        self.given["OLLAMA"] = [[11435, "~/kept"]]
+        self.file(self.home / "kept/manifests/registry.ollama.ai/library/broken/latest", b"")
+        report = self.sweep("--free", 0)
+        self.assertEqual(report["refused"], {
+            "~/kept": "keeps its models in a way that Spool does not know"})
+
     def test_an_empty_ollama_store_only_asks_for_tags(self):
         self.given["OLLAMA"] = [[11435, str(self.root / "models")]]
         with patch.object(storage, "ask", return_value=[]) as asked:
