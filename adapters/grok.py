@@ -394,6 +394,8 @@ def exchange(path):
             content_type = response.getheader("Content-Type", "")
             require("," not in content_type)
             require(content_type.split(";")[0].strip().lower() == "application/json")
+            length = response.getheader("Content-Length", None)
+            require(length is None or re.fullmatch(r"[0-9]+", length.strip()))
             size = response.length
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
