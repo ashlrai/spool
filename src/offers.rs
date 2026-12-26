@@ -110,10 +110,9 @@ impl Panel {
         self.weekly_expires_at.is_some_and(|end| {
             // A near natural reset takes precedence if there is time to
             // use a fresh week before this offer will lapse.
-            let imminent = end.saturating_sub(at) <= FINAL_WINDOW;
             end > at.saturating_add(25)
                 && self.remaining_bps < 10000
-                && (self.remaining_bps == 0 || imminent)
+                && (self.remaining_bps == 0 || end.saturating_sub(at) <= FINAL_WINDOW)
                 && (self.reset_at > at.saturating_add(300) || self.reset_at >= end)
         })
     }
