@@ -529,6 +529,19 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--map", "5h=../../" + PRIVATE)
         self.assertEqual(glm_usage.parse_arguments.cache_info().currsize, 0)
 
+    def test_cached_mapping_cannot_redirect_a_later_observation(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        args = ("--map", "5h=short")
+        _, mappings = glm_usage.parse_arguments(args)
+        with self.assertRaises(TypeError):
+            mappings["5h"] = "another-job"
+        self.invoke(
+            envelope(SHORT),
+            *args,
+            expected={"short": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+
     def test_rejected_map_preserves_cached_valid_arguments(self):
         glm_usage.parse_arguments.cache_clear()
         self.addCleanup(glm_usage.parse_arguments.cache_clear)

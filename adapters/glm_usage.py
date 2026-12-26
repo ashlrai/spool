@@ -27,6 +27,7 @@ import socket
 import stat
 import sys
 import time
+from types import MappingProxyType
 
 
 if not globals().get("READY"):
@@ -321,7 +322,7 @@ def parse_arguments(argv):
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
-    return args, mappings
+    return args, MappingProxyType(mappings)
 
 
 parse_arguments = lru_cache(maxsize=8)(parse_arguments)
