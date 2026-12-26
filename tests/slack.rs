@@ -184,6 +184,23 @@ fn an_invalid_slack_sender_explains_where_to_find_it() {
 }
 
 #[test]
+fn an_invalid_reconcile_sender_points_to_the_pending_check() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!(
+            "reconcile --sender C0000000000 --expect {} --timestamp 1800000000.000100",
+            f.digest
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("check --pending"), "{error}");
+    f.unclaimed();
+}
+
+#[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
     let f = Fixture::setup();
     for action in [

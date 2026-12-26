@@ -117,7 +117,12 @@ impl Action {
         };
         ensure!(
             delivery::slack(&review.sender, b"UW"),
-            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID check"
+            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID check{}",
+            if matches!(self, Self::Reconcile { .. }) {
+                " --pending"
+            } else {
+                ""
+            }
         );
         ensure!(
             delivery::digest_ok(&review.expect),
