@@ -840,6 +840,8 @@ def deliver(link, row, ended):
             # Parts that already arrived are not sent again.
             text = e.rest or text
         except STRANGE:
+            if not row.get("typing"):
+                say(event="trouble", state="unexpected_reply")
             return None
     return None
 

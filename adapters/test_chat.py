@@ -737,6 +737,17 @@ class ChatTests(unittest.TestCase):
             chat.deliver(fake, row, Never())
             self.assertEqual(fake.tries, tries, states)
 
+    def test_an_unexpected_answer_to_a_reply_is_reported(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        wire, on = through((200, dict(ok=True)))
+        bot = chat.Telegram(TELEGRAM)
+        with on, patch.object(chat, "say") as said:
+            chat.deliver(bot, dict(chat="70", text="hi"), Never())
+        said.assert_called_once_with(event="trouble", state="unexpected_reply")
+
     def test_a_reply_still_refused_after_the_last_retry_is_reported(self):
         class Waiting:
             def __init__(self):
