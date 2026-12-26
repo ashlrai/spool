@@ -892,6 +892,20 @@ class PersonTests(unittest.TestCase):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])
 
+    def test_a_file_that_cannot_be_copied_out_keeps_the_other_steps(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        real_start = newcomer.start
+
+        def no_copy(*argv, **options):
+            if argv[:2] == ("docker", "cp"):
+                return 1, "", "no space left on device\n"
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", no_copy):
+            failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["version", "origin"])
+        self.assertIn("no space left on device", failed["origin"])
+
     def test_the_same_bytes_put_there_again_are_a_change(self):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
         self.assertEqual(list(self.tried()), ["again"])

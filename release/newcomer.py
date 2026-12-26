@@ -169,7 +169,9 @@ class Person:
     def verify(self, path):
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
-            need("docker", "cp", f"{self.container}:{path}", copy)
+            code, out, log = start("docker", "cp", f"{self.container}:{path}", copy)
+            if code:
+                return code, out, log
             path = copy
         return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
