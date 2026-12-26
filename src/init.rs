@@ -491,6 +491,7 @@ pub(crate) fn cd(root: &Path) -> String {
         }
         Some(name) if name.bytes().all(safe) => format!("cd {name}"),
         _ if cfg!(windows) => format!("Set-Location -LiteralPath {}", quoted(near)),
+        _ if !near.is_absolute() => format!("cd {}", quoted(&Path::new(".").join(near))),
         _ => format!("cd {}", quoted(near)),
     }
 }

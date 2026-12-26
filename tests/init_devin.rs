@@ -687,6 +687,41 @@ fn printed_cd_survives_cdpath_set_after_init() {
 
 #[cfg(unix)]
 #[test]
+fn printed_cd_prefixes_a_quoted_relative_kit_against_cdpath() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let other = home.join("other");
+    fs::create_dir_all(other.join("my kit")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["init", "my kit"])
+        .current_dir(&home)
+        .env_remove("CDPATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let kit: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cd = kit["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{cd} && pwd -P")])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cd}: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        home.join("my kit").to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
