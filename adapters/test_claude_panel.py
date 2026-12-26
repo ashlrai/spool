@@ -1273,6 +1273,14 @@ func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
     return (try? View(at:UsageSite.claude.urls[0]))?.rows.sorted { $0[0] > $1[0] }
 }
+var resetChecks = 0
+let resetCandidates = Array(repeating:"Unrelated label",count:100) + ["Resets Friday 6:00 PM"]
+let foundResets = resetLabels(resetCandidates) { value, pattern in
+    resetChecks += 1
+    return matches(value,pattern)
+}
+precondition(foundResets == ["Resets Friday 6:00 PM"] && resetChecks == 1)
+precondition(resetLabels(["Resets tomorrow", "Resets at 9:08 AM"]) == ["Resets at 9:08 AM"])
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
 let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]

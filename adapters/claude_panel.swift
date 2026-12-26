@@ -196,6 +196,12 @@ func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]], skippin
     throw PanelError.unavailable
 }
 
+func resetLabels(_ labels: [String], matching: (String, String) -> Bool = matches) -> [String] {
+    labels.filter {
+        $0.hasPrefix("Resets ") && matching($0,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#)
+    }
+}
+
 func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]]) throws -> [String]? {
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
     let description=text(bar,"AXDescription")
@@ -211,9 +217,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
         let scope=try inside(p,grouped,skipping:seen)
         // Past its own card, a reset can belong to another meter.
         if scope.contains(where:{role($0)=="AXLevelIndicator"}) {break}
-        let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
-            matches($0,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#)
-        }
+        let resets=resetLabels(scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")})
         if !resets.isEmpty {reset=try only(resets)}
     }
     // offers.py accepts a blank only for Duet, which is separate from the week.
