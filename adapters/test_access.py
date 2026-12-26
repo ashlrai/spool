@@ -1002,6 +1002,26 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
 
+    def test_macos_status_reuses_the_environment_home(self):
+        def popen(*args, **kwargs):
+            return Mock(returncode=1, wait=Mock(return_value=1),
+                        stdout=io.BytesIO(b"Not logged in"))
+
+        with patch.object(access, "MAC", True), \
+                patch.object(access, "WINDOWS", False), \
+                patch.object(Path, "home", return_value=self.root) as home, \
+                patch.object(access.subprocess, "Popen", side_effect=popen) as start:
+            for _ in range(20):
+                self.assertEqual(
+                    access.run(self.root, "codex", ("login", "status"), self.root,
+                               time.monotonic() + 2),
+                    (1, "Not logged in"))
+        self.assertEqual(home.call_count, 20)
+        self.assertEqual(start.call_count, 20)
+        for call in start.call_args_list:
+            self.assertEqual(call.kwargs["env"]["HOME"], str(self.root))
+            self.assertIn("PROFILE=" + os.path.realpath(self.root), call.args[0])
+
     def test_macos_probes_allow_writes_only_in_their_scratch_folder(self):
         for args in (("--version",), ("login", "status")):
             fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE"))

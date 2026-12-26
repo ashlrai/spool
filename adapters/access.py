@@ -213,7 +213,7 @@ def run(exe, tool, args, folder, deadline):
         # its current sign-in with Google. Help probes stay offline.
         if not (tool == "agy" and status):
             rule += " (deny network*)"
-        profile = Path.home()
+        profile = Path(env["HOME"]) if status and "HOME" in env else Path.home()
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
         argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile),
