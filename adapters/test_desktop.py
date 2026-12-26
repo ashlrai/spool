@@ -1104,6 +1104,30 @@ class IncludedTests(unittest.TestCase):
             "Run again with it open and readable.\n",
         )
 
+    def test_stdin_reader_failure_does_not_reach_error_output(self):
+        class RejectingInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+
+            def read(self, _limit):
+                raise desktop.Failure(PRIVATE)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", RejectingInput()),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
     def test_unreadable_stdin_is_named(self):
         class BrokenInput:
             def read(self, _limit=-1):

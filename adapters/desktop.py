@@ -326,19 +326,18 @@ def main(argv):
                     reader = threading.Thread(target=read_stdin, daemon=True)
                     reader.start()
                     reader.join(15)
-                    if reader.is_alive():
-                        raise Failure(
-                            "No reading. Standard input did not finish within 15 seconds. "
-                            "Close it after the included balance shown in --demo."
-                        )
-                    if error[0] is not None:
+                    timed_out = reader.is_alive()
+                    if not timed_out and error[0] is not None:
                         raise error[0]
-                except Failure:
-                    raise
                 except (AttributeError, OSError, ValueError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
+                    )
+                if timed_out:
+                    raise Failure(
+                        "No reading. Standard input did not finish within 15 seconds. "
+                        "Close it after the included balance shown in --demo."
                     )
                 if len(raw) > MAX_BYTES:
                     raise Failure(
