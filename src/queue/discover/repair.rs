@@ -287,7 +287,7 @@ impl Options {
             );
         }
         let mut files = self.write.clone();
-        files.extend(self.context);
+        files.extend(self.context.iter().cloned());
         let exe_arg = self.verify[0].as_str();
         let exe_is_path = exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..");
         let exe = if exe_is_path {
@@ -375,6 +375,14 @@ impl Options {
             ensure!(
                 root.join(name).metadata()?.nlink() == 1,
                 "repair writable file {name:?} has multiple hard links; replace it with an independent copy before retrying"
+            );
+        }
+        #[cfg(unix)]
+        for name in &self.context {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                root.join(name).metadata()?.nlink() == 1,
+                "repair context file {name:?} has multiple hard links; replace it with an independent copy before retrying"
             );
         }
         let mut unpinned = BTreeSet::new();

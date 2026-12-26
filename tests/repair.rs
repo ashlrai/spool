@@ -814,6 +814,23 @@ fn duplicate_repair_file_hard_links_are_refused_before_checking() {
 
 #[test]
 #[cfg(unix)]
+fn context_file_hard_linked_outside_root_is_refused_before_checking() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    fs::hard_link(&outside, r.root().join("notes.txt")).unwrap();
+    let refused = r.repair(&["--context", "notes.txt"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("notes.txt") && error.contains("hard links"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
 fn writable_file_with_another_hard_link_is_refused_before_checking() {
     let r = Repo::new();
     fs::hard_link(r.root().join("src/quota.py"), r.root().join("alias.txt")).unwrap();
