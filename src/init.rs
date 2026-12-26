@@ -124,7 +124,8 @@ try:
             if not chunk or not expected.startswith(chunk, offset):
                 raise SystemExit(1)
             offset += len(chunk)
-        if os.fstat(fd).st_size != len(expected):
+        info = os.fstat(fd)
+        if info.st_nlink != 1 or info.st_size != len(expected):
             raise SystemExit(1)
     finally:
         os.close(fd)
