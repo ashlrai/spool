@@ -156,7 +156,7 @@ def publish(folder, name, payload, previous, guard):
         except BaseException:
             # Even Ctrl-C must not leave an unverified worker in place.
             current = lookup(folder, name)
-            if current and stamp(current) == staged[0]:
+            if current and identity(current) == staged[0][:2]:
                 move(folder, name, stage, swap)
                 os.fsync(folder)
             raise
