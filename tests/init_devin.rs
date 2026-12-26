@@ -737,7 +737,10 @@ fn one_attempt_reports_every_invalid_peer_entry() {
             "empty4@9000=",
             "missing model for peer empty4; use --peer empty4@9000=MODEL",
         ),
-        ("dup=reader:cloud", "--peer dup: choose a local Ollama model"),
+        (
+            "dup=reader:cloud",
+            "--peer dup: choose a local Ollama model",
+        ),
         ("dup=reader", "duplicate SSH alias dup;"),
         ("DUP@8000=reader", "duplicate SSH alias DUP;"),
         ("abs=/models/reader", "--peer abs: an absolute model path"),
