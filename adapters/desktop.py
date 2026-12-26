@@ -416,6 +416,7 @@ def main(argv):
         if output is None:
             output = json.dumps(result, separators=(",", ":"))
         try:
+            require(sys.stdout is not None)
             print(output, flush=True)
         except (OSError, ValueError):
             raise Failure(
