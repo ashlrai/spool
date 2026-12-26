@@ -61,6 +61,11 @@ class Service(BaseHTTPRequestHandler):
             if self.command != "HEAD":
                 self.wfile.write(data)
             return
+        if self.path == "/no-content":
+            self.send_response(204)
+            self.send_header("Content-Length", "5")
+            self.end_headers()
+            return
         if self.path == "/lengths":
             self.send_response(200)
             self.send_header("Content-Length", "5")
@@ -938,6 +943,11 @@ class VaultTests(unittest.TestCase):
         self.assertIn("the service sent an answer whose length was not clear", error)
         self.assertIn("send one correct Content-Length or use chunked transfer encoding alone", error)
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
+
+    def test_a_204_answer_does_not_send_a_body_length(self):
+        reply = self.ask(f"/{self.host}/no-content", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (204, b""))
+        self.assertIsNone(reply.headers["Content-Length"])
 
     def test_an_empty_answer_with_repeated_body_length_sends_one_length(self):
         reply = self.ask(f"/{self.host}/same-lengths", "HEAD", Authorization=TICKET)
