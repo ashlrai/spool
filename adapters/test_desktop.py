@@ -767,6 +767,21 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_deeply_nested_stdin_is_named(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"[]"))),
+            patch("desktop.json.loads", side_effect=RecursionError),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. The input JSON is nested too deeply. Compare it with --demo.\n",
+        )
+
     def test_unwritable_stdout_is_named(self):
         class BlockedOutput:
             def write(self, text):

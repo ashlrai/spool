@@ -298,6 +298,10 @@ def main(argv):
                     )
                 try:
                     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                except RecursionError:
+                    raise Failure(
+                        "No reading. The input JSON is nested too deeply. Compare it with --demo."
+                    )
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     raise Failure(
                         "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
