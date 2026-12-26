@@ -200,11 +200,23 @@ def wait_for_the_rest(status, ours):
 
 def on_linux(folders, program, local=False):
     # An earlier command could have left a bwrap of its own where PATH looks.
-    path = [os.path.realpath(place) for place in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep)) if place]
-    path = [(Path(place), Path(os.path.realpath(os.path.join(place, "bwrap")))) for place in dict.fromkeys(path)]
-    path = [str(place) for place, target in path if not any(
-        place.is_relative_to(folder) or target.is_relative_to(folder) for folder in folders)]
-    bwrap = path and shutil.which("bwrap", path=os.pathsep.join(path))
+    bwrap, seen = None, set()
+    for place in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep)):
+        if not place:
+            continue
+        place = os.path.realpath(place)
+        if place in seen:
+            continue
+        seen.add(place)
+        resolved = Path(place)
+        if any(resolved.is_relative_to(folder) for folder in folders):
+            continue
+        found = shutil.which("bwrap", path=place)
+        if found:
+            target = Path(os.path.realpath(os.path.join(place, "bwrap")))
+            if not any(target.is_relative_to(folder) for folder in folders):
+                bwrap = found
+                break
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in; install bubblewrap or add its folder outside those folders to PATH")
     status, ours = os.pipe()
