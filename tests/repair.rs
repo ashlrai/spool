@@ -902,6 +902,22 @@ fn one_refusal_names_all_unknown_repair_resources() {
 }
 
 #[test]
+fn one_refusal_names_all_duplicate_repair_resources() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    pool["resources"]["backup"] = pool["resources"]["rule"].clone();
+    r.write("pool.json", &pool.to_string());
+    let refused = r.repair(&["--resource", "backup,rule,backup", "--resource", "rule"], 2);
+    let error = refused["error"].as_str().unwrap();
+    for id in ["backup", "rule"] {
+        assert_eq!(error.matches(id).count(), 1, "{error}");
+    }
+    assert_eq!(error.matches("list each resource once").count(), 1);
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn bad_repair_resource_is_named_before_checking() {
     let r = Repo::new();
     let unknown = r.repair(&["--resource", "ghost"], 2);

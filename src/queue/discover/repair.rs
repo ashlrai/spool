@@ -200,11 +200,12 @@ impl Options {
             .collect();
         enabled.sort();
         let mut resources = BTreeSet::new();
+        let mut duplicate_resources = BTreeSet::new();
         for key in &self.resource {
-            ensure!(
-                resources.insert(key),
-                "duplicate repair resource {key:?}; list each resource once"
-            );
+            if !resources.insert(key) {
+                duplicate_resources.insert(key);
+                continue;
+            }
             let Some(r) = pool.resources.get(key) else {
                 let unknown: BTreeSet<_> = self
                     .resource
@@ -236,6 +237,16 @@ impl Options {
                 );
             }
         }
+        if duplicate_resources.len() == 1 {
+            anyhow::bail!(
+                "duplicate repair resource {:?}; list each resource once",
+                duplicate_resources.first().unwrap()
+            );
+        }
+        ensure!(
+            duplicate_resources.is_empty(),
+            "duplicate repair resources {duplicate_resources:?}; list each resource once"
+        );
         let least = pool
             .actions
             .values()
