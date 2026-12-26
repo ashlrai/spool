@@ -1570,6 +1570,14 @@ class VisibleTests(unittest.TestCase):
                 visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
 
+    def test_nonprintable_account_names_are_rejected_before_reading(self):
+        for account in ("\tSample Org", "Sample\nOrg", "Sample Org\r"):
+            with self.assertRaisesRegex(
+                    ValueError,
+                    "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"):
+                visible.capture_dashboard("chrome", "openai", account)
+        self.spawn.assert_not_called()
+
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',

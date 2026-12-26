@@ -441,7 +441,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
     extra = []
     if account is not None:
-        name = " ".join(account.split()) if isinstance(account, str) else ""
+        name = " ".join(account.split()) if isinstance(account, str) and account.isprintable() else ""
         if not (0 < len(name) <= 128 and name.isprintable()):
             raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
         extra.append(name)
