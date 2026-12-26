@@ -1014,6 +1014,21 @@ class DevinCommandTests(unittest.TestCase):
                 ],
             )
 
+    def test_similarly_named_help_options_do_not_enable_process_model(self):
+        self.modern = False
+        real = self.command
+        for option in ("--process-models", "--process-model-old"):
+            def cli(argv, **options):
+                if argv[1:] == ["--help"]:
+                    options["stdout"].write(option.encode())
+                    return subprocess.CompletedProcess(argv, 0)
+                return real(argv, **options)
+
+            with self.subTest(option=option), patch("subprocess.run", side_effect=cli):
+                report, modern = devin.inventory()
+            self.assertFalse(modern)
+            self.assertEqual(report["plan"], "max")
+
     def test_help_ending_in_an_error_still_shows_its_features(self):
         real = self.command
 

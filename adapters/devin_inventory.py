@@ -317,7 +317,7 @@ def inventory(included_only=False):
                     )
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
-        modern = "--process-model" in call("--help", stderr=True)
+        modern = bool(re.search(r"(?<![\w-])--process-model(?![\w-])", call("--help", stderr=True)))
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
