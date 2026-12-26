@@ -476,7 +476,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[2].startswith("Resets "))
+                require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
                 require(match and Fraction(match[1] + (match[2] or "")) <= 100)
         if source == "claude":
