@@ -519,6 +519,20 @@ class ComputeTests(unittest.TestCase):
         raw = Profile("Other: value\n" * 1000 + "Model Name: MacBook Pro\u2028Chip: Apple M5 Max\n")
         self.assertEqual(m.mac_profile(raw), {"Model Name": "MacBook Pro", "Chip": "Apple M5 Max"})
 
+    def test_mac_profile_stops_scanning_once_model_and_chip_are_found(self):
+        scanned = []
+        real = m.re.finditer
+
+        def counted(pattern, text):
+            for match in real(pattern, text):
+                scanned.append(match.group())
+                yield match
+
+        raw = "Model Name: MacBook Pro\nChip: Apple M5 Max\n" + "Other: value\n" * 100
+        with patch.object(m.re, "finditer", counted):
+            self.assertEqual(m.mac_profile(raw), {"Model Name": "MacBook Pro", "Chip": "Apple M5 Max"})
+        self.assertEqual(scanned, ["Model Name: MacBook Pro", "Chip: Apple M5 Max"])
+
     def test_mac_identity_skips_sysctl_when_profile_names_model_and_chip(self):
         calls = []
 
