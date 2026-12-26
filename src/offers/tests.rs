@@ -1784,6 +1784,22 @@ fn reserve_waits_for_an_active_reset_hold_to_end() {
 }
 
 #[test]
+fn touch_explains_when_the_marker_cannot_be_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = touch(&state).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check reset marker path {}; check the state directory and retry",
+            state.join(OWN).display()
+        )
+    );
+}
+
+#[test]
 fn touch_reports_a_missing_state_directory() {
     let d = tempfile::tempdir().unwrap();
     let state = d.path().join("missing");

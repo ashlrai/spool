@@ -145,7 +145,12 @@ fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
 
 fn touch(state: &Path) -> Result<()> {
     let path = state.join(OWN);
-    if let Some(m) = meta(&path)? {
+    if let Some(m) = meta(&path).with_context(|| {
+        format!(
+            "could not check reset marker path {}; check the state directory and retry",
+            path.display()
+        )
+    })? {
         if marker_age_of(&m).is_some_and(|ago| ago < 3_600) {
             return Ok(());
         }
