@@ -483,14 +483,13 @@ impl News {
             "version":1, "checked_at":self.checked_at,
             "sources":listed.iter().map(|s| {
                 let feed = self.sources.get(s.id);
-                let mut rows: Vec<_> = self.entries.values().filter(|e| e.source == s.id).collect();
-                rows.sort_by_key(|e| std::cmp::Reverse(e.age()));
+                let rows = self.entries.values().filter(|e| e.source == s.id);
                 json!({
                     "id":s.id, "name":s.name, "used":mine.contains(s.id),
                     "url":feed.map(|f| &f.url), "read_at":feed.map(|f| f.read_at),
                     "failing":feed.is_some_and(|f| f.failing),
-                    "unread":rows.iter().filter(|e| e.text.is_some()).count(),
-                    "latest":rows.first().map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
+                    "unread":rows.clone().filter(|e| e.text.is_some()).count(),
+                    "latest":rows.min_by_key(|e| std::cmp::Reverse(e.age())).map(|e| json!({"title":e.title,"at":e.at,"url":e.url})),
                 })
             }).collect::<Vec<_>>(),
             "unread":self.entries.values().filter(|e| e.text.is_some()).count(),
