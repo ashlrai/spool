@@ -272,7 +272,11 @@ async function poll(ticket) {
       await display(ticket, null);
       return;
     }
-    if (enabled !== true || ticket !== generation) return;
+    if (ticket !== generation) return;
+    if (enabled !== true) {
+      await configure(false);
+      return;
+    }
     const results = await Promise.all(SPOOL.profiles.map(profile =>
       sample(profile, ticket).catch(() =>
       "browser storage unavailable. It retries automatically. If it continues, restart Chrome.")));

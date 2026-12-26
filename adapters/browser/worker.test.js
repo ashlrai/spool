@@ -154,6 +154,16 @@ test("default off, action starts polling, startup restores the alarm, off clears
   assert.deepEqual(w.local, { enabled: false });
 });
 
+test("a fresh worker clears a stale alarm left after polling was turned off", async () => {
+  const w = worker({ local: { enabled: false } });
+  await w.chrome.alarms.create("spool-usage", { periodInMinutes: 2 });
+  await w.chrome.alarms.onAlarm.fire(w.timer());
+  assert.equal(w.timer(), undefined);
+  assert.equal(w.badges.at(-1), "OFF");
+  assert.deepEqual(w.opened, []);
+  assert.deepEqual(w.sent, []);
+});
+
 test("fresh tabs per approved source, no account information in native messages", async () => {
   const profiles = ["openai", "anthropic", "grok"].map(source => ({
     source, account: "Example Org", labels: [source === "grok" ? "weekly" : "credit"],
