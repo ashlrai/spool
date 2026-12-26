@@ -634,6 +634,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["kinds"], {})
         self.assertTrue((elsewhere / "cache/big").exists() and (self.root / "moved" / lost.name).exists())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_linked_cache_root_is_resolved_once(self):
+        root = self.work / "linked"
+        root.symlink_to(self.precious.parent, target_is_directory=True)
+        self.given["CACHES"] = [str(root)]
+        models = storage.argparse.Namespace(found={})
+        told = storage.Storage(60)
+        with patch.object(storage.os.path, "realpath", wraps=os.path.realpath) as resolved:
+            self.assertEqual(list(told.caches(models)), [])
+        self.assertEqual(resolved.call_args_list.count(((str(root),), {})), 1)
+        self.assertEqual(told.refused, {str(root): f"is a link to {self.precious.parent}"})
+
     def test_a_missing_cache_root_says_how_to_continue(self):
         missing = self.work / "missing"
         self.given["CACHES"] = [str(missing)]

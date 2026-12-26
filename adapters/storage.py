@@ -593,8 +593,8 @@ class Storage:
                 why = "is not an absolute path, list its full path instead"
             elif not os.path.isdir(root):
                 why = "is not there, create it or list an existing folder instead"
-            elif os.path.realpath(root) != root:
-                why = "is a link to " + os.path.realpath(root)
+            elif (resolved := os.path.realpath(root)) != root:
+                why = "is a link to " + resolved
             elif (self.home + os.sep).startswith(root.rstrip(os.sep) + os.sep):
                 why = "holds a whole home folder, list a smaller folder instead"
             else:
