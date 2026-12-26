@@ -161,11 +161,11 @@ function inventory(rows) {
     if (!alias && !keyMatch) continue;
     const resolved = row.resolvedModel;
     const id = resolved == null ? key : stripContext(resolved);
+    const prev = seen.get(key);
+    if (prev === id) continue;
     const match = id.length <= 128 && (id === key ? keyMatch : EXACT_MODEL.exec(id));
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);
-    const prev = seen.get(key);
-    if (prev === id) continue;
     check(!prev);
     let group = groups.get(id);
     if (!group) {

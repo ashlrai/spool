@@ -1521,6 +1521,29 @@ test("read no model target for a name outside every model group", async () => {
   assert.equal(reads, 0);
 });
 
+test("match a repeated model target once when its picker name repeats", async () => {
+  const rows = Array.from({ length: 256 }, () => ({
+    value: "opus",
+    resolvedModel: "claude-opus-5-6",
+  }));
+  const origExec = RegExp.prototype.exec;
+  let matches = 0;
+  RegExp.prototype.exec = function (text) {
+    if (this.source.includes("claude-")) matches++;
+    return origExec.call(this, text);
+  };
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    RegExp.prototype.exec = origExec;
+  }
+  assert.equal(matches, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sample.models)), {
+    claude: { opus: { model: "claude-opus-5-6", place: 0 } },
+  });
+});
+
 test("match each model name once without rewriting or scanning aliases or effort levels", async () => {
   const rows = [
     { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]" },
