@@ -2640,3 +2640,43 @@ fn a_record_without_a_program_runs_with_the_current_spool() {
     assert!(status.success());
     assert_eq!(row["status"], "running", "{row}");
 }
+
+#[test]
+fn a_finished_queue_is_not_checked_for_stops_while_a_round_wraps_up() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    fs::write(place.tools().join("hold"), "").unwrap();
+    let slow = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" --kept usage "*)
+    touch "$here/holding"
+    while [ -f "$here/hold" ]; do sleep 0.05; done
+    exit 0;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("slow");
+    executable(&new, slow);
+    fs::rename(new, place.program()).unwrap();
+
+    let ended = place.events("ended").len();
+    place.system("sign-in");
+    place.until("usage holding", || place.tools().join("holding").exists());
+    place.until("queue ended", || place.events("ended").len() > ended);
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    fs::remove_file(place.tools().join("hold")).unwrap();
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let checks = finished["stop_checks"].as_u64().unwrap();
+    assert!(checks <= 2, "stop_checks={checks}: {finished}");
+    place.end();
+}

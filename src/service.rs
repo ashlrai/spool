@@ -1170,10 +1170,25 @@ impl<'a> Keeper<'a> {
             if !self.refresh()? {
                 return Ok(false);
             }
+            let remaining = |book: &Book| {
+                let longest = book
+                    .wanted()
+                    .filter(|(name, kept)| runs.contains_key(*name) || kept.due())
+                    .map(|(_, kept)| kept.order.seconds)
+                    .max();
+                let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
+                began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()))
+            };
             // One that may start is asked about at once.
             let late = looked.is_none_or(|at| at.elapsed() >= LOOK);
+            let may_start = remaining(&self.book) > 0;
             let stops = if self.book.wanted().any(|(name, kept)| {
-                kept.order.stops.is_some() && kept.due() && (late || !runs.contains_key(name))
+                kept.order.stops.is_some()
+                    && if runs.contains_key(name) {
+                        late
+                    } else {
+                        may_start && kept.due()
+                    }
             }) {
                 looked = Some(Instant::now());
                 self.stop_checks += 1;
@@ -1198,14 +1213,7 @@ impl<'a> Keeper<'a> {
             {
                 return Ok(false);
             }
-            let longest = self
-                .book
-                .wanted()
-                .filter(|(name, kept)| runs.contains_key(*name) || kept.due())
-                .map(|(_, kept)| kept.order.seconds)
-                .max();
-            let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
-            let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
+            let left = remaining(&self.book);
             // One without an end of its own goes on until the others are done.
             let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
             self.order_checks = self.order_checks.max(runs.len());
