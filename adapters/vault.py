@@ -448,7 +448,7 @@ class Door(BaseHTTPRequestHandler):
                     mark = Path(key["mark"])
                     if not mark.is_symlink():
                         mark.touch()
-                except OSError:
+                except (OSError, ValueError):
                     pass
             gone = False
 

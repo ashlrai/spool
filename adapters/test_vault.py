@@ -229,6 +229,13 @@ class VaultTests(unittest.TestCase):
         self.folder.cleanup()
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
+    def test_an_invalid_mark_path_does_not_discard_the_answer(self):
+        self.door.RequestHandlerClass.keys[0]["mark"] = "\x00"
+        reply = self.ask(Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+        self.assertEqual(self.service.seen["authorization"], TICKET.replace(TICKET, SECRET))
+
     def test_a_mark_symlink_does_not_touch_another_file(self):
         other = Path(self.folder.name, "other")
         other.write_bytes(b"")
