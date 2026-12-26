@@ -761,6 +761,19 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
 
+    def test_linux_affinity_is_used_when_the_cpu_count_is_unknown(self):
+        ticks = ("cpu  60 10 20 90 20 10 5 5 55 5\n"
+                 "cpu0 50 10 10 50 0 0 0 0 40 5\n"
+                 "cpu1 10 0 10 40 20 10 5 5 15 0\n")
+        files = {"stat": ticks, "vmstat": "pswpin 0\npswpout 0\n"}
+        with patch.object(m.os, "sched_getaffinity", return_value={1}, create=True), \
+                patch.object(m.os, "cpu_count", return_value=None), \
+                patch.object(m.os, "sysconf", return_value=4096, create=True), \
+                patch.object(m, "proc", side_effect=lambda name: files[name]):
+            host = m.Linux()
+            self.assertEqual(host.threads, 1)
+            self.assertEqual(host.snapshot(), ((40, 60), 0, 0))
+
     def test_linux_cpu_accepts_leading_whitespace(self):
         raw = " cpu 1 2 3 4\n\tcpu0 2 3 4 5\n"
         for selected, expected in ((None, (6, 4)), ({0}, (9, 5))):
