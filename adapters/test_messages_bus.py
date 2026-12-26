@@ -764,9 +764,11 @@ class PacketTests(unittest.TestCase):
         with patch.object(bus.sys, "platform", "darwin"), \
                 patch.object(bus.os, "access", return_value=True), \
                 patch.object(bus.subprocess, "run", return_value=listed), \
-                patch.object(bus.re, "search", wraps=bus.re.search) as search:
+                patch.object(bus.re, "search", wraps=bus.re.search) as search, \
+                patch.object(bus.re, "_compile", wraps=bus.re._compile) as compiled:
             self.assertTrue(bus.available(name))
-        self.assertEqual(names.calls + search.call_count, 1)
+        self.assertEqual(names.calls + search.call_count, 0)
+        self.assertEqual(compiled.call_count, 1)
 
     def test_shortcut_list_timeout_or_os_error_is_held_as_shortcuts_unavailable(self):
         with tempfile.TemporaryDirectory() as root:

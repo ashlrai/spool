@@ -106,7 +106,7 @@ def available(name):
     if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024 or b"\x00" in listed.stdout:
         return False
     exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
-    first = re.search(exact, listed.stdout)
+    first = exact.search(listed.stdout)
     return bool(first) and exact.search(listed.stdout, first.end()) is None
 
 
