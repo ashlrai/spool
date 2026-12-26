@@ -1176,6 +1176,12 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             with self.subTest(provider=args[0]):
                 self.assertEqual(self.reject({"disabled": False}, *args, why=why), 1)
 
+    def test_a_null_codex_window_says_what_to_check(self):
+        why = "The configured window is not in the usage report. Check the --map source names."
+        limit = {"primary": {"usedPercent": 0, "resetsAt": RESET}, "secondary": None}
+        data = {"rateLimits": limit}
+        self.assertEqual(self.reject(data, *CODEX, "--map", "secondary=week", why=why), 1)
+
     def test_missing_mapped_window_says_what_to_check(self):
         why = "The configured window is not in the usage report. Check the --map source names."
         cases = (
@@ -1411,7 +1417,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             "spendControlReached": False,
         }
         self.check({"rateLimits": limit}, *CODEX, short=9900)
-        self.reject({"rateLimits": limit}, *CODEX, "--map", "secondary=other")
+        self.reject({"rateLimits": limit}, *CODEX, "--map", "secondary=other", why=(
+            "The configured window is not in the usage report. Check the --map source names."))
         for block in (
             {"rateLimitReachedType": "weekly"},
             {"spendControlReached": True},
