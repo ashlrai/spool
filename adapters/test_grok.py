@@ -152,6 +152,23 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_unsearched_path_entries_are_not_inherited(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        binary_dir = self.root / "bin"
+        binary_dir.mkdir()
+        other = self.root / "other"
+        other.mkdir()
+        os.environ["PATH"] = os.pathsep.join([str(binary_dir), str(other)])
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(binary_dir / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+        self.assertEqual(run.call_args.args[3]["PATH"], str(binary_dir))
+
     def test_cli_created_files_have_private_permissions(self):
         if grok.WINDOWS:
             self.skipTest("Unix file permissions")

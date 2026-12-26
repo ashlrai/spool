@@ -306,7 +306,7 @@ def inventory(usage):
             require(binary.lower().endswith(".exe"))
         deadline = time.monotonic() + 14
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
-            env = {"HOME": cwd, "PATH": os.pathsep.join(entries), "TMPDIR": cwd}
+            env = {"HOME": cwd, "PATH": os.path.dirname(binary), "TMPDIR": cwd}
             if WINDOWS:
                 systemroot = os.environ.get("SYSTEMROOT")
                 if not (systemroot and os.path.isabs(systemroot) and os.path.isdir(systemroot)):
