@@ -531,7 +531,8 @@ def unlisted():
         require(found, f"{WORKERS} has no list {name}.")
         return found[1]
 
-    return {name: digest for name, digest in sent.items() if digest not in listed(name)}
+    return {name: digest for name, digest in sent.items()
+            if not re.search(rf'^\s*"{digest}"\s*,', listed(name), re.M)}
 
 
 def state(tag, text):

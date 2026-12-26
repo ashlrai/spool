@@ -438,6 +438,19 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "ROOT", self.root):
             self.assertEqual(publish.unlisted(), {"PREVIOUS": worker})
 
+    def test_a_hash_in_a_comment_does_not_hide_a_worker(self):
+        worker = hashlib.sha256((self.root / publish.SENT["PREVIOUS"]).read_bytes()).hexdigest()
+        path = self.root / publish.WORKERS
+        path.write_text(
+            'const PREVIOUS: &[&str] = &[\n'
+            f'    // Not released: {worker}\n];\n'
+            'const PREVIOUS_FENCES: &[&str] = &[\n];\n', encoding="utf-8")
+        with patch.object(publish, "ROOT", self.root):
+            self.assertEqual(publish.unlisted()["PREVIOUS"], worker)
+            publish.state(f"v{self.now}", "")
+            self.assertEqual(publish.unlisted(), {})
+        self.assertEqual(self.workers()[0], f'    "{worker}", // v{self.now}')
+
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         done = self.run_all()
