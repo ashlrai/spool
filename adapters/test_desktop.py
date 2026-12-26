@@ -818,6 +818,40 @@ class IncludedTests(unittest.TestCase):
             "Run again with it open and writable.\n",
         )
 
+    def test_fragmented_stdin_appends_each_byte_once(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+        appended = []
+
+        class Buffer(bytearray):
+            def extend(self, chunk):
+                appended.append(len(chunk))
+                super().extend(chunk)
+
+        class FragmentedInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter(bytes([value]) for value in payload)
+
+            def read(self, _limit):
+                return next(self.chunks, b"")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.bytearray", Buffer, create=True),
+            patch("desktop.sys.stdin", FragmentedInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"devin-max-week": week})
+        self.assertEqual(appended, [1] * len(payload))
+
     def test_fragmented_stdin_rejects_trailing_data(self):
         week = dict(remaining_bps=6300, reset_at=NOW + 86400)
         obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))

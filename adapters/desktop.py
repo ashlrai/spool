@@ -289,12 +289,12 @@ def main(argv):
                     DEMO_JSON[plan] = output
             elif argv[3] == "--stdin":
                 try:
-                    raw = b""
+                    raw = bytearray()
                     while len(raw) <= MAX_BYTES:
                         chunk = sys.stdin.buffer.read(MAX_BYTES + 1 - len(raw))
                         if not chunk:
                             break
-                        raw += chunk
+                        raw.extend(chunk)
                 except (OSError, ValueError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
