@@ -762,6 +762,16 @@ class Readiness(unittest.TestCase):
         self.assertEqual([start.call_args.kwargs["env"][key] for key in ("USER", "LOGNAME")], [str(os.geteuid())] * 2)
 
     @unittest.skipIf(access.WINDOWS, "POSIX identity")
+    def test_unreadable_passwd_entries_keep_the_numeric_uid(self):
+        import pwd
+        with patch.object(access.os, "geteuid", return_value=123, create=True), \
+                patch.object(pwd, "getpwuid", side_effect=OSError(5, "Input/output error")):
+            self.assertEqual(access.posix_user(), "123")
+            env = access.environment(self.root, True)
+        self.assertEqual(env["USER"], "123")
+        self.assertEqual(env["LOGNAME"], "123")
+
+    @unittest.skipIf(access.WINDOWS, "POSIX identity")
     def test_missing_passwd_entries_read_the_uid_once_per_lookup(self):
         import pwd
         with patch.object(access.os, "geteuid", return_value=123, create=True) as geteuid, \

@@ -112,8 +112,8 @@ def posix_user():
     uid = os.geteuid()
     try:
         return pwd.getpwuid(uid).pw_name
-    except KeyError:
-        # A UID that no passwd entry names, as in a container, keeps its number.
+    except (KeyError, OSError):
+        # A missing or unreadable passwd entry keeps the UID's number.
         return str(uid)
 
 
