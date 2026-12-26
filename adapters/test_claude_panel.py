@@ -1306,7 +1306,11 @@ let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
 nameReads = 0
 precondition(rows([day,credit,week]) == [week,credit,day])
-precondition(nameReads == 7)
+precondition(nameReads == 8)
+let conflictingCard = card(week[0],week[1],week[2])
+let conflictingBar = try children(conflictingCard)[0]
+fields[conflictingBar]!["AXTitle"] = credit[0]
+precondition(rows([],[conflictingCard]) == nil)
 childReads = [:]
 valueReads = [:]
 let deepWeek = deepCard(week[0],week[1],week[2])
@@ -1492,7 +1496,7 @@ precondition(rows([week],[titledOffer,titledBanner]+extraSections) == [week])
 nameReads = 0
 let sectionView = try View()
 precondition(sectionView.expiration == "Dec 25, 2:59 AM EST" && sectionView.boost == "Jan 3, 4 PM PT" && sectionView.deadline == "Dec 25, 2:59 AM EST" && sectionView.buttons == [sectionReset])
-precondition(nameReads == 4 + 2 * (extraSections.count + 2))
+precondition(nameReads == 5 + 2 * (extraSections.count + 2))
 precondition(rows([week],[titledOffer,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"])]) == nil)
 precondition(rows([week],[titledOffer,titledBanner,node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"])]) == nil)
 // Confirm a free reset only if everything in its confirmation was read.
