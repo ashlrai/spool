@@ -304,6 +304,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let reading_example = example.clone();
     let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let preparing = prepared.clone();
+    let refused = Arc::new(AtomicBool::new(false));
+    let reader_refused = refused.clone();
     std::thread::spawn(move || {
         let reading = hide_reader_panics();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -349,6 +351,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             .filter(|&took| took)
             .count())
         }));
+        reader_refused.store(matches!(&result, Ok(Err(_))), Ordering::Release);
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
         drop(reading);
@@ -406,8 +409,13 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
                         format!("{patience:?}")
                     };
                     if now.2 {
+                        let refusal = if refused.load(Ordering::Acquire) {
+                            "; an example is no longer valid; broaden the reader or correct the example"
+                        } else {
+                            ""
+                        };
                         panic!(
-                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return",
+                            "reader did not finish cleaning up within {limit} after {}; make reader cleanup return{refusal}",
                             last()
                         );
                     }
