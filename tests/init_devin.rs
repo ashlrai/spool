@@ -2058,7 +2058,13 @@ fn starter_check_retries_an_interrupted_read() {
         "    print(e.code, len(calls))\n",
     );
     let out = Command::new(verify[0].as_str().unwrap())
-        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
         .current_dir(&kit)
         .output()
         .unwrap();
