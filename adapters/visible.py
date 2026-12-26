@@ -394,7 +394,7 @@ def _read(browser, script, url, limit, *extra):
         result = data[:-1].decode("utf-8")
     except UnicodeDecodeError:
         result = None
-    require(result is not None)
+    require(result)
     require(len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
@@ -414,9 +414,7 @@ def read_visible(browser, url, label):
     if not _valid_label(label):
         raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
     try:
-        result = _read(browser, _SCRIPT, url, 64, label)
-        require(result)
-        return result
+        return _read(browser, _SCRIPT, url, 64, label)
     except Exception as error:
         message = _problem(error, "--url page", _NO_OBSERVATION)
     raise _Problem(message)
