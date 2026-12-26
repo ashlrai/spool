@@ -583,8 +583,10 @@ def publish(given, every=0, at_once=False):
         head = formula(known[before]) or head
         if not run("git", "diff", "--name-only", before, head, "--", ".", f":!{SITE}", f":!{FORMULA}"):
             return say(f"{before} is already released, and nothing changed since.")
-        if every and datetime.now(timezone.utc) < datetime.fromisoformat(known[before]["published_at"]) + timedelta(hours=every):
-            return say(f"{before} is less than {every} hours old. What came since waits for the next one.")
+        if every:
+            out = datetime.strptime(known[before]["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) < out + timedelta(hours=every):
+                return say(f"{before} is less than {every} hours old. What came since waits for the next one.")
     tag = "v" + version(ROOT)
     release = known.get(tag)
     at = tagged(tag)

@@ -525,6 +525,12 @@ class PublishTests(unittest.TestCase):
             self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
             self.assertEqual(self.run_all(every=24) is not None, published)
 
+    def test_a_release_timestamp_with_an_offset_is_not_accepted(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        self.rows[0]["published_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        with self.assertRaises(ValueError):
+            self.run_all(every=24)
+
     def test_a_release_by_another_run_meanwhile_is_not_followed_at_once(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.rows, self.tags = [self.draft(tag, False)], {tag: OLD}
