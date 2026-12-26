@@ -309,7 +309,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
           and not row.get("files") and not row.get("attachments"))
     message = row.get("text")
     # Slack returns &, < and > as entities. Only our own exact text is restored.
-    if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
+    if not reply and message != packet["text"] and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(isinstance(message, str) and _within_text_limit(message) and message.strip()
           and (message.isprintable() or message.translate(_PRINTABLE).isprintable()))

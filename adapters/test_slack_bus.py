@@ -921,6 +921,14 @@ class SlackTests(unittest.TestCase):
                 bus.publish(local, TOKEN, "issue", packet["expect"], USER)
             api.assert_not_called()
 
+    def test_unchanged_receipt_text_does_not_repeat_html_escaping(self):
+        packet = dict(ROUTE, text=BODY)
+        row = dict(ts="1700000000.000001", text=BODY)
+        with patch.object(bus.html, "escape", wraps=bus.html.escape) as escape:
+            for _ in range(15):
+                self.assertEqual(bus.proof(packet, row)["text"], BODY)
+        self.assertEqual(escape.call_count, 0)
+
     def test_publish_escapes_post_text_only_once(self):
         text = "PRIVATE_<HANDOFF>"
         escaped = "PRIVATE_&lt;HANDOFF&gt;"
