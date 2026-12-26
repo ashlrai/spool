@@ -126,7 +126,7 @@ function matches(row:Entry,{host,status,query}:Filters) {
 function lines(rows:Entry[]) {
   const same=new Map<string,Entry[]>()
   for(const row of rows) {
-    const key=[row.origin,row.id,row.signal.label,row.cached].join('/')
+    const key=[row.origin,row.id,row.signal.label,row.cached,row.item.tools].join('/')
     same.set(key,[...same.get(key)??[],row])
   }
   return [...same.values()]
