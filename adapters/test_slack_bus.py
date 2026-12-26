@@ -884,6 +884,17 @@ class SlackTests(unittest.TestCase):
                     bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
         self.assertEqual(pages, [])
 
+    def test_foreign_bot_profiles_never_enter_local_mail(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        row = dict(ts="1700000000.000002", thread_ts=packet["external_id"],
+                   text="answer", subtype="bot_message")
+        for profile in ({"team_id": "T9999999999"}, "T9999999999", None):
+            with self.subTest(profile=profile), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.proof(packet, dict(row, bot_profile=profile), True)
+        for profile in ({}, {"team_id": ROUTE["workspace"]}):
+            self.assertEqual(bus.proof(packet, dict(row, bot_profile=profile), True)["text"],
+                             "answer")
+
     def test_hidden_replies_never_enter_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         row = dict(ts="1700000000.000002", thread_ts=packet["external_id"], text="answer")
