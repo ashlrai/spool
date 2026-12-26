@@ -380,6 +380,17 @@ class SlackTests(unittest.TestCase):
                     bus.api(TOKEN, "auth.test", {})
                 conn.close.assert_called_once()
 
+    def test_truncated_response_holds_and_drops_the_connection(self):
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            response.length = 10
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.api(TOKEN, "auth.test", {})
+            http.return_value.close.assert_called_once()
+            self.assertIsNone(bus._CONNECTION)
+
     def test_api_reuses_one_tls_context_across_calls(self):
         with patch.object(bus, "_CONTEXT", None, create=True), \
                 patch.object(bus, "trust", wraps=bus.trust) as trust, \
