@@ -201,6 +201,8 @@ def prepare(keys):
     """The stand-ins for these keys, and one search for them all."""
     standins = {}
     for key in keys:
+        if not key["ticket"]:
+            raise ValueError(f"{key['name']} needs a nonempty stand-in")
         if key["ticket"] in standins:
             first = standins[key["ticket"]]
             raise ValueError(f"{first['name']} and {key['name']} share a stand-in")
