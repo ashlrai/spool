@@ -1427,3 +1427,37 @@ fn model_names_and_paths_cannot_traverse_parent_directories() {
         assert!(!root.join("kit").exists());
     }
 }
+
+#[test]
+fn model_names_and_paths_cannot_be_urls_or_network_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for args in [
+        &["init", "kit", "--model", "https://evil.invalid/model"][..],
+        &["init", "kit", "--model", "file:///etc/passwd"],
+        &[
+            "init",
+            "kit",
+            "--port",
+            "8000",
+            "--model",
+            "//server/share/model",
+        ],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar@8000=//server/share/model",
+        ],
+    ] {
+        let err = invoke(root, args, 2);
+        let text = err.as_str().unwrap();
+        assert!(
+            text.contains("model ID or path cannot be a URL or network path"),
+            "{args:?}: {text}"
+        );
+        assert!(!root.join("kit").exists());
+    }
+}

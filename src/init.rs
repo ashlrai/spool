@@ -144,6 +144,10 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
         !name.split('/').any(|part| part == ".."),
         "model ID or path cannot contain .. segments"
     );
+    ensure!(
+        !name.starts_with("//") && !name.contains("://"),
+        "model ID or path cannot be a URL or network path"
+    );
     if let Some(port) = port {
         ensure!(port > 0, "model server port must be 1 through 65535");
     }
