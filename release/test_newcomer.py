@@ -843,6 +843,17 @@ class PersonTests(unittest.TestCase):
         self.assertEqual((self.root / "packages").read_text(),
                          "add --no-cache ca-certificates curl git python3\n")
 
+    def test_bullseye_security_sources_are_moved_to_the_archive(self):
+        grep = self.tools / "grep"
+        grep.write_text('#!/bin/sh\n[ "$2" = bullseye ]\n')
+        grep.chmod(0o755)
+        sed = self.tools / "sed"
+        sed.write_text('#!/bin/sh\necho "$@" >> ~/sed-calls\n')
+        sed.chmod(0o755)
+        self.assertEqual(self.tried(FEDORA), {})
+        self.assertIn("s/security.debian.org/archive.debian.org/",
+                      (self.root / "sed-calls").read_text())
+
     def test_a_container_left_running_does_not_block_the_next_try(self):
         containers = set()
 
