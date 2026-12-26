@@ -256,7 +256,7 @@ class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
-        raw = pins.contents.get(path)
+        raw = pins.contents.pop(path, None)
         try:
             fd = os.open(self.path, open_flags())
             with os.fdopen(fd, "rb") as stream:

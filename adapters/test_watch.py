@@ -2327,6 +2327,21 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(sum(reads), mission_size)
 
+    def test_loaded_missions_release_collected_json(self):
+        pins = watch.Pins()
+        seen = {}
+        missions = []
+        for i in range(20):
+            path = self.root / f"mission-{i}.json"
+            path.write_bytes(self.mission.read_bytes())
+            missions.append(watch.Mission(path, pins, seen))
+        self.assertEqual(sum(len(raw) for raw in pins.contents.values()), 0)
+        self.assertEqual(len(missions), 20)
+        for mission in missions:
+            self.assertEqual(mission.sources, [self.source])
+            self.assertIsNotNone(mission.previous)
+        pins.check()
+
     def test_mission_already_pinned_as_verify_file_is_still_loaded(self):
         second = self.root / "second.json"
         second.write_bytes(self.mission.read_bytes())
