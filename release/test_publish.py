@@ -1584,6 +1584,9 @@ class PublishTests(unittest.TestCase):
         secret = self.root / "private.md"
         secret.write_text("# Private account key\n", encoding="utf-8")
         (root / "docs" / "outside.md").symlink_to(secret)
+        private = root / "private.md"
+        private.write_text("# Private account key\n", encoding="utf-8")
+        (root / "docs" / "inside.md").symlink_to(private)
         captured = {}
 
         def run(*argv, **_):

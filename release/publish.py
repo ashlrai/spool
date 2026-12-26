@@ -452,7 +452,7 @@ def written(before, changes):
         root = ROOT.resolve()
         pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md"))
-                 if path.stem != "README" and path.resolve().is_relative_to(root)}
+                 if path.stem != "README" and path.resolve().is_relative_to(root / "docs")}
         files = dict(zip(changelog.FILES, ("", payload,
                                            older, json.dumps(pages, indent=0))))
         check = str(ROOT / "release/changelog.py")
