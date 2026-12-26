@@ -1336,6 +1336,7 @@ class VisibleTests(unittest.TestCase):
         self.assertNotIsInstance(caught.exception, UnicodeDecodeError)
         self.assertNotIn(PRIVATE, repr(caught.exception))
         self.assertFalse(hasattr(caught.exception, "object"))
+        self.assertIsNone(caught.exception.__context__)
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
