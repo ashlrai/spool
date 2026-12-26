@@ -393,6 +393,14 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
         missing.to_str().unwrap(),
         "must be an existing directory",
     );
+    let file = root.join("workspace.txt");
+    fs::write(&file, "keep me").unwrap();
+    check(
+        "kit",
+        file.to_str().unwrap(),
+        &format!("{} is a file; choose an empty directory trusted by Devin", file.display()),
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
     check("kit", root.to_str().unwrap(), "must be empty");
     check(
         "kit",

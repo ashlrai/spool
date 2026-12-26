@@ -937,6 +937,11 @@ pub fn init(options: Options) -> Result<Value> {
             "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
         );
         ensure!(
+            !path.is_file(),
+            "--devin-workspace {} is a file; choose an empty directory trusted by Devin",
+            path.display()
+        );
+        ensure!(
             path.is_dir(),
             "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
         );
