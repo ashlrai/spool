@@ -433,6 +433,13 @@ impl News {
                 .filter(|(key, e)| e.source == id && standing.contains(*key))
                 .filter_map(|(_, e)| Some((&e.title, &e.url, e.text.as_ref()?)))
                 .collect();
+            let mut indexed: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+            for (title, url, text) in &newer {
+                indexed
+                    .entry(title.as_str())
+                    .or_default()
+                    .push((url.as_str(), text.as_str()));
+            }
             let covered: Vec<_> = self
                 .entries
                 .iter()
@@ -443,11 +450,12 @@ impl News {
                             !old.is_empty()
                                 && e.title.len() < 200
                                 && !e.url.is_empty()
-                                && newer.iter().any(|(title, url, text)| {
-                                    **title == e.title
-                                        && **url == e.url
-                                        && text[..floor(text, excerpt(2_000))]
-                                            .contains(old.as_str())
+                                && indexed.get(e.title.as_str()).is_some_and(|matches| {
+                                    matches.iter().any(|(url, text)| {
+                                        *url == e.url.as_str()
+                                            && text[..floor(text, excerpt(2_000))]
+                                                .contains(old.as_str())
+                                    })
                                 })
                         }))
                     .then(|| key.clone())

@@ -1970,6 +1970,10 @@ fn covering_entries_does_not_copy_their_text() {
         .next()
         .unwrap();
     assert_eq!(covering.matches("e.text.clone()").count(), 0);
+    assert_eq!(covering.matches("indexed.entry(").count(), 0);
+    assert_eq!(covering.matches(".entry(title.as_str())").count(), 1);
+    assert_eq!(covering.matches("indexed.get(").count(), 1);
+    assert_eq!(covering.matches("newer.iter().any(").count(), 0);
 }
 
 #[cfg(unix)]
