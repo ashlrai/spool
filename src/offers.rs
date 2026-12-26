@@ -122,7 +122,7 @@ impl Panel {
 fn marker_age(state: &Path) -> Option<u64> {
     let marker = fs::symlink_metadata(state.join(OWN)).ok()?;
     // The clock can have been set back since.
-    marker.file_type().is_file().then_some(())?;
+    (marker.file_type().is_file() && marker.len() == 0).then_some(())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
