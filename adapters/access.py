@@ -143,9 +143,8 @@ def executable(name):
     scripts = tuple((script, os.path.normcase(script)) for script in (name + ".cmd", name + ".bat")) if WINDOWS else ()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
-        present = listed is None or folded in listed
         # Path.is_file can raise on an unreadable PATH entry and end the search.
-        if present:
+        if listed is None or folded in listed:
             candidate = parent / program
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
