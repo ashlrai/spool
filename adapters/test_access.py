@@ -730,6 +730,17 @@ class Readiness(unittest.TestCase):
         self.assertEqual([start.call_args.kwargs["env"][key] for key in ("USER", "LOGNAME")], [str(os.geteuid())] * 2)
 
     @unittest.skipIf(access.WINDOWS, "POSIX identity")
+    def test_missing_passwd_entries_read_the_uid_once_per_lookup(self):
+        import pwd
+        with patch.object(access.os, "geteuid", return_value=123, create=True) as geteuid, \
+                patch.object(pwd, "getpwuid", side_effect=KeyError) as getpwuid:
+            for _ in range(20):
+                self.assertEqual(access.posix_user(), "123")
+        self.assertEqual(geteuid.call_count, 20)
+        self.assertEqual(getpwuid.call_count, 20)
+        getpwuid.assert_called_with(123)
+
+    @unittest.skipIf(access.WINDOWS, "POSIX identity")
     def test_observe_looks_up_the_posix_user_once_for_all_providers(self):
         import pwd
         lookups = []
