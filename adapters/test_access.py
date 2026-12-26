@@ -1364,6 +1364,27 @@ class Readiness(unittest.TestCase):
         finally:
             release.set()
 
+    def test_output_unread_when_a_probe_exits_is_still_collected(self):
+        fake = Mock(returncode=1, stdout=io.BytesIO())
+        fake.poll.return_value = None
+        fake.wait.return_value = 1
+
+        def background(fn, pieces, lock):
+            def wait(timeout):
+                if fake.poll.return_value is None:
+                    # The child writes and exits, but the reader has not run yet.
+                    fake.poll.return_value = 1
+                    raise concurrent.futures.TimeoutError()
+                pieces.append(b"Not logged in\n")
+
+            return Mock(started=True, result=Mock(side_effect=wait))
+
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access, "background", side_effect=background):
+            self.assertEqual(
+                access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
+                (1, "Not logged in"))
+
     def test_finished_probe_does_not_wait_until_the_reader_deadline(self):
         now = [0.0]
 

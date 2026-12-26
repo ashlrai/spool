@@ -277,13 +277,15 @@ def run(exe, tool, args, folder, deadline):
             pieces, piece_lock = [], Lock()
             reader = background(read, pieces, piece_lock)
             while True:
+                # Output can arrive with the exit. Only a wait that began after it may give up on the reader.
+                exited = child.poll() is not None
                 try:
                     reader.result(timeout=min(0.1, max(0, until - time.monotonic())))
                     break
                 except TimeoutError:
-                    if child.poll() is not None:
+                    if exited:
                         break
-                    if time.monotonic() >= until:
+                    if time.monotonic() >= until and child.poll() is None:
                         raise
             with piece_lock:
                 body = b"".join(pieces)
