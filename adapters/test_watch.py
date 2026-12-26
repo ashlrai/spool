@@ -1939,6 +1939,17 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2)[0]["event"], "refused")
         self.assertFalse(self.calls.exists())
 
+    def test_source_path_cannot_select_an_alternate_data_stream(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/file:secret"])))
+        with patch.object(watch.Mission, "sample", return_value=[]) as sample:
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(raised.exception.fields["reason"], "invalid")
+        self.assertEqual(raised.exception.fields["component"], "mission")
+        sample.assert_not_called()
+        self.assertFalse(self.calls.exists())
+
     def test_nul_in_mission_paths_is_invalid(self):
         spec = json.loads(self.mission.read_text())
         for patch_spec in (
