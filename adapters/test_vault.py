@@ -179,6 +179,13 @@ class Service(BaseHTTPRequestHandler):
             self.wfile.write(b"half")
             self.close_connection = True
             return
+        if self.path == "/query-links":
+            self.send_response(302)
+            self.send_header("Location", "/next?path=/../example")
+            self.send_header("Link", '</next?path=/../example>; rel="next", </last# /../example>; title="/../example"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/escape":
             self.send_response(302)
             self.send_header("Location", "../api.other.dev/v1/x")
@@ -1102,6 +1109,15 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/escape", Authorization=TICKET)
         error = reply.read()
         self.assertEqual((reply.status, b".. path segments" in error), (502, True))
+
+    def test_parent_text_outside_link_paths_is_allowed(self):
+        reply = self.ask(f"/{self.host}/query-links", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (302, b""))
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
+        self.assertEqual(reply.headers["Location"], f"{here}/next?path=/../example")
+        self.assertEqual(
+            reply.headers["Link"],
+            f'<{here}/next?path=/../example>; rel="next", <{here}/last# /../example>; title="/../example"')
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
