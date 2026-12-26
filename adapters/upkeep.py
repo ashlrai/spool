@@ -1691,7 +1691,7 @@ def parse(argv):
             2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
         )
     if args.expect_current is not None or args.expect_available is not None:
-        if not (args.apply and args.expect_current and args.expect_available):
+        if not (args.apply and args.expect_current is not None and args.expect_available is not None):
             parser.exit(
                 2,
                 "Nothing was updated. Use --expect-current and --expect-available together with --apply. "

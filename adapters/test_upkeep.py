@@ -125,6 +125,17 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn(problem, err.getvalue())
             self.assertIn("Copy the version from --check.", err.getvalue())
 
+    def test_empty_expected_versions_name_the_rejected_option(self):
+        for flag in ("--expect-current", "--expect-available"):
+            args = ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available", "0.2.0"]
+            args[args.index(flag) + 1] = ""
+            err = io.StringIO()
+            with self.subTest(flag=flag), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exc:
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(f"The {flag} value is not a valid version for this tool.", err.getvalue())
+            self.assertIn("Copy the version from --check.", err.getvalue())
+
     def test_now_does_not_delay_a_command_line_update(self):
         newer = u.Install("claude", "2.1.346", "native", self.claude.path)
         updated = u.report("updated", "verified", newer, "2.1.346")
