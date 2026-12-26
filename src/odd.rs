@@ -68,13 +68,9 @@ impl Odd {
     /// to three changes, because that gets further into a reader.
     pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
-        self.fill(valid, &mut text);
+        self.fill_with(valid.len(), |i| &valid[i], &mut text);
         text.shrink_to_fit();
         text
-    }
-
-    fn fill<S: AsRef<[u8]>>(&mut self, valid: &[S], text: &mut Vec<u8>) {
-        self.fill_with(valid.len(), |i| &valid[i], text);
     }
 
     fn fill_with<'a, S: AsRef<[u8]> + 'a>(
