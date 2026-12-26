@@ -953,13 +953,14 @@ test("unreadable dashboard guidance names only the settings each source uses", a
   ];
   const w = worker({ profiles, read: ({ result }) => { result.result = null; } });
   await w.click();
+  const next = " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
   assert.deepEqual(w.titles.at(-1).split("\n").slice(1), [
     "claude: dashboard unavailable. It retries automatically. If it continues, check the time zone " +
-      "in browser.json, and that the page is in English with US dollars.",
+      "in browser.json, and that the page is in English with US dollars." + next,
     "grok: dashboard unavailable. It retries automatically. If it continues, check the account text " +
-      "in browser.json, and that the page is in English.",
+      "in browser.json, and that the page is in English." + next,
     "openai: dashboard unavailable. It retries automatically. If it continues, check the account text " +
-      "and time zone in browser.json, and that the page is in English with US dollars.",
+      "and time zone in browser.json, and that the page is in English with US dollars." + next,
   ]);
 });
 

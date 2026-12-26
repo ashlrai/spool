@@ -241,7 +241,8 @@ async function sample(profile, ticket) {
         profile.source === "grok" ? "the account text" : "the account text and time zone";
       return "dashboard unavailable. It retries automatically. If it continues, check " + setting +
         " in browser.json, and that the page is in English" +
-        (profile.source === "grok" ? "." : " with US dollars.");
+        (profile.source === "grok" ? "." : " with US dollars.") +
+        " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
     }
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {
