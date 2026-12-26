@@ -310,6 +310,17 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["<>&lt;" * 100])
         self.assertEqual(Counted.scanned, len(text))
 
+    def test_slack_skips_entity_regex_on_plain_messages(self):
+        rows = [dict(ts=f"1001.{i:06d}", user=SLACK["person"], text=f"message {i}")
+                for i in range(100)]
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        with patch.object(bot, "api", return_value=dict(messages=rows)), \
+             patch.object(chat.re, "sub", wraps=chat.re.sub) as decoded:
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], [f"message {i}" for i in range(100)])
+        self.assertEqual(decoded.call_count, 0)
+
     def test_slack_reads_every_page_back_to_the_cursor_oldest_first(self):
         now = int(time.time())
 
