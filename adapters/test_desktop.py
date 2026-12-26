@@ -1816,6 +1816,18 @@ class IncludedTests(unittest.TestCase):
         for bad_included in (None, {}, {"weekly": pro["included"]["weekly"]}):
             self.read(dict(pro, included=bad_included), "pro", error=general)
 
+    def test_reset_beyond_quota_period_is_named(self):
+        message = (
+            "No reading. The weekly reset_at is later than its quota period allows. "
+            "Send exact Unix reset_at seconds in the input format shown in --demo."
+        )
+        day = dict(remaining_bps=0, reset_at=NOW + 3600)
+        week = dict(remaining_bps=6300, reset_at=NOW + 169 * 3600 + 1)
+        obj = dict(
+            version=1, plan="pro", observed_at=NOW, included=dict(daily=day, weekly=week)
+        )
+        self.read(obj, "pro", error=message)
+
     def test_reset_since_reading_is_named(self):
         message = "No reading. A limit reset after it was read. Read the balance again."
         general = "No reading. Check the plan and fresh included limits against --demo."
@@ -1836,7 +1848,6 @@ class IncludedTests(unittest.TestCase):
         for bad_week in (
             dict(week, remaining_bps=-1),
             dict(week, reset_at=NOW - 11),
-            dict(week, reset_at=NOW + 169 * 3600 + 1),
             None,
         ):
             self.read(dict(pro, included=dict(daily=day, weekly=bad_week)), "pro", error=general)
