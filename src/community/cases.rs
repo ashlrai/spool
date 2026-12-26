@@ -603,7 +603,7 @@ impl Rule {
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
-                "the engine disagrees with the public control for {} ({values:?}, changed={changed}): \
+                "the engine disagrees with the public control for {} (changed={changed}): \
                  expected {expected:?} (shared {spent:?}), got {actual:?} (shared {planned:?})",
                 self.name(),
             );

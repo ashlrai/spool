@@ -1970,6 +1970,7 @@ fn engine_disagreement_includes_expected_and_actual_results() {
         .split_once("\n}\n\nimpl Challenge")
         .unwrap()
         .0;
+    assert!(!confirm.contains("{values:?}"), "{confirm}");
     assert!(confirm.contains("expected {expected:?}"), "{confirm}");
     assert!(confirm.contains("got {actual:?}"), "{confirm}");
     assert!(confirm.contains("{spent:?}"), "{confirm}");
