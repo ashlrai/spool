@@ -108,7 +108,6 @@ def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     ascii_only = text.isascii()
-    size = len(text)
     if ascii_only:
         require(not ASCII_CONTROL.search(text), "control_characters")
     else:
@@ -120,7 +119,7 @@ def safe_text(text):
                     category = unicodedata.category(c)
                     categories[c] = category
                 require(category not in ("Cc", "Cf", "Cs"), "control_characters")
-                size += 1 if ord(c) < 2048 else 2 if ord(c) < 65536 else 3
+    size = len(text) if ascii_only else len(text.encode())
     require(text.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
