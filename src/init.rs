@@ -317,83 +317,64 @@ fn starter_pool(
         ],
         &[],
     );
-    for cli in ["codex", "claude", "grok"] {
-        add(cli, cli, None, &[cli, "--allow-remote"], &["HOME"]);
-    }
-    // Keep the worker in the Gemini Models bucket tracked by the agy collector.
-    add(
-        "agy",
-        "agy",
-        None,
-        &["agy", "--allow-remote", "--model", "gemini-neon"],
-        &["HOME"],
-    );
-    add(
-        "devin",
-        "devin",
-        None,
-        &[
+    for (id, extra, env) in [
+        // Keep the worker in the Gemini Models bucket tracked by the agy collector.
+        ("agy", &["--model", "gemini-neon"][..], &["HOME"][..]),
+        ("codex", &[], &["HOME"]),
+        ("claude", &[], &["HOME"]),
+        ("grok", &[], &["HOME"]),
+        (
             "devin",
-            "--allow-remote",
-            "--devin-workspace",
-            devin_workspace.unwrap_or("/REPLACE/trusted-empty-devin-directory"),
-        ],
-        &["HOME"],
-    );
-    add(
-        "glm",
-        "glm",
-        None,
-        &[
+            &[
+                "--devin-workspace",
+                devin_workspace.unwrap_or("/REPLACE/trusted-empty-devin-directory"),
+            ],
+            &["HOME"],
+        ),
+        (
             "glm",
-            "--allow-remote",
-            "--model",
-            glm_model.unwrap_or("GLM_MODEL"),
-        ],
-        &["HOME", "ZAI_CODING_PLAN_KEY"],
-    );
-    add(
-        "openai",
-        "openai",
-        None,
-        &["openai", "--allow-remote", "--model", "OPENAI_MODEL"],
-        &[
-            "OPENAI_API_KEY",
-            "OPENAI_ORGANIZATION_ID",
-            "OPENAI_PROJECT_ID",
-        ],
-    );
-    add(
-        "anthropic",
-        "anthropic",
-        None,
-        &["anthropic", "--allow-remote", "--model", "ANTHROPIC_MODEL"],
-        &["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"],
-    );
+            &["--model", glm_model.unwrap_or("GLM_MODEL")],
+            &["HOME", "ZAI_CODING_PLAN_KEY"],
+        ),
+        (
+            "openai",
+            &["--model", "OPENAI_MODEL"],
+            &[
+                "OPENAI_API_KEY",
+                "OPENAI_ORGANIZATION_ID",
+                "OPENAI_PROJECT_ID",
+            ],
+        ),
+        (
+            "anthropic",
+            &["--model", "ANTHROPIC_MODEL"],
+            &["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"],
+        ),
+    ] {
+        let mut args = vec![id, "--allow-remote"];
+        args.extend(extra);
+        add(id, id, None, &args, env);
+    }
 
     // Different hosts may consume the same subscription. Reserve against one group.
-    add("mini-ollama", "mini", Some("spool-mini"), &ollama, &[]);
-    add(
-        "studio-ollama",
-        "studio",
-        Some("spool-studio"),
-        &ollama,
-        &[],
-    );
-    add(
-        "mini-codex",
-        "codex",
-        Some("spool-mini"),
-        &["codex", "--allow-remote"],
-        &[],
-    );
-    add(
-        "studio-claude",
-        "claude",
-        Some("spool-studio"),
-        &["claude", "--allow-remote"],
-        &[],
-    );
+    for (id, group, host, args) in [
+        ("mini-ollama", "mini", "spool-mini", &ollama[..]),
+        ("studio-ollama", "studio", "spool-studio", &ollama),
+        (
+            "mini-codex",
+            "codex",
+            "spool-mini",
+            &["codex", "--allow-remote"],
+        ),
+        (
+            "studio-claude",
+            "claude",
+            "spool-studio",
+            &["claude", "--allow-remote"],
+        ),
+    ] {
+        add(id, group, Some(host), args, &[]);
+    }
     let mut readers = Vec::new();
     for (index, peer) in peers.iter().enumerate() {
         let id = format!("peer-{}", index + 1);
