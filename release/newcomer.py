@@ -352,8 +352,8 @@ def thread(row):
         return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
-            if STATE.search(comment["body"]):
-                return [row["body"], comment["body"]]
+            if (told := latest([comment["body"]])) is not None:
+                return [f"<!-- newcomer {told} -->"]
     return [row["body"]]
 
 
