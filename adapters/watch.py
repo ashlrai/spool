@@ -464,22 +464,16 @@ def main():
         for index, mission in enumerate(missions, 1):
             name, code, reason = mission.poll(app, pins, index, seen)
             if code and mission.last_error != (name, code, reason):
+                action = "run watch again" if app.once else "watch retries on the next tick"
+                if reason in ("input_unstable", "spool_timeout"):
+                    check = "check source files" if reason == "input_unstable" else "check that spool responds"
+                    action = check + (", then " if app.once else "; ") + action
                 event(
                     name,
                     mission=index,
                     code=code,
                     reason=reason,
-                    action=(
-                        "check source files, then run watch again"
-                        if app.once and reason == "input_unstable"
-                        else "check source files; watch retries on the next tick"
-                        if reason == "input_unstable"
-                        else "check that spool responds, then run watch again"
-                        if app.once and reason == "spool_timeout"
-                        else "check that spool responds; watch retries on the next tick"
-                        if reason == "spool_timeout"
-                        else "run watch again" if app.once else "watch retries on the next tick"
-                    ),
+                    action=action,
                 )
             mission.last_error = (name, code, reason)
             failure = failure or code
