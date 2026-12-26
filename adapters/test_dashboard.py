@@ -172,6 +172,21 @@ class Dashboard(unittest.TestCase):
                 read("24-hour limit", label)
             self.assertEqual(read("This week", label)["remaining_bps"], 10000)
 
+    def test_claude_daily_reset_within_24_hours_only_converts_today(self):
+        calls = []
+
+        class CountedDatetime(datetime.datetime):
+            @classmethod
+            def fromtimestamp(cls, *args):
+                calls.append(args)
+                return super().fromtimestamp(*args)
+
+        rows = [["24-hour limit", "0% used", "Resets Wed 12:00 PM"]]
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": CountedDatetime}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], NOW + 86400)
+        self.assertEqual(calls, [(NOW, ZONE)])
+
     def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
         start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
         end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())
