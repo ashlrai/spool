@@ -1070,14 +1070,17 @@ class PublishTests(unittest.TestCase):
             calls["n"] += 1
             if calls["n"] == 2:
                 real(self, "", *args, **kwargs)
-                raise OSError("disk full")
+                raise error
             return real(self, text, *args, **kwargs)
 
-        with patch.object(Path, "write_text", write):
-            with self.assertRaises(OSError):
-                publish.bump(self.root, "9.8.7")
-        for name, text in original.items():
-            self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                calls["n"] = 0
+                with patch.object(Path, "write_text", write):
+                    with self.assertRaises(type(error)):
+                        publish.bump(self.root, "9.8.7")
+                for name, text in original.items():
+                    self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
 
     def test_an_unreadable_version_file_puts_earlier_versions_back(self):
         original = {name: (self.root / name).read_bytes() for name in publish.VERSIONED}
