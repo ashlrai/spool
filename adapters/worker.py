@@ -577,7 +577,7 @@ def model_feedback(request):
     return feedback
 
 
-def task_text(request):
+def task_text(request, *, render=True):
     # Only forward protocol fields. Extra controller metadata stays on this host.
     require(type(request["version"]) is int and request["version"] == 1)
     require(request["role"] in ("reader", "writer"))
@@ -592,7 +592,8 @@ def task_text(request):
         task["writable"] = []
     else:
         require(task["writable"], "writer needs at least one writable file")
-    return json.dumps(task, ensure_ascii=False)
+    if render:
+        return json.dumps(task, ensure_ascii=False)
 
 
 def expand_replacements(request, operations):
@@ -2886,7 +2887,8 @@ def dispatch(args):
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(len(raw) <= LIMIT, "request too large")
     request = decode(raw.decode())
-    task = task_text(request)
+    # Project hands receive the validated request itself, not the rendered task.
+    task = task_text(request, render=not (args.provider in CLI and args.project))
     # Stop before the job's own limit, or Spool has to and nobody hears how the call went.
     args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
     alarm(args.timeout)
