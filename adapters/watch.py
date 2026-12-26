@@ -396,12 +396,10 @@ class Mission:
         self.previous = after
         if cached:
             job = self.pending[2]
-            if self.pending[3] != after:
-                self.pending = (contents, data, job, after)
         else:
             identity = json.dumps([str(self.path), source, pool, definition]).encode()
             job = "watch-" + hashlib.sha256(identity).hexdigest()
-            self.pending = (contents, data, job, after)
+        self.pending = (contents, data, job, after)
         # Rust owns the content hashes and checks all three again at publication.
         receipt, code, reason = queue(
             "add",
