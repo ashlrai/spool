@@ -836,6 +836,31 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         self.assertEqual(released, [True] * 4)
 
+    def test_replies_to_calls_finished_together_flush_once(self):
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        running = [
+            Mock(request=number, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+            for number in range(100)
+        ]
+        flushes = 0
+
+        class Counted(io.StringIO):
+            def flush(self):
+                nonlocal flushes
+                flushes += 1
+                super().flush()
+
+        said = Counted()
+        ready = [([0], [], []), (running, [], []), ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(len(said.getvalue().splitlines()), 100)
+        self.assertEqual(flushes, 1)
+
     def test_no_clock_is_read_when_no_call_waits_on_time(self):
         pings = [(json.dumps(dict(id=number, method="ping")) + "\n").encode() for number in range(100)]
         said = io.StringIO()

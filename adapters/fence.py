@@ -299,7 +299,7 @@ def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     calls, by_id, rest, rest_size, cancelled = set(), {}, [], 0, object()
-    deadlines = []
+    deadlines, written = [], []
     overlong = False
 
     def finite_float(value):
@@ -309,7 +309,12 @@ def serve(folders, room):
         return number
 
     def say(request, **more):
-        print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
+        written.append(json.dumps({"jsonrpc": "2.0", "id": request, **more}) + "\n")
+
+    def flush():
+        if written:
+            print("".join(written), end="", flush=True)
+            written.clear()
 
     def frozen(value):
         if isinstance(value, list):
@@ -378,6 +383,7 @@ def serve(folders, room):
                     call.stop()
                 heapq.heappop(deadlines)
             wait = min(deadlines[0][0] - now if deadlines else 3600, 3600)
+            flush()
             ready = select.select([0, *calls], [], [], wait)[0]
             for call in ready:
                 if call != 0 and not call.read():
@@ -394,10 +400,12 @@ def serve(folders, room):
                 try:
                     said = os.read(0, 1 << 16)
                 except OSError:
+                    flush()
                     break
                 if not said:
                     if rest:
                         say(None, error={"code": -32700, "message": "Parse error"})
+                    flush()
                     break
                 if overlong:
                     at = said.find(b"\n")
