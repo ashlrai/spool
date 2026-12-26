@@ -496,6 +496,7 @@ class Readiness(unittest.TestCase):
 
     def test_codex_sign_out_with_a_path_warning_and_keychain_error_is_unknown(self):
         for detail in ("keychain locked", "Error reading the keychain", "keychain access timed out",
+                       "unable to read keychain",
                        "Token expired", "Token revoked", "Invalid token", "Unauthorized",
                        "Forbidden", "Token unauthenticated"):
             text = f"WARNING: could not create PATH; {detail}\nNot logged in"
