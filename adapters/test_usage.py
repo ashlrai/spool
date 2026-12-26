@@ -1195,6 +1195,12 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertEqual(self.inventory(collision)[-1]["5h"], {"state": "disabled"})
         self.reject(collision, "agy", "--group", "gemini models", "--map", "5h=short", why=NO_GROUP)
 
+    def test_agy_usage_data_error_never_authorizes_work(self):
+        data = agy()
+        data["command"]["data"]["error"] = PRIVATE
+        self.reject(data, *AGY)
+        self.reject(data, *INVENTORY)
+
     def test_agy_group_names_are_folded_once_each(self):
         folds = []
 
