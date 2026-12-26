@@ -1143,7 +1143,10 @@ fn run_repair(
             child.env("PATH", path).arg(flag).arg(project).args(pins);
             if matches!(ecosystem, RepairEcosystem::Pypi) {
                 for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) = std::env::var_os(key) {
+                    if let Some(value) = std::env::var_os(key)
+                        .filter(|value| !value.is_empty())
+                        .and_then(|value| std::path::absolute(value).ok())
+                    {
                         child.env(key, value);
                     }
                 }

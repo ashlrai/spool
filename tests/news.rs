@@ -2378,3 +2378,48 @@ fn reading_old_entries_prunes_them_from_the_record() {
     let status = f.json(&["news", "status"]);
     assert_eq!(status["unread"], 0);
 }
+
+#[test]
+#[cfg(unix)]
+fn pypi_repair_normalizes_home_and_user_base_environment_variables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let shim = root.path().join("python3");
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let check = |home: &str, user_base: &str, script: &str| {
+        fs::write(&shim, script).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", &path)
+            .env("HOME", home)
+            .env("PYTHONUSERBASE", user_base)
+            .args(["news", "repair", ".", "--ecosystem", "pypi", "--all"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!({"version": 1})
+        );
+    };
+    check(
+        "",
+        "",
+        "#!/bin/sh\n[ -z \"${HOME+x}\" ] || exit 1\n[ -z \"${PYTHONUSERBASE+x}\" ] || exit 1\nprintf '{\"version\":1}\\n'\n",
+    );
+    check(
+        "fixture-home",
+        "fixture-userbase",
+        "#!/bin/sh\nbase=$(cd \"${0%/*}\" && pwd -P)\n[ \"$HOME\" = \"$base/fixture-home\" ] || exit 1\n[ \"$PYTHONUSERBASE\" = \"$base/fixture-userbase\" ] || exit 1\nprintf '{\"version\":1}\\n'\n",
+    );
+}
