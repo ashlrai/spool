@@ -42,6 +42,9 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def valid_digest(text): return isinstance(text, str) and DIGEST.fullmatch(text)
+
+
 def unhex(text, sha256):
     require(isinstance(text, str) and 0 < len(text) <= LIMIT * 2)
     data = bytes.fromhex(text)
@@ -181,17 +184,15 @@ def works():
 
 
 def setup(worker_sha256, expected, payload_hex):
-    require(os.name == "posix" and isinstance(worker_sha256, str) and DIGEST.fullmatch(worker_sha256))
+    require(os.name == "posix" and valid_digest(worker_sha256))
     import fcntl
 
     install = expected is not None or payload_hex is not None
-    require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3))
+    require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3 and valid_digest(FENCE[0])
+            and isinstance(FENCE[1], (list, tuple)) and all(valid_digest(item) for item in FENCE[1])))
     sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
-    require(FENCE is None or (isinstance(sha256, str) and DIGEST.fullmatch(sha256)
-            and isinstance(older, (list, tuple))
-            and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
     if install:
-        require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
+        require(expected == "absent" or valid_digest(expected))
         require(payload_hex is not None or expected == worker_sha256)
         payload = unhex(payload_hex, worker_sha256) if payload_hex is not None else None
         fence_data = None
