@@ -149,7 +149,12 @@ def read_rows():
                 except (ProcessLookupError, PermissionError):
                     pass
                 raise subprocess.TimeoutExpired(child.args, 15)
-            chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            try:
+                chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+            except OSError:
+                raise Failure(
+                    "No display reading. The macOS reader's output could not be read. Try again."
+                )
             if not chunk:
                 break
             raw += chunk

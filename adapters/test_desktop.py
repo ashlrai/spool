@@ -278,6 +278,17 @@ class DesktopTests(unittest.TestCase):
             "No display reading. desktop.swift printed more than 512 bytes.\n",
         )
 
+    def test_unreadable_helper_output_is_named(self):
+        self.read.side_effect = OSError(PRIVATE)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The macOS reader's output could not be read. Try again.\n",
+        )
+
     def test_fragmented_helper_output_is_read_to_end(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]
