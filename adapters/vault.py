@@ -228,13 +228,16 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
 
     last = [None] * len(units)
     seen = [set() for _ in units]
+    checked = set()
 
     def use(hit, n):
         key = standins[hit[0]]
-        if host not in key["hosts"]:
-            allowed = ", ".join(sorted(key["hosts"]))
-            why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
-            raise Refused(403, why)
+        if id(key) not in checked:
+            if host not in key["hosts"]:
+                allowed = ", ".join(sorted(key["hosts"]))
+                why = f"{key['name']} may only go to {allowed}, not {host}" if allowed else f"{key['name']} has no allowed hosts"
+                raise Refused(403, why)
+            checked.add(id(key))
         if id(key) not in seen[n]:
             seen[n].add(id(key))
             used.append(key)

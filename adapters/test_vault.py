@@ -295,6 +295,27 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(scan.call_count, 1)
 
+    def test_a_keys_allowed_hosts_are_checked_once_per_request(self):
+        class Hosts(list):
+            checks = 0
+
+            def __contains__(self, host):
+                self.checks += 1
+                return super().__contains__(host)
+
+        hosts = Hosts([self.host])
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET,
+               "hosts": hosts, "mark": str(self.mark)}
+        headers = [(f"X-Key-{i}", TICKET) for i in range(20)]
+        out, pairs = vault.unlock([key], self.host, headers)
+        self.assertEqual(out, [(name, SECRET) for name, _ in headers])
+        self.assertEqual(pairs, [])
+        self.assertEqual(hosts.checks, 1)
+        with self.assertRaises(vault.Refused) as refused:
+            vault.unlock([key], "api.other.dev", headers)
+        self.assertEqual(refused.exception.status, 403)
+        self.assertEqual(hosts.checks, 2)
+
     def test_a_longer_stand_in_is_used_before_a_shorter_prefix(self):
         keys = [
             {"name": "SHORT", "secret": "short-secret", "ticket": "spool-key",
