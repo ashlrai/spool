@@ -426,6 +426,25 @@ test("timeout, malformed result and injection errors withdraw readings and clean
   }
 });
 
+test("a closed dashboard tab is not looked up again", async () => {
+  const w = worker();
+  let lookups = 0;
+  let closed = false;
+  const get = w.chrome.tabs.get;
+  w.chrome.tabs.get = async id => {
+    if (closed) lookups++;
+    return get(id);
+  };
+  const remove = w.chrome.tabs.remove;
+  w.chrome.tabs.remove = async id => {
+    await remove(id);
+    closed = true;
+  };
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.equal(lookups, 0);
+});
+
 test("an offer reaches the host only with its known fields", async () => {
   const profiles = [{ ...profile, offers: true }];
   const good = { rows, weekly_reset: "Dec 25, 2:59 AM EST", boost_until: "", claim_by: "" };
