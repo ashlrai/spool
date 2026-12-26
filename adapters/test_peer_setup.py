@@ -1038,6 +1038,15 @@ class PeerSetupTests(unittest.TestCase):
                     run.return_value = subprocess.CompletedProcess([], 0, args)
                     self.assertEqual(self.works(), busy)
 
+    def test_ps_normalizes_only_possible_worker_arguments(self):
+        worker = b"/home/me/spool-home//worker.py"
+        args = b"python " + b"/tmp/./other.py " * 20 + worker + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        normalize.assert_called_once_with(worker)
+
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
 
