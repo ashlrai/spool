@@ -294,7 +294,7 @@ class Discord:
             if isinstance(cursor, bool):
                 raise ValueError("boolean cursor")
             self.after = int(recent if cursor is None else cursor)
-            if self.after < 0:
+            if self.after < 0 or (isinstance(cursor, float) and cursor < 0):
                 raise ValueError("negative cursor")
         except (TypeError, ValueError, OverflowError):
             self.after = recent
