@@ -862,7 +862,12 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     );
     if !options.refresh
         && !options.capture
-        && let Some(m) = meta(state)?
+        && let Some(m) = meta(state).with_context(|| {
+            format!(
+                "could not check state directory {}; check the state path and retry",
+                state.display()
+            )
+        })?
     {
         ensure!(
             !m.file_type().is_symlink(),

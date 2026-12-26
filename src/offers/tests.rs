@@ -3098,3 +3098,34 @@ fn duet_readings_that_expire_before_recording_report_invalid_values() {
         "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     );
 }
+
+#[test]
+fn read_only_offer_checks_explain_when_the_state_directory_cannot_be_checked() {
+    let (p, _, _) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let parent = d.path().join("parent");
+    fs::write(&parent, "not a directory").unwrap();
+    let state = parent.join("state");
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check state directory {}; check the state path and retry",
+            state.display()
+        )
+    );
+}
