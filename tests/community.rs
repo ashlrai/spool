@@ -979,6 +979,19 @@ fn demo_with_missing_output_directory_skips_the_offline_worker() {
 }
 
 #[test]
+fn verification_checks_answer_size_before_opening_it() {
+    let source = include_str!("../src/community.rs");
+    let verify = source
+        .split_once("fn verify(c: Challenge, expected: &str) -> Result<Value> {")
+        .unwrap()
+        .1
+        .split_once("\nfn search(")
+        .unwrap()
+        .0;
+    assert!(verify.find("meta.len() > 128").unwrap() < verify.find("fs::File::open").unwrap());
+}
+
+#[test]
 fn verification_reports_a_missing_answer_as_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

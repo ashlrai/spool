@@ -419,13 +419,17 @@ fn verify(c: Challenge, expected: &str) -> Result<Value> {
         use std::os::unix::fs::MetadataExt;
         ensure!(meta.nlink() == 1, "expected a regular case file");
     }
-    // One byte over the limit is enough for `numbers` to refuse the file.
-    let mut data = Vec::new();
-    fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
-    let valid = if let Some(values) = numbers(&data) {
-        c.replay(values)?.is_some()
-    } else {
+    let valid = if meta.len() > 128 {
         false
+    } else {
+        // One byte over the limit is enough for `numbers` to refuse the file.
+        let mut data = Vec::new();
+        fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
+        if let Some(values) = numbers(&data) {
+            c.replay(values)?.is_some()
+        } else {
+            false
+        }
     };
     Ok(json!({"status": if valid { "ok" } else { "failed" }}))
 }
