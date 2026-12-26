@@ -310,7 +310,12 @@ def inventory(usage):
             env = {"HOME": cwd, "PATH": os.pathsep.join(entries), "TMPDIR": cwd}
             if WINDOWS:
                 systemroot = os.environ.get("SYSTEMROOT")
-                require(systemroot and os.path.isabs(systemroot) and os.path.isdir(systemroot))
+                require(
+                    systemroot
+                    and os.path.isabs(systemroot)
+                    and os.pardir not in Path(systemroot).parts
+                    and os.path.isdir(systemroot)
+                )
                 env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot, TEMP=cwd, TMP=cwd)
 
             def run(*args):
