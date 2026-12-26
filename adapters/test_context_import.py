@@ -453,6 +453,24 @@ class Import(unittest.TestCase):
         self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
         self.assertEqual(Text.encodings, 1)
 
+    def test_review_checksum_preserves_encoder_separators(self):
+        def encode(value):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
+
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        parsed = converter.parse(args)
+        selection = {k: getattr(parsed, k) for k in ("source", "member", "conversation", "project",
+                                                    "message", "heading", "lines")}
+        packet = dict(version=1, agents=[], memories=[
+            dict(id="ctx-markdown-weekly-plan", author="operator", source="markdown", text=ANS)])
+        key = converter.digest(encode(["spool-context-v1", converter.digest(self.note.read_bytes()),
+                                       selection, packet]))
+        with mock.patch.object(converter, "encode", side_effect=encode):
+            self.assertEqual(self.convert(*args)["preview_sha256"], key)
+            result = self.convert(*args, "--expect", key, "--out", str(self.output))
+        self.assertEqual(result["status"], "written")
+        self.assertEqual(self.output.read_bytes(), encode(packet) + b"\n")
+
     def test_written_packet_is_serialized_once(self):
         encodings = 0
         real = converter.json.dumps

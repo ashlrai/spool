@@ -461,8 +461,8 @@ def convert(args):
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",
                                                "message", "heading", "lines")}
     packet_raw = encode(packet)
-    checksum = digest(encode(["spool-context-v1", digest(raw), selection])[:-1]
-                      + b"," + packet_raw + b"]")
+    checksum = digest(encode(["spool-context-v1", digest(raw), selection, None])[:-5]
+                      + packet_raw + b"]")
     encoded = text.encode()
     result = dict(version=1, status="preview", preview_sha256=checksum,
                   memories=[dict(id=key, source=source, author=args.author, bytes=len(encoded),
