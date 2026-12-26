@@ -1090,6 +1090,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue(lock.exists())
 
+    @unittest.skipUnless(POSIX, "named pipes")
+    def test_a_pipe_is_not_opened_as_a_cleanup_lock(self):
+        folder = self.target()
+        lock = folder / "debug/.cargo-lock"
+        lock.unlink()
+        os.mkfifo(lock)
+        with patch.object(storage.os, "open", side_effect=AssertionError("must not open a pipe")):
+            with self.assertRaises(OSError):
+                storage.hold(str(lock), str(folder))
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
+
     def test_look_stops_checking_locks_once_one_is_held(self):
         folder = self.target()
         locks = [folder / "debug/.cargo-lock", *(self.file(folder / f"debug/{n}/.cargo-lock", b"") for n in range(4))]
