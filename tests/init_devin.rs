@@ -1070,6 +1070,25 @@ fn starter_check_does_not_follow_a_symlinked_slots_file() {
 }
 
 #[test]
+fn starter_check_rejects_a_directory_in_place_of_slots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    fs::create_dir(kit.join("slots.py")).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let status = Command::new(verify[0].as_str().unwrap())
+        .args(verify[1..].iter().map(|arg| arg.as_str().unwrap()))
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
 fn the_starter_mission_bounds_a_silent_worker_to_two_minutes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
