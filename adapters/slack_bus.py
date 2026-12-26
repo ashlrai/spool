@@ -396,8 +396,7 @@ def stamp(value):
     # These are opaque Slack IDs with exact microseconds. Floats can collapse
     # two distinct reply boundaries, especially for longer timestamps.
     check(isinstance(value, str) and re.fullmatch(STAMP, value))
-    seconds, micros = value.split(".")
-    return int(seconds), int(micros)
+    return tuple(map(int, value.split(".")))
 
 
 def receive(local, token, msg, after=None, replay=False):
