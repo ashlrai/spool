@@ -679,7 +679,7 @@ fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
         "resources":{"a":worker("a", 1),"b":worker("b", 1)}
     }))?;
     let mission = serde_json::from_value(json!({
-        "version":1,"family":"job","goal":"unused","root":".","files":[],
+        "version":1,"family":"job","goal":"unused","root":"","files":[],
         "writable":[],"verify":[],"budget":1,"timeout_ms":1000
     }))?;
     let engine = Engine {

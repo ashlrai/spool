@@ -1852,3 +1852,22 @@ fn engine_disagreement_includes_expected_and_actual_results() {
     assert!(confirm.contains("{spent:?}"), "{confirm}");
     assert!(confirm.contains("{planned:?}"), "{confirm}");
 }
+
+#[test]
+fn next_worker_replays_do_not_point_at_the_working_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+    let source = include_str!("../src/community/cases.rs");
+    let mission = source
+        .split_once("let mission = serde_json::from_value(json!({")
+        .unwrap()
+        .1
+        .split_once("}))?;")
+        .unwrap()
+        .0;
+    assert!(mission.contains("\"root\":\"\""), "{mission}");
+    assert!(!mission.contains("\"root\":\".\""), "{mission}");
+}
