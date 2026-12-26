@@ -406,7 +406,10 @@ def observe(argv):
         if any(window.get("state") == "disabled" for window in selected.values()):
             raise QuotaError("A quota period is disabled. " + LOOK)
         if any(window.get("reset_at") is None for window in selected.values()):
-            raise QuotaError("A selected period or future reset is missing. " + LOOK)
+            raise QuotaError(
+                "A selected period or future reset is missing. " + LOOK
+                + " An unused period has no reset yet: use the plan once, then try again."
+            )
         return dict(sample, windows=selected)
     # A disabled period has no reading. Leave it out, like a missing one.
     windows = {

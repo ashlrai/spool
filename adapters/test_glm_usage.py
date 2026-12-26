@@ -337,6 +337,7 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(row), expected={"5h": full})
         self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
         self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
+        self.invoke(envelope(row), "--map", "5h=short", reason="use the plan once, then try again")
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 
