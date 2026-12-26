@@ -196,6 +196,16 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
   }
 });
 
+test("reject grant tables with footer rows", () => {
+  const t = table();
+  const foot = element("tfoot", {}, [element("tr")]);
+  foot.rows = foot.children;
+  foot.parentElement = t;
+  t.children.push(foot);
+  t.tFoot = foot;
+  assert.equal(run("openai", [button(), t]), null);
+});
+
 test("billing stops inspecting tables after a second matching table", () => {
   let checks = 0;
   const tables = Array.from({ length: 20 }, () => {

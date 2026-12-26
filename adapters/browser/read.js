@@ -265,6 +265,7 @@ function readDashboard(source, account, labels, offers) {
     }
     if (tables.length !== 1) return null;
     const table = tables[0];
+    if (table.tFoot?.rows.length) return null;
     const columns = table.getAttribute("aria-colcount");
     if (columns !== null && columns !== String(headers.length)) return null;
     const index = table.tHead.rows[0].getAttribute("aria-rowindex");
