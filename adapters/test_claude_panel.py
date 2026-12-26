@@ -928,6 +928,12 @@ area.items.removeLast()
 precondition(capture() == expected)
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
+let composedAccount = "Caf\u{E9} Org"
+button.fields["AXTitle"] = composedAccount
+button.fields["AXDescription"] = "Cafe\u{301} Org"
+precondition(capture(composedAccount) == nil)
+button.fields["AXTitle"] = label
+button.fields["AXDescription"] = nil
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {
     let old = node.fields[key]
     for value in values {

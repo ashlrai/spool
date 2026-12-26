@@ -441,7 +441,7 @@ func grantRows<Element: Equatable>(
             try check(field(node,kAXElementBusyAttribute) == nil)
             let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
             if role == "AXPopUpButton" && title.utf8.elementsEqual(account.utf8) {
-                try check(description.isEmpty || description == title)
+                try check(description.isEmpty || description.utf8.elementsEqual(title.utf8))
                 accounts += 1
             } else {
                 for name in [title,description] where !name.isEmpty {
