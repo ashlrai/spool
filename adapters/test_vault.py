@@ -371,6 +371,15 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(len(scrub.whole.spans(text.encode())), 1)
         self.assertEqual(scrub.feed(text.encode(), True), b"[K19]")
 
+    def test_collecting_matches_does_not_sort_them(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
+        data = b"secret " * 20
+        with patch("builtins.sorted", wraps=sorted) as sort:
+            spans = scrub.whole.spans(data)
+        self.assertEqual(len(spans), 20)
+        self.assertEqual(sort.call_count, 0)
+        self.assertEqual(scrub.feed(data, True), b"[KEY] " * 20)
+
     def test_separate_key_matches_need_no_heap_removals(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "secret"}])
         with patch.object(vault.heapq, "heappop", wraps=vault.heapq.heappop) as pop:
