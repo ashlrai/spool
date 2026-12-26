@@ -418,6 +418,21 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(result["reason"], "invalid_packet")
             self.assertIn("neither empty nor whitespace-only", result["next"])
 
+    def test_preview_says_how_to_submit_the_reviewed_message(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="preview", spool=engine, pool=engine)
+            with patch.object(bus.os, "access", return_value=True), \
+                    patch.object(bus, "packet", return_value=self.row):
+                code, result = bus.bridge(self.args)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["state"], "preview")
+        self.assertIn("submit in place of preview", result["next"])
+        self.assertIn("--expect", result["next"])
+        self.assertIn("--confirm", result["next"])
+        self.assertIn("otherwise do not submit", result["next"])
+
     def test_engine_refusal_says_nothing_was_sent_and_how_to_see_why(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

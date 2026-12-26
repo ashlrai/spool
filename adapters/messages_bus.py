@@ -129,7 +129,11 @@ def bridge(args):
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
-        return 0, dict(packet(args, "preview"), state="preview", shortcut=name)
+        return 0, dict(packet(args, "preview"), state="preview", shortcut=name,
+                       next=("Review the private text and Shortcut name. To send exactly "
+                             "what was reviewed, run the same command using submit in place "
+                             "of preview, passing this result's expect as --expect and its "
+                             "target as --confirm after submit; otherwise do not submit."))
 
     check(args.confirm == args.target and re.fullmatch(DIGEST, args.expect), "review_required")
     reviewed = packet(args, "preview")
