@@ -374,6 +374,8 @@ class Slack:
         recent = f"{int(time.time()) - 600}.000000"
         cursor = setup.get("cursor")
         try:
+            if isinstance(cursor, bool):
+                raise ValueError("boolean cursor")
             ts = float(cursor)
             if ts != ts or abs(ts) == float("inf"):
                 raise ValueError("non-finite")

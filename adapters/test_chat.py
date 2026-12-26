@@ -1996,6 +1996,12 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in got], ["new"])
         self.assertEqual(bot.after, snow + 1)
 
+    def test_slack_boolean_cursors_fall_back_to_a_fresh_start(self):
+        with patch.object(chat.time, "time", return_value=1700000000):
+            for cursor in (True, False):
+                bot = chat.Slack(dict(SLACK, cursor=cursor))
+                self.assertEqual(bot.after, "1699999400.000000")
+
     def test_a_malformed_cursor_falls_back_to_a_fresh_start(self):
         for bad in ("bad", "nan", "inf", []):
             self.assertEqual(chat.Telegram(dict(TELEGRAM, cursor=bad)).after, 0)
