@@ -528,7 +528,7 @@ impl News {
             .collect();
         if !unnamed.is_empty() {
             view["note"] = json!(format!(
-                "{} can't name its model server. Run `spool news check --source lm-studio`, replacing lm-studio with its server's ID", 
+                "{} can't name its model server. Run `spool news check --source lm-studio`, replacing lm-studio with its server's ID",
                 unnamed.join(", ")
             ));
         }

@@ -1157,7 +1157,10 @@ fn a_worker_that_hides_its_model_server_is_named() {
     let status = f.json(&["news", "status"]);
     let note = status["note"].as_str().unwrap();
     assert!(note.contains("solo") && note.contains("--source"));
-    assert!(note.contains("spool news check --source lm-studio"), "{note}");
+    assert!(
+        note.contains("spool news check --source lm-studio"),
+        "{note}"
+    );
 }
 
 #[test]

@@ -2514,7 +2514,11 @@ fn a_failed_command_without_an_end_time_does_not_invent_its_age() {
 
     let status = place.status();
     assert!(
-        says(&status, "summary", "failed, starts again with the next round"),
+        says(
+            &status,
+            "summary",
+            "failed, starts again with the next round"
+        ),
         "{status}"
     );
     assert!(!says(&status, "summary", "ago"), "{status}");
