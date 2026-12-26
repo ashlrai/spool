@@ -1051,6 +1051,13 @@ class CommandTests(unittest.TestCase):
         self.assertIn("nettop did not list", str(error.exception))
         self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
 
+    def test_macos_reports_a_failed_nettop_as_a_fence_error(self):
+        failed = subprocess.CalledProcessError(1, ["/usr/bin/nettop"])
+        with patch("subprocess.run", side_effect=failed), patch("fence.aside"), self.assertRaises(OSError) as error:
+            fence.on_mac({}, ["true"], True)
+        self.assertIn("nettop exited with status 1", str(error.exception))
+        self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
+
     def test_macos_closes_no_port_when_no_other_server_runs(self):
         only_ours = subprocess.CompletedProcess([], 0, b"tcp4 127.0.0.1:5000<->*:*,Listen,\n")
         with patch("socket.create_server") as server, patch("subprocess.run", return_value=only_ours), \

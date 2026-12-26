@@ -150,9 +150,12 @@ def on_mac(folders, program, local=False):
         # On macOS 27, netstat gets an empty list and no error below a program
         # without a developer's signature, such as a Spool built here. So this asks
         # nettop, and a server of our own has to be in its list.
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            own = "tcp", str(server.getsockname()[1])
-            listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
+        try:
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                own = "tcp", str(server.getsockname()[1])
+                listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
+        except subprocess.CalledProcessError as error:
+            raise OSError(f"nettop exited with status {error.returncode}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
         taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
         if own not in taken:
             raise OSError("nettop did not list this computer's own test server. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.")
