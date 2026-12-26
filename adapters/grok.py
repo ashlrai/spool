@@ -414,7 +414,8 @@ def exchange(path):
                 require(0 < declared <= LIMIT)
             size = response.length
             require(size is None or 0 < size <= LIMIT)
-            raw = response.read(size + 1 if size is not None else LIMIT + 1)
+            bound = size if size is not None else declared
+            raw = response.read(bound + 1 if bound is not None else LIMIT + 1)
             require(size is None or size == len(raw))
             require(declared is None or declared == len(raw))
             try:
