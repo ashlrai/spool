@@ -1142,6 +1142,23 @@ class Dashboard(unittest.TestCase):
                 self.assertNotIn("loader secret", raised.exception.code)
                 self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_command_explains_file_descriptor_limits_while_loading_reader(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        for code in (D["errno"].EMFILE, D["errno"].ENFILE):
+            with self.subTest(code=code), \
+                    mock.patch.object(D["runpy"], "run_path", side_effect=OSError(code, "limit")), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn("file descriptor limit was reached", raised.exception.code)
+            self.assertIn("Close unused files or programs, then run again", raised.exception.code)
+            self.assertNotIn("visible.py could not be loaded", raised.exception.code)
+
     def test_malformed_account_or_grant_never_reaches_page_capture(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))

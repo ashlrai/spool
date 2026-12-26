@@ -545,7 +545,9 @@ def main():
                 "capture_dashboard"
             ]
             require(callable(capture))
-        except (Exception, SystemExit):
+        except (Exception, SystemExit) as error:
+            if isinstance(error, OSError) and error.errno in (errno.EMFILE, errno.ENFILE):
+                raise
             raise ReaderUnavailable() from None
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
