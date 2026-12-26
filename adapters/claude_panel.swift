@@ -520,18 +520,18 @@ func grantRows<Element: Equatable>(
         var data = [String]()
         for (j,cell) in cells.enumerated() {
             try verifyCell(cell,i,j)
-            let leaves = try items(cell).map(value)
+            let leaves = try items(cell)
             let label: String
             if j == (openAI ? 2 : 1) {
                 // Chrome can split "$x of $y" into four leaves, one blank.
                 try check((1...4).contains(leaves.count))
-                label = leaves.filter{!$0.isEmpty}.joined(separator:" ")
+                label = try leaves.map(value).filter{!$0.isEmpty}.joined(separator:" ")
                 let amounts = label.components(separatedBy:openAI ? " / " : " of ")
                 try check(amounts.count == 2)
                 let left = try cents(amounts[0]), total = try cents(amounts[1])
                 try check(total > 0 && left <= total)
             } else {
-                label = try only(leaves)
+                label = try value(only(leaves))
             }
             try check((1...256).contains(label.count) && !matches(label.lowercased(),#"…|\.{3}|\Aloading\z"#))
             data.append(label)

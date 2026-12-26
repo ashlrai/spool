@@ -973,6 +973,20 @@ for extra in [Node("AXTextField"),Node("AXButton"),Node("AXProgressIndicator"),l
     active.items[0].items.removeLast()
 }
 let original = money.items
+let oversized = (0..<128).map { _ in leaf("$1") }
+money.items = oversized
+var oversizedReads = 0
+do {
+    _ = try grantRows(area,site:site,account:label,field:{ node, key in
+        if key == "AXValue" && oversized.contains(node) { oversizedReads += 1 }
+        return node.field(key)
+    },list:{ $0.nodes($1) })
+    preconditionFailure("Expected oversized balance rejection")
+} catch let error as PanelError {
+    precondition(error == .unavailable && oversizedReads == 0)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 for bad in ["$31|$30","$0|$0","$2.3|$30","$2,00|$30","USD 1|$30","$12|$30|$40"] {
     money.items = [leaf(bad.replacingOccurrences(of:"|",with:openAI ? " / " : " of "))]
     precondition(capture() == nil)
