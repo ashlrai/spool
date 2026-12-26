@@ -721,10 +721,9 @@ class Email:
             verdict = str(m.get("Authentication-Results", "")).lower()
             if re.search(r"\bdmarc\s*=\s*fail\b", verdict):
                 return None
-            automatic = any(
+            if any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
-            ) or bool(m.get_all("X-Spool"))
-            if automatic:
+            ) or m.get_all("X-Spool"):
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
