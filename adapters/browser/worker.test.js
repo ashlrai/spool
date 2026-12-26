@@ -860,7 +860,8 @@ test("host rejection and native host failure tooltips tell the user what to run"
   const missing = worker({ send: () => { throw Error("sensitive detail"); } });
   await missing.click();
   assert.equal(missing.badges.at(-1), "!");
-  assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register\./);
+  assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./);
+  assert.match(missing.titles.at(-1), /Use your reader folder and the Spool Usage ID from chrome:\/\/extensions\./);
   assert.doesNotMatch(missing.titles.at(-1), /sensitive/);
 
   const pausedAndMissing = worker({
@@ -871,7 +872,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   assert.equal(pausedAndMissing.badges.at(-1), "!");
   assert.match(
     pausedAndMissing.titles.at(-1),
-    /claude: paused\. The dashboard tab was used or changed\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
+    /claude: paused\. The dashboard tab was used or changed\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./,
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
 });

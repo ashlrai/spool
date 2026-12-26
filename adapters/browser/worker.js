@@ -245,7 +245,7 @@ async function sample(profile, ticket) {
     }
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {
-    const next = " Run spool browser status or spool browser register.";
+    const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
     return (open ? paused + " Native host unavailable." : "native host unavailable.") + next;
   }
 }
