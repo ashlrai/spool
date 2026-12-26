@@ -410,7 +410,7 @@ class Readiness(unittest.TestCase):
     def test_grok_sign_out_with_an_access_error_is_unknown(self):
         for error in ("Token expired", "Unauthorized", "Access denied", "Service unavailable",
                       "Request timed out", "Keychain locked", "Invalid token",
-                      "Token unauthenticated", "Could not read keychain"):
+                      "Token unauthenticated", "Could not read keychain", "Unable to read keychain"):
             with self.assertRaises(access.Unavailable):
                 access.classify("grok", 0, f"{error}\nYou are not authenticated.")
 
