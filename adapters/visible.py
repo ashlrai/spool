@@ -193,17 +193,13 @@ _TABLE = r"""
 
 _BUTTONS = r"""
     var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i]'));
-    const ariaLabels = new Map();
-    const ariaLabel = control => {
-        if (!ariaLabels.has(control)) ariaLabels.set(control, control.getAttribute('aria-label') || '');
-        return ariaLabels.get(control);
-    };
-    if (accountControls.some(control => /pagination/i.test(ariaLabel(control)) ||
-        ((control.tagName || '').toUpperCase() === 'A' &&
-         /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(control.getAttribute('rel') || '')))) return '';
     for (const b of accountControls) {
+        const aria = b.getAttribute('aria-label') || '';
+        if (/pagination/i.test(aria) ||
+            ((b.tagName || '').toUpperCase() === 'A' &&
+             /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const paging = [name, ariaLabel(b).trim().replace(/\s+/g, ' ')].some(v =>
+        const paging = [name, aria.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         if (paging) return '';
         // An open menu offers other accounts. Only a button outside it can name this one.

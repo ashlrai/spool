@@ -1009,6 +1009,37 @@ if (reads !== 20) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
+    def test_account_controls_do_not_need_a_separate_pagination_pass(self):
+        harness = r"""
+function project() {
+    let scans = 0, reads = 0;
+    const controls = Array.from({length:20}, (_, i) => ({value:"Org " + i,
+        getAttribute:()=>null, querySelector:()=>null, closest:()=>null}));
+    const some = Array.prototype.some;
+    Array.prototype.some = function(test) {
+        // Array.from copies the controls; identify the copy by its elements.
+        if (this.length === controls.length && this[0] === controls[0])
+            return some.call(this, (control, index, array) => {
+                scans++;
+                return test(control, index, array);
+            });
+        return some.call(this, test);
+    };
+    const visible = () => true, text = b => { reads++; return b.value; }, accounts = [];
+    const document = {querySelectorAll:()=>controls};
+    try {
+        BODY
+        return {scans, reads, accounts};
+    } finally {
+        Array.prototype.some = some;
+    }
+}
+const {scans, reads, accounts} = project();
+if (accounts.length !== 20 || accounts[19] !== "Org 19") process.exit(1);
+if (reads !== 20 || scans !== 0) process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_rel_token_pagination_control_is_not_missed(self):
         harness = r"""
 function project() {
