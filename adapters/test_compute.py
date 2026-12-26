@@ -1571,6 +1571,16 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
         self.assertEqual(len(closed), 3)
 
+    def test_windows_identity_ignores_a_registry_list_in_the_model_field(self):
+        def read(_path, name):
+            return {
+                "SystemProductName": ["Surface Laptop 7", "internal-inventory-42"],
+                "ProcessorNameString": "Snapdragon X Elite",
+            }.get(name)
+
+        self.assertEqual(m.windows_identity(read),
+                         {"model": "Snapdragon X Elite", "processor": "Snapdragon X Elite"})
+
     def test_password_bearing_hardware_labels_stay_private(self):
         secret = "password=private-value"
         self.assertIsNone(m.label(secret))

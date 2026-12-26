@@ -189,9 +189,9 @@ BLANK = re.compile(
 
 def label(text, limit=80):
     # A name a person knows. Anything that looks private is dropped whole.
-    if text is None:
+    if not isinstance(text, str):
         return None
-    text = str(text).strip()
+    text = text.strip()
     if len(text.splitlines()) > 1:
         return None
     text = " ".join(text.split())
