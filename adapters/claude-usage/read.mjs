@@ -185,15 +185,23 @@ function inventory(rows) {
       groups.set(id, group);
     }
     seen.set(key, id);
-    group.entries[key] = { model: id, place: group.place, efforts: efforts(row) };
+    Object.defineProperty(group.entries, key, {
+      value: { model: id, place: group.place, efforts: efforts(row) },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
     group.present |= key === "default" ? 2 : key === id ? 4 : 1;
   }
   check(groups.size > 0);
   const models = {};
+  const own = (key, value) => Object.defineProperty(models, key, {
+    value, enumerable: true, configurable: true, writable: true,
+  });
   for (const [id, { entries, family, present }] of groups) {
-    if (present & 1) models[family] = entries[family];
-    if (present & 2) models.default = entries.default;
-    if (present & 4) models[id] = entries[id];
+    if (present & 1) own(family, entries[family]);
+    if (present & 2) own("default", entries.default);
+    if (present & 4) own(id, entries[id]);
   }
   return models;
 }

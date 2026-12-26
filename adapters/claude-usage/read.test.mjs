@@ -826,6 +826,29 @@ test("keep inherited aliases out of the model list", async () => {
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("an inherited setter cannot intercept a model name", async () => {
+  const rows = [
+    { value: "default", resolvedModel: "claude-opus-5-6" },
+    { value: "opus", resolvedModel: "claude-opus-5-6" },
+  ];
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "opus");
+  let calls = 0;
+  Object.defineProperty(Object.prototype, "opus", {
+    configurable: true,
+    set() { calls++; },
+  });
+  let sample;
+  try {
+    sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "opus", original);
+    else delete Object.prototype.opus;
+  }
+  assert.deepEqual(Object.keys(sample.models.claude), ["opus", "default"]);
+  assert.equal(sample.models.claude.opus.model, "claude-opus-5-6");
+  assert.equal(calls, 0);
+});
+
 test("skip names that cannot belong to a model group", async () => {
   const rows = Array.from({ length: 256 }, (_, i) => ({ value: `claude-sonnet-${i}` }));
   const original = Object.getOwnPropertyDescriptor(Object.prototype, "opus");
