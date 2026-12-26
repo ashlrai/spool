@@ -190,7 +190,6 @@ _TABLE = r"""
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
-            if (rows.length > 32) return '';
         }
     }
     if (total !== null && total !== String(rows.length + 1)) return '';
