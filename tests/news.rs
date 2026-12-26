@@ -1553,6 +1553,20 @@ fn a_reading_with_an_uppercase_web_link_is_refused() {
 }
 
 #[test]
+fn smaller_entries_fit_after_a_large_entry_does_not() {
+    let f = Factory::new();
+    let large = "x".repeat(4_000);
+    let mut rows = vec![("ollama", "large", large.as_str()); 3];
+    rows.extend(vec![("ollama", "small", "x"); 10]);
+    f.arrive(&rows);
+    f.answer(json!([]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["entries"], 12, "{read}");
+    assert_eq!(read["unread"], 1, "{read}");
+    assert_eq!(f.asked().len(), 1);
+}
+
+#[test]
 fn two_long_entries_share_one_reading() {
     // Each note is longer than half a reading. They still take one worker call.
     let f = Factory::new();

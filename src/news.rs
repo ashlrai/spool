@@ -441,8 +441,8 @@ impl News {
                     if size <= left && out.len() < 48 {
                         left -= size;
                         out.push((id, e));
-                        return true;
                     }
+                    return !rows.is_empty() && out.len() < 48;
                 }
                 false
             });
