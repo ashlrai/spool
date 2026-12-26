@@ -307,7 +307,7 @@ def classify(tool, code, text):
         require(lines)
         first, *rest = lines
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
-            re.fullmatch(r"(?:Logged in|Authenticated)(?: as (?=.*\S).{1,512})?\.?", first))
+            re.fullmatch(r"(?:Logged in|Authenticated)(?: as (?!\s*\.?\s*$).{1,512})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if rest:
             body = "\n".join(rest)
