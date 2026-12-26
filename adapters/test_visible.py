@@ -1920,6 +1920,31 @@ class VisibleTests(unittest.TestCase):
             release.set()
             self.assertTrue(finished.wait(1))
 
+    def test_stdout_timeout_stops_the_browser_producer(self):
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def read(fd, count):
+            started.set()
+            release.wait()
+            finished.set()
+            return b""
+
+        def wait(timeout):
+            self.assertTrue(started.wait(1))
+            return 0
+
+        self.read.side_effect = read
+        self.child.wait.side_effect = wait
+        self.child.kill.side_effect = release.set
+        self.mock("visible.time.monotonic", side_effect=[0, 0, 5])
+        try:
+            with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+                visible.capture_dashboard("safari", "claude")
+            self.child.kill.assert_called_once()
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
+
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
             "anthropic": [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]],

@@ -399,6 +399,7 @@ def _read(browser, script, url, limit, *extra):
                 raise
             reader.join(max(0, deadline - time.monotonic()))
             if reader.is_alive():
+                stop()
                 raise subprocess.TimeoutExpired(argv, 5)
             if errors:
                 raise errors[0]
