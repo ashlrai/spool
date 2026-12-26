@@ -440,6 +440,21 @@ class CodexTests(unittest.TestCase):
         path.write_bytes(b'{"type":"turn.completed"}\v')
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
+    def test_codex_look_does_not_split_lines_for_byte_85_inside_a_character(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        noise = json.dumps(dict(type="item.completed", text="\u2705"), ensure_ascii=False).encode() + b"\n"
+        path.write_bytes(noise * 400)
+        with patch.object(hosted, "codex_events", wraps=hosted.codex_events) as events:
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        events.assert_not_called()
+        with path.open("ab") as log:
+            log.write('{"type":"turn.completed","text":"\u2705'.encode())
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        with path.open("ab") as log:
+            log.write(b'"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

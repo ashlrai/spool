@@ -30,7 +30,7 @@ CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
 LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
-RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e\x85]")
+RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e]")
 # bytes.splitlines passes these by. \x85 can be part of a UTF-8 character, so it stays.
 NEWLINES = bytes.maketrans(b"\v\f\x1c\x1d\x1e", b"\n" * 5)
 TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
