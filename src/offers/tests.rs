@@ -2515,3 +2515,40 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
         );
     }
 }
+
+#[test]
+fn reserve_reports_the_path_and_remedy_for_a_receipt_that_is_not_a_file() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "ready");
+
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+    fs::create_dir(&dir).unwrap();
+    let path = receipt(d.path(), 1200);
+    let expected = format!(
+        "offer receipt path {} is not a regular file; remove it and retry",
+        path.display()
+    );
+
+    fs::create_dir(&path).unwrap();
+    let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert!(e.claim.is_none());
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&path).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(e.claim.is_none());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    }
+}

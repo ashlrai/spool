@@ -671,15 +671,20 @@ fn reserve(
     } else {
         fs::create_dir_all(dir)?;
     }
-    let old = meta(&path)?.is_some();
-    if old {
+    let old = meta(&path)?;
+    if let Some(m) = &old {
+        ensure!(
+            m.file_type().is_file(),
+            "offer receipt path {} is not a regular file; remove it and retry",
+            path.display()
+        );
         claim.status = "review".into();
     } else {
         save(&path, &claim)?;
         prune(dir, at);
     }
     e.claim = Some(claim);
-    Ok((!old).then_some(end))
+    Ok(old.is_none().then_some(end))
 }
 
 fn prune(dir: &Path, at: u64) {
