@@ -109,8 +109,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             previous = {text:label, el:el, rect:r};
             continue;
         }
-        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
-        if (hit !== el) continue;
+        if (document.elementFromPoint(r.left + r.width/2, r.top + r.height/2) !== el) continue;
         let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && prior &&
