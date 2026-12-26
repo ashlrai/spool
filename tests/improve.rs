@@ -796,6 +796,58 @@ fn the_next_request_carries_what_was_measured_on_the_same_files() {
 }
 
 #[test]
+fn past_failures_do_not_block_the_only_writer_that_can_do_the_job() {
+    for (limit, expected) in [
+        (196608, "short"),
+        (196900, "short"), // The minimum fits, but the baseline hint needs room too.
+        (200000, "full"),
+        (190000, "blocked"),
+    ] {
+        let f = Factory::new();
+        question(&f, 0);
+        f.remember(|old| {
+            old["log"] = json!([{"job":"old","area":"mean","angle":"defect","state":"nothing",
+                "at":1,"why":"\\".repeat(300)}]);
+        });
+        edit(&f.root().join("pool.json"), |p| {
+            p["resources"]["ann"]["context_bytes"] = json!(limit);
+            p["resources"]["bob"]["context_bytes"] = json!(300000);
+            p["resources"]["ann"]["capabilities"] = json!(["tools"]);
+        });
+        edit(&f.root().join("improve.json"), |p| {
+            p["areas"][0]["read"] = json!(["notes.txt"]);
+            p["areas"][0]["requires"] = json!(["tools"]);
+        });
+        let notes = "🙂".repeat(48750);
+        fs::write(f.root().join("app/notes.txt"), &notes).unwrap();
+        f.commit("Context");
+        f.json(&["improve", "idea", "mean", "Return zero for an empty list."]);
+        f.turns(1);
+        let asked = f.asked(false);
+        if expected == "blocked" {
+            assert!(asked.is_empty());
+            let status = f.json(&["queue", "status"]);
+            assert_eq!(status["counts"]["blocked"], 1);
+            assert_eq!(status["units"], 0);
+            continue;
+        }
+        assert_eq!(asked.len(), 1, "{}", f.json(&["queue", "status"]));
+        let request = &asked[0];
+        assert_eq!(
+            request["files"],
+            json!({"code_.py":CODE,"check.py":TEST,"notes.txt":notes})
+        );
+        assert_eq!(request["writable"], json!(["code_.py", "check.py"]));
+        let goal = request["goal"].as_str().unwrap();
+        assert!(goal.contains("Return zero for an empty list."));
+        assert!(goal.contains("Add a test in check.py"));
+        assert_eq!(goal.contains("These came to nothing"), expected == "full");
+        f.turns(1);
+        assert_eq!(f.pass()["landed"], 1);
+    }
+}
+
+#[test]
 fn the_queue_adds_no_second_note_about_the_same_files() {
     let f = Factory::new();
     f.round();

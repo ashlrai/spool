@@ -110,6 +110,13 @@ fn proposal_rejections(rec: &Record, step: u8) -> Vec<&str> {
         .collect()
 }
 
+pub(crate) fn explanation(prior: u8, hints: &[&String]) -> Value {
+    json!({
+        "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
+        "hints": hints,
+    })
+}
+
 impl Feedback {
     /// `last` is the latest proposal that was checked, and its attempt.
     pub fn for_attempt(
@@ -199,10 +206,7 @@ impl Feedback {
                 })
                 .collect()
         };
-        let mut message = json!({
-            "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
-            "hints": hints(ids)?,
-        });
+        let mut message = explanation(prior, &hints(ids)?);
         if !rejections.is_empty() {
             message["proposal_rejections"] = json!(rejections);
         }
