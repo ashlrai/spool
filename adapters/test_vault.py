@@ -460,6 +460,24 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
 
+    def test_an_empty_transfer_encoding_is_refused(self):
+        for encoding in ("", " , , \t"):
+            with self.subTest(encoding=encoding):
+                with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+                    req = (
+                        f"POST /{self.host}/v1/x HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                        f"Transfer-Encoding: {encoding}\r\n"
+                        f"Authorization: {TICKET}\r\n\r\n"
+                        "body"
+                    )
+                    conn.sendall(req.encode())
+                    conn.shutdown(socket.SHUT_WR)
+                    reply = http.client.HTTPResponse(conn)
+                    reply.begin()
+                    self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
+                self.assertFalse(self.mark.exists())
+
     def test_chunked_transfer_coding_applied_twice_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
