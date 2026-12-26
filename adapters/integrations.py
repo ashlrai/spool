@@ -311,7 +311,7 @@ def python_sdks():
                     continue
                 lower = entry.name.lower()
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_").replace(".", "_")
+                name = "_".join(filter(None, name.replace("-", "_").replace(".", "_").split("_")))
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         name in PYTHON
