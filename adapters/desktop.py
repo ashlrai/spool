@@ -355,7 +355,7 @@ def main(argv):
                                 chunk = read(MAX_BYTES + 1 - len(raw))
                                 if chunk is None:
                                     raise OSError("Standard input would block")
-                                if not chunk:
+                                if not chunk or is_stopped():
                                     break
                                 extend(chunk)
                         except BaseException as exc:

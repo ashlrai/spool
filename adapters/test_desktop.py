@@ -1497,6 +1497,66 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertIn("did not finish within 15 seconds", err.getvalue())
 
+    def test_stdin_chunk_completed_after_stop_is_not_accepted(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        entered_read = []
+        threads = []
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        payload = json.dumps(obj).encode()
+
+        class OpenInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((payload, b""))
+
+            def read(self, _limit):
+                entered.set()
+                release.wait()
+                return next(self.chunks, b"")
+
+        real_join = threading.Thread.join
+        real_is_alive = threading.Thread.is_alive
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            entered_read.append(entered.wait(2))
+
+        def is_alive(reader):
+            if reader in threads:
+                release.set()
+                real_join(reader, 2)
+            return real_is_alive(reader)
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with (
+                patch("desktop.sys.stdin", OpenInput()),
+                patch("threading.Thread.join", join),
+                patch("threading.Thread.is_alive", is_alive),
+                patch("desktop.time.time", return_value=NOW),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                result = desktop.main(["devin", "--plan", "max", "--stdin"])
+        finally:
+            release.set()
+            for reader in threads:
+                real_join(reader, 2)
+        self.assertEqual(entered_read, [True])
+        self.assertEqual(result, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input contains no balance. "
+            "Send the included balance shown in --demo, then close standard input.\n",
+        )
+
     def test_open_stdin_pipe_exits_cleanly(self):
         script = (
             "import sys, threading; sys.path.insert(0, sys.argv[1]); import desktop; "
