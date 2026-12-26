@@ -257,7 +257,7 @@ def codex_look(args, job):
 
 
 def identity(text):
-    if not re.fullmatch(r"[\w-]{1,128}", text):
+    if not re.fullmatch(r"[\w-]{1,128}", text, re.ASCII):
         raise ValueError("odd identity")
     return text
 
@@ -422,11 +422,11 @@ ACTIONS = {
 def missing_settings(args):
     checks = {
         "claude": lambda: [(token(CLAUDE_KEY), CLAUDE_KEY),
-                           (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""), "--routine (trig_...)")],
-        "codex": lambda: [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""), "--environment (asenvcfg_...)"),
+                           (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or "", re.ASCII), "--routine (trig_...)")],
+        "codex": lambda: [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or "", re.ASCII), "--environment (asenvcfg_...)"),
                           ((args.seconds or 0) > 0, "--seconds (> 0)")],
         "devin": lambda: [(token(DEVIN_KEY), DEVIN_KEY),
-                          (re.fullmatch(r"[\w-]{1,128}", args.organization or ""), "--organization"),
+                          (re.fullmatch(r"[\w-]{1,128}", args.organization or "", re.ASCII), "--organization"),
                           ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
         "grok": lambda: [(token(GROK_KEY), GROK_KEY)],
     }

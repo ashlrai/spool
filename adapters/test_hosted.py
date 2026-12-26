@@ -946,6 +946,19 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(self.say(*args, "--probe"),
                                      dict(version=1, state="unavailable", evidence="settings_missing"))
 
+    def test_a_probe_rejects_non_ascii_identity_settings(self):
+        with self.assertRaises(ValueError):
+            hosted.identity("session-é")
+        with patch.object(hosted.shutil, "which", return_value=sys.executable):
+            for args in (
+                ["claude", "--routine", ROUTINE + "é"],
+                ["codex", "--environment", ENVIRONMENT + "é"],
+                ["devin", "--organization", "org-é", "--most-acus", "5"],
+            ):
+                with self.subTest(args):
+                    self.assertEqual(self.say(*args, "--probe"),
+                                     dict(version=1, state="unavailable", evidence="settings_missing"))
+
     def test_only_github_remotes_are_accepted(self):
         for remote in (
             "https://github.com/ashlrai/spool.git",
