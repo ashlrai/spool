@@ -298,6 +298,20 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
         self.assertEqual(bot.after, 3)
 
+    def test_slack_keeps_its_cursor_when_a_page_is_malformed(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        first = dict(ts="1001.000001", user=SLACK["person"], text="first")
+        second = dict(ts="1002.000001", user=SLACK["person"], text="second")
+        bad = dict(ts="1002.000001", user=SLACK["person"], text=["second"])
+        pages = [dict(messages=[first, bad]), dict(messages=[first, second])]
+        with patch.object(bot, "api", side_effect=pages):
+            with self.assertRaises(TypeError):
+                list(bot.read())
+            self.assertEqual(bot.after, "1000.000000")
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(bot.after, "1002.000001")
+
     def test_discord_converts_each_snowflake_once(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)
