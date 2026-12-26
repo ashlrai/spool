@@ -1405,7 +1405,10 @@ fn starter_check_explains_a_missing_slots_file() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("cannot read slots.py"));
-    assert!(stderr.contains("restore slots.py or check its permissions, then apply the requested repair"));
+    assert!(
+        stderr
+            .contains("restore slots.py or check its permissions, then apply the requested repair")
+    );
 }
 
 #[test]
