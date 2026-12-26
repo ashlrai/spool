@@ -93,6 +93,16 @@ class PublishTests(unittest.TestCase):
         page = (self.root / "docs/releases.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
+    def test_bumping_a_version_does_not_change_a_longer_version_in_docs(self):
+        publish.bump(self.root, "0.1.2")
+        page = self.root / "docs/releases.md"
+        page.write_text(page.read_text(encoding="utf-8") + "\nSee v0.1.24.\n", encoding="utf-8")
+        with patch.object(publish, "check_versions"):
+            publish.bump(self.root, "0.1.3")
+        text = page.read_text(encoding="utf-8")
+        self.assertIn("See v0.1.24.\n", text)
+        self.assertIn("tag=v0.1.3\n", text)
+
     def draft(self, tag, draft=True):
         packages = [name for target in publish.PLATFORMS for name in publish.asset_names(tag, target)]
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",
