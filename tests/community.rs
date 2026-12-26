@@ -249,6 +249,26 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
+fn oversized_case_is_rejected_before_reading_contents() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("input"), vec![b' '; 4097]).unwrap();
+    assert_eq!(
+        refusal(tmp.path(), &["community", "check", "input"]),
+        "case exceeds 4096 bytes. Remove extra whitespace and try again."
+    );
+    let source = include_str!("../src/community.rs");
+    let inspect = source
+        .split_once("fn inspect(file: &Path) -> Result<Self> {")
+        .unwrap()
+        .1
+        .split_once("\n    fn diff(")
+        .unwrap()
+        .0;
+    let (before_read, _) = inspect.split_once(".read_to_end(&mut input)").unwrap();
+    assert_eq!(before_read.matches("meta.len() <= LIMIT").count(), 1);
+}
+
+#[test]
 fn empty_case_files_explain_how_to_fill_the_case() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

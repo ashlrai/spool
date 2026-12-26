@@ -240,8 +240,15 @@ impl Packet {
             );
         }
         let mut input = Vec::new();
-        fs::File::open(file)
-            .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))
+        let f = fs::File::open(file)
+            .ok()
+            .context("could not read community case file")?;
+        ensure!(
+            meta.len() <= LIMIT,
+            "case exceeds 4096 bytes. Remove extra whitespace and try again."
+        );
+        f.take(LIMIT + 1)
+            .read_to_end(&mut input)
             .ok()
             .context("could not read community case file")?;
         ensure!(
