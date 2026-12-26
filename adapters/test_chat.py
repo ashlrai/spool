@@ -406,6 +406,16 @@ class ChatTests(unittest.TestCase):
         both.add_alternative("<p>run</p>", subtype="html")
         self.assertEqual(box.parse(bytes(both))["text"], "jobs")
 
+    def test_blank_plain_mail_falls_back_to_the_html_part(self):
+        box = chat.Email(EMAIL)
+        m = EmailMessage()
+        m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
+        m["Date"] = format_datetime(datetime.now(timezone.utc))
+        m["Message-ID"], m["Subject"] = "<blank-plain@mail>", "Spool"
+        m.set_content("  \n")
+        m.add_alternative("<p>status</p>", subtype="html")
+        self.assertEqual(box.parse(bytes(m))["text"], "status")
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"

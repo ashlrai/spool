@@ -683,11 +683,11 @@ class Email:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
-            if part is not None:
-                text = part.get_content()
-            else:
+            text = part.get_content() if part is not None else ""
+            if not text.strip():
                 part = m.get_body(("html",))
-                text = html_text(part.get_content()) if part is not None else ""
+                if part is not None:
+                    text = html_text(part.get_content())
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
         except STRANGE + (LookupError, OverflowError):
             return None
