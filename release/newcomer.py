@@ -305,14 +305,13 @@ def describe(failing, link):
             parts.append(STEPS[step])
             key = (step, log)
             if key in shown:
-                if shown[key]:
-                    parts.append(f"    The same log as for {shown[key]} above.")
+                part = shown[key]
             else:
-                snippet = tail(log, most)
-                shown[key] = names if snippet else ""
-                if snippet:
-                    parts.append(snippet)
-    return "\n\n".join(part for part in parts if part)
+                part = tail(log, most)
+                shown[key] = f"    The same log as for {names} above." if part else ""
+            if part:
+                parts.append(part)
+    return "\n\n".join(parts)
 
 
 def latest(said):
