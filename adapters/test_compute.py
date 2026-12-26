@@ -553,6 +553,18 @@ class ComputeTests(unittest.TestCase):
         if sys.platform == "darwin":
             self.assertIn(m.Mac().on_battery(), (True, False))
 
+    def test_windows_without_a_system_battery_never_reports_battery_use(self):
+        host = m.Windows.__new__(m.Windows)
+        for line in (0, 1, 255):
+            def read(status):
+                status[0], status[1] = line, 128
+                return 1
+
+            host.kernel = Mock(GetSystemPowerStatus=read)
+            self.assertIs(host.on_battery(), False)
+        host.kernel = Mock(GetSystemPowerStatus=Mock(return_value=0))
+        self.assertIsNone(host.on_battery())
+
     def test_linux_missing_battery_status_stays_unknown(self):
         host = m.Linux.__new__(m.Linux)
         with tempfile.TemporaryDirectory() as root:

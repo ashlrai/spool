@@ -677,7 +677,10 @@ class Windows:
 
     def on_battery(self):
         status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
-        known = self.kernel.GetSystemPowerStatus(status) and status[0] in (0, 1)
+        ok = self.kernel.GetSystemPowerStatus(status)
+        if ok and status[1] == 128:  # No system battery.
+            return False
+        known = ok and status[0] in (0, 1)
         return status[0] == 0 if known else None
 
     def running(self):
