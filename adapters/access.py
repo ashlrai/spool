@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Report the local CLIs' own sign-in status. No account data leaves the host."""
 
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError
 from contextlib import suppress
 from datetime import datetime
 import json
@@ -192,9 +192,17 @@ def run(exe, tool, args, folder, deadline):
                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
     limit = 16 * 1024 if status else 96 * 1024
 
-    def read():
+    def read(pieces, lock):
         with child.stdout as stream:
-            return stream.read(limit + 1)
+            read1 = getattr(stream, "read1", stream.read)
+            received = 0
+            while received <= limit:
+                piece = read1(limit + 1 - received)
+                if not piece:
+                    break
+                with lock:
+                    pieces.append(piece)
+                received += len(piece)
 
     reader = None
     try:
@@ -224,8 +232,15 @@ def run(exe, tool, args, folder, deadline):
                         break
                 body = b"".join(pieces)
         else:
-            reader = background(read)
-            body = reader.result(timeout=max(0, until - time.monotonic()))
+            pieces, piece_lock = [], Lock()
+            reader = background(read, pieces, piece_lock)
+            try:
+                reader.result(timeout=max(0, until - time.monotonic()))
+            except TimeoutError:
+                if child.poll() is None:
+                    raise
+            with piece_lock:
+                body = b"".join(pieces)
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
         if not WINDOWS:

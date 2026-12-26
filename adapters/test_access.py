@@ -1062,14 +1062,47 @@ class Readiness(unittest.TestCase):
                 release.wait(2)
                 return b""
 
+            def read1(self, size=-1):
+                release.wait(2)
+                return b""
+
         stream = Blocking()
-        fake = Mock(returncode=0, stdout=stream)
+        fake = Mock(returncode=None, stdout=stream)
+        fake.poll.return_value = None
         try:
             with patch.object(access.subprocess, "Popen", return_value=fake):
                 with self.assertRaises(concurrent.futures.TimeoutError):
                     access.run(self.root, "codex", ("login", "status"), self.root,
                                time.monotonic()+0.05)
             self.assertFalse(stream.closed)
+        finally:
+            release.set()
+
+    def test_a_finished_probe_survives_a_grandchild_holding_stdout_open(self):
+        release = threading.Event()
+
+        class HeldOpen(io.BytesIO):
+            def read(self, size=-1):
+                release.wait(2)
+                return super().read(size)
+
+            def read1(self, size=-1):
+                piece = super().read(size)
+                if piece:
+                    return piece
+                release.wait(2)
+                return b""
+
+        stream = HeldOpen(b"Not logged in\n")
+        fake = Mock(returncode=1, stdout=stream)
+        fake.poll.return_value = 1
+        fake.wait.return_value = 1
+        try:
+            with patch.object(access.subprocess, "Popen", return_value=fake):
+                self.assertEqual(
+                    access.run(self.root, "codex", ("login", "status"), self.root,
+                               time.monotonic()+0.2),
+                    (1, "Not logged in"))
         finally:
             release.set()
 
