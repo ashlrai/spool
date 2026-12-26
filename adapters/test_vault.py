@@ -2004,6 +2004,7 @@ class VaultTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("share a stand-in", result.stderr)
+        self.assertIn("assign a different stand-in to each key and restart the vault", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
 
