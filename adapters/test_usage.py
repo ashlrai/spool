@@ -956,6 +956,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                                               "resets_at": int(time.time()) - 1}}}
         self.assertEqual(self.reject(data, *CLAUDE, why=why), 1)
 
+    def test_an_expired_antigravity_reset_says_to_pipe_a_fresh_snapshot(self):
+        why = ("The snapshot's reset time has already passed. Pipe a fresh Antigravity "
+               "status-line snapshot into this command.")
+        data = {"quota": {"bucket": {"remaining_fraction": 1,
+                                     "reset_time": "1970-01-01T00:00:00Z"}}}
+        self.assertEqual(self.reject(data, *GOOGLE, why=why), 1)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
@@ -1850,7 +1857,6 @@ print(json.dumps(%r))
             {"disabled": True},
             {"disabled": "false"},
             {"reset_time": STAMP[:-1]},
-            {"reset_time": "1970-01-01T00:00:00Z"},
             {"reset_time": "2040-01-01T00:00:00+01:90"},
         ):
             bucket = {"remaining_fraction": 1, "reset_time": STAMP, **change}

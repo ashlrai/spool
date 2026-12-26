@@ -428,9 +428,10 @@ def normalize(data, provider, mappings, limit_id, group, now, *,
             remaining = remaining_bps(fraction, fraction=True)
             exhausted = exhausted or fraction == 0
             reset = reset_seconds(window["reset_time"])
-        if provider == "claude" and type(reset) is int and reset <= now:
-            raise Reason("The snapshot's reset time has already passed. Pipe a fresh Claude Code "
-                         "status-line snapshot into this command.")
+        if provider in ("claude", "antigravity") and type(reset) is int and reset <= now:
+            name = "Claude Code" if provider == "claude" else "Antigravity"
+            raise Reason("The snapshot's reset time has already passed. Pipe a fresh "
+                         f"{name} status-line snapshot into this command.")
         require(type(reset) is int and now < reset <= 253402300799)  # through year 9999
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
     if provider == "codex":
