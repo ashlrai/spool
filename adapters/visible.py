@@ -85,11 +85,12 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (++count > 3000) return '';
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
-        const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const label = match ? null : line.replace(/:$/, '');
-        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label);
-        const skip = !usable || line.length > 160 || isExcluded(el);
+        const overlong = line.length > 160;
+        const match = overlong ? null : /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
+        const label = (overlong || match) ? null : line.replace(/:$/, '');
+        const usable = !overlong && (match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
+                             : namePattern.test(label));
+        const skip = !usable || isExcluded(el);
         // With no label waiting, skipped text changes nothing and needs no layout read.
         if (skip && !previous) continue;
         range.selectNodeContents(node);

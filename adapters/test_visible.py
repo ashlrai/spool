@@ -482,6 +482,42 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
 """
         self.node(harness, body)
 
+    def test_overlong_text_is_not_scanned_for_amounts(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let executions = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Reset soon! " + "x".repeat(160) + i;
+        nodes.push({data, length:data.length, parentElement:root});
+    }
+    for (const data of ["Promotional credits", "$5"])
+        nodes.push({data, length:data.length, parentElement:root});
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const original = RegExp.prototype.exec;
+    RegExp.prototype.exec = function(value) {
+        if (this.source.startsWith("^(?:(.+?)")) executions++;
+        return original.call(this, value);
+    };
+    const result = BODY;
+    RegExp.prototype.exec = original;
+    return {executions, result};
+}
+const {executions, result} = capture();
+if (result !== '[[\"Promotional credits\",\"$5\"]]') process.exit(1);
+if (executions !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_label_text_is_stripped_once_for_each_text_node(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
