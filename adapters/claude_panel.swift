@@ -894,6 +894,7 @@ func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
 }
 
 private func accountReading(_ site: UsageSite, _ account: String, replacing prior: AXUIElement? = nil) throws -> Render {
+    clearSnapshot()
     let area = try only(areas(site))
     if let prior, CFEqual(area, prior) { throw PanelError.unavailable }
     try check(permitted(area,site:site))

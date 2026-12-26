@@ -1238,7 +1238,15 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXParent" { parentReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
-func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
+var windowRoot: AXUIElement? = nil
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
+    areaCalls += 1
+    if let windowRoot = windowRoot {
+        guard role(windowRoot) == "AXWindow" else { return [] }
+        return try children(windowRoot).filter { role($0) == "AXWebArea" && permitted($0,site:site) }
+    }
+    return [page] + extraPages
+}
 
 func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
     let me = AXUIElementCreateApplication(900_001 + pid_t(fields.count))
@@ -1720,6 +1728,12 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
+let shellWindow = node("AXWindow",[:],[page])
+windowRoot = shellWindow
+precondition((try? accountReading(.grok,"Example Plan")) != nil)
+fields[shellWindow]!["AXRole"] = "AXStaticText"
+precondition((try? accountReading(.grok,"Example Plan")) == nil)
+windowRoot = nil
 _ = rows([week,credit,unused])
 let hiddenGroup = node("AXGroup")
 let visibleItems = try children(page)
