@@ -218,6 +218,21 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in bot.read()], ["one", "three"])
         self.assertEqual(calls, len(rows))
 
+    def test_telegram_keeps_its_cursor_when_message_text_is_malformed(self):
+        def update(n, text):
+            return dict(update_id=n, message={
+                "from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                "date": 1000, "text": text})
+
+        bot = chat.Telegram(dict(TELEGRAM, cursor="5"))
+        first, second, bad = update(5, "first"), update(6, "second"), update(6, ["second"])
+        with patch.object(bot, "api", side_effect=[[first, bad], [first, second]]):
+            with self.assertRaises(TypeError):
+                list(bot.read())
+            self.assertEqual(bot.pending, 5)
+            self.assertEqual([m["text"] for m in bot.read()], ["first", "second"])
+        self.assertEqual(bot.pending, 7)
+
     def test_discord_and_slack_read_only_their_owner(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)
