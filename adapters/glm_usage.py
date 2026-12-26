@@ -256,10 +256,11 @@ def readings(rows, now, *, summary=False):
             )
         if period in windows:
             raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
-        if row.get("disabled") is True:
+        disabled = row.get("disabled", False)
+        if disabled is True:
             windows[period] = {"state": "disabled"}
             continue
-        require(row.get("disabled", False) is False)
+        require(disabled is False)
         used = row["percentage"]
         if type(used) is Real:
             used = number(used.text)

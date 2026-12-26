@@ -706,6 +706,29 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, "--summary", reason="did not return a reading")
                 self.invoke(bad, "--fetch", *MAPS, reason="did not return a reading")
 
+    def test_row_disabled_flag_is_read_once_for_each_row(self):
+        class CountingRow(dict):
+            def get(self, key, default=None):
+                if key == "disabled":
+                    self.reads += 1
+                return super().get(key, default)
+
+        raw = json.dumps(envelope(WEEK, SHORT)).encode()
+        rows = []
+        for row in glm_usage.limits(raw):
+            counted = CountingRow(row)
+            counted.reads = 0
+            rows.append(counted)
+        windows = glm_usage.readings(rows, NOW)
+        self.assertEqual(
+            windows,
+            {
+                "5h": {"remaining_bps": 8765, "reset_at": NOW + 600},
+                "weekly": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+            },
+        )
+        self.assertEqual([row.reads for row in rows], [1, 1])
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
