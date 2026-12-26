@@ -200,7 +200,10 @@ def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError(TOO_LARGE)
     require(len(raw) > 0)
-    data = DECODER.decode(raw.decode("utf-8"))
+    try:
+        data = DECODER.decode(raw.decode("utf-8"))
+    except RecursionError:
+        raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
     require(isinstance(data, dict) and ("code" in data or "success" in data))
     if "code" in data:
         code = data["code"]

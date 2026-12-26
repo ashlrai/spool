@@ -405,6 +405,18 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, reason="--fetch")
                 self.invoke(bad, "--fetch", reason="--fetch")
 
+    def test_decoder_recursion_says_the_response_is_too_nested(self):
+        class Decoder:
+            def decode(self, _):
+                raise RecursionError(PRIVATE)
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for args in ((), ("--summary",), ("--fetch",) + MAPS):
+                with self.subTest(args=args):
+                    data = envelope(SHORT)
+                    self.invoke(data, *args, reason="too deeply nested")
+                    self.invoke(data, *args, reason="--fetch")
+
     def test_a_missing_model_row_field_is_named(self):
         data = envelope({"type": "TOKENS_LIMIT"})
         for args in ((), ("--summary",), ("--fetch",) + MAPS):
