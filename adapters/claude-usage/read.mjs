@@ -178,9 +178,8 @@ function inventory(rows) {
   check(groups.size > 0);
   const models = {};
   for (const [id, { entries, family }] of groups) {
-    if (entries[family]) models[family] = entries[family];
-    if (entries.default) models.default = entries.default;
-    if (entries[id]) models[id] = entries[id];
+    for (const key of [family, "default", id])
+      if (entries[key]) models[key] = entries[key];
   }
   return models;
 }
