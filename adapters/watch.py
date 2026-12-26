@@ -238,7 +238,6 @@ class Pins:
                         now, current = fingerprint(target, None, now)
                     else:
                         now, current = fingerprint(target)
-                    require(path not in self.verify_files or now[5] == 1)
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None
