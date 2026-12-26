@@ -277,6 +277,9 @@ impl Kept {
             many => lines[0] += &format!(", started {many} times"),
         }
         lines.push(self.command());
+        if let (None, Some(ended)) = (self.since, &self.ended) {
+            lines.push(format!("Last run ended: {ended}"));
+        }
         if self.status(alive) == "failed" {
             let pool = self.pool_flag();
             let args: Vec<_> = with_time(&self.order.args, self.order.seconds)
