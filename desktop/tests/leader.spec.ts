@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type Locator, type Page } from '@playwright/test'
 import { expect } from './app'
+import { calm, demo } from './demo'
 import { answer, createFleet, neighbour, test } from './native'
 import type { Snapshot, Turn } from '../src/types'
 
@@ -111,6 +112,8 @@ test('a message goes to the model, the effort and the speed that a person chose'
   await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('Opus 5.6max')
   expect(asked(native.root)).toEqual(['claude --model opus --effort max'])
+  await expect(box(page)).toBeEditable()
+  await expect(box(page)).toBeFocused()
   // An effort is chosen with the arrows too, and fast mode comes after the last one.
   await page.keyboard.press('ControlOrMeta+j')
   // The list opens with the next frame, and until then the keys go to the message.
@@ -122,9 +125,13 @@ test('a message goes to the model, the effort and the speed that a person chose'
   for(let i=0;i<4;i++)await page.keyboard.press('ArrowRight')
   await expect(row(page,'GPT-6.3-Astra, medium, fast')).toContainText('Fast mode answers sooner')
   await page.keyboard.press('Enter')
+  await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.3-Astra, medium, fast')
+  await expect(box(page)).toBeFocused()
   await page.keyboard.type('And now?')
+  await expect(box(page)).toHaveValue('And now?')
   await page.keyboard.press('Enter')
   await answered(page,2)
+  await expect(panel(page).locator('.question')).toHaveText(['Is anything stuck?','And now?'])
   await expect(panel(page).locator('.speaker').last()).toContainText('GPT-6.3-Astramedium, fast')
   expect(asked(native.root)[1]).toBe('codex --model gpt-6.3-astra --effort medium --fast')
   // Both are on top now, and the choice is still there after a restart.
@@ -521,4 +528,115 @@ test('closing the leader returns focus and its late composer receives only the r
       else await expect(work,'the late composer does not take back focus').toBeFocused()
     }
   }finally{resume()}
+})
+
+/** The made-up factory, whose leader answers or fails only when the test says so. No engine and no agent runs. */
+async function slow(page:Page){
+  const turns:Turn[]=[],calls:{answers:()=>void;fails:()=>void}[]=[],pool={changes:false,open:false,read:false}
+  const factory=(name:string,token:string)=>({name,file:'/work/'+name+'/pool.json',token:token.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}})
+  await demo(page,{...calm,
+    // As the engine does it: a reading fails once the file is another one, and then the app opens the new version.
+    get bootstrap(){pool.open=pool.changes;return factory('workshop',pool.changes?'b':'a')},
+    get snapshot(){if(pool.changes&&!pool.open)throw Error('The pool changed.');pool.read=pool.open;return calm.snapshot},
+    openFactory:factory('website','c'),
+    get history(){return {turns,unreadable:0}},
+    get lead(){return new Promise<Turn>((done,fail)=>{
+      const id='turn-'+(calls.length+1)
+      calls.push({fails:()=>fail(Error('The engine refused it.')),answers:()=>{
+        turns.unshift({id,message:id,answer:'Nothing is stuck.',at:1_790_000_000,action:null,writer:'opus',units:1,handoffs:0,status:'verified',resume:null})
+        done(turns[0])
+      }})
+    })},
+  })
+  const button=(name:string)=>page.getByRole('button',{name,exact:true}),message=box(page),send=button('Send message')
+  await expect(message).toBeEditable()
+  return {pool,calls,message,button,send,work:button('Work'),
+    /** The question is on its way, and the field takes no more words. */
+    asks:async(n:number)=>{await expect.poll(()=>calls.length).toBe(n);await expect(message).not.toBeEditable();await expect(send).toBeDisabled()}}
+}
+
+test('a late answer keeps the focus in the message field, and leaves it where the person went meanwhile',async({page})=>{
+  const {calls,message,work,send,asks}=await slow(page),refused=page.getByRole('alert').filter({hasText:'The engine refused it.'})
+  await page.keyboard.press('ControlOrMeta+l')
+  // As a system puts in what somebody dictated. No microphone and no speech is part of this.
+  const said='Review the build. 変更を確認。\nKeep the existing checks.'
+  await page.keyboard.insertText(said)
+  await message.dispatchEvent('keydown',{key:'Enter',bubbles:true,isComposing:true})
+  await expect(message).toHaveValue(said)
+  expect(calls,'Enter only ended a word').toHaveLength(0)
+  await page.keyboard.press('Enter')
+  await asks(1)
+  await expect(message).toBeFocused()
+  await page.keyboard.insertText('lost')
+  await page.keyboard.press('Enter')
+  await expect(message).toHaveValue('')
+  calls[0].answers()
+  await answered(page,1)
+  await expect(message).toBeEditable()
+  await expect(message).toBeFocused()
+  // The next one is typed at once, also after the list of who can answer.
+  await page.keyboard.type('What is ')
+  await page.keyboard.press('ControlOrMeta+j')
+  await expect(list(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(list(page)).toHaveCount(0)
+  await page.keyboard.type('next?')
+  await expect(message).toHaveValue('What is next?')
+  // What was refused is there again, and the focus is where the person is by then.
+  for(const [n,stays] of [[2,true],[3,false]] as const){
+    await send.click()
+    await asks(n)
+    await expect(message).toBeFocused()
+    if(!stays)await work.focus()
+    calls[n-1].fails()
+    await expect(refused).toBeVisible()
+    await expect(message).toBeEditable()
+    await expect(message).toHaveValue('What is next?')
+    await expect(stays?message:work).toBeFocused()
+  }
+  expect(calls,'nothing was sent twice').toHaveLength(3)
+})
+
+test('the leader opens again while it answers, and a late answer moves no focus there either',async({page})=>{
+  const {calls,message,button,work,asks}=await slow(page)
+  for(const [n,stays] of [[1,true],[2,false]] as const){
+    await message.fill('Is anything stuck?')
+    await message.press('Enter')
+    await asks(n)
+    await button('Close leader').click()
+    await expect(button('Show leader')).toBeFocused()
+    await expect(message).toHaveCount(0)
+    await page.keyboard.press('ControlOrMeta+l')
+    await expect(message).toBeFocused()
+    await expect(message).not.toBeEditable()
+    await expect(panel(page).locator('.question').last()).toHaveText('Is anything stuck?')
+    if(!stays)await work.focus()
+    calls[n-1].answers()
+    await answered(page,n)
+    await expect(message).toBeEditable()
+    await expect(message).toHaveValue('')
+    await expect(stays?message:work).toBeFocused()
+  }
+})
+
+test('a question that waits stays in its factory when the pool file changes, and no other one shows it',async({page})=>{
+  const {pool,calls,message,asks}=await slow(page),rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
+  await message.fill('Only for the workshop')
+  await message.press('Enter')
+  await asks(1)
+  pool.changes=true
+  await page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
+  await expect.poll(()=>pool.read).toBe(true)
+  await expect(panel(page).locator('.question')).toHaveText('Only for the workshop')
+  // The engine opens no other factory while the leader answers. The page does not count on that.
+  await rail.click()
+  await page.getByRole('dialog',{name:'Switch factory'}).getByRole('button',{name:/^website/}).click()
+  await expect(rail).toContainText('website')
+  await expect(panel(page)).toBeVisible()
+  await expect(panel(page)).not.toContainText('Only for the workshop')
+  await rail.focus()
+  calls[0].fails()
+  await expect(message).toBeEditable()
+  await expect(message,'what was refused goes to no other factory').toHaveValue('')
+  await expect(rail).toBeFocused()
 })

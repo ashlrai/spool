@@ -157,20 +157,23 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
     const e=ref.current!,last=e.lastElementChild,start=last?last.getBoundingClientRect().top-e.getBoundingClientRect().top+e.scrollTop-16:0
     return Math.max(0,Math.min(start,e.scrollHeight-e.clientHeight))
   }
-  const follow=()=>{if(follows.current)ref.current!.scrollTop=place()}
+  // What grows is drawn before the list around it is there, if the leader opens while it answers.
+  const follow=()=>{if(follows.current&&ref.current)ref.current.scrollTop=place()}
   useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
   async function send(){
     if(app.sending||!input.trim())return
     const message=input.trim()
+    // It keeps the focus while it is read-only. So a late answer has none to give back, or to take.
+    box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way})
     if(!ok)setInput(message)
     else setContext(true)
-    box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
-  const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
+  // The list gave the focus back as it closed. Chrome does that without a caret, and then loses what is typed.
+  const picked=()=>{flushSync(()=>setPicking(null));box.current?.blur();box.current?.focus()}
   const {side,leader:width,orb}=state.layout,recipient=profile.name.trim()||'the leader'
   return <aside ref={aside} className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
@@ -197,7 +200,7 @@ function LeaderPanel({app,state,close,dock,input,setInput}:LeaderProps&{input:st
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
-          disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
+          readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">
