@@ -819,6 +819,30 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(first), calls[0])
         self.assertIn("PROFILE=" + str(second), calls[1])
 
+    def test_observe_resolves_the_macos_profile_once_for_all_providers(self):
+        resolved = []
+        real = os.path.realpath
+
+        def realpath(path):
+            resolved.append(path)
+            return real(path)
+
+        def popen(*args, **kwargs):
+            return Mock(returncode=0, wait=Mock(return_value=0),
+                        stdout=io.BytesIO(b"codex-cli 0.179.0"))
+
+        def fake_inspect(tool, deadline):
+            access.run(self.root, tool, ("--version",), self.root, deadline)
+            return IN
+
+        with patch.object(access, "MAC", True), \
+                patch.object(access.os.path, "realpath", side_effect=realpath), \
+                patch.object(access.subprocess, "Popen", side_effect=popen), \
+                patch.object(access, "inspect", side_effect=fake_inspect):
+            report = access.observe()
+        self.assertEqual(report["providers"], dict.fromkeys(access.COMMANDS, IN))
+        self.assertEqual(len(resolved), 1)
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()

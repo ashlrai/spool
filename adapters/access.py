@@ -80,6 +80,13 @@ def posix_user():
         return str(os.geteuid())
 
 
+def macos_profile():
+    profile = Path.home()
+    require(profile.is_absolute())
+    # The sandbox matches resolved paths, so a symlinked home needs its target.
+    return os.path.realpath(profile)
+
+
 def cached(fn, identity=False):
     cache, lock = [], Lock()
 
@@ -173,10 +180,8 @@ def run(exe, tool, args, folder, deadline):
         # its current sign-in with Google. Help probes stay offline.
         if not (tool == "agy" and status):
             rule += " (deny network*)"
-        profile = Path.home()
-        require(profile.is_absolute())
-        # The sandbox matches resolved paths, so a symlinked home needs its target.
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
+        profile = getattr(PATH_LISTINGS, "profile", macos_profile)()
+        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + profile, "-p", rule, *argv]
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.
     require(until > time.monotonic())
@@ -373,15 +378,18 @@ def observe(names=COMMANDS):
     names = tuple(dict.fromkeys(names))
     entries = path_listings()
     user = cached(posix_user)
+    profile = cached(macos_profile)
 
     def probe(name):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        PATH_LISTINGS.profile = profile
         try:
             return inspect(name, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
+            del PATH_LISTINGS.profile
 
     probes = {name: background(probe, name) for name in names}
     providers = {}
