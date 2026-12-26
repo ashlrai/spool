@@ -778,6 +778,25 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(SHORT), *MAPS, reason="timed out")
         self.stdin.buffer.read.assert_not_called()
 
+    def test_delayed_stdin_read_keeps_the_original_stream(self):
+        work = []
+
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        def start(read):
+            work.append(read)
+            return Pending()
+
+        with patch.object(glm_usage, "background", start):
+            self.invoke(envelope(SHORT), reason="timed out")
+        self.stdin.buffer.read.assert_not_called()
+        with patch.object(glm_usage.sys, "stdin") as other:
+            self.assertEqual(work[0](), json.dumps(envelope(SHORT)).encode())
+            other.buffer.read.assert_not_called()
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")
