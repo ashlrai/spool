@@ -874,6 +874,26 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(synced, [OLD])
 
+    def test_new_backup_changed_during_sync_is_not_trusted(self):
+        self.prior()
+        original = os.fsync
+        folder = self.folder.stat()
+        changed = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder) and self.backup.exists() and not changed:
+                backup = self.backup.stat()
+                self.backup.write_bytes(b'x' * len(OLD))
+                os.utime(self.backup, ns=(backup.st_atime_ns, backup.st_mtime_ns))
+                changed.append(True)
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(changed, [True])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), b'x' * len(OLD))
+
     def test_reused_backup_changed_during_sync_is_not_trusted(self):
         self.prior()
         self.backup.write_bytes(OLD)
@@ -1341,8 +1361,8 @@ class PeerSetupTests(unittest.TestCase):
 
         with patch.object(peer, "read", count):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
-        # Once to look for an earlier one and once to verify the new one.
-        self.assertEqual(reads.count(self.backup.name), 2)
+        # Look for an earlier one, verify publication, then verify after syncing.
+        self.assertEqual(reads.count(self.backup.name), 3)
 
     def test_the_worker_is_not_reread_before_it_is_swapped(self):
         self.prior()
