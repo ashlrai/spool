@@ -271,6 +271,16 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.fake_cli("muse", answer % {"result": {"usage": {**used, "observedAtMs": 1_700_000_000_000}}})
         self.assertEqual(json.loads(self.invoke(*args).stdout)["observed_at"], 1_700_000_000)
 
+    def test_muse_disabled_window_never_authorizes_work(self):
+        args = ("muse", "--map", "window=short")
+        window = {"usedPercent": 0, "resetsAtMs": RESET * 1000}
+        for disabled in (True, "false", 0, None):
+            with self.subTest(disabled=disabled):
+                self.reject({"usage": {"observedAtMs": int(time.time()) * 1000,
+                                       "window": dict(window, disabled=disabled)}}, *args)
+        self.check({"usage": {"observedAtMs": int(time.time()) * 1000,
+                              "window": dict(window, disabled=False)}}, *args, short=10000)
+
     def test_muse_reads_each_window_field_once(self):
         reads = []
 
