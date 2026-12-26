@@ -809,7 +809,8 @@ def main():
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
                            require_complete=args.require_complete, fetched=args.fetch)
-        if models:
+        # agy lists only Gemini models here. Another group's limits do not cover them.
+        if models and group in (None, "Gemini Models"):
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     if len(wire) + 1 > 65536 and "models" in result:

@@ -437,6 +437,17 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=9876)
 
+    def test_another_agy_group_never_carries_the_gemini_models(self):
+        self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    print("gemini-4-neon-low\\tGemini Neon (Low)")
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+""" % agy())
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(PRIVATE, "agy", "--group", "Other", "--map", "5h=short", "--fetch", short=10000)
+
     def test_oversized_model_list_is_dropped_without_losing_limits(self):
         rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
         self.fake_cli("agy", """
