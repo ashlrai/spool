@@ -445,8 +445,7 @@ class Slack:
                 raise TypeError("bad timestamp")
             return float(ts), m
 
-        stamped = (stamp(m) for m in rows)
-        for ts, m in sorted(stamped, key=lambda pair: pair[0]):
+        for ts, m in sorted(map(stamp, rows), key=lambda pair: pair[0]):
             if ts <= after:
                 continue
             latest = m["ts"]
