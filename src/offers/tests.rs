@@ -10,7 +10,7 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
         ),
         (
             42,
-            "Claude reader reported missing Chrome Automation for its launcher.",
+            "Claude reader reported missing Chrome Automation for its launcher. Allow the launcher to control Google Chrome in System Settings > Privacy & Security > Automation and retry.",
         ),
         (
             43,
@@ -49,6 +49,14 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
             "No reliable Claude usage reading. The reader did not identify the cause."
         );
     }
+}
+
+#[test]
+fn missing_chrome_automation_says_where_to_restore_access() {
+    let error = swift_error(&["--reload"], Some(42), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(why.contains("Allow the launcher to control Google Chrome"), "{why}");
+    assert!(why.contains("Privacy & Security > Automation"), "{why}");
 }
 
 #[test]

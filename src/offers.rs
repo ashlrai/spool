@@ -470,7 +470,9 @@ fn decide(
 fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
     match (code, signal) {
         (Some(41), None) => "Claude reader reported missing Accessibility for its launcher.",
-        (Some(42), None) => "Claude reader reported missing Chrome Automation for its launcher.",
+        (Some(42), None) => {
+            "Claude reader reported missing Chrome Automation for its launcher. Allow the launcher to control Google Chrome in System Settings > Privacy & Security > Automation and retry."
+        }
         (Some(43), None) => {
             "Claude reader reported Chrome was not running. Open Google Chrome and retry."
         }
