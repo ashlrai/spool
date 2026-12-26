@@ -556,6 +556,18 @@ class GlmTests(unittest.TestCase):
             expected={"short": {"remaining_bps": 8765, "reset_at": NOW + 600}},
         )
 
+    def test_cached_arguments_cannot_enable_fetch_for_a_later_observation(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        args, _ = glm_usage.parse_arguments(())
+        with self.assertRaises(AttributeError):
+            args.fetch = True
+        self.invoke(
+            envelope(SHORT),
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.https.assert_not_called()
+
     def test_rejected_map_preserves_cached_valid_arguments(self):
         glm_usage.parse_arguments.cache_clear()
         self.addCleanup(glm_usage.parse_arguments.cache_clear)

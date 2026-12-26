@@ -310,8 +310,12 @@ mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
 mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
+Arguments = namedtuple("Arguments", "fetch map summary")
+
+
 def parse_arguments(argv):
     args = PARSER.parse_args(argv)
+    args = Arguments(args.fetch, tuple(args.map), args.summary)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
