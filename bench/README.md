@@ -132,6 +132,35 @@ cargo test --locked --test improve first_change_clock_times_setup_checks_and_a_p
 The test prints the JSON stage table. It spends no model calls and does not
 measure the ten-project target in #108.
 
+## Time a local standby rehearsal
+
+[Issue #563](https://github.com/ashlrai/spool/issues/563) asks for a standby to
+take over within 30 seconds and return control within 30 seconds, without
+losing or repeating work. The offline rehearsal uses a disposable pool with
+two fake writers and a single local queue:
+
+```sh
+python3 -B bench/standby.py --spool target/debug/spool
+python3 -B bench/standby.py --spool target/debug/spool --control
+```
+
+The stopwatch kills the primary with a call in progress, starts a replacement
+shift against the same queue, then starts a returning shift with another job
+waiting for the primary writer. The engine records dispatch in whole seconds,
+so the stopwatch instead takes a timestamp as soon as the fake worker starts,
+before it reads the request. These times are upper bounds on time to dispatch:
+they include worker startup. The report counts
+dispatches from the saved run records and reads job receipts and outstanding
+reservations. The interrupted call stays uncertain instead of being repeated,
+so the rehearsal does not count it as completed. In the control, a single
+contender tries while the primary is still alive and gets the busy lock. With
+no retry, the runner watches for a worker to start for 30 seconds and does not
+attempt handback. A transition not observed is reported as `null`.
+
+This measures local crash recovery with a harness starting each shift. It
+does not exercise a network partition, shared storage between machines,
+automatic takeover, vault or account transfer, or persistent agents.
+
 ## A Linux window fixture for Hands
 
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
