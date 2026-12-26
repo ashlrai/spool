@@ -389,6 +389,26 @@ print(json.dumps(%r))
         self.check(PRIVATE, *AGY, "--fetch", "--timeout", "3", short=9876)
         self.assertFalse(Path((home / "called").read_text()).exists())
 
+    def test_agy_model_list_starts_without_usage_command_files(self):
+        row = "gemini-4-neon-low\tGemini Neon (Low)"
+        self.fake_cli(
+            "agy",
+            """
+if sys.argv[1:] == ["usage", "--json"]:
+    (Path.cwd() / "written-by-usage").touch()
+    print(json.dumps(%r))
+else:
+    print(%r)
+"""
+            % (agy(), row),
+        )
+        self.env["SPOOL_MODELS"] = "1"
+        said = json.loads(self.invoke(PRIVATE, *AGY, "--fetch").stdout)
+        self.assertEqual(
+            said["models"],
+            {"agy": {"gemini-4-neon-low": {"model": "gemini-4-neon-low", "place": 0}}},
+        )
+
     def test_the_models_of_antigravity_come_along_only_when_asked_for(self):
         rows = ["Fetching available models...", "gemini-4-neon-low\tGemini Neon (Low)", "claude-opus-5-5-low\tPRIVATE",
                 "gemini-pro-orchestrator\tPRIVATE", "gemini-helium-high\tGemini Helium (High)"]
