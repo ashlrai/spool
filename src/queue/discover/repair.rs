@@ -430,6 +430,7 @@ impl Options {
         let mut pins = BTreeSet::<PathBuf>::new();
         let mut conflicts = BTreeSet::new();
         let mut duplicates = BTreeSet::new();
+        let mut first_error = None;
         for (name, result) in resolved_pins {
             let file = result
                 .with_context(|| format!("invalid repair pin {name:?}"))
@@ -446,8 +447,10 @@ impl Options {
                 });
             let file = match file {
                 Ok(file) => file,
-                Err(_) if !conflicts.is_empty() => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
             };
             if has_file(&files, &file) {
                 conflicts.insert(name);
@@ -459,8 +462,10 @@ impl Options {
             }
             let path = match file.to_str().context("expected a UTF-8 checker path") {
                 Ok(path) => path,
-                Err(_) if !conflicts.is_empty() => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
             };
             for arg in self.verify[usize::from(exe.is_none())..]
                 .iter_mut()
@@ -484,6 +489,9 @@ impl Options {
             conflicts.is_empty(),
             "keep checker pins separate from worker files: {conflicts:?}"
         );
+        if let Some(error) = first_error {
+            return Err(error);
+        }
         if duplicates.len() == 1 {
             anyhow::bail!(
                 "duplicate repair pin {:?}; list each pin once",
