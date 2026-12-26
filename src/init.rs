@@ -981,6 +981,8 @@ pub fn init(options: Options) -> Result<Value> {
             let info = fs::symlink_metadata(&path).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     anyhow::anyhow!(missing())
+                } else if error.kind() == std::io::ErrorKind::NotADirectory {
+                    anyhow::anyhow!("--devin-workspace {shown} has a non-directory path component; choose an existing empty directory trusted by Devin")
                 } else {
                     anyhow::Error::new(error).context(inaccessible())
                 }

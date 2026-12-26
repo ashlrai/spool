@@ -407,6 +407,13 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
         ),
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
+    let nested = file.join("workspace");
+    check(
+        "kit",
+        nested.to_str().unwrap(),
+        "has a non-directory path component; choose an existing empty directory trusted by Devin",
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
     check("kit", root.to_str().unwrap(), "must be empty");
     check(
         "kit",
