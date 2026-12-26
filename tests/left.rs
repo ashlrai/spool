@@ -224,7 +224,15 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(place.left() <= 60, "{}", place.left());
-    assert!(!group_alive(&place.link()));
+    // Termination and the process-group disappearance are asynchronous.
+    let link = place.link();
+    while group_alive(&link) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the leftover process group stayed alive"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(place.status()["pending"], true);
 
     let start = Instant::now();
