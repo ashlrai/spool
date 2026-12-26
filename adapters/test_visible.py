@@ -946,6 +946,27 @@ if (scans !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_account_button_aria_labels_are_read_once(self):
+        harness = r"""
+function project() {
+    let reads = 0;
+    const buttons = Array.from({length:20}, (_, i) => ({value:"Org " + i,
+        getAttribute:name => {
+            if (name === "aria-label") reads++;
+            return null;
+        },
+        closest:()=>null, querySelector:()=>null}));
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => buttons};
+    BODY
+    return {reads, accounts};
+}
+const {reads, accounts} = project();
+if (accounts.length !== 20 || accounts[19] !== "Org 19") process.exit(1);
+if (reads !== 20) process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_rel_token_pagination_control_is_not_missed(self):
         harness = r"""
 function project() {
