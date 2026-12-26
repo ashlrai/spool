@@ -254,12 +254,12 @@ def discard_output():
         finally:
             os.close(null)
     finally:
-        for fd, copy in copies.items():
-            os.dup2(copy, fd, inheritable=inheritable[fd])
-            os.close(copy)
-        for fd in reclose:
-            with contextlib.suppress(OSError):
-                os.close(fd)
+        with contextlib.ExitStack() as cleanup:
+            for fd in reclose:
+                cleanup.callback(os.close, fd)
+            for fd, copy in copies.items():
+                cleanup.callback(os.close, copy)
+                cleanup.callback(os.dup2, copy, fd, inheritable=inheritable[fd])
 
 
 class InvalidCommand(ValueError):

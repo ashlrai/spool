@@ -1819,6 +1819,31 @@ class Dashboard(unittest.TestCase):
                 with D["discard_output"]():
                     self.fail("reader must not run without output suppression")
 
+    def test_discard_output_finishes_cleanup_after_restoration_failure(self):
+        real_dup2 = os.dup2
+        saved = {fd: os.dup(fd) for fd in (1, 2)}
+        calls = []
+
+        def restore(source, target, **kwargs):
+            calls.append((source, target))
+            if len(calls) == 3:
+                raise OSError("restoration failed")
+            return real_dup2(source, target, **kwargs)
+
+        try:
+            with mock.patch.object(D["os"], "dup2", side_effect=restore), \
+                    mock.patch.object(D["os"], "close", wraps=os.close) as close, \
+                    self.assertRaises(OSError):
+                with D["discard_output"]():
+                    pass
+            self.assertEqual(len(calls), 4)
+            for source, target in calls[2:]:
+                self.assertIn(mock.call(source), close.call_args_list)
+        finally:
+            for fd, copy in saved.items():
+                real_dup2(copy, fd)
+                os.close(copy)
+
     def test_discard_output_preserves_descriptor_inheritance(self):
         saved = {fd: os.get_inheritable(fd) for fd in (1, 2)}
         try:
