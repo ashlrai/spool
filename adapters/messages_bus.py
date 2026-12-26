@@ -113,15 +113,13 @@ def bridge(args):
         check(path.is_absolute(), "invalid_paths")
         try:
             info = os.lstat(path)
-            valid = stat.S_ISREG(info.st_mode)
-            if valid and info.st_uid != 0 and euid is None:
-                euid = os.geteuid()
-            valid = (valid
-                     and (info.st_uid == 0 or info.st_uid == euid)
-                     and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         except (OSError, ValueError):
-            valid = False
-        check(valid, "invalid_paths")
+            raise Hold("invalid_paths") from None
+        check(stat.S_ISREG(info.st_mode)
+              and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH), "invalid_paths")
+        if info.st_uid != 0 and euid is None:
+            euid = os.geteuid()
+        check(info.st_uid in (0, euid), "invalid_paths")
         check(path != args.spool or not info.st_mode & (stat.S_ISUID | stat.S_ISGID),
               "invalid_engine")
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
