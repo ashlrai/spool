@@ -283,7 +283,8 @@ class Mission:
             check_path, target = contained(self.path.parent, check, "verify_file", pins.contained)
             pins.pin(check_path, "verify_file", target)
             self.pin_keys.add(check_path)
-        self.sources = [self.root / name for name in files]
+        paths = {name: self.root / name for name in dict.fromkeys(files)}
+        self.sources = [paths[name] for name in files]
         self.dirs = []
         seen_dirs = {self.root}
         for name in dict.fromkeys(files):
@@ -292,7 +293,7 @@ class Mission:
                 p.lower() not in ("", ".", "..", ".git", ".spool") for p in name.split("/")
             ):
                 raise Refused("invalid", "mission")
-            path = self.root / name
+            path = paths[name]
             chain = []
             for parent in path.parents:
                 if parent in seen_dirs:

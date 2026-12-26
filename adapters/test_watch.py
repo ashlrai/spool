@@ -1599,6 +1599,24 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(parse.call_count, 1)
         self.assertEqual(mission.sources, [self.source] * 100)
 
+    def test_duplicate_sources_construct_the_path_once(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))
+        real_join = Path.__truediv__
+        joins = 0
+
+        def count(path, name):
+            nonlocal joins
+            if path == self.source.parent and name == "a b":
+                joins += 1
+            return real_join(path, name)
+
+        with patch.object(Path, "__truediv__", count):
+            mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(joins, 1)
+        self.assertEqual(mission.sources, [self.source] * 100)
+        self.assertEqual(len(mission.previous), 100)
+
     def test_duplicate_sources_walk_parent_chain_once(self):
         spec = json.loads(self.mission.read_text())
         self.mission.write_text(json.dumps(dict(spec, files=["a b"] * 100)))
