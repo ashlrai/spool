@@ -407,14 +407,13 @@ fn pack_until<S: AsRef<[u8]>>(
             continue;
         }
         let address = text.as_ptr() as usize;
-        if let Some(&(_, _, key, i)) = recent.iter().find(|&&(address_before, len, key, i)| {
+        if let Some(&(_, _, _, i)) = recent.iter().find(|&&(address_before, len, key, i)| {
             address_before == address
                 && len == text.len()
                 && packed.get(&key) == Some(&i)
                 && &bytes[ranges[i].clone()] == text
         }) {
             ranges.push(ranges[i].clone());
-            let _ = key;
             continue;
         }
         let key = fingerprint(text);
