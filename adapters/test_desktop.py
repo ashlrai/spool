@@ -573,6 +573,20 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.assertTrue(self.read.called)
 
+    def test_timed_out_developer_tools_check_is_named(self):
+        self.child.wait.return_value = 1
+        self.tools.side_effect = subprocess.TimeoutExpired(PRIVATE, 2)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No display reading. The Apple developer tools check timed out. Try again.\n",
+        )
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_not_called()
+
     def test_open_helper_pipe_times_out(self):
         self.select.return_value = ([], [], [])
         out, err = io.StringIO(), io.StringIO()

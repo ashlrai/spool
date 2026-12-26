@@ -182,13 +182,18 @@ def read_rows():
                 "Try again or use an offline mode listed in --help."
             )
         if code != 0 and not TOOLS_READY:
-            subprocess.run(
-                ["/usr/bin/xcode-select", "--print-path"],
-                stdout=subprocess.DEVNULL,
-                timeout=2,
-                check=True,
-                **options,
-            )
+            try:
+                subprocess.run(
+                    ["/usr/bin/xcode-select", "--print-path"],
+                    stdout=subprocess.DEVNULL,
+                    timeout=2,
+                    check=True,
+                    **options,
+                )
+            except subprocess.TimeoutExpired:
+                raise Failure(
+                    "No display reading. The Apple developer tools check timed out. Try again."
+                ) from None
         TOOLS_READY = True
         require(code == 0)
     return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
