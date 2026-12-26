@@ -1130,6 +1130,9 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .chromeActive:
         return "Skipped background refresh because Google Chrome is active. Switch away from Chrome or run without `--behind`.\n"
     case .pageMissing:
+        if arguments == ["--behind","--reload"] {
+            return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, then try again; or use `--open --reload` instead of `--behind --reload`.\n"
+        }
         return "No active Chrome tab at \(page). Open one signed-in copy of that page alone in a normal Chrome window that is not minimized, or pass `--open` (`--open-usage` in `spool browser`).\n"
     case .accountInput:
         return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`. Use 1 to 128 UTF-8 bytes with no control characters or leading, trailing or repeated spaces.\n"
