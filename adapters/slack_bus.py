@@ -303,7 +303,9 @@ def _scoped_row(packet, row):
             and isinstance(profile, dict)
             and profile.get("team") in (None, packet["workspace"])
             and isinstance(bot, dict)
-            and bot.get("team_id") in (None, packet["workspace"])
+            and (bot.get("team_id") == packet["workspace"]
+                 or (not bot and row.get("bot_id") is None
+                     and row.get("subtype") != "bot_message"))
             and row.get("channel", packet["target"]) == packet["target"])
 
 
