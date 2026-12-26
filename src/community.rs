@@ -223,7 +223,10 @@ impl Packet {
                 anyhow::anyhow!("could not read community case file")
             }
         })?;
-        ensure!(meta.is_file(), "expected a regular case file");
+        ensure!(
+            meta.is_file(),
+            "expected a regular case file. Pass the file itself instead of a link or directory."
+        );
         let mut input = Vec::new();
         fs::File::open(file)
             .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))

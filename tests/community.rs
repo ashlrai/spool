@@ -218,7 +218,10 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
     {
         std::os::unix::fs::symlink(root.join("input"), root.join("linked")).unwrap();
         fs::write(root.join("input"), record.to_string()).unwrap();
-        invoke(root, &["community", "check", "linked"], 2);
+        assert_eq!(
+            refusal(root, &["community", "check", "linked"]),
+            "expected a regular case file. Pass the file itself instead of a link or directory."
+        );
     }
 }
 
