@@ -346,7 +346,8 @@ def section(lines, title):
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = re.sub(r"(?:^|[ \t])#+$", "", (match[2] or "").strip()).rstrip()
+                label = (match[2] or "").strip(" \t")
+                label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip(" \t")
                 headings.append((i, len(match[1]), label or None))
         elif i and stripped.startswith(("=", "-")):
             # An underlined heading also ends a section, but has no selectable title.

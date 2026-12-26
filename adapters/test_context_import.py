@@ -398,6 +398,16 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
 
+    def test_heading_does_not_discard_nonbreaking_spaces(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.note.write_text("# Summary\u00a0\n" + ANS, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^select_one_heading$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_heading")
+        chosen = "# Summary \t## \t\n" + ANS
+        self.note.write_text(chosen, encoding="utf-8")
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_empty_heading_ends_the_selected_section(self):
         chosen = "# Summary\n" + ANS
         self.note.write_text(chosen + "\n#\nPRIVATE_OTHER\n", encoding="utf-8")
