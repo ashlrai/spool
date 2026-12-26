@@ -334,7 +334,14 @@ def search_path():
 
 
 def executable(name, path=None):
-    path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
+    path = path or search_path()
+    if WINDOWS:
+        path = next(filter(None, (
+            shutil.which(os.path.join(directory, name + ".exe"), path=path)
+            for directory in path.split(os.pathsep) if os.path.isabs(directory)
+        )), None)
+    else:
+        path = shutil.which(name, path=path)
     if path and os.path.isabs(path):
         if WINDOWS:
             path = os.path.realpath(path)

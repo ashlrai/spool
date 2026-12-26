@@ -1487,6 +1487,22 @@ class Integrations(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_windows_lookup_cannot_select_a_current_directory_executable(self):
+        directory = os.path.abspath("approved-bin")
+        approved = os.path.join(directory, "codex.exe")
+        local = os.path.abspath("codex.exe")
+
+        def lookup(name, path=None):
+            return approved if name == approved else local
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.shutil.which", side_effect=lookup) as find,
+            patch("integrations.os.path.realpath", side_effect=lambda value: value),
+        ):
+            self.assertEqual(scan.executable("codex", directory), approved)
+        find.assert_called_once_with(approved, path=directory)
+
     def test_windows_only_allows_native_executables(self):
         with (
             patch("integrations.WINDOWS", True),
@@ -1494,7 +1510,10 @@ class Integrations(unittest.TestCase):
             patch("integrations.os.path.realpath", return_value=os.path.abspath("codex.cmd")),
         ):
             self.assertIsNone(scan.executable("codex"))
-            find.assert_called_once_with("codex.exe", path=scan.search_path())
+            path = scan.search_path()
+            find.assert_called_once_with(
+                os.path.join(path.split(os.pathsep)[0], "codex.exe"), path=path
+            )
 
     def test_windows_node_sdks_check_default_npm_appdata_prefix(self):
         with tempfile.TemporaryDirectory() as temp:
