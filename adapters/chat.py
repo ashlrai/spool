@@ -732,7 +732,7 @@ class Email:
             copied = stripped.startswith("--") and bool(
                 re.fullmatch(r"-{2,} ?original message ?-{2,}", stripped.rstrip().lower())
             )
-            if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
+            if stripped.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
                 break
             if not kept:
                 line = line.lstrip()

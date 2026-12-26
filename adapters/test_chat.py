@@ -644,6 +644,13 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(fresh("stop\r\n\r\nSent from my iPhone"), "stop")
         self.assertEqual(fresh("On Friday we ship.\nReady?"), "On Friday we ship.\nReady?")
 
+    def test_indented_quotes_and_phone_signatures_end_new_mail(self):
+        box = chat.Email(EMAIL)
+        for ending in ("  > stop", "\t> stop", "  Sent from my iPhone"):
+            text = "status\n\n" + ending + "\nold instructions"
+            self.assertEqual(chat.Email.fresh(text), "status")
+            self.assertEqual(box.parse(self.letter(box, body=text))["text"], "status")
+
     def test_only_the_words_before_a_quote_are_copied(self):
         class Counted(str):
             copies = 0
