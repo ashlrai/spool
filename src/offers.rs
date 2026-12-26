@@ -296,6 +296,7 @@ thread_local! {
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SWIFT_CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static META_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -724,10 +725,15 @@ fn prune(dir: &Path, at: u64) {
             .and_then(|name| name.strip_prefix("claude-week-"))
             .and_then(|rest| rest.strip_suffix(".json"))
             .and_then(|digits| {
-                digits
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|end| end.to_string() == digits)
+                if digits.is_empty()
+                    || (digits.len() > 1 && digits.starts_with('0'))
+                    || !digits.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                #[cfg(test)]
+                RECEIPT_PARSES.with(|count| count.set(count.get() + 1));
+                digits.parse::<u64>().ok()
             })
         else {
             continue;
