@@ -378,7 +378,12 @@ fn missing_pin_is_named_before_checking_and_recovers_when_restored() {
     fs::remove_file(r.root().join("expected.txt")).unwrap();
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("expected.txt"), "{error}");
+    assert!(
+        error.contains("missing repair pin")
+            && error.contains("expected.txt")
+            && error.contains("restore the file or correct --pin"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
     r.write("expected.txt", &expected);

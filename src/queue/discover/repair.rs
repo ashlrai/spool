@@ -101,10 +101,12 @@ impl Options {
             kind: &str,
             group: &str,
         ) -> Result<PathBuf> {
-            let path = root
-                .join(name)
-                .canonicalize()
-                .with_context(|| format!("invalid {kind} {name:?}"))?;
+            let path = match root.join(name).canonicalize() {
+                Err(e) if kind == "repair pin" && e.kind() == std::io::ErrorKind::NotFound => {
+                    anyhow::bail!("missing repair pin {name:?}; restore the file or correct --pin")
+                }
+                result => result.with_context(|| format!("invalid {kind} {name:?}"))?,
+            };
             ensure!(
                 path.starts_with(root),
                 "keep {group} inside the repair root: {name:?}"
