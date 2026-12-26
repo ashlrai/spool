@@ -314,6 +314,8 @@ def main(argv):
                         try:
                             while len(raw) <= MAX_BYTES:
                                 chunk = stream.read(MAX_BYTES + 1 - len(raw))
+                                if chunk is None:
+                                    raise OSError("Standard input would block")
                                 if not chunk:
                                     break
                                 raw.extend(chunk)

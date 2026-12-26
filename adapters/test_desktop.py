@@ -1040,6 +1040,35 @@ class IncludedTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertIn("not one UTF-8 JSON document", err.getvalue())
 
+    def test_nonblocking_stdin_does_not_accept_a_json_prefix(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+
+        class NonblockingInput:
+            buffer = None
+
+            def __init__(self):
+                self.buffer = self
+                self.chunks = iter((json.dumps(obj).encode(), None, b"{}", b""))
+
+            def read(self, _limit):
+                return next(self.chunks)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", NonblockingInput()),
+            patch("desktop.time.time", return_value=NOW),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
     def test_unreadable_stdin_is_named(self):
         class BrokenInput:
             def read(self, _limit=-1):
