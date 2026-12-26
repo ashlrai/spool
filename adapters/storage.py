@@ -591,6 +591,8 @@ class Storage:
             seen.add(marker)
             if not os.path.isabs(root):
                 why = "is not an absolute path, list its full path instead"
+            elif os.path.isfile(root):
+                why = "is a file, list a folder instead"
             elif not os.path.isdir(root):
                 why = "is not there, create it or list an existing folder instead"
             elif (resolved := os.path.realpath(root)) != root:

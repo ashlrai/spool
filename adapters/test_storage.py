@@ -654,6 +654,11 @@ class StorageTests(unittest.TestCase):
         missing.mkdir()
         self.assertEqual(self.sweep()["refused"], {})
 
+    def test_a_cache_root_that_is_a_file_says_to_list_a_folder(self):
+        file = self.file(self.work / "notes.txt")
+        self.given["CACHES"] = [str(file)]
+        self.assertEqual(self.sweep()["refused"], {str(file): "is a file, list a folder instead"})
+
     def test_a_relative_cache_root_says_to_list_its_full_path(self):
         missing = os.path.join(self.root.name, "missing")
         self.assertFalse(os.path.exists(missing))
