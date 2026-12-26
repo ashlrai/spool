@@ -1315,6 +1315,7 @@ let foundResets = resetLabels(resetCandidates) { value, pattern in
 }
 precondition(foundResets == ["Resets Friday 6:00 PM"] && resetChecks == 1)
 precondition(resetLabels(["Resets tomorrow", "Resets at 19:08 AM", "Resets at 9:99 AM", "Resets at 9:08 AM"]) == ["Resets at 9:08 AM"])
+precondition(resetLabels(["Resets Funday 6:00 PM", "Resets Monday 6:00 PM", "Resets Thu 6:00 PM"]) == ["Resets Monday 6:00 PM", "Resets Thu 6:00 PM"])
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
 let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
