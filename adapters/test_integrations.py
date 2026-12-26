@@ -264,11 +264,34 @@ class Integrations(unittest.TestCase):
                 patch("integrations.site.getusersitepackages", return_value=temp),
                 patch("integrations.site.getsitepackages", return_value=[]),
                 patch("integrations.os.scandir") as entries,
-                patch("integrations.os.stat", return_value=junction) as check,
+                patch(
+                    "integrations.os.stat",
+                    side_effect=lambda path, **kwargs: junction if os.fspath(path) == marker.path
+                    else SimpleNamespace(st_mode=scan.stat.S_IFDIR),
+                ) as check,
             ):
                 entries.return_value.__iter__.return_value = iter([marker])
                 self.assertEqual(scan.python_sdks(), scan.sdks(()))
-            check.assert_called_once_with(marker.path, follow_symlinks=False)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(check.call_args.args, (marker.path,))
+            self.assertEqual(check.call_args.kwargs, {"follow_symlinks": False})
+
+    def test_python_sdks_reject_windows_junction_roots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            junction = SimpleNamespace(
+                st_mode=scan.stat.S_IFDIR,
+                st_file_attributes=scan.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            )
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.stat", return_value=junction),
+                patch("integrations.os.scandir") as entries,
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(()))
+                entries.assert_not_called()
 
     def test_python_sdks_with_no_global_site_locations(self):
         with tempfile.TemporaryDirectory() as temp:
