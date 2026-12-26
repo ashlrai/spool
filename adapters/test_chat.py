@@ -1996,6 +1996,14 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in got], ["new"])
         self.assertEqual(bot.after, snow + 1)
 
+    def test_discord_reads_from_an_explicit_zero_cursor(self):
+        bot = chat.Discord(dict(DISCORD, cursor=0))
+        bot.room = "55"
+        row = dict(id="1", content="saved", author=dict(id=DISCORD["person"]))
+        with patch.object(bot, "api", return_value=[row]):
+            self.assertEqual([m["text"] for m in bot.read()], ["saved"])
+        self.assertEqual(bot.after, 1)
+
     def test_slack_boolean_cursors_fall_back_to_a_fresh_start(self):
         with patch.object(chat.time, "time", return_value=1700000000):
             for cursor in (True, False):

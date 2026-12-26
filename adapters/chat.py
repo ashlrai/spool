@@ -290,7 +290,7 @@ class Discord:
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
         try:
-            self.after = int(setup.get("cursor") or recent)
+            self.after = int(recent if setup.get("cursor") is None else setup["cursor"])
         except (TypeError, ValueError, OverflowError):
             self.after = recent
 
