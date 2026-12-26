@@ -152,6 +152,13 @@ test("billing waits for an account label to finish updating", () => {
   assert.deepEqual(run("openai", [account, table()]), [credit]);
 });
 
+test("billing waits for a busy account label after an unsafe child", () => {
+  const account = element("button", {}, [
+    element("input"), element("span", { "aria-busy": "true" }, [], org),
+  ], org);
+  assert.equal(run("openai", [button(), account, table()]), null);
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
