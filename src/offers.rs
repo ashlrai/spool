@@ -647,7 +647,7 @@ fn reserve(
         || e.hold("claude", at).is_some()
         || !p.due(at)
         || !idle(ledger)
-        || e.source != "macos"
+        || !same_panel(e, &e.pool_sha256, p, true)
     {
         return Ok(None);
     }

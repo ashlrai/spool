@@ -316,6 +316,21 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
+fn a_ready_reading_cannot_reserve_a_different_offer() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "ready");
+
+    view.weekly_expires_at = Some(1300);
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(reserve(&l, d.path(), &view, &mut e, 131).unwrap(), None);
+    assert!(e.claim.is_none());
+    assert!(!receipt(d.path(), 1300).exists());
+}
+
+#[test]
 fn a_change_in_boost_expiry_starts_reset_confirmation_over() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
