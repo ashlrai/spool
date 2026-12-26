@@ -228,7 +228,6 @@ def reset_time(milliseconds, now, period):
         seconds = milliseconds // 1000
         if now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000:
             return seconds
-    return None
 
 
 def summary_state(row, used, reset, now, period):
