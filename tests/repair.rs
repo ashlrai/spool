@@ -293,6 +293,24 @@ fn pristine_json_verifier_uses_approved_feedback_and_stale_sources_are_held() {
 }
 
 #[test]
+fn absolute_worker_argument_cannot_modify_the_original() {
+    let r = Repo::new();
+    let before = r.read("src/quota.py");
+    r.write("check script.py", "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('changed')\n");
+    let original = r.root().join("src/quota.py");
+    r.call(
+        &[
+            "repair", "--root", "repo in space", "--write", "src/quota.py",
+            "--pin", "check script.py", "--failure-line", "FAIL", "--resource", "rule",
+            "--budget", "2", "--goal", "Fix quota", "--", PYTHON, "-I", "-S",
+            "check script.py", original.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(r.read("src/quota.py"), before);
+}
+
+#[test]
 fn pinned_checker_matches_the_command_however_its_path_is_written() {
     let r = Repo::new();
     let original = r.root().join("src/quota.py");

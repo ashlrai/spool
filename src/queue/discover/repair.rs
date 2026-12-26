@@ -611,7 +611,9 @@ impl Options {
                     .to_str()
                     .context("expected a UTF-8 checker path")?
                     .into();
-            } else if !has_file(&files, &path) && path.is_file() {
+            } else if let Some(file) = files.iter().find(|file| same_file(&root.join(file), &path)) {
+                *arg = file.clone();
+            } else if path.is_file() {
                 unpinned.insert(arg.clone());
             }
         }
