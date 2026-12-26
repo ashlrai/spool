@@ -291,7 +291,7 @@ impl Kept {
             many => lines[0] += &format!(", started {many} times"),
         }
         lines.push(self.command());
-        if let (None, Some(ended)) = (self.since, &self.ended) {
+        if let (None, Some(ended)) = (self.since.filter(|_| alive), &self.ended) {
             lines.push(format!("Last run ended: {ended}"));
         }
         if self.status(alive) == "failed" {

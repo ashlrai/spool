@@ -2381,7 +2381,7 @@ fn status_tells_a_person_how_the_last_run_ended() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
     let record =
-        r#"{"version":1,"commands":{"usage":{"args":["usage"],"ended_at":1,"ended":"cut off"}}}"#;
+        r#"{"version":1,"commands":{"usage":{"args":["usage"],"since":2,"ended_at":1,"ended":"cut off"}}}"#;
     fs::write(place.at(".spool/service.json"), record).unwrap();
 
     let status = place.status();
