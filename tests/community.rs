@@ -1078,6 +1078,14 @@ fn alias_prompts_explain_why_the_shared_limit_counts_once() {
 }
 
 #[test]
+fn busy_prompts_state_that_b_has_only_one_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "busy-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("its only slot is occupied"), "{prompt}");
+}
+
+#[test]
 fn deadline_tie_prompts_state_the_cost_inequality() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "tie-1"], 0);
