@@ -1007,6 +1007,22 @@ fn bad_repair_resource_is_named_before_checking() {
 }
 
 #[test]
+fn missing_repair_file_explains_how_to_recover() {
+    let r = Repo::new();
+    let original = r.read("private.txt");
+    fs::remove_file(r.root().join("private.txt")).unwrap();
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("private.txt") && error.contains("restore the file or correct --write or --context"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    r.write("private.txt", &original);
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
+}
+
+#[test]
 fn missing_repair_root_is_named_before_checking() {
     let r = Repo::new();
     let refused = r.call(
