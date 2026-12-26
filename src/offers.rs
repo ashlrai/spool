@@ -751,6 +751,15 @@ fn prune(dir: &Path, at: u64) {
     }
 }
 
+fn create_state(state: &Path) -> Result<()> {
+    fs::create_dir_all(state).with_context(|| {
+        format!(
+            "could not create state directory {}; check the state path and retry",
+            state.display()
+        )
+    })
+}
+
 fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
     let path = state.join("offers.lock");
     if let Some(m) = meta(&path).with_context(|| {
@@ -813,7 +822,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     let redeem = cfg!(target_os = "macos") && options.redeem_free;
     let mut updated = false;
     let native = if options.refresh {
-        fs::create_dir_all(state)?;
+        create_state(state)?;
         let lock_path = offer_lock_path(state)?;
         let guard = lock(&lock_path).context("offer check in progress")?;
         if redeem {
@@ -854,7 +863,7 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         } else {
             let p = capture(input)?;
             check_panel(&p, now())?;
-            fs::create_dir_all(state)?;
+            create_state(state)?;
             let lock_path = offer_lock_path(state)?;
             let guard = lock(&lock_path).context("offer check in progress")?;
             (p, guard)

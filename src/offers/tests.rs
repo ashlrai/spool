@@ -2664,3 +2664,33 @@ fn offer_lock_explains_when_the_lock_path_cannot_be_checked() {
         )
     );
 }
+
+#[test]
+fn a_state_file_explains_why_the_state_directory_cannot_be_created() {
+    let (p, _, _) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not create state directory {}; check the state path and retry",
+            state.display()
+        )
+    );
+}
