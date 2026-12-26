@@ -308,6 +308,7 @@ def python_sdks():
                         name in PYTHON
                         and "0" <= version[:1] <= "9"
                         and entry.is_dir(follow_symlinks=False)
+                        and (not WINDOWS or real_directory(entry.path))
                     ):
                         yield PYTHON[name]
 

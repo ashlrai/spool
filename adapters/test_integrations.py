@@ -247,6 +247,29 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(result))
         self.assertEqual(result["sources"]["python_sdks"], scan.source("failed"))
 
+    def test_python_sdks_reject_windows_junction_markers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            marker = SimpleNamespace(
+                name="openai-1.dist-info",
+                path=os.path.join(temp, "openai-1.dist-info"),
+                is_dir=lambda **kwargs: True,
+            )
+            junction = SimpleNamespace(
+                st_mode=scan.stat.S_IFDIR,
+                st_file_attributes=scan.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            )
+            with (
+                patch("integrations.WINDOWS", True),
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.os.scandir") as entries,
+                patch("integrations.os.stat", return_value=junction) as check,
+            ):
+                entries.return_value.__iter__.return_value = iter([marker])
+                self.assertEqual(scan.python_sdks(), scan.sdks(()))
+            check.assert_called_once_with(marker.path, follow_symlinks=False)
+
     def test_python_sdks_with_no_global_site_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "openai-1.dist-info").mkdir()
