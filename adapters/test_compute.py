@@ -507,6 +507,16 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(fallback, {"model": "Mac16,5, M5 Max", "processor": "M5 Max"})
         self.assertEqual(calls, ["machdep.cpu.brand_string", "hw.model"])
 
+    def test_mac_identity_keeps_profile_names_when_a_fallback_probe_fails(self):
+        for profile, expected in (
+            ("Model Name: MacBook Pro\n", {"model": "MacBook Pro", "processor": None}),
+            ("Chip: Apple M5 Max\n", {"model": "M5 Max", "processor": "M5 Max"}),
+        ):
+            with self.subTest(profile=profile):
+                sysctl = Mock(side_effect=OSError("probe failed"))
+                self.assertEqual(m.mac_identity(sysctl, profile), expected)
+                sysctl.assert_called_once()
+
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
             return kind.__new__(kind)

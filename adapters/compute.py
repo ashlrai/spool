@@ -261,12 +261,12 @@ def mac_identity(sysctl=None, profile=None):
     model = said.get("Model Name")
     chip = said.get("Chip") or said.get("Processor Name")
     if not chip:
-        chip = label(sysctl("machdep.cpu.brand_string") if sysctl else None)
+        chip = label(optional(sysctl, "machdep.cpu.brand_string") if sysctl else None)
     if chip and chip.lower().startswith("apple "):
         chip = chip[6:].strip() or chip
     if not model:
         # The identifier is not the name a person knows, but it is better than nothing.
-        model = label(sysctl("hw.model") if sysctl else None)
+        model = label(optional(sysctl, "hw.model") if sysctl else None)
     return dict(model=named(model, chip), processor=chip)
 
 
