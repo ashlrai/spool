@@ -1248,6 +1248,14 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
 
+    def test_an_unreachable_service_says_nothing_was_sent_and_to_retry(self):
+        with patch.object(vault, "connect", side_effect=OSError(SECRET)):
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("so nothing was sent; check the network and try again", error)
+        self.assertNotIn(SECRET, error)
+
     def test_a_key_is_not_noted_when_nothing_could_be_sent(self):
         class Down(http.client.HTTPConnection):
             def connect(self):

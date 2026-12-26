@@ -361,7 +361,7 @@ class Door(BaseHTTPRequestHandler):
                 # The request may have arrived, so asking again could repeat work.
                 self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
             else:
-                self.say(502, "the service could not be reached")
+                self.say(502, "the service could not be reached, so nothing was sent; check the network and try again")
 
     def through(self):
         # A web page must not reach this by pointing its own name here.
