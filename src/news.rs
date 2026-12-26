@@ -371,6 +371,8 @@ impl News {
                 if let Some(e) = self.entries.get_mut(&row.id) {
                     if let Some(entry_at) = &mut e.at {
                         *entry_at = (*entry_at).min(at);
+                    } else if let Some(entry_at) = row.at {
+                        e.at = Some(entry_at.min(at));
                     } else {
                         // Without dates the page's order counts. An edit further
                         // down must not pass for the newest entry.

@@ -2186,6 +2186,24 @@ fn status_lists_only_followed_tools_before_any_check() {
 
 #[cfg(unix)]
 #[test]
+fn an_existing_undated_entry_keeps_a_date_added_later() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    let published = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 86_400;
+    page["sources"]["ollama"]["entries"][0]["at"] = Value::Null;
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(published);
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    let ollama = view["sources"].as_array().unwrap().iter()
+        .find(|s| s["id"] == "ollama").unwrap();
+    assert_eq!(ollama["latest"]["at"], published);
+    assert_eq!(saved_news(&f)["entries"]["a"]["at"], published);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_future_dated_entry_is_clamped_to_the_check_time() {
     let f = Factory::new();
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
