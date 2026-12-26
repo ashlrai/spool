@@ -242,18 +242,16 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             }
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
-            Ok(
-                std::iter::from_fn(|| {
-                    (!stopped.load(Ordering::Acquire)).then(|| {
-                        odd.fill(&valid, &mut text);
-                        give(&text)
-                    })
+            Ok(std::iter::from_fn(|| {
+                (!stopped.load(Ordering::Acquire)).then(|| {
+                    odd.fill(&valid, &mut text);
+                    give(&text)
                 })
-                .flatten()
-                .take(MANY)
-                .filter(|&took| took)
-                .count(),
-            )
+            })
+            .flatten()
+            .take(MANY)
+            .filter(|&took| took)
+            .count())
         }));
         now.lock().unwrap().2 = true;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(read)));
