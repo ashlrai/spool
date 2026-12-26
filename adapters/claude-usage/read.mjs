@@ -163,6 +163,7 @@ function inventory(rows) {
     const keyMatch = alias ? null : EXACT_MODEL.exec(key);
     if (!alias && !keyMatch) continue;
     const resolved = row.resolvedModel;
+    check(resolved == null || typeof resolved === "string");
     const id = resolved == null ? key : stripContext(resolved);
     const prev = seen.get(key);
     if (prev === id) continue;

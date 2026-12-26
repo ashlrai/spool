@@ -1900,3 +1900,26 @@ test("build the model list without empty lookups", async () => {
   assert.equal(Object.keys(sample.models.claude).length, rows.length);
   assert.equal(lookups, 0);
 });
+
+test("reject non-string resolved models before they reach the model list", async () => {
+  let called = false;
+  const spoofed = {
+    length: 15,
+    endsWith: () => {
+      called = true;
+      return false;
+    },
+    toString: () => "claude-opus-5-6",
+    toJSON: () => "--print",
+    extra: "PRIVATE",
+  };
+  for (const resolvedModel of [spoofed, new String("claude-opus-5-6")]) {
+    const rows = [{ value: "opus", resolvedModel }];
+    const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+    assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+    assert.ok(!("models" in sample));
+    assert.ok(!JSON.stringify(sample).includes("--print"));
+    assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
+  }
+  assert.equal(called, false);
+});
