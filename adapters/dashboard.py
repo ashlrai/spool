@@ -199,9 +199,17 @@ def fingerprint(data):
 @contextlib.contextmanager
 def discard_output():
     streams = (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+
+    def flush():
+        for stream in streams:
+            if stream is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stream.flush()
+
     copies = {}
     inheritable = {}
     reclose = set()
+    flush()
     try:
         for fd in (1, 2):
             try:
@@ -236,10 +244,7 @@ def discard_output():
                 try:
                     yield
                 finally:
-                    for stream in streams:
-                        if stream is not None:
-                            with contextlib.suppress(OSError, ValueError):
-                                stream.flush()
+                    flush()
         finally:
             os.close(null)
     finally:
