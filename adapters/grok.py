@@ -91,8 +91,7 @@ class UsageScan:
         self.found = False
 
     def reset(self):
-        self.state = self.at = self.plan = 0
-        self.gap = 0
+        self.state = self.at = self.plan = self.gap = 0
 
     def feed(self, chunk):
         if self.found:
