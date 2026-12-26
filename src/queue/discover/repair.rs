@@ -66,6 +66,26 @@ fn same_file(a: &Path, b: &Path) -> bool {
     same
 }
 
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            let path = dir.join(name);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(windows)]
+            {
+                path.is_file() || dir.join(format!("{name}.exe")).is_file()
+            }
+            #[cfg(not(any(unix, windows)))]
+            path.is_file()
+        })
+    })
+}
+
 impl Options {
     fn mission(
         mut self,
@@ -78,13 +98,10 @@ impl Options {
             state: Option<&Path>,
             pool_file: Option<&Path>,
             name: &str,
+            path: PathBuf,
             kind: &str,
             group: &str,
         ) -> Result<PathBuf> {
-            let path = root
-                .join(name)
-                .canonicalize()
-                .with_context(|| format!("invalid {kind} {name:?}"))?;
             ensure!(
                 path.starts_with(root),
                 "keep {group} inside the repair root: {name:?}"
@@ -93,20 +110,25 @@ impl Options {
                 !state.is_some_and(|dir| path.starts_with(dir)),
                 "keep {group} outside the queue directory: {name:?}"
             );
-            ensure!(path.is_file(), "{kind} {name:?} is not a file");
+            ensure!(
+                path.is_file(),
+                "{kind} {name:?} is not a file; choose a file instead"
+            );
             ensure!(
                 !pool_file.is_some_and(|pool_file| same_file(&path, pool_file)),
                 "keep {group} separate from the pool file: {name:?}"
             );
             Ok(path)
         }
-        let root = self
-            .root
-            .canonicalize()
-            .with_context(|| format!("invalid repair root {:?}", self.root))?;
+        let root = self.root.canonicalize().with_context(|| {
+            format!(
+                "invalid repair root {:?}; restore the directory or correct --root",
+                self.root
+            )
+        })?;
         ensure!(
             root.is_dir(),
-            "repair root {:?} is not a directory",
+            "repair root {:?} is not a directory; correct --root to name a directory",
             self.root
         );
         ensure!(
@@ -135,39 +157,74 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
-            let path = checked_file(&root, state, pool_file, name, "repair file", "repair files")?;
+            let path = root.join(name.as_str()).canonicalize().with_context(|| {
+                format!(
+                    "invalid repair file {name:?}; restore the file or correct --write or --context"
+                )
+            })?;
+            let path = checked_file(
+                &root,
+                state,
+                pool_file,
+                name,
+                path,
+                "repair file",
+                "repair files",
+            )?;
             let rel = path
                 .strip_prefix(&root)
                 .ok()
                 .and_then(|item| item.to_str())
                 .context("expected a UTF-8 path")?;
+            #[cfg(unix)]
+            ensure!(
+                !rel.contains('\\'),
+                "repair file {rel:?} contains a literal backslash"
+            );
             *name = rel.replace('\\', "/");
         }
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();
         self.context.sort();
         self.resource.sort();
-        for (index, name) in self.write.iter().enumerate() {
+        let has_file = |list: &[String], path: &Path| {
+            list.iter().any(|item| same_file(&root.join(item), path))
+        };
+        for (list, flag, kind) in [
+            (&self.write, "--write", "writable"),
+            (&self.context, "--context", "context"),
+        ] {
+            let mut overlaps = BTreeSet::new();
+            let mut duplicates = BTreeSet::new();
+            for (index, name) in list.iter().enumerate() {
+                let path = root.join(name);
+                if flag == "--context" && has_file(&self.write, &path) {
+                    overlaps.insert(name);
+                    continue;
+                }
+                if has_file(&list[..index], &path) {
+                    duplicates.insert(name);
+                }
+            }
+            if overlaps.len() == 1 {
+                anyhow::bail!(
+                    "file {:?} is listed in both --write and --context; remove it from --context",
+                    overlaps.first().unwrap()
+                );
+            }
             ensure!(
-                !self.write[..index]
-                    .iter()
-                    .any(|other| same_file(&root.join(other), &root.join(name))),
-                "duplicate --write file {name:?}; list each writable file once"
+                overlaps.is_empty(),
+                "files {overlaps:?} are listed in both --write and --context; remove them from --context"
             );
-        }
-        for (index, name) in self.context.iter().enumerate() {
+            if duplicates.len() == 1 {
+                anyhow::bail!(
+                    "duplicate {flag} file {:?}; list each {kind} file once",
+                    duplicates.first().unwrap()
+                );
+            }
             ensure!(
-                !self
-                    .write
-                    .iter()
-                    .any(|write| same_file(&root.join(write), &root.join(name))),
-                "file {name:?} is listed in both --write and --context; remove it from --context"
-            );
-            ensure!(
-                !self.context[..index]
-                    .iter()
-                    .any(|other| same_file(&root.join(other), &root.join(name))),
-                "duplicate --context file {name:?}; list each context file once"
+                duplicates.is_empty(),
+                "duplicate {flag} files {duplicates:?}; list each {kind} file once"
             );
         }
         let mut enabled: Vec<&str> = pool
@@ -178,16 +235,28 @@ impl Options {
             .collect();
         enabled.sort();
         let mut resources = BTreeSet::new();
+        let mut duplicate_resources = BTreeSet::new();
         for key in &self.resource {
-            ensure!(resources.insert(key), "duplicate repair resource {key:?}");
+            if !resources.insert(key) {
+                duplicate_resources.insert(key);
+                continue;
+            }
             let Some(r) = pool.resources.get(key) else {
+                let unknown: BTreeSet<_> = self
+                    .resource
+                    .iter()
+                    .filter(|id| !pool.resources.contains_key(*id))
+                    .collect();
+                let problem = if unknown.len() > 1 {
+                    format!("unknown repair resources {unknown:?}")
+                } else {
+                    format!("unknown repair resource {key:?}")
+                };
                 if enabled.is_empty() {
-                    anyhow::bail!(
-                        "unknown repair resource {key:?}; no enabled resources in the pool"
-                    );
+                    anyhow::bail!("{problem}; no enabled resources in the pool");
                 }
                 anyhow::bail!(
-                    "unknown repair resource {key:?}; choose an enabled resource: {}",
+                    "{problem}; choose an enabled resource: {}",
                     enabled.join(", ")
                 );
             };
@@ -203,6 +272,16 @@ impl Options {
                 );
             }
         }
+        if duplicate_resources.len() == 1 {
+            anyhow::bail!(
+                "duplicate repair resource {:?}; list each resource once",
+                duplicate_resources.first().unwrap()
+            );
+        }
+        ensure!(
+            duplicate_resources.is_empty(),
+            "duplicate repair resources {duplicate_resources:?}; list each resource once"
+        );
         let least = pool
             .actions
             .values()
@@ -224,17 +303,52 @@ impl Options {
                 "no complete action uses only the listed --resource workers; include every reader and writer of an action"
             ),
         }
+        let malformed: BTreeSet<_> = self
+            .hint
+            .iter()
+            .filter(|hint| {
+                !hint
+                    .split_once('=')
+                    .is_some_and(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
+            })
+            .map(|hint| {
+                if hint
+                    .split_once('=')
+                    .is_some_and(|(id, _)| id.trim().is_empty())
+                {
+                    "<blank ID>".to_owned()
+                } else if !hint.contains('=') {
+                    "<missing =>".to_owned()
+                } else {
+                    hint.clone()
+                }
+            })
+            .collect();
+        if malformed.len() == 1 {
+            anyhow::bail!("expected --hint ID=TEXT: {:?}", malformed.first().unwrap());
+        }
+        ensure!(
+            malformed.is_empty(),
+            "expected --hint ID=TEXT for each hint: {malformed:?}"
+        );
         let mut hints = Map::new();
-        for hint in self.hint {
-            let (id, text) = hint
-                .split_once('=')
-                .filter(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
-                .with_context(|| format!("expected --hint ID=TEXT: {hint:?}"))?;
-            ensure!(
-                hints.insert(id.into(), text.into()).is_none(),
-                "duplicate repair hint {id:?}"
+        let mut duplicate_hints = BTreeSet::new();
+        for hint in &self.hint {
+            let (id, text) = hint.split_once('=').unwrap();
+            if hints.insert(id.into(), text.into()).is_some() {
+                duplicate_hints.insert(id);
+            }
+        }
+        if duplicate_hints.len() == 1 {
+            anyhow::bail!(
+                "duplicate repair hint {:?}; use each --hint ID once",
+                duplicate_hints.first().unwrap()
             );
         }
+        ensure!(
+            duplicate_hints.is_empty(),
+            "duplicate repair hints {duplicate_hints:?}; use each --hint ID once"
+        );
         ensure!(
             self.failure_line.is_none() || hints.len() <= 1,
             "with --failure-line, supply at most one --hint"
@@ -245,44 +359,124 @@ impl Options {
                 "The selected check failed. Address the stated goal.".into(),
             );
         }
-        let mut files = self.write.clone();
-        files.extend(self.context);
+        let files = [self.write.as_slice(), self.context.as_slice()].concat();
         let exe_arg = self.verify[0].as_str();
-        let exe = if exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..") {
-            let exe = root
-                .join(exe_arg)
-                .canonicalize()
-                .with_context(|| format!("invalid repair verifier executable {exe_arg:?}"))?;
-            ensure!(
-                exe.is_file(),
-                "repair verifier executable {exe_arg:?} is not a file"
-            );
-            Some(exe)
+        let exe_is_path = exe_arg.contains(['/', '\\']) || matches!(exe_arg, "." | "..");
+        let exe = if exe_is_path {
+            Some(
+                root.join(exe_arg)
+                    .canonicalize()
+                    .with_context(|| format!("invalid repair verifier executable {exe_arg:?}; restore the executable or correct the verifier command"))?,
+            )
+        } else if on_path(exe_arg) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|dir| dir.join(exe_arg))
+                        .find(|path| {
+                            path.metadata()
+                                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                        })
+                }) {
+                    ensure!(
+                        !has_file(&files, &path),
+                        "repair verifier executable cannot be a worker file: {exe_arg:?}"
+                    );
+                    let path = path.canonicalize()?;
+                    if path.starts_with(&root) {
+                        Some(path)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(unix))]
+            None
         } else {
             root.join(exe_arg).canonicalize().ok()
         };
-        if let Some(exe) = exe {
+        if let Some(exe) = &exe {
             ensure!(
-                !files.iter().any(|p| same_file(&root.join(p), &exe)),
+                exe.is_file(),
+                "repair verifier executable {exe_arg:?} is not a file; correct the verifier command to name an executable file"
+            );
+            ensure!(
+                !has_file(&files, exe),
                 "repair verifier executable cannot be a worker file: {exe_arg:?}"
             );
         }
-        let mut pins = BTreeSet::<PathBuf>::new();
+        let mut missing_pins = BTreeSet::new();
+        let mut resolved_pins = Vec::with_capacity(self.pin.len());
         for name in &self.pin {
-            let file = checked_file(&root, state, pool_file, name, "repair pin", "checker pins")?;
-            ensure!(
-                !files.iter().any(|p| root
-                    .join(p)
-                    .canonicalize()
-                    .is_ok_and(|p| same_file(&p, &file))),
-                "keep checker pins separate from worker files: {name:?}"
+            match root.join(name).canonicalize() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing_pins.insert(name);
+                }
+                result => resolved_pins.push((name, result)),
+            }
+        }
+        if missing_pins.len() == 1 {
+            anyhow::bail!(
+                "missing repair pin {:?}; restore the file or correct --pin",
+                missing_pins.first().unwrap()
             );
-            ensure!(
-                !pins.iter().any(|other| same_file(other, &file)),
-                "duplicate repair pin {name:?}"
-            );
-            let path = file.to_str().context("expected a UTF-8 checker path")?;
-            for arg in self.verify.iter_mut().filter(|arg| {
+        }
+        ensure!(
+            missing_pins.is_empty(),
+            "missing repair pins {missing_pins:?}; restore the files or correct --pin"
+        );
+        let mut pins = BTreeSet::<PathBuf>::new();
+        let mut conflicts = BTreeSet::new();
+        let mut duplicates = BTreeSet::new();
+        let mut pin_errors = Vec::new();
+        let mut seen_pin_errors = BTreeSet::new();
+        for (name, result) in resolved_pins {
+            let file = result
+                .with_context(|| {
+                    format!("invalid repair pin {name:?}; restore the file or correct --pin")
+                })
+                .and_then(|path| {
+                    checked_file(
+                        &root,
+                        state,
+                        pool_file,
+                        name,
+                        path,
+                        "repair pin",
+                        "checker pins",
+                    )
+                });
+            let file = match file {
+                Ok(file) => file,
+                Err(error) => {
+                    if seen_pin_errors.insert(format!("{error:#}")) {
+                        pin_errors.push(error);
+                    }
+                    continue;
+                }
+            };
+            if has_file(&files, &file) {
+                conflicts.insert(name);
+                continue;
+            }
+            if pins.iter().any(|other| same_file(other, &file)) {
+                duplicates.insert(name);
+                continue;
+            }
+            let path = match file.to_str().context("expected a UTF-8 checker path") {
+                Ok(path) => path,
+                Err(error) => {
+                    if seen_pin_errors.insert(format!("{error:#}")) {
+                        pin_errors.push(error);
+                    }
+                    continue;
+                }
+            };
+            for arg in self.verify[1..].iter_mut().filter(|arg| {
                 root.join(arg.as_str())
                     .canonicalize()
                     .is_ok_and(|p| same_file(&p, &file))
@@ -291,38 +485,93 @@ impl Options {
             }
             pins.insert(file);
         }
-        if let Some(exe) = self
-            .verify
-            .first()
-            .and_then(|exe| root.join(exe).canonicalize().ok())
-            && exe.starts_with(&root)
-            && exe.is_file()
-        {
-            ensure!(
-                pins.iter().any(|p| same_file(p, &exe)),
-                "verifier executable {:?} is an unpinned file; list it with --pin",
-                self.verify[0]
+        if conflicts.len() == 1 {
+            anyhow::bail!(
+                "keep checker pins separate from worker files: {:?}",
+                conflicts.first().unwrap()
             );
+        }
+        ensure!(
+            conflicts.is_empty(),
+            "keep checker pins separate from worker files: {conflicts:?}"
+        );
+        if pin_errors.len() == 1 {
+            return Err(pin_errors.remove(0));
+        }
+        if !pin_errors.is_empty() {
+            anyhow::bail!(
+                "{}",
+                pin_errors
+                    .iter()
+                    .map(|e| format!("{e:#}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+        }
+        if duplicates.len() == 1 {
+            anyhow::bail!("duplicate repair pin {:?}", duplicates.first().unwrap());
+        }
+        ensure!(
+            duplicates.is_empty(),
+            "duplicate repair pins {duplicates:?}"
+        );
+        if let Some(exe) = exe {
+            let resolved = if exe.starts_with(&root) {
+                pins.iter().find(|p| same_file(p, &exe)).with_context(|| {
+                    format!(
+                        "verifier executable {:?} is an unpinned file; list it with --pin",
+                        self.verify[0]
+                    )
+                })?
+            } else {
+                &exe
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    exe.metadata()?.permissions().mode() & 0o111 != 0,
+                    "repair verifier executable {:?} lacks execute permission; grant it with chmod u+x before retrying",
+                    self.verify[0]
+                );
+            }
+            self.verify[0] = resolved
+                .to_str()
+                .context("expected a UTF-8 verifier executable path")?
+                .into();
         }
         #[cfg(unix)]
-        for name in &self.write {
+        for (list, kind) in [(&self.write, "writable"), (&self.context, "context")] {
             use std::os::unix::fs::MetadataExt;
-            ensure!(
-                root.join(name).metadata()?.nlink() == 1,
-                "repair writable file {name:?} has multiple hard links"
-            );
+            for name in list {
+                ensure!(
+                    root.join(name).metadata()?.nlink() == 1,
+                    "repair {kind} file {name:?} has multiple hard links; replace it with an independent copy before retrying"
+                );
+            }
         }
+        let mut unpinned = BTreeSet::new();
         for arg in &self.verify[1..] {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;
             };
-            let worker = files.iter().any(|p| same_file(&root.join(p), &path));
-            let pinned = pins.iter().any(|p| same_file(p, &path));
-            ensure!(
-                worker || pinned || !path.is_file(),
+            if !has_file(&files, &path)
+                && !pins.iter().any(|p| same_file(p, &path))
+                && path.is_file()
+            {
+                unpinned.insert(arg);
+            }
+        }
+        if unpinned.len() == 1 {
+            let arg = unpinned.first().unwrap();
+            anyhow::bail!(
                 "verifier argument {arg:?} is an unpinned file; list it with --pin or use a worker file"
             );
         }
+        ensure!(
+            unpinned.is_empty(),
+            "verifier arguments are unpinned files: {unpinned:?}; list each with --pin or use worker files"
+        );
         Ok(Mission {
             version: 1,
             family: self.family,
@@ -412,7 +661,8 @@ pub(in crate::queue) fn run(
             e.identity == campaign.snapshot(0)?.identity,
             "discovery receipt changed"
         );
-        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)?;
+        let grant = Grant::load(&q.path(&job).join("grant.json"), &e)
+            .with_context(|| format!("cannot read grant.json for repair job {job}"))?;
         let owned = grant.id == id;
         ensure!(
             !owned || (grant.pin == campaign.pin && grant.units == mission.budget),

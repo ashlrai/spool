@@ -73,6 +73,18 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0o600)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_read_builds_the_initial_metadata_stamp_once(self):
+        self.prior()
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with patch.object(peer, "stamp", wraps=peer.stamp) as stamp:
+                saved, data = peer.read(fd, peer.WORKER)
+            self.assertEqual(stamp.call_count, 4)
+            self.assertEqual(data, OLD)
+            self.assertEqual(saved, peer.stamp(self.worker.stat()))
+        finally:
+            os.close(fd)
+
     def test_read_only_checks_and_exact_upgrade(self):
         self.call("missing")
         self.call("changed", BEFORE, PAYLOAD)
@@ -106,6 +118,22 @@ class PeerSetupTests(unittest.TestCase):
         with patch.object(peer, "read", count):
             self.call("different", current=BEFORE)
         self.assertEqual(reads, ["worker.py", f".worker-{BEFORE}.bak"])
+
+    def test_a_changed_worker_does_not_read_the_fence_during_an_install(self):
+        self.prior()
+        self.fence(b"old fence", b"old fence")
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("changed", "f" * 64, PAYLOAD)
+        self.assertEqual(reads, ["worker.py"])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual((self.folder / "fence.py").read_bytes(), b"old fence")
 
     def test_without_a_fence_checks_and_installs_do_not_read_it(self):
         self.prior()
@@ -149,6 +177,25 @@ class PeerSetupTests(unittest.TestCase):
             self.assertEqual((fence.read_bytes(), self.worker.read_bytes()), (b"new fence", NEW))
             self.call("changed", AFTER, PAYLOAD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
+
+    def test_a_current_fence_is_not_decoded_during_a_worker_upgrade(self):
+        self.prior()
+        fence_data = b"unused fence " * 80
+        pin = hashlib.sha256(fence_data).hexdigest(), [], fence_data.hex()
+        (self.folder / "fence.py").write_bytes(fence_data)
+        decoded = []
+        original = peer.unhex
+
+        def count(text, sha256):
+            decoded.append(len(text or "") // 2)
+            return original(text, sha256)
+
+        with patch.object(peer, "FENCE", pin), patch.object(peer, "unhex", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        before = len(NEW) + len(fence_data)
+        after = sum(decoded)
+        self.assertEqual(after, len(NEW))
+        self.assertGreaterEqual(before, 10 * after)
 
     def test_a_fence_that_a_person_changed_stays(self):
         self.prior()
@@ -213,6 +260,112 @@ class PeerSetupTests(unittest.TestCase):
                 self.assertTrue(self.works())
             finally:
                 child.communicate(b"\n")
+
+    def test_linux_distinguishes_worker_arguments_from_similar_names(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info):
+            for args, busy in ((b"python\0spool-home/worker.py.bak\0", False),
+                               (b"python\0other-spool-home/worker.py\0", False),
+                               (b"python\0spool-home/worker.py\0", True),
+                               (b"python\0spool-home//worker.py\0", True),
+                               (b"python\0spool-home/./worker.py\0", True),
+                               (b"python\0/home/me/spool-home/worker.py\0", True)):
+                with patch("builtins.open", return_value=Cmdline(args)):
+                    self.assertEqual(self.works(), busy)
+
+    def test_linux_process_scan_builds_one_suffix_for_many_arguments(self):
+        suffixes = []
+
+        class Name(bytes):
+            def __radd__(self, prefix):
+                suffixes.append(prefix)
+                return prefix + bytes(self)
+
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        args = [b"python"] + [b"other.py"] * 18 + [b"/home/me/spool-home/worker.py"]
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch.object(peer.os, "fsencode", return_value=Name(b"spool-home/worker.py")), \
+                patch("builtins.open", return_value=Cmdline(b"\0".join(args))):
+            self.assertTrue(self.works())
+        self.assertEqual(suffixes, [b"/"])
+        self.assertGreaterEqual(len(args), 10 * len(suffixes))
+
+    def test_linux_process_scan_normalizes_only_possible_worker_arguments(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        worker = b"/home/me/spool-home//worker.py"
+        args = b"python\0" + b"/tmp/./other.py\0" * 20 + worker
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", return_value=Cmdline(args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        normalize.assert_called_once_with(worker)
+
+    def test_linux_process_scan_reuses_the_last_normalized_argument(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        args = [b"python\0other-spool-home/worker.py\0"] * 20
+        args.append(b"python\0/home/me/spool-home//worker.py\0")
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=[str(pid) for pid in range(21)]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", side_effect=[Cmdline(data) for data in args]), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        self.assertEqual(normalize.call_count, 2)
+        self.assertGreaterEqual(len(args), 10 * normalize.call_count)
+
+    def test_linux_process_scan_bounds_process_arguments(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+            def read(self, size=-1):
+                self_test.assertEqual(size, peer.LIMIT + 1)
+                return super().read(size)
+
+        self_test = self
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", return_value=Cmdline(b"x" * (peer.LIMIT + 2))):
+            with self.assertRaises(ValueError):
+                self.works()
+
+    def test_linux_process_scan_checks_the_owner_again_after_reading(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        own = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        foreign = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid() + 1, 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", side_effect=[own, foreign]), \
+                patch("builtins.open", return_value=Cmdline(b"spool-home/worker.py\0")):
+            with self.assertRaises(ValueError):
+                self.works()
 
     def test_missing_process_table_is_unsafe_not_changed(self):
         with patch.object(peer, "works", self.works):
@@ -292,6 +445,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(set(outside.iterdir()), {place})
         self.assertFalse((self.home / "spool-home").exists())
 
+    def test_a_writable_ancestor_cannot_redirect_home(self):
+        shared = self.home / "shared"
+        place = shared / "place"
+        decoy = shared / "decoy"
+        place.mkdir(parents=True)
+        decoy.mkdir()
+        os.chmod(place, 0o700)
+        os.chmod(decoy, 0o700)
+        os.chmod(shared, 0o777)
+        moved = shared / "moved"
+        place.rename(moved)
+        decoy.rename(place)
+        with patch.dict(os.environ, {"HOME": str(place)}):
+            self.call("unsafe", "absent", PAYLOAD)
+        self.assertEqual(list(place.iterdir()), [])
+
     def test_home_under_a_traverse_only_ancestor_can_be_used(self):
         if os.geteuid() == 0:
             self.skipTest("root bypasses folder permissions")
@@ -366,6 +535,18 @@ class PeerSetupTests(unittest.TestCase):
             os.close(fd)
         self.assertFalse(self.worker.exists())
 
+    def test_first_install_can_use_a_folder_created_concurrently(self):
+        original = os.mkdir
+
+        def race(path, mode=0o777, *, dir_fd=None):
+            if path == peer.FOLDER and dir_fd is not None:
+                original(path, mode, dir_fd=dir_fd)
+            original(path, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "mkdir", race):
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_a_restrictive_umask_cannot_make_a_new_folder_unusable(self):
         restore = os.umask(0o777)
         try:
@@ -385,6 +566,48 @@ class PeerSetupTests(unittest.TestCase):
         self.call("current", current=AFTER)
         self.folder.chmod(0o2770)
         self.call("unsafe")
+
+    def test_lock_contention_reported_as_access_denied_is_retried(self):
+        import errno
+        import fcntl
+
+        self.folder.mkdir(mode=0o700)
+        original = fcntl.flock
+        attempts = []
+
+        def contend(fd, flags):
+            attempts.append(flags)
+            if len(attempts) == 1:
+                raise PermissionError(errno.EACCES, "lock held")
+            return original(fd, flags)
+
+        with patch.object(fcntl, "flock", side_effect=contend), \
+                patch.object(time, "sleep") as sleep:
+            self.call("missing")
+        sleep.assert_called_once_with(0.1)
+        self.assertEqual(len(attempts), 2)
+        self.assertFalse(self.worker.exists())
+
+    def test_interrupted_lock_attempt_is_retried(self):
+        import errno
+        import fcntl
+
+        self.folder.mkdir(mode=0o700)
+        original = fcntl.flock
+        attempts = []
+
+        def interrupt(fd, flags):
+            attempts.append(flags)
+            if len(attempts) == 1:
+                raise InterruptedError(errno.EINTR, "interrupted lock")
+            return original(fd, flags)
+
+        with patch.object(fcntl, "flock", side_effect=interrupt), \
+                patch.object(time, "sleep") as sleep:
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        sleep.assert_called_once_with(0.1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.worker.read_bytes(), NEW)
 
     def test_brief_lock_overlap_is_waited_out(self):
         import fcntl
@@ -422,6 +645,22 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_upgrade_checks_write_access_before_scanning_workers(self):
+        self.prior()
+        self.at_work.return_value = True
+        with patch.object(os, "access", return_value=False):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.at_work.assert_not_called()
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
+    def test_first_install_checks_write_access_before_scanning_workers(self):
+        self.at_work.return_value = True
+        with patch.object(os, "access", return_value=False):
+            self.call("unsafe", "absent", PAYLOAD)
+        self.at_work.assert_not_called()
+        self.assertFalse(self.folder.exists())
+
     def test_special_files_links_permissions_and_sizes(self):
         together.outside(self, "A program that runs as its owner")
         self.prior()
@@ -453,6 +692,16 @@ class PeerSetupTests(unittest.TestCase):
         self.backup.write_bytes(b"existing")
         self.call("unsafe")
         self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.backup.read_bytes(), b"existing")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_conflicting_backup_is_reported_before_scanning_workers(self):
+        self.prior()
+        self.backup.write_bytes(b"existing")
+        self.at_work.return_value = True
+        self.call("changed", BEFORE, PAYLOAD)
+        self.at_work.assert_not_called()
         self.assertEqual(self.backup.read_bytes(), b"existing")
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
@@ -499,6 +748,24 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), b"concurrent")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_worker_changed_during_upgrade_is_moved_aside_in_rollback(self):
+        self.prior()
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                self.worker.write_bytes(b"concurrent edit")
+
+        with patch.object(peer, "move", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        stages = [path for path in self.folder.iterdir() if path.name.startswith(".worker-stage-")]
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(stages[0].read_bytes(), b"concurrent edit")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, *stages})
+
     def test_racing_creation_and_last_instant_swap_preserve_other_writer(self):
         self.folder.mkdir()
         original = peer.move
@@ -527,8 +794,18 @@ class PeerSetupTests(unittest.TestCase):
                 raise OSError("private diagnostic")
             return value
 
-        with patch.object(peer, "read", readback):
+        original_sync = os.fsync
+        folder = self.folder.stat()
+        synced = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder):
+                synced.append(self.worker.read_bytes())
+            original_sync(fd)
+
+        with patch.object(peer, "read", readback), patch.object(os, "fsync", sync):
             self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(synced, [OLD, OLD])  # Backup publication, then worker rollback.
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(stat.S_IMODE(self.worker.stat().st_mode), 0o755)
         self.assertEqual(self.backup.read_bytes(), OLD)
@@ -654,6 +931,44 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(synced, [OLD])
 
+    def test_new_backup_changed_during_sync_is_not_trusted(self):
+        self.prior()
+        original = os.fsync
+        folder = self.folder.stat()
+        changed = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder) and self.backup.exists() and not changed:
+                backup = self.backup.stat()
+                self.backup.write_bytes(b'x' * len(OLD))
+                os.utime(self.backup, ns=(backup.st_atime_ns, backup.st_mtime_ns))
+                changed.append(True)
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(changed, [True])
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), b'x' * len(OLD))
+
+    def test_reused_backup_changed_during_sync_is_not_trusted(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o600)
+        original = os.fsync
+        backup = self.backup.stat()
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), backup):
+                self.backup.write_bytes(b'x' * len(OLD))
+                os.utime(self.backup, ns=(backup.st_atime_ns, backup.st_mtime_ns))
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), b'x' * len(OLD))
+
     def test_reused_backup_is_made_private(self):
         self.prior()
         self.worker.chmod(0o600)
@@ -665,6 +980,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_a_loose_backup_is_not_copied_to_change_its_mode(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o644)
+        original = peer.publish
+        copied = []
+
+        def count(folder, name, payload, previous, guard):
+            if name == self.backup.name:
+                copied.append(len(payload))
+            return original(folder, name, payload, previous, guard)
+
+        with patch.object(peer, "publish", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(copied, [])
+        self.assertEqual(stat.S_IMODE(self.backup.stat().st_mode), 0o600)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_a_read_only_backup_is_made_private_and_writable(self):
         self.prior()
         self.backup.write_bytes(OLD)
@@ -674,6 +1008,20 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_stage_name_collision_retries_without_overwriting(self):
+        self.folder.mkdir(mode=0o700)
+        stage = self.folder / f".worker-stage-{'0' * 32}"
+        stage.write_bytes(b"earlier attempt")
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            with patch.object(peer.secrets, "token_hex", side_effect=["0" * 32, "1" * 32]):
+                peer.publish(fd, peer.WORKER, NEW, None, lambda: None)
+        finally:
+            os.close(fd)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(stage.read_bytes(), b"earlier attempt")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, stage})
 
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
@@ -695,6 +1043,20 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
+
+    def test_stage_lookup_failure_does_not_fail_a_completed_install(self):
+        original = peer.lookup
+
+        def denied(fd, name):
+            item = original(fd, name)
+            if name.startswith(".worker-stage-") and item is None and self.worker.exists():
+                raise PermissionError("private diagnostic")
+            return item
+
+        with patch.object(peer, "lookup", denied):
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
     def test_already_removed_stage_file_does_not_fail_cleanup(self):
         self.prior()
@@ -764,6 +1126,16 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(older_backup.read_bytes(), b"older")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, older_backup})
 
+    def test_first_install_checks_workers_before_creating_the_folder_once(self):
+        def idle():
+            self.assertFalse(self.folder.exists())
+            return False
+
+        self.at_work.side_effect = idle
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.at_work.assert_called_once_with()
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_busy_first_install_does_not_create_folder(self):
         self.at_work.return_value = True
         self.call("missing")
@@ -825,9 +1197,9 @@ class PeerSetupTests(unittest.TestCase):
             def fileno(self):
                 return int(self.path.split("/")[2])
 
-            def read(self):
+            def read(self, size=-1):
                 self.reads += 1
-                return worker
+                return worker[:size] if size >= 0 else worker
 
         def cmdline(path, *args, **kwargs):
             opened[path] = Cmdline(path)
@@ -845,6 +1217,68 @@ class PeerSetupTests(unittest.TestCase):
         foreign = opened["/proc/1/cmdline"]
         own = opened["/proc/2/cmdline"]
         self.assertEqual((foreign.reads, own.reads), (0, 1))
+
+    def test_ps_distinguishes_worker_paths_from_similar_names(self):
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run") as run:
+            for args, busy in ((b"python spool-home/worker.py.bak\n", False),
+                               (b"python /home/me/other-spool-home/worker.py\n", False),
+                               (b"python spool-home/worker.py\n", True),
+                               (b"python spool-home//worker.py\n", True),
+                               (b"python /home/me/spool-home/./worker.py --once\n", True),
+                               (b"python /home/me/spool-home/worker.py --once\n", True)):
+                with self.subTest(args=args):
+                    run.return_value = subprocess.CompletedProcess([], 0, args)
+                    self.assertEqual(self.works(), busy)
+
+    def test_ps_builds_one_suffix_for_many_arguments(self):
+        suffixes = []
+
+        class Name(bytes):
+            def __radd__(self, prefix):
+                suffixes.append(prefix)
+                return prefix + bytes(self)
+
+        items = [b"python"] + [b"other-spool-home/worker.py"] * 18 + [b"/home/me/spool-home/worker.py"]
+        args = b" ".join(items) + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os, "fsencode", return_value=Name(b"spool-home/worker.py")):
+            self.assertTrue(self.works())
+        self.assertEqual(suffixes, [b"/"])
+        self.assertGreaterEqual(len(items), 10 * len(suffixes))
+
+    def test_ps_normalizes_only_possible_worker_arguments(self):
+        worker = b"/home/me/spool-home//worker.py"
+        args = b"python " + b"/tmp/./other.py " * 20 + worker + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        normalize.assert_called_once_with(worker)
+
+    def test_ps_process_scan_reuses_the_last_normalized_argument(self):
+        commands = [(b"python", b"other-spool-home/worker.py")] * 30
+        commands.append((b"python", b"/home/me/spool-home//worker.py"))
+        args = b"\n".join(b" ".join(command) for command in commands) + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        self.assertEqual(normalize.call_count, 2)
+        self.assertGreaterEqual(len(commands), 10 * normalize.call_count)
+
+    def test_ps_process_scan_reuses_alternating_normalized_arguments(self):
+        commands = [b"python other-spool-home/worker.py",
+                    b"python /tmp/worker.py"] * 20
+        commands.append(b"python /home/me/spool-home//worker.py")
+        args = b"\n".join(commands) + b"\n"
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, args)), \
+                patch.object(peer.os.path, "normpath", wraps=os.path.normpath) as normalize:
+            self.assertTrue(self.works())
+        self.assertEqual(normalize.call_count, 3)
+        self.assertGreaterEqual(len(commands), 10 * normalize.call_count)
 
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
@@ -917,12 +1351,31 @@ class PeerSetupTests(unittest.TestCase):
             with patch.object(peer, "FENCE", bad):
                 self.call("unsafe", sha=BEFORE)
 
+    def test_fence_validation_uses_unpacked_values(self):
+        class Indexed(tuple):
+            def __getitem__(self, index):
+                return 1
+
+        data = b"new fence"
+        record = Indexed((hashlib.sha256(data).hexdigest(), [], data.hex()))
+        with patch.object(peer, "FENCE", record):
+            self.call("missing")
+
     def test_malformed_fence_never_creates_directories(self):
         for bad in ((AFTER, (), OLD.hex()), (AFTER, (), "xyz"), (AFTER, (), ""),
                     (AFTER.upper(), (), PAYLOAD), (AFTER, (), PAYLOAD.upper())):
             with patch.object(peer, "FENCE", bad):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_malformed_fence_is_rejected_before_scanning_workers(self):
+        self.prior()
+        self.at_work.return_value = True
+        with patch.object(peer, "FENCE", (AFTER, (), "xyz")):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.at_work.assert_not_called()
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
     def test_malformed_fence_digest_is_unsafe_during_check(self):
         self.prior()
@@ -987,8 +1440,8 @@ class PeerSetupTests(unittest.TestCase):
 
         with patch.object(peer, "read", count):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
-        # Once to look for an earlier one and once to verify the new one.
-        self.assertEqual(reads.count(self.backup.name), 2)
+        # Look for an earlier one, verify publication, then verify after syncing.
+        self.assertEqual(reads.count(self.backup.name), 3)
 
     def test_the_worker_is_not_reread_before_it_is_swapped(self):
         self.prior()
@@ -1040,3 +1493,69 @@ class PeerSetupTests(unittest.TestCase):
         with patch.object(os, "fstat", count):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(stats, [home_id, folder_id])
+
+    def test_linux_process_scan_checks_effective_uid_once(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        pids = [str(pid) for pid in range(1, 21)]
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=pids), \
+                patch.object(peer.os, "fstat", return_value=info), \
+                patch("builtins.open", side_effect=lambda *args, **kwargs: Cmdline(b"python\0other.py\0")), \
+                patch.object(peer.os, "geteuid", wraps=os.geteuid) as geteuid:
+            self.assertFalse(self.works())
+        self.assertEqual(geteuid.call_count, 1)
+
+    def test_linux_process_scan_interrupts_blocked_operations(self):
+        import signal
+
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+            def read(self, size=-1):
+                time.sleep(1)
+                return super().read(size)
+
+        def listing(path):
+            time.sleep(1)
+            return ["123"]
+
+        original = signal.setitimer
+        handler = signal.getsignal(signal.SIGALRM)
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+
+        def timer(which, seconds):
+            self.assertIn(seconds, (0, 20))
+            return original(which, 0.02 if seconds else 0)
+
+        for blocked_listing in (True, False):
+            with self.subTest(listing=blocked_listing), \
+                    patch.object(peer.sys, "platform", "linux"), \
+                    patch.object(peer.os, "listdir", side_effect=listing if blocked_listing else lambda path: ["123"]), \
+                    patch.object(peer.os, "fstat", return_value=info), \
+                    patch("builtins.open", return_value=Cmdline(b"spool-home/worker.py\0")), \
+                    patch.object(signal, "setitimer", side_effect=timer):
+                started = time.monotonic()
+                with self.assertRaises(ValueError):
+                    self.works()
+                self.assertLess(time.monotonic() - started, 0.8)
+            self.assertEqual(signal.getsignal(signal.SIGALRM), handler)
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_linux_process_scan_stops_after_twenty_seconds(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"):
+            with patch.object(peer.os, "listdir", return_value=["123"]):
+                with patch.object(peer.os, "fstat", return_value=info):
+                    with patch("builtins.open", return_value=Cmdline(b"python\0other.py\0")):
+                        with patch.object(peer.time, "monotonic", side_effect=[0.0, 0.0, 21.0]):
+                            with self.assertRaises(ValueError):
+                                self.works()

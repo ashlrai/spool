@@ -70,9 +70,12 @@ impl Entry {
             unit(program_text, pool_text)
         };
         let known = self.known();
-        let same = fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
-        let current = same && known;
-        if !MAC && !(current && alive) {
+        let same = own_file(&self.file)
+            && fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
+        if same && known && alive {
+            return Ok(());
+        }
+        if !MAC {
             tool("systemctl", &["--user", "show", "--property", "Version"]).context(
                 "nothing was changed, because this needs systemd, and it does not run for you here",
             )?;
@@ -84,11 +87,7 @@ impl Entry {
             new.write_all(text.as_bytes())?;
             replace(new, &self.file)?;
         }
-        let done = if current && alive {
-            Ok(())
-        } else {
-            self.load(alive)
-        };
+        let done = self.load(alive);
         if done.is_err() && !known {
             self.remove()?;
         }
@@ -140,22 +139,25 @@ impl Entry {
     }
 
     /// Nothing starts any more when the person signs in. What runs goes on.
-    pub(super) fn remove(&self) -> Result<()> {
+    pub(super) fn remove(&self) -> Result<bool> {
         if cfg!(windows) {
             if self.known() {
                 tool("reg", &["delete", RUN_KEY, "/v", &self.name, "/f"])?;
+                return Ok(true);
             }
-            return Ok(());
+            return Ok(false);
         }
+        let mut removed = false;
         for path in [self.link(), self.file.clone()] {
             match fs::remove_file(&path) {
-                Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                    Err(err).with_context(|| format!("cannot remove {}", path.display()))?;
+                Ok(()) => removed = true,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err).with_context(|| format!("cannot remove {}", path.display()));
                 }
-                _ => {}
             }
         }
-        Ok(())
+        Ok(removed)
     }
 
     /// The system lets go of it. This ends the supervisor if it still runs.
@@ -170,6 +172,28 @@ impl Entry {
             reload.and_then(|()| tool("systemctl", &["--user", "stop", &self.name]))
         };
     }
+}
+
+/// Whether this metadata is a plain file that only this person can write to.
+pub(super) fn own_metadata(file: &fs::Metadata) -> bool {
+    if !file.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no arguments or preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if file.nlink() != 1 || file.mode() & 0o22 != 0 || file.uid() != uid {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether this path is a plain file that only this person can write to.
+fn own_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|file| own_metadata(&file))
 }
 
 /// Where launchd keeps what belongs to the desktop of this person.
@@ -276,6 +300,18 @@ mod tests {
     /// Each of these letters means something to one of the three.
     const PROGRAM: &str = r#"/Größe <1> & "2"/50%h/$HOME/a\b/spool"#;
     const POOL: &str = r#"/it's & more/50%h/$HOME/"x"/pool.json"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_owned_by_another_user_is_not_ours() {
+        use std::os::unix::fs::MetadataExt;
+        let own = tempfile::NamedTempFile::new().unwrap();
+        let other = Path::new("/etc/passwd");
+        let file = fs::symlink_metadata(other).unwrap();
+        if file.uid() != own.as_file().metadata().unwrap().uid() {
+            assert!(!own_file(other));
+        }
+    }
 
     #[test]
     fn a_launch_agent_holds_any_path_and_no_environment() {

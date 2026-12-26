@@ -609,6 +609,46 @@ fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
 }
 
 #[test]
+fn status_does_not_promise_a_long_wait_after_the_clock_moves_back() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"ended_at":1,"next_at":u64::MAX}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert!(
+        says(&status, "summary", "starts again with the next round"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_large_saved_pause_stays_bounded_after_a_failure() {
+    let place = Place::new();
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let mut book = place.record();
+    book["commands"]["improve"]["starts"] = json!(u64::MAX);
+    book["commands"]["improve"]["pause"] = json!(1_u64 << 63);
+    book["commands"]["improve"]["next_at"] = json!(1);
+    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    place.system("sign-in");
+    place.until("another failure", || {
+        place.record()["commands"]["improve"]["pause"] == 600
+    });
+    assert_eq!(place.record()["commands"]["improve"]["starts"], u64::MAX);
+    place.end();
+}
+
+#[test]
 fn stop_lets_the_work_finish_and_answers_at_once() {
     let place = Place::new();
     place.hold();
@@ -650,6 +690,10 @@ fn stop_lets_the_work_finish_and_answers_at_once() {
     assert_eq!(place.until_status("remote", "running")["starts"], 1);
     let error = place.error(&["service", "stop", "queue"]);
     assert!(error.contains("This is: remote"), "{error}");
+    assert!(
+        error.contains("To see their status: spool service status"),
+        "{error}"
+    );
 
     // The last one takes the entry along at once. Until the supervisor is
     // gone, a new command finds it at work.
@@ -848,8 +892,13 @@ fn only_what_can_run_for_long_is_kept() {
         ("improve run", "<PROGRAM>"),
         ("status", "spool status ends by itself"),
         ("usage", "spool usage ends by itself"),
+        ("usage", "usage --watch 60"),
         ("remote devices", "spool remote devices ends by itself"),
         ("improve run improve.json --plan", "--plan only shows"),
+        (
+            "improve run improve.json --plan",
+            "To see the plan, run spool improve run with --plan",
+        ),
         (
             "queue work --pool a.json",
             "spool --pool POOL service start queue work",
@@ -892,6 +941,26 @@ fn a_kept_command_ends_kindly_once_nobody_holds_its_input() {
         drop(kept.stdin.take());
         assert!(kept.wait().unwrap().success(), "{command}");
     }
+}
+
+#[test]
+fn a_superseded_run_does_not_write_the_record_when_it_ends() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let next = place.start("--name queue usage --watch 60");
+    assert_eq!(next["status"], "waiting");
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until_status("queue", "running");
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    // Both starts and only the last end change the record.
+    assert_eq!(finished["record_writes"], 3, "{finished}");
+    place.end();
 }
 
 #[test]
@@ -938,6 +1007,15 @@ fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
 }
 
 #[test]
+fn start_reads_the_record_once_while_it_waits_for_the_first_run() {
+    let place = Place::new();
+    let row = place.start("usage --watch 60");
+    assert_eq!(row["status"], "running");
+    assert_eq!(row["record_reads"], json!(1));
+    place.end();
+}
+
+#[test]
 fn a_quiet_round_is_not_read_again_and_again() {
     let place = Place::new();
     place.start("usage --watch 60");
@@ -950,6 +1028,21 @@ fn a_quiet_round_is_not_read_again_and_again() {
     let reads = finished["record_reads"].as_u64().unwrap();
     assert!(reads <= 5, "{finished}");
     assert_eq!(finished["stop_checks"], json!(0));
+    place.end();
+}
+
+#[test]
+fn a_running_queue_is_not_checked_for_stops_at_every_look() {
+    let place = Place::new();
+    place.start("queue work --live");
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let checks = finished["stop_checks"].as_u64().unwrap();
+    assert!((1..=3).contains(&checks), "{finished}");
     place.end();
 }
 
@@ -979,6 +1072,14 @@ fn a_paused_command_is_not_checked_for_queue_stops() {
 }
 
 #[test]
+fn stopping_an_unknown_command_explains_an_empty_service() {
+    let place = Place::new();
+    let error = place.error(&["service", "stop", "other"]);
+    assert!(error.contains("Nothing is kept going."), "{error}");
+    assert!(error.contains("spool service status"), "{error}");
+}
+
+#[test]
 fn stop_does_not_list_a_stopping_command_as_kept_going() {
     let place = Place::new();
     place.hold();
@@ -992,6 +1093,90 @@ fn stop_does_not_list_a_stopping_command_as_kept_going() {
     fs::remove_file(place.at("hold")).unwrap();
     place.until("end of the queue", || place.kept().is_empty());
     place.end();
+}
+
+#[test]
+fn repeated_stops_leave_an_empty_record_in_place() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = place.at(".spool/service.json");
+    fs::write(&record, r#"{"version":1,"commands":{}}"#).unwrap();
+
+    let mut inode = fs::metadata(&record).unwrap().ino();
+    let mut replacements = 0;
+    for _ in 0..20 {
+        let answer = place.json(&["service", "stop"]);
+        assert_eq!(answer["stopped"], json!([]));
+        let now = fs::metadata(&record).unwrap().ino();
+        replacements += usize::from(now != inode);
+        inode = now;
+    }
+    assert_eq!(replacements, 0);
+}
+
+#[test]
+fn repeated_stops_leave_the_record_in_place_while_work_finishes() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let stop = || place.json(&["service", "stop", "queue"]);
+    assert_eq!(stop()["stopped"], json!(["queue"]));
+
+    let record = place.at(".spool/service.json");
+    let mut inode = fs::metadata(&record).unwrap().ino();
+    let mut replacements = 0;
+    for _ in 0..20 {
+        let answer = stop();
+        assert_eq!(answer["already"], json!(["queue"]));
+        assert_eq!(answer["finishing"], json!(["queue"]));
+        let now = fs::metadata(&record).unwrap().ino();
+        replacements += usize::from(now != inode);
+        inode = now;
+    }
+    assert_eq!(replacements, 0);
+    fs::remove_file(place.at("hold")).unwrap();
+    place.end();
+}
+
+#[test]
+fn stop_says_when_the_record_cannot_be_removed() {
+    let place = Place::new();
+    let state = place.at(".spool");
+    fs::create_dir(&state).unwrap();
+    for lock in ["service.lock", "service-edit.lock"] {
+        fs::write(state.join(lock), "").unwrap();
+    }
+    let record = r#"{"version":1,"commands":{"usage":{"args":["usage","--watch","60"]}}}"#;
+    fs::write(state.join("service.json"), record).unwrap();
+    let closed = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    closed(0o500);
+    let mut command = place.command(&place.program(), &["service", "stop"]);
+    support::like_anyone(&mut command);
+    let out = command.output().unwrap();
+    closed(0o700);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("service.json"));
+}
+
+#[test]
+fn a_stopped_command_has_no_next_start() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"next_at":123}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    assert_eq!(place.status()["commands"]["usage"]["next_at"], 123);
+    place.json(&["service", "stop", "usage"]);
+    let row = &place.status()["commands"]["usage"];
+    assert_eq!(row["status"], "stopping");
+    assert!(row["next_at"].is_null(), "{row}");
 }
 
 #[test]
@@ -1289,6 +1474,70 @@ fn the_log_does_not_write_through_a_link() {
 }
 
 #[test]
+fn the_log_does_not_write_to_a_pipe() {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let made = Command::new("mkfifo").arg(&log).status().unwrap();
+    assert!(made.success());
+    let mut reader = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&log)
+        .unwrap();
+
+    assert!(place.run(&["service", "run"]).status.success());
+
+    let mut text = String::new();
+    reader.read_to_string(&mut text).unwrap();
+    assert!(text.is_empty(), "{text}");
+}
+
+#[test]
+fn the_log_does_not_write_to_a_file_others_can_change() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    fs::write(&log, "untouched\n").unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o666)).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read_to_string(&log).unwrap(), "untouched\n");
+    place.end();
+}
+
+#[test]
+fn the_log_does_not_write_through_a_hard_link() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let target = place.at("target");
+    fs::write(&target, "untouched\n").unwrap();
+    fs::hard_link(&target, place.at(".spool/service.log")).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched\n");
+    place.end();
+}
+
+#[test]
+fn a_rotated_log_keeps_a_line_that_starts_at_the_midpoint() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    let row = format!("{}\n", json!({"event":"old","text":"x".repeat(1 << 19)}));
+    fs::write(&log, row.repeat(2)).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(place.events("old").len(), 1);
+    place.end();
+}
+
+#[test]
 fn a_rotated_log_drops_a_line_that_was_not_finished() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
@@ -1465,6 +1714,28 @@ exec "$here/real" "$@"
 }
 
 #[test]
+fn one_long_name_does_not_pad_every_line_of_status() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let long = "x".repeat(1024);
+    let mut commands = serde_json::Map::new();
+    let usage = json!({"args":["usage","--watch","60"]});
+    commands.insert(long.clone(), usage.clone());
+    for i in 0..32 {
+        commands.insert(format!("u{i:02}"), usage.clone());
+    }
+    let record = json!({"version":1,"commands":commands});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let text = status["summary"].as_str().unwrap();
+    assert!(text.contains(&long));
+    assert_eq!(text.matches("spool usage --watch 60").count(), 33);
+    let spaces = text.matches(' ').count();
+    assert!(spaces < 3000, "{spaces} spaces");
+}
+
+#[test]
 fn a_stopped_supervisor_does_not_say_a_failure_was_before_a_running_one() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
@@ -1500,6 +1771,43 @@ fn a_supervisor_does_not_reread_its_own_record_writes() {
         "reads={reads} rounds={rounds}: {finished}"
     );
     place.end();
+}
+
+#[test]
+fn a_dangling_record_link_is_not_mistaken_for_an_empty_record() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    symlink("missing.json", place.at(".spool/service.json")).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "error", "service.json"), "{status}");
+    assert!(says(&status, "summary", "cannot be read"), "{status}");
+}
+
+#[test]
+fn status_names_the_record_when_a_link_points_to_itself() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    symlink("service.json", place.at(".spool/service.json")).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "error", "service.json"), "{status}");
+    assert!(says(&status, "summary", "service.json"), "{status}");
+}
+
+#[test]
+fn status_gives_the_whole_line_to_start_a_command_the_system_forgot() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "nights":{"args":["queue","work","--live"],"seconds":600,
+            "folder":place.pool(),"pool":place.at("pool.json")}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let line = ": spool service start --name nights queue work --live --for-seconds 600";
+    assert!(says(&status, "summary", line), "{status}");
 }
 
 #[test]
@@ -1574,6 +1882,30 @@ fn starting_and_stopping_many_commands_batches_record_writes() {
     let finished = &place.events("finished")[0];
     let writes = finished["record_writes"].as_u64().unwrap();
     assert!(writes <= 4, "writes={writes}: {finished}");
+    assert_eq!(finished["order_checks"], 20, "{finished}");
+    place.end();
+}
+
+#[test]
+fn upkeep_reports_its_exit_status_when_the_json_error_is_empty() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    let broken = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" upkeep "*) printf '%s\n' '{"error":""}'; exit 1;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("broken");
+    executable(&new, broken);
+    fs::rename(new, place.program()).unwrap();
+    let before = place.events("upkeep").len();
+    place.until("two more upkeeps", || {
+        place.events("upkeep").len() >= before + 2
+    });
+    let last = place.events("upkeep").pop().unwrap();
+    assert!(says(&last, "error", "exit status"), "{last}");
     place.end();
 }
 
@@ -1679,6 +2011,21 @@ fn the_log_starts_a_new_line_after_an_unfinished_write() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert!(rows.iter().any(|row| row["event"] == "began"), "{text}");
+    place.end();
+}
+
+#[test]
+fn edits_reuse_the_unchanged_record() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    place.until("four rounds", || place.events("upkeep").len() >= 4);
+    place.json(&["service", "stop"]);
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let reads = finished["edit_reads"].as_u64().unwrap();
+    assert!(reads <= 1, "edit_reads={reads}: {finished}");
     place.end();
 }
 
@@ -1927,6 +2274,39 @@ fn a_command_from_status_can_be_given_to_start_with_its_leading_spool() {
 }
 
 #[test]
+fn a_large_turn_does_not_overwrite_the_record() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"turn":u64::MAX}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let error = place.error(&["service", "start", "usage", "--watch", "60"]);
+    assert!(error.contains("service turn is too large"), "{error}");
+    assert_eq!(place.record(), record);
+    assert!(place.entries().is_empty());
+}
+
+#[test]
+fn a_failed_command_names_its_working_folder_for_retry() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],
+            "folder":place.pool(),"error":"cannot find missing.json"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert!(says(&status, "summary", "To try now:"), "{status}");
+    assert!(says(&status, "summary", "Run in:"), "{status}");
+    assert!(says(&status, "summary", "Größe"), "{status}");
+}
+
+#[test]
 fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
     let place = Place::new();
     let arg = "missing 'x' $HOME $(touch touched).json";
@@ -1951,6 +2331,440 @@ fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
         let words = String::from_utf8(out.stdout).unwrap();
         assert!(words.lines().any(|word| word == arg), "{words}");
     }
+    let line = status["commands"]["improve"]["command"].as_str().unwrap();
+    let script = format!("set -- {line}; printf '%s\\n' \"$@\"");
+    let out = Command::new("sh")
+        .current_dir(place.pool())
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{line}");
+    let words = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        words.lines().collect::<Vec<_>>(),
+        ["spool", "improve", "run", arg]
+    );
     assert!(!place.at("touched").exists());
+    place.end();
+}
+
+#[test]
+fn start_names_and_quotes_another_pool_in_its_stop_hint() {
+    let place = Place::new();
+    let pool = "other ' $HOME.json";
+    fs::copy(place.at("pool.json"), place.at(pool)).unwrap();
+    let row = place.json(&["--pool", pool, "service", "start", "usage", "--watch", "60"]);
+    let line = row["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("To end it: "))
+        .unwrap();
+    let script = format!("spool() {{ printf '%s\\n' \"$@\"; }}; {line}");
+    let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+    assert!(out.status.success(), "{line}");
+    let words = String::from_utf8(out.stdout).unwrap();
+    let words: Vec<_> = words.lines().collect();
+    assert_eq!(words, ["--pool", pool, "service", "stop", "usage"]);
+    place.end();
+}
+
+#[test]
+fn a_pool_name_starting_with_a_dash_stays_a_value_in_service_hints() {
+    let place = Place::new();
+    fs::copy(place.at("pool.json"), place.at("-other.json")).unwrap();
+    let status = place.json(&["--pool", "./-other.json", "service", "status"]);
+    assert!(says(
+        &status,
+        "summary",
+        "spool --pool=-other.json service start"
+    ));
+    assert_eq!(
+        place.json(&["--pool=-other.json", "service", "status"]),
+        status
+    );
+}
+
+#[test]
+fn status_and_stop_name_and_quote_another_pool_in_their_hints() {
+    let place = Place::new();
+    let pool = "other ' $HOME.json";
+    fs::copy(place.at("pool.json"), place.at(pool)).unwrap();
+    let words = |line: &str| {
+        let script = format!("spool() {{ printf '%s\\n' \"$@\"; }}; {line}");
+        let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert!(out.status.success(), "{line}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    let empty = place.json(&["--pool", pool, "service", "status"]);
+    let begin = empty["summary"]
+        .as_str()
+        .unwrap()
+        .split_once("To begin: ")
+        .unwrap()
+        .1;
+    assert_eq!(
+        words(begin),
+        [
+            "--pool", pool, "service", "start", "queue", "work", "--all-in", "--live", "--learn"
+        ]
+    );
+
+    fs::create_dir(place.at(".spool")).unwrap();
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+    let error = place.error(&["--pool", pool, "service", "stop", "queue"]);
+    let stop = error.split_once("To stop all of it: ").unwrap().1;
+    assert_eq!(words(stop), ["--pool", pool, "service", "stop"]);
+
+    let bad = place.json(&["--pool", pool, "service", "status"]);
+    let cleared = place.json(&["--pool", pool, "service", "stop"]);
+    for row in [&bad, &cleared] {
+        let line = row["summary"]
+            .as_str()
+            .unwrap()
+            .split_once("Give each command to ")
+            .unwrap()
+            .1
+            .strip_suffix(" again.")
+            .unwrap();
+        assert_eq!(words(line), ["--pool", pool, "service", "start"]);
+    }
+}
+
+#[test]
+fn start_replaces_a_sign_in_entry_that_others_can_change() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let entry = fs::canonicalize(&place.entries()[0]).unwrap();
+    let copy = place.at("entry-copy");
+    fs::copy(&entry, &copy).unwrap();
+    let check = || {
+        place.start("usage --watch 60");
+        let file = fs::symlink_metadata(&entry).unwrap();
+        assert!(file.file_type().is_file());
+        assert_eq!(file.nlink(), 1);
+        assert_eq!(file.mode() & 0o22, 0);
+    };
+
+    fs::remove_file(&entry).unwrap();
+    symlink(&copy, &entry).unwrap();
+    check();
+
+    fs::remove_file(&entry).unwrap();
+    fs::hard_link(&copy, &entry).unwrap();
+    check();
+
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o666)).unwrap();
+    check();
+    place.end();
+}
+
+#[test]
+fn status_tells_a_person_how_the_last_run_ended() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record =
+        r#"{"version":1,"commands":{"usage":{"args":["usage"],"ended_at":1,"ended":"cut off"}}}"#;
+    fs::write(place.at(".spool/service.json"), record).unwrap();
+
+    let status = place.status();
+    assert!(
+        says(&status, "summary", "Last run ended: cut off"),
+        "{status}"
+    );
+}
+
+#[test]
+fn service_error_cannot_control_the_terminal() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage"],"error":"failed\u{1b}[2J"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let summary = status["summary"].as_str().unwrap();
+    assert!(summary.contains("failed�[2J"), "{summary}");
+    assert!(!summary.contains('\u{1b}'), "{summary}");
+}
+
+#[test]
+fn start_replaces_a_matching_entry_owned_by_another_user() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let entry = fs::canonicalize(&place.entries()[0]).unwrap();
+    let owner = fs::metadata(&entry).unwrap().uid();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
+    // Changing the owner requires permission even on a file we created.
+    if let Err(err) = std::os::unix::fs::chown(&entry, Some(owner ^ 1), None) {
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        place.end();
+        return;
+    }
+    let old = fs::metadata(&entry).unwrap();
+    assert_ne!(old.uid(), owner);
+    place.start("usage --watch 60");
+    let new = fs::symlink_metadata(&entry).unwrap();
+    assert_ne!(new.ino(), old.ino());
+    assert_eq!(new.uid(), owner);
+    assert_eq!(new.mode() & 0o077, 0);
+    place.end();
+}
+
+#[test]
+fn upkeep_uses_a_kept_pool_after_the_first_pool_is_stopped() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let other = "--pool other.json service start queue work --live --all-in --for-seconds 1";
+    place.json(&other.split(' ').collect::<Vec<_>>());
+    place.json(&["service", "stop", "usage"]);
+    place.until("end of usage", || place.kept() == ["queue"]);
+    place.update();
+    place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
+    let args = &place.calls(" upkeep ")[0][4];
+    assert!(
+        args.contains("other.json upkeep maintain --if-due --all-in --live"),
+        "{args}"
+    );
+    place.end();
+}
+
+#[test]
+fn a_large_saved_start_time_does_not_overflow() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    {
+        let lock = File::open(place.at(".spool/service-edit.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut book = place.record();
+        book["commands"]["usage"]["since"] = json!(u64::MAX);
+        book["commands"]["usage"]["error"] = json!("signal: 9");
+        fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    }
+
+    let status = place.json(&["status"]);
+    assert!(status.is_object(), "{status}");
+    let row = place.start("usage --watch 60");
+    assert_eq!(row["status"], "running", "{row}");
+    assert_eq!(row["since"], json!(u64::MAX), "{row}");
+    place.end();
+}
+
+#[test]
+fn a_failed_command_without_an_end_time_does_not_invent_its_age() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],"error":"cannot find missing.json"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    assert!(
+        says(
+            &status,
+            "summary",
+            "failed, starts again with the next round"
+        ),
+        "{status}"
+    );
+    assert!(!says(&status, "summary", "ago"), "{status}");
+}
+
+#[test]
+fn status_omits_missing_folder_and_pool_in_retry_hints() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "improve":{"args":["improve","run","missing.json"],"error":"cannot find missing.json"}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let off = place.status();
+    let expected =
+        "To set it up again, run: spool service start --name improve improve run missing.json";
+    assert!(says(&off, "summary", expected), "{off}");
+    assert!(!says(&off, "summary", "''"), "{off}");
+
+    let life = File::create(place.at(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let failed = place.status();
+    assert!(
+        says(
+            &failed,
+            "summary",
+            "To try now: spool service start --name improve improve run missing.json"
+        ),
+        "{failed}"
+    );
+    assert!(!says(&failed, "summary", "Run in:"), "{failed}");
+    assert!(!says(&failed, "summary", "''"), "{failed}");
+}
+
+#[test]
+fn a_record_without_a_program_runs_with_the_current_spool() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({
+        "version": 1,
+        "commands": {
+            "usage": {
+                "args": ["usage", "--watch", "60"],
+                "folder": place.pool(),
+                "pool": place.at("pool.json"),
+                "turn": 1,
+            }
+        }
+    });
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let mut run = place
+        .command(&place.program(), &["service", "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut row = Value::Null;
+    place.until("usage started or failed", || {
+        row = place.status()["commands"]["usage"].take();
+        matches!(row["status"].as_str(), Some("running" | "failed"))
+    });
+    place.json(&["service", "stop"]);
+    let status = run.wait().unwrap();
+    assert!(status.success());
+    assert_eq!(row["status"], "running", "{row}");
+}
+
+#[test]
+fn a_copy_uses_the_original_when_the_record_has_no_program() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let original = place.tools().join("original");
+    executable(
+        &original,
+        "#!/bin/sh\ntouch \"${0%/*}/original-used\"\nexec \"${0%/*}/real\" \"$@\"\n",
+    );
+    let record = json!({"version":1,"commands":{
+        "usage":{"args":["usage","--watch","60"],"folder":place.pool(),
+            "pool":place.at("pool.json"),"turn":1}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+    let mut run = place
+        .command(&place.program(), &["service", "run", "--copied"])
+        .env("SPOOL_SERVICE_ORIGINAL", &original)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    place.until_status("usage", "running");
+    place.json(&["service", "stop"]);
+    assert!(run.wait().unwrap().success());
+    assert!(place.tools().join("original-used").exists());
+}
+
+#[test]
+fn a_finished_queue_is_not_checked_for_stops_while_a_round_wraps_up() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    fs::write(place.tools().join("hold"), "").unwrap();
+    let slow = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" --kept usage "*)
+    touch "$here/holding"
+    while [ -f "$here/hold" ]; do sleep 0.05; done
+    exit 0;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("slow");
+    executable(&new, slow);
+    fs::rename(new, place.program()).unwrap();
+
+    let ended = place.events("ended").len();
+    place.system("sign-in");
+    place.until("usage holding", || place.tools().join("holding").exists());
+    place.until("queue ended", || place.events("ended").len() > ended);
+    thread::sleep(Duration::from_secs(4));
+    place.json(&["service", "stop"]);
+    fs::remove_file(place.tools().join("hold")).unwrap();
+    place.until("end of the supervisor", || {
+        !place.events("finished").is_empty()
+    });
+    let finished = &place.events("finished")[0];
+    let checks = finished["stop_checks"].as_u64().unwrap();
+    assert!(checks <= 2, "stop_checks={checks}: {finished}");
+    place.end();
+}
+
+#[test]
+fn repeated_stops_do_not_call_the_system_when_no_entry_exists() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let tool = place.0.path().join("bin/launchctl");
+    let script = fs::read_to_string(&tool).unwrap();
+    let logged = script.replace(
+        "tool, args = Path(sys.argv[0]).name, sys.argv[1:]",
+        "tool, args = Path(sys.argv[0]).name, sys.argv[1:]\nwith (root / \"system_calls\").open(\"a\") as log:\n    print(tool, *args, file=log)",
+    );
+    assert_ne!(logged, script);
+    executable(&tool, &logged);
+
+    for _ in 0..20 {
+        place.json(&["service", "stop"]);
+    }
+    let calls = fs::read_to_string(place.0.path().join("system_calls"))
+        .unwrap_or_default()
+        .lines()
+        .count();
+    let expected = if cfg!(target_os = "macos") { 1 } else { 2 };
+    assert_eq!(calls, expected);
+    assert!(place.entries().is_empty());
+}
+
+#[test]
+fn a_retried_stop_unloads_after_a_partial_entry_removal() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let child = place.pid("usage");
+    fs::write(place.at(".spool/service.json"), r#"{"version":1,"comm"#).unwrap();
+    place.until("end", || !place.ended().is_empty() && !kill(child, 0));
+
+    let entry = fs::canonicalize(&place.entries()[0]).unwrap();
+    fs::remove_file(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+
+    let error = place.error(&["service", "stop"]);
+    assert!(error.contains("cannot remove"), "{error}");
+    assert_eq!(
+        fs::read_dir(place.0.path().join("jobs")).unwrap().count(),
+        1
+    );
+
+    fs::remove_dir(&entry).unwrap();
+    place.json(&["service", "stop"]);
+    assert_eq!(
+        fs::read_dir(place.0.path().join("jobs")).unwrap().count(),
+        0
+    );
+    assert!(place.entries().is_empty());
     place.end();
 }

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -58,26 +59,31 @@ WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
 # the line itself needs, curl and certificates. The images with dnf have those two.
 # The packages of Debian 11 have moved to Debian's archive.
 PREPARE = ("if grep -q bullseye /etc/os-release; then "
-           "sed -i s/deb.debian.org/archive.debian.org/ /etc/apt/sources.list; fi; "
+           "sed -i -e s/deb.debian.org/archive.debian.org/ "
+           "-e s/security.debian.org/archive.debian.org/ /etc/apt/sources.list; fi; "
            "if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
            "elif command -v dnf; then dnf -y install git python3; else apt-get update && "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
 
 LOOK = """
-import hashlib, json, os, sys
+import hashlib, json, os, stat, sys
 path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
-if os.path.isfile(path):
+try:
+    meta = os.stat(path)
+except (FileNotFoundError, NotADirectoryError):
+    meta = None
+if meta is not None and stat.S_ISREG(meta.st_mode):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         for piece in iter(lambda: file.read(2**16), b""):
             digest.update(piece)
-    print(json.dumps([path, os.stat(path).st_mtime_ns, digest.hexdigest()]))
+    print(json.dumps([path, meta.st_mtime_ns, digest.hexdigest(), meta.st_mode, meta.st_ctime_ns]))
 """
 
 STEPS = {
     "install": "The line that installs it fails.",
     "version": "`spool --version` is not the newest release.",
-    "origin": "`gh attestation verify` does not accept the file.",
+    "origin": "The file did not pass `gh attestation verify`.",
     "again": "The same line, run again, changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
     "app": "The line that also installs the app fails, or changes it when it runs again.",
@@ -87,11 +93,15 @@ TITLE = "What people install does not work on every system"
 # What an issue or a comment said last, for the next run to compare with. Nothing
 # in a log can look like it, because every line of a log is indented.
 STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
-ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.")
+ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|$)|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]|\x1b.")
 
 # What is needed of what this workflow wrote, and how many comments an issue has.
 AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
             '{number, body: (.body // ""), comments}')
+
+
+def visible(text):
+    return "".join(c for c in text if c in "\n\t" or " " <= c <= "~" or unicodedata.category(c)[0] != "C")
 
 
 def start(*argv, **options):
@@ -112,7 +122,8 @@ def start(*argv, **options):
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
-    print(log.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
+    shown = visible(ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n"))
+    print(shown.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
     return code, out, log
 
 
@@ -150,27 +161,40 @@ class Person:
 
     def install(self, line, program):
         code, _, log = start(*self.inside, *self.shell, line, **self.at)
-        return code, None if code else self.look(program), log
+        try:
+            return code, None if code else self.look(program), log
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(f"{log}{error}\nFix the inspection error above, then run try again.") from error
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
 
     def look(self, program):
-        """The path of the program, its time stamp and its checksum, or None."""
+        """The path of the program, its time stamps, checksum and mode, or None."""
         told = need(*self.inside, self.python, "-I", "-c", LOOK, program, **self.at)
-        if not told:
-            return None
         try:
-            return json.loads(told)
+            if not told:
+                return None
+            result = json.loads(told)
+            if (not isinstance(result, list) or len(result) != 5
+                    or not isinstance(result[0], str) or not result[0]
+                    or not isinstance(result[2], str)
+                    or any(type(result[i]) is not int for i in (1, 3, 4))):
+                raise ValueError("not file metadata")
+            return result
         except ValueError as error:
             raise RuntimeError(f"Cannot inspect {program}: {told}") from error
 
     def verify(self, path):
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
-            need("docker", "cp", f"{self.container}:{path}", copy)
+            code, out, log = start("docker", "cp", "--follow-link", f"{self.container}:{path}", copy)
+            if code:
+                log += (f"Docker could not copy {path} out of the container, so `gh attestation verify` never ran. "
+                        "Fix the Docker error above, then run try again.\n")
+                return code, out, log
             path = copy
-        return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
+        return start("gh", "attestation", "verify", os.path.abspath(path), "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
 
 
@@ -182,12 +206,20 @@ def proven(out):
         return False
 
 
-def after_failed_repeat(person, program):
-    """Best-effort inspection must not discard the failed installer's log."""
+def repeat(person, line, program, first):
+    """Run an installer again and say if it failed or changed the file."""
     try:
-        return person.look(program)
+        code, second, log = person.install(line, program)
     except (OSError, RuntimeError) as error:
-        return f"Unknown: {error}"
+        return f"Cannot inspect the repeated install: {error}"
+    if code:
+        # Best-effort inspection must not discard the failed installer's log.
+        try:
+            second = person.look(program)
+        except (OSError, RuntimeError) as error:
+            second = f"Unknown: {error}"
+    if code or second != first:
+        return f"{log}Before: {first}\nAfter:  {second}"
 
 
 def attempt(person, newest):
@@ -206,35 +238,32 @@ def attempt(person, newest):
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
-    code, second, log = person.install(person.line, person.program)
-    if code:
-        second = after_failed_repeat(person, person.program)
-    if code or second != first:
-        failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
+    if error := repeat(person, person.line, person.program, first):
+        failed["again"] = error
     code, out, log = person.spool("up spool-demo")
     if code or not proven(out):
         if not code:
             log += 'It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
         failed["demo"] = log
     if person.app:
-        code, first, log = person.install(person.app_line, person.app)
-        second = first
-        if not code and first:
-            code, second, log = person.install(person.app_line, person.app)
-            if code:
-                second = after_failed_repeat(person, person.app)
-        if code or not first or second != first:
-            if not code and not first:
-                log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
-            failed["app"] = f"{log}Before: {first}\nAfter:  {second}"
+        try:
+            code, first, log = person.install(person.app_line, person.app)
+        except (OSError, RuntimeError) as error:
+            failed["app"] = f"Cannot inspect the app install: {error}"
+        else:
+            if code or not first:
+                if not code:
+                    log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
+                failed["app"] = f"{log}Before: {first}\nAfter:  {first}"
+            elif error := repeat(person, person.app_line, person.app, first):
+                failed["app"] = error
     return failed
 
 
 def trouble(results):
     """What fails on each system. One that sent no result counts, or nobody would hear of it."""
     told = {row["system"]: row["failed"] for row in results}
-    found = {system: told.get(system, {"result": ""}) for system in SYSTEMS}
-    return {system: failed for system, failed in found.items() if failed}
+    return {system: failed for system in SYSTEMS if (failed := told.get(system, {"result": ""}))}
 
 
 def tail(log, most):
@@ -243,16 +272,17 @@ def tail(log, most):
     end = len(log)
     start = max(0, end - most)
     while True:
+        # No escape sequence crosses a line, so only this line can hold the start of one.
+        line = log.rfind("\n", 0, start) + 1
         while start:
-            esc = max(log.rfind("\x1b", 0, start), log.rfind("\x9b", 0, start))
+            esc = max(log.rfind("\x1b", line, start), log.rfind("\x9b", line, start))
             if esc == -1:
                 break
             match = ESCAPES.match(log, esc)
             if not match or match.end() <= start:
                 break
             start = esc
-        part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
-        part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+        part = visible(ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")).strip()
         if len(part) >= most or not start:
             break
         start = max(0, end - 2 * (end - start))
@@ -274,17 +304,33 @@ def describe(failing, link):
     grouped = {}
     for system, failed in failing.items():
         grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
+    shown = {}
     for systems in grouped.values():
-        parts.append("### " + ", ".join(systems))
+        names = ", ".join(systems)
+        parts.append("### " + names)
         for step, log in failing[systems[0]].items():
-            parts += [STEPS[step], tail(log, most)]
-    return "\n\n".join(part for part in parts if part)
+            parts.append(STEPS[step])
+            if log in shown:
+                part = shown[log]
+            else:
+                part = tail(log, most)
+                shown[log] = f"    The same log as for {names} above." if part else ""
+            if part:
+                parts.append(part)
+    return "\n\n".join(parts)
 
 
 def latest(said):
     for text in reversed(said):
-        if told := STATE.findall(text):
-            return told[-1]
+        end = len(text)
+        while True:
+            start = text.rfind("\n", 0, end)
+            if text.startswith("<!-- newcomer ", start + 1):
+                if told := STATE.findall(text[start + 1:end]):
+                    return told[-1]
+            if start == -1:
+                break
+            end = start
     return None
 
 
@@ -292,11 +338,11 @@ def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
     # Lazy, so no thread is read after the issue in use.
     ours = ((number, last) for number, said in issues if (last := latest(said)) is not None)
+    calls = []
     if not failing:
         empty = state(failing)
         done = (f"<!-- newcomer {empty} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
-        calls = []
         for number, last in ours:
             if last != empty:
                 calls.append(("POST", f"issues/{number}/comments", {"body": done}))
@@ -305,7 +351,6 @@ def decide(failing, issues, link):
     number, last = next(ours, (None, None))
     if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    calls = []
     if last != state(failing):
         calls.append(("POST", f"issues/{number}/comments", {"body": describe(failing, link)}))
     for extra, _ in ours:
@@ -314,8 +359,14 @@ def decide(failing, issues, link):
 
 
 def github(route, *options, **more):
-    return subprocess.check_output(["gh", "api", f"repos/{REPO}/{route}", *options],
-                                   stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
+    argv = ["gh", "api", f"repos/{REPO}/{route}", *options]
+    tries = 1 if "--method" in options else 2
+    for attempt in range(tries):
+        try:
+            return subprocess.check_output(argv, stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            if attempt + 1 == tries:
+                raise
 
 
 def written(route, paginate=True):
@@ -330,24 +381,32 @@ def thread(row):
     """The body of an issue and the newest state in its comments."""
     number, total = row["number"], row.get("comments")
     if total is None:
-        return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+        said = [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+        told = latest(said)
+        return [f"<!-- newcomer {told} -->"] if told is not None else said
     for page in range((total + 99) // 100, 0, -1):
         for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
-            if STATE.search(comment["body"]):
-                return [row["body"], comment["body"]]
+            if (told := latest([comment["body"]])) is not None:
+                return [f"<!-- newcomer {told} -->"]
     return [row["body"]]
 
 
-def received(folder):
+def received(folder, errors=None):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
     root = Path(folder).resolve()
     for system in SYSTEMS:
         path = Path(folder) / system / "result.json"
         try:
-            if not path.is_symlink() and not path.exists():
+            try:
+                meta = path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
                 continue
-            if not path.resolve().is_relative_to(root / system):
-                raise ValueError("outside system folder")
+            if path.resolve() != root / system / "result.json":
+                raise ValueError("points to another file")
+            if not stat.S_ISREG(meta.st_mode):
+                raise ValueError("not a regular file")
+            if meta.st_nlink != 1:
+                raise ValueError("linked to another file")
             row = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(row, dict)
                     or not isinstance(row.get("failed"), dict)
@@ -357,16 +416,21 @@ def received(folder):
                 raise ValueError("not a result")
             yield row
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"Cannot read {path}: {error}")
+            message = (f"Cannot read {path}: {error}\n"
+                       "Fix the cause above, then run the workflow again.")
+            if errors is not None:
+                errors[system] = message
+            print(message.replace("::", ":\u200b:").replace("##[", "##\u200b["))
 
 
 def threads(rows, failing):
-    """The first issue's thread, and only the body of each extra."""
+    """The first issue's thread, and only the state line of each extra."""
     first = True
     for row in rows:
-        if not STATE.search(row["body"]):
+        match = STATE.search(row["body"])
+        if not match:
             continue
-        yield row["number"], thread(row) if first or not failing else [row["body"]]
+        yield row["number"], thread(row) if first or not failing else [match.group(0)]
         first = False
 
 
@@ -375,10 +439,13 @@ def report(folder):
     if not run_id:
         return "GITHUB_RUN_ID is not set. Set it to the GitHub Actions run ID before running report."
     if not (run_id.isascii() and run_id.isdigit()):
-        return "GITHUB_RUN_ID must be digits only."
+        return "GITHUB_RUN_ID must be digits only. Set it to the numeric GitHub Actions run ID, then run report again."
     if not Path(folder).is_dir():
         return f"{folder} is not a directory. Pass the directory with the result.json files."
-    failing = trouble(received(folder))
+    errors = {}
+    failing = trouble(received(folder, errors))
+    for system, message in errors.items():
+        failing[system]["result"] = message
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     try:
         issues = threads(written(f"issues?state=open&direction=asc&creator={quote(BOT, safe='')}&"), failing)
@@ -387,8 +454,12 @@ def report(folder):
             github(route, "--method", method, "--input", "-", input=json.dumps(fields))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         detail = getattr(error, "stderr", None)
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", "replace")
         detail = detail.strip() if isinstance(detail, str) else ""
-        return f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
+        message = f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
+        message += "\nFix the GitHub error above, then run report again with the same result directory."
+        return message.replace("::", ":\u200b:").replace("##[", "##\u200b[")
 
 
 def main(argv):
@@ -401,11 +472,26 @@ def main(argv):
         return report(options.folder)
     try:
         newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        if not newest:
+            raise RuntimeError("GitHub returned no tag for the latest release. Check that the latest release has a tag, then run try again.")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)
     except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
-    Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    try:
+        fd, temp = tempfile.mkstemp(dir=".", prefix="result.json.")
+        os.close(fd)
+        try:
+            Path(temp).write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+            os.replace(temp, "result.json")
+        except OSError:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            raise
+    except OSError as error:
+        return f"Cannot write result.json: {error}. Fix the filesystem error, then run try again from a writable directory."
     return "It fails: " + ", ".join(failed) if failed else None
 
 

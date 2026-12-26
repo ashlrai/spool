@@ -125,6 +125,17 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn(problem, err.getvalue())
             self.assertIn("Copy the version from --check.", err.getvalue())
 
+    def test_empty_expected_versions_name_the_rejected_option(self):
+        for flag in ("--expect-current", "--expect-available"):
+            args = ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available", "0.2.0"]
+            args[args.index(flag) + 1] = ""
+            err = io.StringIO()
+            with self.subTest(flag=flag), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exc:
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(f"The {flag} value is not a valid version for this tool.", err.getvalue())
+            self.assertIn("Copy the version from --check.", err.getvalue())
+
     def test_now_does_not_delay_a_command_line_update(self):
         newer = u.Install("claude", "2.1.346", "native", self.claude.path)
         updated = u.report("updated", "verified", newer, "2.1.346")
@@ -201,6 +212,16 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Require this installed version from --check before --apply", text)
         self.assertIn("Require this target version from --check before --apply", text)
         self.assertIn("Native Claude Code release channel (default: latest)", text)
+
+    def test_help_explains_when_apps_can_restart(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
+            u.parse(["--help"])
+        self.assertEqual(exc.exception.code, 0)
+        text = " ".join(out.getvalue().split())
+        self.assertIn("Inventory and --check never launch or restart apps.", text)
+        self.assertIn("--apply may restart an app with a downloaded update", text)
+        self.assertIn("--now allows this while it is in use.", text)
 
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
@@ -306,6 +327,84 @@ class UpkeepTests(unittest.TestCase):
             self.assertRaisesRegex(u.Refusal, "invalid_version"),
         ):
             u.probed("claude", self.claude.path, self.root)
+
+    def test_public_refuses_a_release_that_arrives_too_slowly(self):
+        clock = {"now": 0.0}
+        chunks = [b"2", b".", b"1"]
+
+        def read(size):
+            clock["now"] += 9
+            return chunks.pop(0) if chunks else b""
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u.time, "monotonic", lambda: clock["now"]),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = None
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+            http.return_value.close.assert_called_once()
+
+    def test_public_stops_a_read_that_does_not_return(self):
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u, "Timer") as timer,
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = None
+
+            def read(size):
+                timer.call_args.args[1]()
+                response.fp.raw._sock.shutdown.assert_called_once_with(u.socket.SHUT_RDWR)
+                raise TimeoutError()
+
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+            timer.return_value.cancel.assert_called_once()
+            http.return_value.close.assert_called_once()
+
+    def test_public_timer_ignores_a_closed_response(self):
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u, "Timer") as timer,
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = 0
+
+            def read(size):
+                response.fp = None
+                timer.call_args.args[1]()
+                return b""
+
+            response.read.side_effect = read
+            self.assertEqual(u.public("downloads.claude.ai", "/claude-code-releases/stable"), b"")
+            timer.return_value.cancel.assert_called_once()
+            http.return_value.close.assert_called_once()
+
+    def test_public_refuses_a_late_end_of_response(self):
+        clock = {"now": 0.0}
+
+        def read(size):
+            clock["now"] = 21.0
+            return b""
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u.time, "monotonic", lambda: clock["now"]),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.length = None
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                u.public("downloads.claude.ai", "/claude-code-releases/stable")
+            http.return_value.close.assert_called_once()
 
     def test_public_refuses_body_closed_before_content_length(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
@@ -614,6 +713,23 @@ class UpkeepTests(unittest.TestCase):
             u.ensure_stopped(self.claude, self.root)
         self.assertEqual(path.call_count, 0)
 
+    def test_ensure_stopped_normalizes_each_search_root_once(self):
+        root = str(self.home / ".local/share/claude/versions")
+        calls = []
+        convert = u.path_key
+
+        def counted(value, platform_name=None):
+            if value == root:
+                calls.append(value)
+            return convert(value, platform_name)
+
+        with (
+            patch.object(u, "process_images", return_value=[f"/usr/bin/worker-{i}" for i in range(50)]),
+            patch.object(u, "path_key", counted),
+        ):
+            u.ensure_stopped(self.claude, self.root)
+        self.assertEqual(calls, [root])
+
     def test_ensure_stopped_matches_paths_with_repeated_separators(self):
         for image in (
             str(self.claude.path.parent) + os.sep * 2 + self.claude.path.name,
@@ -776,7 +892,7 @@ class UpkeepTests(unittest.TestCase):
         new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
         said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
         order.write_text(json.dumps(said))
-        os.utime(order, (1000, 1000))
+        os.utime(order, (0, 0))
         sparkle = caches / "com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261213")
         ready = self.bundle(sparkle / "c/d/Aibo.app", "claude-duet", "1.261220")
@@ -792,7 +908,7 @@ class UpkeepTests(unittest.TestCase):
                 rows = self.cli(*look, *mode)
                 self.assertEqual(rows["grok-bot"], {
                     "manager": "app", "current": "1.14.0", "available": "1.15.0",
-                    "state": "available", "detail": "restart_to_update", "since": 1000})
+                    "state": "available", "detail": "restart_to_update", "since": 0})
                 self.assertEqual((rows["claude-duet"]["available"], rows["claude-duet"]["since"]), ("1.261220", 2000))
             # Once they have ended, their own updaters go to work.
             images = ["/usr/bin/true"]
@@ -805,6 +921,18 @@ class UpkeepTests(unittest.TestCase):
                           {**said, "updateBundleURL": bot.as_uri()}, {}):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
+
+    def test_pending_recovery_blocks_a_downloaded_app_restart(self):
+        app = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        (app.parent / ".spool-recovery-grok-bot").mkdir()
+        with (
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
+            patch.object(u, "process_images", return_value=[str(app / "Contents/MacOS/main")]),
+            patch.object(u, "restart") as restart,
+        ):
+            row = self.cli("--apply", "--tool", "grok-bot")["grok-bot"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "recovery_required"))
+        restart.assert_not_called()
 
     def test_downloaded_resolves_a_shared_cache_root_once(self):
         self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
@@ -847,7 +975,30 @@ class UpkeepTests(unittest.TestCase):
         self.assertIsNone(u.downloaded(install))
         sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261220")
-        self.assertIsNone(u.downloaded(install))
+        with patch.object(Path, "glob", wraps=Path.glob) as scan, patch.object(u, "bounded") as read:
+            self.assertIsNone(u.downloaded(install))
+        scan.assert_not_called()
+        read.assert_not_called()
+
+    def test_shipit_rejects_remote_update_urls(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        said = {"targetBundleURL": bot.as_uri(), "updateBundleURL": new.as_uri()}
+        for key in said:
+            with self.subTest(key=key):
+                order.write_text(json.dumps({**said, key: said[key].replace("file://", "https://example.com")}))
+                self.assertIsNone(u.downloaded(u.mac_app("grok-bot")))
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_rejects_a_cache_root_linking_outside(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        outside = self.root / "outside"
+        self.bundle(outside / "a/b/Aibo.app", "claude-duet", "1.261220")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        sparkle.parent.mkdir(parents=True)
+        sparkle.symlink_to(outside, target_is_directory=True)
+        self.assertIsNone(u.downloaded(u.mac_app("claude-duet")))
 
     def test_shipit_state_property_list_is_read(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
@@ -1095,6 +1246,28 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.quiet(bot, self.root, False)
         self.assertEqual(calls, [str(bot.path), main, "/usr/bin/python3"])
+
+    def test_quiet_parses_each_process_age_once(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [f"10 1 01:00:00 {main}"]
+        lines.extend(f"{100 + i} 1 01:00:00 /usr/bin/worker-{i}" for i in range(49))
+        with (
+            patch.object(u, "command", return_value="\n".join(lines).encode()),
+            patch.object(u, "young_process", wraps=u.young_process) as parse_age,
+        ):
+            u.quiet(bot, self.root, False)
+        parse_age.assert_called_once_with("01:00:00")
+
+    def test_quiet_refuses_malformed_process_rows(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        for raw in (b"10 1", b"10 1 invalid /usr/bin/python3", b"bad 1 00:20 /usr/bin/python3"):
+            with (
+                self.subTest(raw=raw),
+                patch.object(u, "command", return_value=raw),
+                self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+            ):
+                u.quiet(bot, self.root, False)
 
     def test_quiet_refuses_a_process_table_with_reused_process_ids(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
@@ -1417,6 +1590,18 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.release(tool, "latest", self.root)
 
+    def test_non_mapping_npm_bin_metadata_is_refused(self):
+        tool = u.Install("codex", "0.172.0", "npm", self.bin / "codex")
+        for bins in ("bin/codex.js", None, []):
+            meta = {"name": "@openai/codex", "version": "0.179.0", "bin": bins}
+            with (
+                self.subTest(bins=bins),
+                patch.object(u, "discover", return_value=tool),
+                patch.object(u, "public", return_value=json.dumps(meta).encode()),
+            ):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"))
+
     def test_disabled_or_deprecated_packages_are_manual_before_apply(self):
         gemini = u.Install("gemini", "0.73.0", "homebrew-formula", self.bin / "gemini", self.brew, "0.73.0")
         for flag in ("disabled", "deprecated"):
@@ -1506,6 +1691,27 @@ class UpkeepTests(unittest.TestCase):
                     response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
 
+    def test_fetch_rejects_a_final_read_after_the_deadline(self):
+        payload = b"package"
+        source = ("downloads.claude.ai", "/fake.zip", u.hashlib.sha256(payload).hexdigest())
+        clock = {"now": 0.0}
+
+        def read(size):
+            clock["now"] = 11.0
+            return payload
+
+        with (
+            patch.object(u.http.client, "HTTPSConnection") as http,
+            patch.object(u.time, "monotonic", lambda: clock["now"]),
+        ):
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = str(len(payload))
+            response.read.side_effect = read
+            with self.assertRaisesRegex(u.Refusal, "preflight_timeout"):
+                u.fetch_package(source, self.root / "late.zip", 10.0)
+            http.return_value.close.assert_called_once()
+
     def test_fetch_rejects_non_ascii_publisher_checksum(self):
         source = ("downloads.cursor.com", "/lab/1.0/darwin/arm64/agent-cli-package.tar.gz", "d" * 64)
         with (
@@ -1527,6 +1733,32 @@ class UpkeepTests(unittest.TestCase):
                     u.fetch_package(source, self.root / f"malformed-{i}", u.time.monotonic() + 10)
                 response.read.assert_not_called()
                 http.return_value.close.assert_called_once()
+
+    def test_fetch_package_batches_large_download_reads_tenfold(self):
+        with patch.object(u, "LIMIT", 1024):
+            length = 10 * u.LIMIT
+            payload = b"x" * length
+            digest = u.hashlib.sha256(payload).hexdigest()
+            source = ("downloads.claude.ai", "/fake.zip", digest)
+            target = self.root / "large.zip"
+            position = 0
+            calls = []
+
+            def read(size):
+                nonlocal position
+                calls.append(size)
+                data = payload[position:position + size]
+                position += len(data)
+                return data
+
+            with patch.object(u.http.client, "HTTPSConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = str(length)
+                response.read.side_effect = read
+                u.fetch_package(source, target, u.time.monotonic() + 10)
+            self.assertEqual(calls, [length])
+            self.assertEqual(target.read_bytes(), payload)
 
     def test_fetch_package_tracks_written_bytes_without_polling_file_position(self):
         chunks = [b"chunk"] * 50

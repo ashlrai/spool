@@ -78,7 +78,7 @@ fn order(s: Option<&str>) -> Option<(usize, &str)> {
 
 impl Action {
     fn args(&self) -> Result<Vec<&str>> {
-        let (mut argv, review) = match self {
+        let (mut argv, review, check, source) = match self {
             Self::Check { pending, labels } => {
                 let mut args = vec!["check"];
                 if *pending {
@@ -97,13 +97,13 @@ impl Action {
                 if let Some(after) = after {
                     ensure!(
                         timestamp(after),
-                        "invalid Slack cursor; copy the exact after value from a prior replies receipt, such as 1800000000.000100"
+                        "invalid Slack cursor; omit --after to resume from the saved position, or copy the exact after value from a prior replies receipt, such as 1800000000.000100"
                     );
                     args.extend(["--after", after]);
                 }
                 return Ok(args);
             }
-            Self::Post(review) => (vec!["post"], review),
+            Self::Post(review) => (vec!["post"], review, "check", "preview"),
             Self::Reconcile {
                 timestamp: ts,
                 review,
@@ -112,16 +112,21 @@ impl Action {
                     timestamp(ts),
                     "invalid Slack timestamp; copy the message link, take the digits after p and put a dot before the last six digits, such as 1800000000.000100"
                 );
-                (vec!["reconcile", "--timestamp", ts], review)
+                (
+                    vec!["reconcile", "--timestamp", ts],
+                    review,
+                    "check --pending",
+                    "pending",
+                )
             }
         };
         ensure!(
             delivery::slack(&review.sender, b"UW"),
-            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID check"
+            "invalid Slack sender; copy sender from the connected receipt of bus --expect-pool SHA slack --id LOCAL_ID {check}"
         );
         ensure!(
             delivery::digest_ok(&review.expect),
-            "invalid Slack preview digest; copy expect from bus preview --id LOCAL_ID"
+            "invalid Slack preview digest; copy expect from bus {source} --id LOCAL_ID"
         );
         argv.extend(["--sender", &review.sender, "--expect", &review.expect]);
         Ok(argv)
@@ -175,14 +180,38 @@ fn hold(name: &str) -> Value {
     json!({"state": name, "check_local_receipt": true})
 }
 
-fn post_hold(preview: &Value, review: &Review) -> Option<Value> {
-    if preview["expect"] != review.expect {
+fn post_hold(preview: &Value, action: &Action) -> Option<Value> {
+    if let Action::Post(review) = action
+        && preview["expect"] != review.expect
+    {
         Some(hold("preview_changed"))
     } else if preview["text"]
         .as_str()
         .is_some_and(|text| text.chars().count() > 4000)
     {
         Some(hold("message_too_long"))
+    } else {
+        None
+    }
+}
+
+fn reconcile_hold(pending: &Value, review: &Review, timestamp: &str) -> Option<Value> {
+    if pending["sender_sha256"].as_str().is_none() {
+        Some(hold("sender_unbound"))
+    } else if pending["expect"] != review.expect {
+        Some(hold("preview_changed"))
+    } else if pending["thread"]
+        .as_str()
+        .is_some_and(|root| order(Some(timestamp)) <= order(Some(root)))
+    {
+        Some(hold("invalid_receipt"))
+    } else if timestamp
+        .split_once('.')
+        .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
+        .zip(pending["service_time"].as_u64())
+        .is_some_and(|(at, start)| at < start)
+    {
+        Some(hold("invalid_receipt"))
     } else {
         None
     }
@@ -234,6 +263,7 @@ fn accepted(
     opts: &Options,
     scope: &str,
     token: &str,
+    saved_after: Option<&str>,
     result: transport::Output,
 ) -> Option<Value> {
     if result.code == Some(2) {
@@ -331,6 +361,11 @@ fn accepted(
             // A normal scan saves its position. Another scan may already have
             // moved it further, but it can never be behind this receipt.
             let next = order(after.as_str());
+            let floor = if *replay {
+                prior.as_deref()
+            } else {
+                saved_after
+            };
             let committed = delivered(pool, state, scope, &opts.id)
                 && delivery::thread(pool, state, &opts.id).is_ok_and(|t| {
                     *replay
@@ -342,11 +377,13 @@ fn accepted(
             } else if *matched == 0 {
                 !more
                     && (after.is_null() || after.as_str().is_some_and(timestamp))
-                    && (!replay || *after == json!(prior))
+                    && if *replay {
+                        *after == json!(prior)
+                    } else {
+                        next >= order(floor)
+                    }
             } else {
-                *matched <= 15
-                    && after.as_str().is_some_and(timestamp)
-                    && next > order(prior.as_deref())
+                *matched <= 15 && after.as_str().is_some_and(timestamp) && next > order(floor)
             }
         }
         _ => false,
@@ -413,8 +450,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             return Ok(hold("local_hold"));
         }
         if let Ok(preview) = delivery::preview(pool, &state, opts.id.clone())
-            && let Action::Post(ref review) = opts.action
-            && let Some(held) = post_hold(&preview, review)
+            && let Some(held) = post_hold(&preview, &opts.action)
         {
             return Ok(held);
         }
@@ -427,19 +463,8 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         } = opts.action
         && let Ok(pending) = delivery::pending(pool, &state, &opts.id)
     {
-        if pending["sender_sha256"].as_str().is_none() {
-            return Ok(hold("sender_unbound"));
-        }
-        if pending["expect"] != review.expect {
-            return Ok(hold("preview_changed"));
-        }
-        if timestamp
-            .split_once('.')
-            .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-            .zip(pending["service_time"].as_u64())
-            .is_some_and(|(at, start)| at < start)
-        {
-            return Ok(hold("invalid_receipt"));
+        if let Some(held) = reconcile_hold(&pending, review, timestamp) {
+            return Ok(held);
         }
     }
     if token.is_none()
@@ -474,12 +499,11 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
     // from the same ledger.
+    let mut saved_after = None;
     let held = if unclaimed_only {
         match delivery::preview(pool, &state, opts.id.clone()) {
             Ok(preview) => {
-                if let Action::Post(ref review) = opts.action
-                    && let Some(held) = post_hold(&preview, review)
-                {
+                if let Some(held) = post_hold(&preview, &opts.action) {
                     return Ok(held);
                 }
                 false
@@ -492,19 +516,8 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     {
         match delivery::pending(pool, &state, &opts.id) {
             Ok(pending) => {
-                if pending["sender_sha256"].as_str().is_none() {
-                    return Ok(hold("sender_unbound"));
-                }
-                if pending["expect"] != review.expect {
-                    return Ok(hold("preview_changed"));
-                }
-                if timestamp
-                    .split_once('.')
-                    .and_then(|(seconds, _)| seconds.parse::<u64>().ok())
-                    .zip(pending["service_time"].as_u64())
-                    .is_some_and(|(at, start)| at < start)
-                {
-                    return Ok(hold("invalid_receipt"));
+                if let Some(held) = reconcile_hold(&pending, review, timestamp) {
+                    return Ok(held);
                 }
                 false
             }
@@ -521,8 +534,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             Err(_) => true,
         }
     } else if matches!(opts.action, Action::Replies { .. }) {
-        !delivered(pool, &state, scope, &opts.id)
-            || delivery::thread(pool, &state, &opts.id).is_err()
+        if !delivered(pool, &state, scope, &opts.id) {
+            true
+        } else if let Ok(thread) = delivery::thread(pool, &state, &opts.id) {
+            saved_after = thread["after"].as_str().map(str::to_owned);
+            false
+        } else {
+            true
+        }
     } else {
         false
     };
@@ -536,7 +555,17 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, &token, out))
+        .and_then(|out| {
+            accepted(
+                pool,
+                &state,
+                &opts,
+                scope,
+                &token,
+                saved_after.as_deref(),
+                out,
+            )
+        })
         .unwrap_or_else(|| hold("unavailable"));
     // The ledger, not the adapter's output, proves a new delivery, even if the
     // adapter stops or reports unavailable after recording it.

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -40,6 +41,9 @@ def unchanged(ok):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def valid_digest(text): return isinstance(text, str) and DIGEST.fullmatch(text)
 
 
 def unhex(text, sha256):
@@ -79,10 +83,11 @@ def read(folder, name):
     owned(before)
     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
             and before.st_mode & 0o400 and 0 < before.st_size <= LIMIT)
+    seen = stamp(before)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     with os.fdopen(fd, "rb") as source:
         def check(info):
-            unchanged(info is not None and stamp(info) == stamp(before)
+            unchanged(info is not None and stamp(info) == seen
                       and info.st_ctime_ns == before.st_ctime_ns)
 
         check(os.fstat(fd))
@@ -90,23 +95,22 @@ def read(folder, name):
         unchanged(len(data) == before.st_size)
         check(os.fstat(fd))
         check(lookup(folder, name))
-        return stamp(before), data
+        return seen, data
 
 
 def move(folder, source, target, exchange):
     # Python's os.replace can destroy an unreviewed concurrent edit. Require
     # native no-clobber creation or a swap that keeps both entries intact.
     import ctypes as c
-    entry = RENAME.get(sys.platform)
-    if entry is None:
+    if sys.platform not in RENAME:
         libc = c.CDLL(None, use_errno=True)
         require(sys.platform in ("darwin", "linux"))
         name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
         rename = getattr(libc, name, None)
         require(rename is not None)
         rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
-        entry = RENAME[sys.platform] = (libc, rename, create)
-    _, rename, create = entry
+        RENAME[sys.platform] = (libc, rename, create)
+    _, rename, create = RENAME[sys.platform]
     if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
         if c.get_errno() in (errno.EEXIST, errno.ENOENT):
             raise Changed()
@@ -114,9 +118,15 @@ def move(folder, source, target, exchange):
 
 
 def publish(folder, name, payload, previous, guard):
-    stage = ".worker-stage-" + secrets.token_hex(16)
     flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY
-    fd = os.open(stage, flags, 0o600, dir_fd=folder)
+    for retries in range(10):
+        stage = ".worker-stage-" + secrets.token_hex(16)
+        try:
+            fd = os.open(stage, flags, 0o600, dir_fd=folder)
+            break
+        except FileExistsError:
+            if retries == 9:
+                raise
     cleanup = None
     try:
         with os.fdopen(fd, "wb") as output:
@@ -146,54 +156,87 @@ def publish(folder, name, payload, previous, guard):
         except BaseException:
             # Even Ctrl-C must not leave an unverified worker in place.
             current = lookup(folder, name)
-            if current and stamp(current) == staged[0]:
+            if current and identity(current) == staged[0][:2]:
                 move(folder, name, stage, swap)
+                os.fsync(folder)
             raise
         if swap:
             cleanup = previous[0]
         return staged
     finally:
         # A later writer can replace either name. Never clean up its entry.
-        item = lookup(folder, stage)
-        if item and stamp(item) == cleanup:
-            try:
+        with suppress(OSError):
+            item = lookup(folder, stage)
+            if item and stamp(item) == cleanup:
                 os.unlink(stage, dir_fd=folder)
-            except OSError:
-                pass
 
 
 def works():
     """Whether an agent is at work here. It reads its files as it goes."""
     name = os.fsencode(f"{FOLDER}/{WORKER}")
     try:
+        basename = name.rpartition(b"/")[2]
+        suffix = b"/" + name
+        cached = {}
+
+        def matches(arg):
+            if basename not in arg:
+                return False
+            if arg not in cached:
+                cached[arg] = os.path.normpath(arg)
+            return cached[arg] == name or cached[arg].endswith(suffix)
+
         if sys.platform != "linux":
-            return name in subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
-                                          capture_output=True, env={}, timeout=20, check=True).stdout
-        # A small Linux has no ps.
-        for number in filter(str.isdecimal, os.listdir("/proc")):
-            with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                if os.fstat(called.fileno()).st_uid == os.geteuid() and name in called.read():
+            args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
+                                  capture_output=True, env={}, timeout=20, check=True).stdout
+            for arg in args.split():
+                if matches(arg):
                     return True
+            return False
+        # A small Linux has no ps.
+        uid = os.geteuid()
+        def expired(signum, frame):
+            raise ValueError()
+
+        with ExitStack() as handles:
+            # Interrupt blocked process-table reads as well as a long scan.
+            require(signal.getitimer(signal.ITIMER_REAL) == (0, 0))
+            previous = signal.signal(signal.SIGALRM, expired)
+            handles.callback(signal.signal, signal.SIGALRM, previous)
+            handles.callback(signal.setitimer, signal.ITIMER_REAL, 0)
+            deadline = time.monotonic() + 20
+            signal.setitimer(signal.ITIMER_REAL, 20)
+            for number in filter(str.isdecimal, os.listdir("/proc")):
+                require(time.monotonic() < deadline)
+                with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
+                    owner = os.fstat(called.fileno()).st_uid
+                    if owner == uid:
+                        cmdline = called.read(LIMIT + 1)
+                        require(len(cmdline) <= LIMIT)
+                        require(os.fstat(called.fileno()).st_uid == owner)
+                        for arg in cmdline.split(b"\0"):
+                            if matches(arg):
+                                return True
+            require(time.monotonic() < deadline)
     except FileNotFoundError:
         raise ValueError()
     return False
 
 
 def setup(worker_sha256, expected, payload_hex):
-    require(os.name == "posix" and isinstance(worker_sha256, str) and DIGEST.fullmatch(worker_sha256))
+    require(os.name == "posix" and valid_digest(worker_sha256))
     import fcntl
 
     install = expected is not None or payload_hex is not None
     require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3))
     sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
-    require(FENCE is None or (isinstance(sha256, str) and DIGEST.fullmatch(sha256)
-            and isinstance(older, (list, tuple))
-            and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
+    require(FENCE is None or (valid_digest(sha256)
+            and isinstance(older, (list, tuple)) and all(valid_digest(item) for item in older)))
     if install:
-        require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
+        require(expected == "absent" or valid_digest(expected))
         require(payload_hex is not None or expected == worker_sha256)
         payload = unhex(payload_hex, worker_sha256) if payload_hex is not None else None
-        fence_data = unhex(fence_hex, sha256) if sha256 else None
+        fence_data = None
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
@@ -216,21 +259,30 @@ def setup(worker_sha256, expected, payload_hex):
             for part in ("/", *parts[1:-1]):
                 parent = os.open(part, flags, dir_fd=parent)
                 handles.callback(os.close, parent)
+                info = os.fstat(parent)
+                require(info.st_uid in (0, os.geteuid()))
+                require(not info.st_mode & 0o022 or info.st_mode & 0o1000)
             root, root_id = directory(parts[-1], parent)
         except FileNotFoundError:
             require(lookup(None, home) is not None)
             raise
+        created = False
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
                 require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
+            if sha256:
+                fence_data = unhex(fence_hex, sha256)
+            require(os.access(".", os.W_OK, dir_fd=root))
             if works():
                 return "busy", None, None
             umask = os.umask(0o077)
             try:
-                os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+                with suppress(FileExistsError):
+                    os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+                    created = True
             finally:
                 os.umask(umask)
         folder, folder_id = directory(FOLDER, root)
@@ -242,7 +294,10 @@ def setup(worker_sha256, expected, payload_hex):
             try:
                 fcntl.flock(folder, lock | fcntl.LOCK_NB)
                 break
-            except BlockingIOError:
+            except OSError as error:
+                # Retry interrupted calls as well as EACCES or EAGAIN contention.
+                if error.errno not in (errno.EINTR, errno.EACCES, errno.EAGAIN):
+                    raise
                 if not retries:
                     return "busy", None, None
                 time.sleep(0.1)
@@ -265,6 +320,8 @@ def setup(worker_sha256, expected, payload_hex):
         guard()
         old = digest(previous[1]) if previous else None
         stale = False
+        if install:
+            unchanged(expected == (old or "absent"))
         if sha256 and (install or old == worker_sha256):
             fence = read(folder, BESIDE)
             beside = digest(fence[1]) if fence else None
@@ -282,15 +339,18 @@ def setup(worker_sha256, expected, payload_hex):
                 require(saved is None or saved[1] == previous[1])
             return status, old, None
 
-        unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
-        if works():
-            return "busy", None, None
+        unchanged(stale or old != worker_sha256)
+        require(os.access(".", os.W_OK, dir_fd=folder))
         backup_name = None
         if previous and old != worker_sha256:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        if stale and fence_data is None:
+            fence_data = unhex(fence_hex, sha256)
+        if not created and works():
+            return "busy", None, None
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
         def prune():
             with suppress(OSError), os.scandir(folder) as entries:
@@ -315,20 +375,30 @@ def setup(worker_sha256, expected, payload_hex):
             prune()
             return "upgraded", old, old
         if previous:
-            if saved is None or stat.S_IMODE(saved[0][2]) != 0o600:
-                # Other accounts must not read the old worker through a loose copy.
+            if saved is None:
                 backup = publish(folder, backup_name, previous[1], saved, guard)
+                kept = lookup(folder, backup_name)
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
                 fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
                 try:
                     unchanged(stamp(os.fstat(fd)) == backup[0])
+                    if stat.S_IMODE(backup[0][2]) != 0o600:
+                        # Other accounts must not read the old worker through a loose copy.
+                        os.fchmod(fd, 0o600)
+                        fixed = stamp(os.fstat(fd))
+                        unchanged(stat.S_IMODE(fixed[2]) == 0o600)
+                        unchanged(fixed[:2] == backup[0][:2] and fixed[3:] == backup[0][3:])
+                        backup = fixed, backup[1]
                     os.fsync(fd)
                 finally:
                     os.close(fd)
                 os.fsync(folder)
-            kept = lookup(folder, backup_name)
+                kept = lookup(folder, backup_name)
+            unchanged(kept is not None and read(folder, backup_name) == backup)
+            current = lookup(folder, backup_name)
+            unchanged(current is not None and current.st_ctime_ns == kept.st_ctime_ns)
             unchanged(kept is not None and stamp(kept) == backup[0])
         publish(folder, WORKER, payload, previous, guard)
         prune()

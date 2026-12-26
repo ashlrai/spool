@@ -25,8 +25,16 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 8 * 1024 * 1024
+TIMEOUT_MESSAGE = (
+    "Devin did not answer within 20 seconds; check the connection and try again"
+)
 DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
+CONTROL = re.compile(r"[\x1b\x9b\x9d\x90\x98\x9e\x9f]")
+STATUS_LINE = re.compile(
+    r"(?:\A|(?<=[\r\n]))[ \t✓✔]*(?:plan|(?:status:[ \t✓✔]*)?(?:signed|logged) in)[^\r\n]*",
+    re.I,
+)
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
@@ -55,32 +63,38 @@ def require(ok, message="Devin inventory unavailable"):
         raise ValueError(message)
 
 
-def unique(pairs):
-    return unique_pairs(pairs, lambda: require(False))
-
-
 def parse_plan(text):
-    plain = re.sub(
-        r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|$)|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|(?=\x1b)|$)|\x1b[ -/]*[@-~]",
-        "",
-        text,
-    )
-    if not all(char.isprintable() or char in "\t\r\n" for char in plain):
+    plain = text
+    if CONTROL.search(text):
+        plain = re.sub(
+            r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|$)|(?:\x1b[P^X_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c|(?=\x1b)|$)|\x1b[ -/]*[@-~]",
+            "",
+            text,
+        )
+    if not plain.isascii() and not all(
+        char.isprintable() or char in "\t\r\n" for char in plain
+    ):
         return "unknown"
-    lines = re.split(r"\r\n?|\n", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plan, positive = None, False
-    for line in lines:
+    for line in re.finditer(STATUS_LINE, plain):
+        line = line[0]
         head = line.lstrip(" \t✓✔").casefold()
         if not (
-            head.startswith(("plan", "signed in", "logged in"))
-            or (head.startswith("status:") and ("signed in" in head or "logged in" in head))
+            head.startswith("plan")
+            or (
+                not positive
+                and (
+                    head.startswith(("signed in", "logged in"))
+                    or (head.startswith("status:") and ("signed in" in head or "logged in" in head))
+                )
+            )
         ):
             continue
         match = re.match(
             r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
-            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b)",
+            r"([ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in(?:[ \t]+as(?=[ \t]+\S)|(?=[ \t]*$)))",
             line,
             re.I,
         )
@@ -99,8 +113,8 @@ def parse_plan(text):
         return "unknown"
     if re.search(
         r"\b(?:not[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[ \t\r\n]+in)|unauthenticated|"
-        r"(?:authenticated|(?:signed|logged)[ \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false)|"
-        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login)[ \t\r\n]+failed|expired)\b",
+        r"(?:authenticated|(?:signed|logged)[ \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false|0)|"
+        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login|(?:sign|log)[- \t\r\n]+in|(?:signed|logged)[ \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:has[ \t\r\n]+)?(?:fail(?:ed|ure)|unsuccessful)|expired)\b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
         plain,
         re.I,
     ):
@@ -111,7 +125,7 @@ def parse_plan(text):
 def included(plan, uid, tier):
     # Paid priority and ultrafast variants can share the same family.
     # Require the plan, literal UID and the CLI's *current* cost tier.
-    return plan in INCLUDED_PLANS and tier == "free" and bool(SWE.fullmatch(uid))
+    return plan in INCLUDED_PLANS and tier == "free" and uid.startswith("swe-") and bool(SWE.fullmatch(uid))
 
 
 class Projection(dict):
@@ -124,11 +138,9 @@ def project(raw, plan):
         require(isinstance(value, kind))
         return value
 
-    keys = ("families", "slug", "variants", "model_uid", "cost_tier")
-
     def project_object(pairs):
-        obj = unique(pairs)
-        return {key: obj[key] for key in keys if key in obj}
+        obj = unique_pairs(pairs, lambda: require(False))
+        return {key: obj[key] for key in ("families", "slug", "variants", "model_uid", "cost_tier") if key in obj}
 
     families = field(json.loads(raw, object_pairs_hook=project_object), "families", list)
     require(0 < len(families) <= 256)
@@ -139,11 +151,11 @@ def project(raw, plan):
         name, models = field(f, "slug", str), field(f, "variants", list)
         require(len(models) <= 8192 and name not in seen)
         seen.add(name)
-        visible = NAME.fullmatch(name)
+        visible = len(name) <= 127 and NAME.fullmatch(name)
         tiers = {}
         for item in models:
             uid = field(item, "model_uid", str)
-            if NAME.fullmatch(uid):
+            if len(uid) <= 127 and NAME.fullmatch(uid):
                 # Even a hidden family must not mask a conflicting paid variant.
                 require(uid not in ids and len(ids) < 8192)
                 ids.add(uid)
@@ -175,10 +187,11 @@ def project(raw, plan):
 def preview_uid(uid):
     # Moving aliases and special SWE variants do not belong in this opt-in.
     return bool(
-        NAME.fullmatch(uid)
+        len(uid) <= 127
+        and NAME.fullmatch(uid)
         and not re.match(r"swe(?:$|[._-])", uid)
         and not re.search(
-            r"(?:^|[._-])(?:default|auto|latest)(?:-(?:low|medium|high|xhigh|max))?$", uid
+            r"(?:^|[._-])(?:default|auto|latest)(?:[._-](?:low|medium|high|xhigh|max))?$", uid
         )
     )
 
@@ -187,7 +200,7 @@ def eligible(report, uid, preview):
     if preview is None:
         if not included(report["plan"], uid, "free"):
             return False
-    elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
+    elif uid != preview or report["plan"] not in INCLUDED_PLANS or not preview_uid(uid):
         return False
     free = getattr(report, "_free", None)
     if free is not None:
@@ -196,14 +209,18 @@ def eligible(report, uid, preview):
         family = None
         for entry in report["families"]:
             for tier, names in entry["tiers"].items():
-                for name in names:
-                    if name == uid:
-                        if tier != "free" or family is not None:
-                            return False
-                        family = entry["id"]
-    if family is None:
-        return False
-    return preview is None or not re.match(r"swe(?:$|[._-])", family)
+                matches = names.count(uid)
+                if matches:
+                    if (
+                        matches != 1
+                        or tier != "free"
+                        or family is not None
+                        or (preview is not None and re.match(r"swe(?:$|[._-])", entry["id"]))
+                    ):
+                        return False
+                    family = entry["id"]
+        return family is not None
+    return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
 
 
 def inventory(included_only=False):
@@ -211,17 +228,17 @@ def inventory(included_only=False):
         for name in names:
             value = os.getenv(name)
             if value and Path(value).is_absolute():
+                if "\x00" in value:
+                    raise MissingEnvironment(
+                        f"{name} contains a NUL character; set {name} to a valid absolute path and try again"
+                    )
                 return value
         raise MissingEnvironment(
             f"{names[0]} must be set to an absolute path; set {names[0]} and try again"
         )
 
     home = env_path("USERPROFILE", "HOME") if os.name == "nt" else env_path("HOME")
-    entries = [
-        entry
-        for entry in os.getenv("PATH", os.defpath).split(os.pathsep)
-        if entry and Path(entry).is_absolute()
-    ]
+    entries = os.getenv("PATH", os.defpath).split(os.pathsep)
     env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
         env.update(USERPROFILE=home, SYSTEMROOT=env_path("SYSTEMROOT"))
@@ -229,39 +246,68 @@ def inventory(included_only=False):
         if os.pathsep not in home:
             entries.append(str(Path(home) / ".local/bin"))
         entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
+    entries = [
+        entry for entry in dict.fromkeys(entries)
+        if entry and "\x00" not in entry and Path(entry).is_absolute()
+    ]
     env["PATH"] = path = os.pathsep.join(entries)
-    # Windows adds no fallback entry, and which() would search the current directory.
-    binary = shutil.which("devin.exe" if os.name == "nt" else "devin", path=path) if path else None
+    # Absolute candidates prevent Windows which() from searching the current directory.
+    if os.name == "nt":
+        binary = next(
+            (found for entry in entries
+             if (found := shutil.which(str(Path(entry) / "devin.exe"), path=path))),
+            None,
+        )
+    else:
+        binary = shutil.which("devin", path=path) if path else None
     if not binary:
-        raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
-    require(Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe")))
+        raise MissingCLI("Devin CLI not found; install it or add its absolute directory to PATH and try again")
+    if not (Path(binary).is_absolute() and (os.name != "nt" or binary.lower().endswith(".exe"))):
+        raise MissingCLI(
+            "Devin CLI lookup returned an unsupported path; "
+            "install the Devin CLI at an absolute path (an .exe on Windows) and try again"
+        )
     detached = (
         {"creationflags": DETACHED_PROCESS}
         if os.name == "nt"
         else {"start_new_session": True}
     )
     deadline = time.monotonic() + 20
+    storage_failure = (
+        "Could not create temporary storage for Devin output; "
+        "check the temporary directory and free disk space and try again"
+    )
     try:
         scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
-    except OSError as err:
-        raise FailedCommand(
-            "Could not create temporary storage for Devin output; "
-            "check the temporary directory and free disk space and try again"
-        ) from err
-    with scratch as tmp:
+    except OSError:
+        raise FailedCommand(storage_failure) from None
+    class Storage:
+        def __init__(self, storage):
+            self.storage = storage
+
+        def call(self, method, *args):
+            try:
+                return method(*args)
+            except (OSError, ValueError):
+                raise FailedCommand(storage_failure) from None
+
+        def __enter__(self):
+            return self.call(self.storage.__enter__)
+
+        def __exit__(self, *exc):
+            return self.call(self.storage.__exit__, *exc)
+
+    with Storage(scratch) as tmp:
 
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("Devin inventory deadline exceeded")
+                raise TimeoutError(TIMEOUT_MESSAGE)
             try:
                 output = tempfile.TemporaryFile(dir=tmp)
-            except OSError as err:
-                raise FailedCommand(
-                    "Could not create temporary storage for Devin output; "
-                    "check the temporary directory and free disk space and try again"
-                ) from err
-            with output as f:
+            except OSError:
+                raise FailedCommand(storage_failure) from None
+            with Storage(output) as f:
                 try:
                     result = subprocess.run(
                         [binary, *args],
@@ -273,34 +319,44 @@ def inventory(included_only=False):
                         timeout=remaining,
                         **detached
                     )
-                except subprocess.TimeoutExpired as err:
-                    raise TimeoutError("Devin inventory deadline exceeded") from err
-                except TimeoutError:
-                    raise
-                except OSError as err:
+                except (subprocess.TimeoutExpired, TimeoutError):
+                    raise TimeoutError(TIMEOUT_MESSAGE) from None
+                except OSError:
                     raise FailedCommand(
                         "Could not start the Devin CLI; "
                         "check that it is installed and executable and try again"
-                    ) from err
+                    ) from None
                 # An old version can end its help with an error. That is no reason to stop.
-                if result.returncode != 0 and args != ("--help",):
+                if result.returncode < 0 or (result.returncode != 0 and args != ("--help",)):
+                    if result.returncode < 0:
+                        raise FailedCommand(
+                            f"`devin {' '.join(args[:2])}` was stopped by signal {-result.returncode}; "
+                            "check why the Devin CLI was stopped and try again"
+                        )
                     raise FailedCommand(
                         f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
-                        "check the sign-in and connection and try again"
+                        "run `devin auth status` to check sign-in, check the connection and try again"
                     )
-                f.seek(0)
-                raw = f.read(LIMIT + 1)
+                try:
+                    f.seek(0)
+                    raw = f.read(LIMIT + 1)
+                except (OSError, ValueError):
+                    raise FailedCommand(
+                        "Could not read temporary storage for Devin output; "
+                        "check the temporary directory and free disk space and try again"
+                    ) from None
                 if not (0 < len(raw) <= LIMIT):
-                    if stderr:
-                        reason = "produced no output" if not raw else "produced too much output"
-                        raise FailedCommand(
-                            f"`devin {' '.join(args[:2])}` {reason}; "
-                            "check the Devin CLI installation and try again"
-                        )
-                    require(False)
+                    require(stderr or bool(raw))
+                    reason = "produced no output" if not raw else "produced too much output"
+                    raise FailedCommand(
+                        f"`devin {' '.join(args[:2])}` {reason}; "
+                        "check the Devin CLI installation and try again"
+                    )
                 return raw.decode("utf-8", "replace" if stderr else "strict")
 
-        modern = "--process-model" in call("--help", stderr=True)
+        modern = re.search(
+            r"(?<![\w-])--process-model(?![\w-])", call("--help", stderr=True)
+        ) is not None
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
@@ -310,16 +366,14 @@ def inventory(included_only=False):
             "sign in with a Pro, Max, or Team plan and try again",
         )
         try:
-            catalog = call("models", "list", "--format", "json", *mode)
-            report = project(catalog, plan)
+            return project(call("models", "list", "--format", "json", *mode), plan), modern
         except FailedCommand:
             raise
-        except ValueError as err:
+        except ValueError:
             raise UnusableCatalog(
                 "Devin returned an unusable model catalog; "
                 "update the Devin CLI and try again"
-            ) from err
-        return report, modern
+            ) from None
 
 
 def newest(report, name):
@@ -332,8 +386,8 @@ def newest(report, name):
         best = latest.get(suffix)
         return best[1] if best else name
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
-    swe = filter(None, map(SWE.fullmatch, (uid for uid in free if uid.startswith("swe-"))))
-    same = (m for m in swe if m[3] == suffix)
+    candidates = (uid for uid in free if uid.startswith("swe-") and uid.endswith(suffix))
+    same = (m for m in map(SWE.fullmatch, candidates) if m and m[3] == suffix)
     best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
     return best[0] if best else name
 
@@ -343,13 +397,25 @@ def permit(uid, preview=None):
     alias = False
     if preview is None:
         alias = not SWE.fullmatch(uid)
-        require(not alias or SWE_FAMILY.fullmatch(uid))
+        require(
+            not alias or SWE_FAMILY.fullmatch(uid),
+            "Devin included model name is unsupported; "
+            "use a versioned SWE model such as swe-2-1-high or a family such as swe-high",
+        )
     else:
-        require(uid == preview and preview_uid(uid))
+        require(
+            uid == preview and preview_uid(uid),
+            "Devin preview selection is unsupported; "
+            "use the same exact non-SWE model ID for the model and preview, without a moving alias",
+        )
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)
-    require(eligible(report, uid, preview))
+    require(
+        eligible(report, uid, preview),
+        "Devin did not list the selected model as eligible for free use; "
+        "run python3 -I -S devin_inventory.py and select an eligible free model",
+    )
     return uid, modern
 
 
@@ -359,7 +425,7 @@ if __name__ == "__main__":
     try:
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
-        sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
+        sys.exit(TIMEOUT_MESSAGE)
     except (MissingCLI, MissingEnvironment, UnusableCatalog, FailedCommand) as err:
         sys.exit(str(err))
     except Exception:

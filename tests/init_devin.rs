@@ -203,6 +203,12 @@ fn console_all_in_setup_includes_the_forecast_step() {
     assert_eq!(forecast["contacts"], json!([]));
 }
 
+#[test]
+fn forecast_includes_connected_project_agents() {
+    let source = include_str!("../src/init.rs");
+    assert!(source.contains("all_in && (!own.is_empty() || !described.is_empty() || console)"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_new_pool_reads_grok_and_devin_on_their_own_screens() {
@@ -391,8 +397,22 @@ fn devin_workspace_errors_name_the_cause_and_next_step() {
     check(
         "kit",
         missing.to_str().unwrap(),
-        "must be an existing directory",
+        &format!(
+            "--devin-workspace {} must be an existing directory",
+            missing.display()
+        ),
     );
+    let file = root.join("workspace.txt");
+    fs::write(&file, "keep me").unwrap();
+    check(
+        "kit",
+        file.to_str().unwrap(),
+        &format!(
+            "{} is a file; choose an empty directory trusted by Devin",
+            file.display()
+        ),
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
     check("kit", root.to_str().unwrap(), "must be empty");
     check(
         "trusted/kit",
@@ -463,6 +483,30 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "codex",
                 "--all-in",
                 "--connect",
+                "claude",
+            ],
+            "--connect claude requires --track claude, claude-web, claude-cli or claude-cli-dual and --all-in",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "claude",
+                "--all-in",
+                "--connect",
+                "codex",
+            ],
+            "--connect codex requires --track codex or codex-dual and --all-in",
+        ),
+        (
+            vec![
+                "init",
+                "kit",
+                "--track",
+                "codex",
+                "--all-in",
+                "--connect",
                 "devin",
                 "--devin-workspace",
                 workspace,
@@ -521,13 +565,125 @@ fn a_write_that_cannot_finish_leaves_no_partial_kit() {
             env!("CARGO_BIN_EXE_spool"),
             "init",
             "kit",
+            "--track",
+            "claude-cli",
         ])
         .current_dir(home)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("cannot write") && stderr.contains("claude-usage/package"),
+        "{stderr}"
+    );
     assert!(!home.join("kit").exists());
     assert_eq!(invoke(home, &["init", "kit"], 0)["contacted"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn printed_cd_ignores_a_competing_kit_in_cdpath() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let other = home.join("other");
+    fs::create_dir_all(other.join("kit")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["init", "kit"])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let kit: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cd = kit["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{cd} && pwd -P")])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cd}: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        home.join("kit").to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn printed_cd_survives_cdpath_set_after_init() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let other = home.join("other");
+    fs::create_dir_all(other.join("kit")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["init", "kit"])
+        .current_dir(&home)
+        .env_remove("CDPATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let kit: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cd = kit["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{cd} && pwd -P")])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cd}: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        home.join("kit").to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn printed_cd_prefixes_a_quoted_relative_kit_against_cdpath() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let other = home.join("other");
+    fs::create_dir_all(other.join("my kit")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["init", "my kit"])
+        .current_dir(&home)
+        .env_remove("CDPATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let kit: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cd = kit["summary"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{cd} && pwd -P")])
+        .current_dir(&home)
+        .env("CDPATH", &other)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cd}: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        home.join("my kit").to_str().unwrap()
+    );
 }
 
 #[cfg(unix)]
@@ -587,7 +743,7 @@ fn missing_or_file_parent_reports_the_parent_path() {
     let err = invoke(root, &["init", "missing/kit"], 2);
     let text = err.as_str().unwrap();
     assert!(
-        text.contains("parent directory missing does not exist or cannot be accessed"),
+        text.contains("parent directory missing does not exist or cannot be accessed; create it or choose an accessible parent"),
         "{text}"
     );
     assert!(!root.join("missing").exists());
@@ -595,8 +751,36 @@ fn missing_or_file_parent_reports_the_parent_path() {
     fs::write(root.join("taken"), "not a dir").unwrap();
     let err = invoke(root, &["init", "taken/kit"], 2);
     let text = err.as_str().unwrap();
-    assert!(text.contains("parent taken is not a directory"), "{text}");
+    assert!(
+        text.contains("parent taken is not a directory; choose a directory as the parent"),
+        "{text}"
+    );
     assert_eq!(fs::read_to_string(root.join("taken")).unwrap(), "not a dir");
+}
+
+#[test]
+fn one_attempt_reports_every_invalid_peer_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let peers = (1..=16)
+        .map(|n| format!("host-{n}=reader:cloud"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let err = invoke(
+        root,
+        &["init", "kit", "--model", "writer", "--peer", &peers],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert_eq!(
+        text.matches("choose a local Ollama model").count(),
+        16,
+        "{text}"
+    );
+    for n in 1..=16 {
+        assert!(text.contains(&format!("--peer host-{n}:")), "{text}");
+    }
+    assert!(!root.join("kit").exists());
 }
 
 #[test]
@@ -616,6 +800,46 @@ fn a_port_does_not_make_a_cloud_model_local() {
     }
     let kit = invoke(root, &[&base[..], &["/models/my-cloud"]].concat(), 0);
     assert_eq!(kit["enabled"], json!(["local"]));
+}
+
+#[test]
+fn glm_model_validation_does_not_copy_the_name() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches(".to_ascii_lowercase()").count(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let model = format!("GlM-{}", "1".repeat(124));
+    let kit = invoke(
+        tmp.path(),
+        &[
+            "init",
+            "kit",
+            "--track",
+            "glm",
+            "--all-in",
+            "--connect",
+            "glm",
+            "--glm-model",
+            &model,
+        ],
+        0,
+    );
+    assert_eq!(kit["enabled"], json!(["glm"]));
+    let err = invoke(
+        tmp.path(),
+        &[
+            "init",
+            "other",
+            "--track",
+            "glm",
+            "--all-in",
+            "--connect",
+            "glm",
+            "--glm-model",
+            "GlM-4..7",
+        ],
+        2,
+    );
+    assert!(err.as_str().unwrap().contains("expected a GLM model ID"));
 }
 
 #[test]
@@ -701,6 +925,22 @@ fn setup_contacts_the_local_model_once_with_or_without_a_team() {
         let argv = calls[0]["argv"].as_array().unwrap();
         assert!(argv.windows(2).any(|p| p == ["--action", action]));
     }
+}
+
+#[test]
+fn empty_kit_says_how_to_enable_a_local_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(tmp.path(), &["init", "kit"], 0);
+    let summary = kit["summary"].as_str().unwrap();
+    assert!(summary.contains("No agent may work yet."), "{summary}");
+    assert!(
+        summary.contains("spool init NEW-DIR --model MODEL"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("with a new directory and its model name"),
+        "{summary}"
+    );
 }
 
 #[cfg(unix)]
@@ -1067,6 +1307,80 @@ fn starter_check_does_not_follow_a_symlinked_slots_file() {
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(1));
+
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    fs::hard_link(&outside, kit.join("slots.py")).unwrap();
+    let status = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn starter_check_requires_the_original_final_newline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    for (text, code) in [(fixed.trim_end(), 1), (fixed.as_str(), 0)] {
+        fs::write(&path, text).unwrap();
+        let status = Command::new(verify[0].as_str().unwrap())
+            .args(verify[1..].iter().map(|arg| arg.as_str().unwrap()))
+            .current_dir(&kit)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{text:?}");
+    }
+}
+
+#[test]
+fn starter_check_explains_a_missing_slots_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args(verify[1..].iter().map(|arg| arg.as_str().unwrap()))
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot read slots.py"));
+    assert!(
+        stderr
+            .contains("restore slots.py or check its permissions, then apply the requested repair")
+    );
+}
+
+#[test]
+fn starter_check_rejects_a_directory_in_place_of_slots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    fs::create_dir(kit.join("slots.py")).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let status = Command::new(verify[0].as_str().unwrap())
+        .args(verify[1..].iter().map(|arg| arg.as_str().unwrap()))
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
 }
 
 #[test]
@@ -1157,6 +1471,42 @@ fn unreadable_devin_workspace_names_the_flag_and_path() {
     assert!(!root.join("kit").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn inaccessible_devin_workspace_reports_a_permission_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let locked = root.join("locked");
+    let nested = locked.join("trusted");
+    fs::create_dir_all(&nested).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "devin-pro",
+            "--all-in",
+            "--connect",
+            "devin",
+            "--devin-workspace",
+            nested.to_str().unwrap(),
+        ],
+        2,
+    );
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("--devin-workspace") && text.contains("cannot be accessed"),
+        "{text}"
+    );
+    assert!(!text.contains("must be an existing directory"), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
 #[test]
 fn opus_and_fable_without_track_also_name_all_in() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1218,6 +1568,522 @@ fn starter_check_skips_pathlib_import() {
 }
 
 #[test]
+fn starter_check_does_not_read_a_replaced_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(&path, &fixed).unwrap();
+    fs::write(kit.join("replacement.py"), &fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "original_open, original_read = os.open, os.read\n",
+        "reads = []\n",
+        "def swapped(path, *args, **kwargs):\n",
+        "    os.replace('replacement.py', path)\n",
+        "    return original_open(path, *args, **kwargs)\n",
+        "def counted(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return original_read(fd, size)\n",
+        "os.open, os.read = swapped, counted\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
+}
+
+#[test]
+fn starter_check_does_not_open_a_truncated_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::write(kit.join("slots.py"), "def free_slots(total, busy):\n").unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "original = os.open\n",
+        "opens = []\n",
+        "def counted(path, *args, **kwargs):\n",
+        "    opens.append(path)\n",
+        "    return original(path, *args, **kwargs)\n",
+        "os.open = counted\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(opens))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
+}
+
+#[test]
+fn starter_check_reads_a_repair_once_without_a_buffered_wrapper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read, fdopen = os.read, os.fdopen\n",
+        "reads, wrappers = [], []\n",
+        "def counted(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return read(fd, size)\n",
+        "def wrapped(*args, **kwargs):\n",
+        "    wrappers.append(1)\n",
+        "    return fdopen(*args, **kwargs)\n",
+        "os.read, os.fdopen = counted, wrapped\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads), len(wrappers))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0 1 0");
+}
+
+#[test]
+fn starter_check_accepts_a_complete_repair_after_a_short_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read = os.read\n",
+        "def short(fd, size):\n",
+        "    os.read = read\n",
+        "    return read(fd, 8)\n",
+        "os.read = short\n",
+        "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn starter_check_rejects_a_file_that_grows_during_short_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read = os.read\n",
+        "def short(fd, size):\n",
+        "    if os.fstat(fd).st_size == ",
+        "os.stat('slots.py').st_size:\n",
+        "        with open('slots.py', 'ab') as f: f.write(b'x')\n",
+        "    return read(fd, 1)\n",
+        "os.read = short\n",
+        "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn starter_check_rejects_a_link_created_during_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read = os.read\n",
+        "def linked(fd, size):\n",
+        "    data = read(fd, size)\n",
+        "    os.link('slots.py', 'linked.py')\n",
+        "    return data\n",
+        "os.read = linked\n",
+        "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn starter_check_copies_each_short_read_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, &fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read = os.read\n",
+        "copied = []\n",
+        "class Part(bytes):\n",
+        "    def __add__(self, other):\n",
+        "        copied.append(len(self) + len(other))\n",
+        "        return Part(super().__add__(other))\n",
+        "def short(fd, size):\n",
+        "    return Part(read(fd, 1))\n",
+        "os.read = short\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, sum(copied))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0 0");
+}
+
+#[test]
+fn starter_check_stops_at_the_first_empty_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "reads = []\n",
+        "def empty(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return b''\n",
+        "os.read = empty\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 1");
+}
+
+#[test]
+fn starter_check_stops_after_a_wrong_short_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let mut wrong = fs::read(&path).unwrap();
+    wrong[0] = b'x';
+    fs::write(path, wrong).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read = os.read\n",
+        "reads = []\n",
+        "def short(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return read(fd, 1)\n",
+        "os.read = short\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 1");
+}
+
+#[test]
+fn starter_check_does_not_read_an_oversized_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::write(kit.join("slots.py"), vec![b'x'; 4096]).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "original = os.read\n",
+        "reads = []\n",
+        "def counted(fd, size):\n",
+        "    reads.append(size)\n",
+        "    return original(fd, size)\n",
+        "os.read = counted\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(reads))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
+}
+
+#[test]
+fn starter_check_does_not_open_an_oversized_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::write(kit.join("slots.py"), vec![b'x'; 4096]).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "original = os.open\n",
+        "opens = []\n",
+        "def counted(path, *args, **kwargs):\n",
+        "    opens.append(path)\n",
+        "    return original(path, *args, **kwargs)\n",
+        "os.open = counted\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(opens))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
+}
+
+#[test]
+fn missing_peer_assignment_names_the_bad_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar=reader,mini",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(
+        text.contains("missing '=' in mini; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL"),
+        "{text}"
+    );
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
+fn missing_peer_model_names_the_peer_and_preserves_the_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for alias in ["mini", "mini@8000"] {
+        let spec = format!("cedar=reader,{alias}=");
+        let err = invoke(
+            root,
+            &["init", "kit", "--model", "writer", "--peer", &spec],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        let expected = format!("missing model for peer mini; use --peer {alias}=MODEL");
+        assert!(text.contains(&expected), "{spec}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
+
+#[test]
+fn absolute_peer_model_path_names_the_missing_peer_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar=/models/reader",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(text.contains("use --peer cedar@PORT=MODEL"), "{text}");
+    assert!(!text.contains("--port"), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
+fn invalid_peer_model_preserves_the_peer_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar@8000=bad!",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    assert!(text.contains("--peer cedar@8000=MODEL"), "{text}");
+    assert!(!text.contains("--port"), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
 fn invalid_peer_port_names_the_peer_and_valid_range() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1271,4 +2137,162 @@ fn model_names_and_paths_cannot_traverse_parent_directories() {
         );
         assert!(!root.join("kit").exists());
     }
+}
+
+#[test]
+fn model_names_and_paths_cannot_be_urls_or_network_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for args in [
+        &["init", "kit", "--model", "https://evil.invalid/model"][..],
+        &["init", "kit", "--model", "file:///etc/passwd"],
+        &["init", "kit", "--model", "//server/share/model"],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar=//server/share/model",
+        ],
+        &[
+            "init",
+            "kit",
+            "--port",
+            "8000",
+            "--model",
+            "//server/share/model",
+        ],
+        &[
+            "init",
+            "kit",
+            "--model",
+            "writer",
+            "--peer",
+            "cedar@8000=//server/share/model",
+        ],
+    ] {
+        let err = invoke(root, args, 2);
+        let text = err.as_str().unwrap();
+        assert!(
+            text.contains("model ID or path cannot be a URL or network path"),
+            "{args:?}: {text}"
+        );
+        assert!(!root.join("kit").exists());
+    }
+}
+
+#[test]
+fn starter_check_skips_buffering_and_extra_fstat_on_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "with open(sys.argv[1], 'rb') as f:\n",
+        "    code = f.read()\n",
+        "fstat = os.fstat\n",
+        "fstats, buffers = 0, 0\n",
+        "def counted_fstat(fd):\n",
+        "    global fstats\n",
+        "    fstats += 1\n",
+        "    return fstat(fd)\n",
+        "def counted_bytearray(*args, **kwargs):\n",
+        "    global buffers\n",
+        "    buffers += 1\n",
+        "    return bytearray(*args, **kwargs)\n",
+        "os.fstat = counted_fstat\n",
+        "try:\n",
+        "    exec(\n",
+        "        compile(code, sys.argv[1], 'exec'),\n",
+        "        {'__name__': '__main__', 'bytearray': counted_bytearray},\n",
+        "    )\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, fstats, buffers)\n",
+    );
+    let run = || {
+        let out = Command::new(verify[0].as_str().unwrap())
+            .args([
+                "-I",
+                "-S",
+                "-c",
+                probe,
+                verify.last().unwrap().as_str().unwrap(),
+            ])
+            .current_dir(&kit)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(run(), "1 1 0");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(path, fixed).unwrap();
+    assert_eq!(run(), "0 2 0");
+}
+
+#[test]
+fn one_attempt_reports_every_invalid_connected_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let err = invoke(
+        root,
+        &[
+            "init",
+            "kit",
+            "--track",
+            "codex",
+            "--all-in",
+            "--connect",
+            "codex,codex,claude,grok,agy,opus,fable",
+        ],
+        2,
+    );
+    let text = err.as_str().unwrap();
+    let expected = [
+        "duplicate connected account: codex",
+        "--connect claude requires --track claude, claude-web, claude-cli or claude-cli-dual and --all-in",
+        "--connect grok requires --track grok or grok-cli and --all-in",
+        "--connect agy requires --track agy and --all-in",
+        "--connect opus requires --track claude-cli or claude-cli-dual and --all-in",
+        "--connect fable requires --track claude-cli or claude-cli-dual with fable and --all-in",
+    ];
+    let reported = expected
+        .iter()
+        .filter(|message| text.contains(*message))
+        .count();
+    assert_eq!(reported, expected.len(), "{text}");
+    assert!(!root.join("kit").exists());
+}
+
+#[test]
+fn init_hashes_worker_from_memory_without_rereading_it() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches("fs::read(&script)").count(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = invoke(tmp.path(), &["init", "kit"], 0);
+    let root = tmp.path().join("kit");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())",
+        ])
+        .arg(root.join("worker.py"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        kit["worker_sha256"].as_str().unwrap(),
+        String::from_utf8(out.stdout).unwrap().trim()
+    );
 }

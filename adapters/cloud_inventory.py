@@ -38,7 +38,9 @@ IDENTITIES = {
     "grok": rf"grok {VERSION}(?: \([0-9a-f]{{5,40}}\))?",
 }
 def local_path(path):
-    return path.is_absolute() and not str(path).startswith(("\\\\", "//"))
+    return (path.is_absolute() and "\0" not in str(path)
+            and not str(path).startswith(("\\\\", "//"))
+            and ".." not in path.parts)
 
 
 # Exclude relative, empty and double-slash entries even on Windows, where
@@ -52,20 +54,14 @@ def search_entries(entries):
     return tuple(dict.fromkeys(entries))
 
 
-@lru_cache(maxsize=1)
-def search_path(entries):
-    return os.pathsep.join(map(str, search_entries(entries)))
-
-
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
-        names = os.listdir(folder)
-    except (FileNotFoundError, NotADirectoryError):
+        return frozenset(name.casefold() if windows else name for name in os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return frozenset()
     except OSError:
         return None
-    return frozenset(name.casefold() if windows else name for name in names)
 
 
 @lru_cache(maxsize=1)
@@ -100,12 +96,13 @@ def executable(name):
 
 @lru_cache(maxsize=16)
 def executable_in(name, entries, windows):
-    suffixes = (".exe", ".cmd") if windows else ("",)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return None
+    filenames = (name + ".exe", name + ".cmd") if windows else (name,)
+    keys = tuple(filename.casefold() for filename in filenames) if windows else filenames
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
-        for suffix in suffixes:
-            filename = name + suffix
-            key = filename.casefold() if windows else filename
+        for filename, key in zip(filenames, keys):
             if names is not None and key not in names:
                 continue
             try:
@@ -137,7 +134,7 @@ def computer_use():
             home = user_home()
             if local_path(home):
                 roots.append(home / "Applications")
-        except (RuntimeError, KeyError):
+        except (OSError, RuntimeError, KeyError):
             pass
 
         def installed(name):
@@ -158,30 +155,39 @@ def computer_use():
 @lru_cache(maxsize=1)
 def validated_system_root(value):
     root = Path(value)
-    return root if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive) else None
+    return root if local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive) else None
 
 
 def system_root():
     return validated_system_root(os.environ.get("SystemRoot", ""))
 
 
-@lru_cache(maxsize=8)
 def environment(folder):
+    return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", "")).copy()
+
+
+@lru_cache(maxsize=8)
+def search_path(entries):
+    return os.pathsep.join(map(str, search_entries(entries)))
+
+
+@lru_cache(maxsize=8)
+def environment_for(folder, entries, windows, root):
     # A tool's starts share one disposable folder: build its settings once.
     # Copy the shared mapping to add to it; never write into it.
-    home = str(folder)
     clean = dict.fromkeys(
         "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
-        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), home)
-    if WINDOWS and system_root():
-        clean["SystemRoot"] = os.environ["SystemRoot"]
-    clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
+        " XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR".split(), str(folder))
+    if windows and validated_system_root(root):
+        clean["SystemRoot"] = root
+    clean.update(PATH=search_path(entries),
+                 LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     return clean
 
 
-def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=True):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
@@ -193,8 +199,11 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile)
         require(local_path(profile))
         profile = profile.resolve()
+        require(local_path(profile))
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
+    if MAC and profile is not None:
+        require(sandbox_exec(Path.is_file))
     if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"
         options = []
@@ -202,6 +211,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options = ["-D", "PROFILE=" + str(profile)]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
+    if until <= time.monotonic():
+        raise TimeoutError()
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              start_new_session=not WINDOWS,
@@ -211,14 +222,17 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         with child.stdout as stream:
             return stream.read(limit + 1)
 
+    started = False
     try:
-        body = background(read).result(timeout=max(0, until - time.monotonic()))
+        task = background(read)
+        started = True
+        body = task.result(timeout=max(0, until - time.monotonic()))
         require(len(body) <= limit)
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
-    except Exception:
+        return body.decode("utf8") if text else body
+    except BaseException:
         if child.returncode is None:
             try:
                 if WINDOWS:
@@ -239,6 +253,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                 child.wait(timeout=0.3)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        if not started:
+            child.stdout.close()
         raise
     finally:
         if not WINDOWS:
@@ -249,34 +265,42 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                 pass
 
 
+@lru_cache(maxsize=16)
+def usage_pattern(usage, windows):
+    tool, *rest = usage.split(" ", 1)
+    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if windows else "")
+    tail = re.escape(" " + rest[0]).replace(r"\ ", r"[ \t]+") if rest else ""
+    return re.compile(r"(?im)^usage:[ \t]*(?:\n[ \t]*)?" + head + tail + r"(?:[ \t]|$)")
+
+
 def help_fields(text, usage):
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
+    plain = re.sub(r"\x1b\[[0-9;:]*m", "", text) if "\x1b" in text else text
     if "\r\n" in plain:
         plain = plain.replace("\r\n", "\n")
-    tool, *rest = usage.split(" ", 1)
-    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
-    tail = re.escape(" " + rest[0]) if rest else ""
-    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
-    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+    require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]", plain))
+    require(usage_pattern(usage, WINDOWS).search(plain))
+    flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
-        if not line.strip():
+        if not line or line.isspace():
             section = False
         if line and not line[0].isspace():
             # Cobra and the like qualify the table, e.g. "Available Commands:".
-            heading = line.strip().lower()
-            section = (heading.rsplit(" ", 1)[-1] in ("commands:", "subcommands:")
-                       or (usage == "devin" and heading == "sessions:"))
-        if section:
+            heading = line.strip()
+            section = heading.endswith(":") and (
+                heading.rsplit(None, 1)[-1].lower() in ("commands:", "subcommands:")
+                or (usage == "devin" and heading.lower() == "sessions:"))
+        if section and line and line[0].isspace() and not line[:5].isspace():
             match = re.match(r"^[ \t]{1,4}((?:[a-z][a-z0-9-]*,\s*)*[a-z][a-z0-9-]*)"
-                             r"(?=\s{2,}|\s+[\[<]|$)", line, re.I)
+                             r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
                 commands.update(name.strip().lower() for name in match[1].split(","))
     return flags, commands
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    rows = decode_object(body if isinstance(body, bytes) else body.encode("utf-8"),
+                         256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -310,10 +334,15 @@ def inspect(tool, exe, folder, deadline):
     version = identity[1]
 
     def help_for(*commands):
-        args = [*prefix, *commands, "--help"]
-        return help_fields(run(exe, args, folder, deadline), " ".join((tool, *commands)))
+        wait = DEADLINE if not commands else 4
+        return help_fields(run(exe, [*prefix, *commands, "--help"], folder, deadline, wait=wait), " ".join((tool, *commands)))
 
-    flags, commands = help_for()
+    try:
+        flags, commands = help_for()
+    except (Invalid, UnicodeError):
+        return {**empty("unrecognized"), "cli_version": version}
+    except (OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {**empty("failed"), "cli_version": version}
 
     answered = set()
 
@@ -324,6 +353,8 @@ def inspect(tool, exe, folder, deadline):
                 result = help_for(*path)
                 answered.add(path)
                 return result
+        except UnicodeError:
+            raise Invalid()
         except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         return set(), set()
@@ -354,9 +385,10 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
                 profile = user_home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                if local_path(profile) and (stat.S_ISDIR(profile.lstat().st_mode)
+                                            or stat.S_ISDIR(profile.stat().st_mode)):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                               limit=256 * 1024, profile=profile)
+                               limit=256 * 1024, profile=profile, text=False)
                     active = active_count(body)
             except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
                 pass
@@ -413,18 +445,35 @@ def report():
 
 
 def write_report(data):
+    if sys.stdout is None:
+        sys.exit("cloud inventory could not write its report; run it again with an open stdout")
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
-    except OSError as error:
+    except (OSError, ValueError) as error:
+        if isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM):
+            sys.exit("cloud inventory could not write its report; choose an output destination you can write to and run it again")
+        if isinstance(error, OSError) and error.errno == errno.EFBIG:
+            sys.exit("cloud inventory could not write its report; choose an output destination with a higher file size limit and run it again")
+        if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+            sys.exit("cloud inventory could not write its report; free space on the output device and run it again")
         # Windows can report a closed pipe as an invalid argument on flush.
-        if (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
+        if isinstance(error, ValueError):
+            if not sys.stdout.closed:
+                raise
+        elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        if devnull != sys.stdout.fileno():
-            os.close(devnull)
+        try:
+            fd = sys.stdout.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                if devnull != fd:
+                    os.close(devnull)
+        except (OSError, ValueError):
+            pass
         sys.exit("cloud inventory could not write its report; run it again with an open stdout")
 
 

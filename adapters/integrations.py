@@ -11,6 +11,7 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -133,7 +134,7 @@ def decode(raw):
 
 
 def label(name):
-    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+    if not isinstance(name, str) or len(name) > 128 or not name.isascii():
         return None
     return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
 
@@ -156,7 +157,7 @@ def merge(known, record):
     key = record["id"]
     if key not in known:
         known[key] = record
-    else:
+    elif known[key] != record:
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():
@@ -176,12 +177,14 @@ def collect(rows, project):
     for row in rows:
         require(isinstance(row, dict))
         other += merge(known, project(row))
+        require(len(known) <= MAX_ITEMS)
     return finish(known, other)
 
 
 def app(row):
     require(isinstance(row["id"], str))
-    key, name = label(row["id"]), label(row.get("runtimeName"))
+    key = label(row["id"])
+    name = key if row.get("runtimeName") == row["id"] else label(row.get("runtimeName"))
     if key is None and name is None:
         return None
     require(type(row["enabled"]) is bool and type(row["callable"]) is bool)
@@ -223,7 +226,9 @@ def plugin(name, row):
 def claude_plugins(raw):
     def project(row):
         require(isinstance(row["id"], str))
-        return plugin(row["id"].partition("@")[0], row)
+        name = row["id"]
+        separator = name.find("@", 0, 129)
+        return plugin(name if separator < 0 else name[:separator], row)
 
     return collect(decode(raw), project)
 
@@ -238,89 +243,124 @@ def codex_plugins(result):
         require(isinstance(plugins, list))
         total += len(plugins)
         require(total <= MAX_ROWS)
-    rows = markets[0]["plugins"] if len(markets) == 1 else [
-        row for market in markets for row in market["plugins"]
-    ]
-
     def project(row):
         require(row["installed"] is True and isinstance(row["name"], str))
         return plugin(row["name"], row)
 
-    return collect(rows, project)
+    if len(markets) <= 1:
+        return collect(markets[0]["plugins"] if markets else [], project)
+    known, other = {}, 0
+    for market in markets:
+        for row in market["plugins"]:
+            require(isinstance(row, dict))
+            other += merge(known, project(row))
+            require(len(known) <= MAX_ITEMS)
+    return finish(known, other)
 
 
 def sdks(labels):
     return dict(state="ok", items=[item(name) for name in sorted(set(labels))], other=0)
 
 
-def real_directory(path):
+def real_entry(path, kind):
     try:
-        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        return kind(info.st_mode) and not (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
     except (FileNotFoundError, NotADirectoryError):
         return False
+
+
+def real_directory(path):
+    return real_entry(path, stat.S_ISDIR)
 
 
 def real_file(path):
-    try:
-        return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+    return real_entry(path, stat.S_ISREG)
 
 
 def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
-    seps = os.sep + (os.altsep or "")
-    roots = set()
-    for root in (
-        sysconfig.get_path("purelib"),
-        sysconfig.get_path("platlib"),
-        site.getusersitepackages(),
-        *(site.getsitepackages() or ()), 
-    ):
-        if root and os.path.isabs(root):
-            stripped = root.rstrip(seps)
-            while os.path.basename(stripped) == ".":
-                stripped = os.path.dirname(stripped)
-            roots.add(stripped if os.path.isabs(stripped) else root)
+    roots = {
+        Path(root)
+        for root in (
+            sysconfig.get_path("purelib"),
+            sysconfig.get_path("platlib"),
+            site.getusersitepackages(),
+            *(site.getsitepackages() or ()),
+        )
+        if root and os.path.isabs(root)
+    }
+
+    prefixes = {name.split("_")[0] for name in PYTHON}
+    width = max(map(len, prefixes))
 
     def scan(root):
         try:
             entries = os.scandir(root)
         except (FileNotFoundError, NotADirectoryError):
             return
-        with entries:
+        with entries, suppress(FileNotFoundError, NotADirectoryError):
             for entry in entries:
-                lower = entry.name.lower()
-                if not lower.endswith(".dist-info"):
+                if entry.name[-10:].lower() != ".dist-info":
                     continue
+                head = entry.name[:width].lower()
+                if head.split("-", 1)[0].split("_", 1)[0].split(".", 1)[0] not in prefixes:
+                    continue
+                lower = entry.name.lower()
                 name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_")
+                name = "_".join(filter(None, name.replace("-", "_").replace(".", "_").split("_")))
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         name in PYTHON
                         and "0" <= version[:1] <= "9"
-                        and entry.is_dir(follow_symlinks=False)
+                        and (
+                            real_directory(entry.path)
+                            if WINDOWS
+                            else entry.is_dir(follow_symlinks=False)
+                        )
                     ):
                         yield PYTHON[name]
 
     return sdks(
         label
         for root in roots
-        if not os.path.islink(root)
+        if (real_directory(root) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
+    )
+
+
+def absolute_entry(entry):
+    return os.path.isabs(entry) and (
+        os.path is not ntpath or bool(os.path.splitdrive(entry)[0])
     )
 
 
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-    filtered = os.pathsep.join(filter(os.path.isabs, entries))
-    return filtered or os.pathsep.join(filter(os.path.isabs, os.defpath.split(os.pathsep)))
+    filtered = os.pathsep.join(filter(absolute_entry, entries))
+    filtered = filtered or os.pathsep.join(
+        filter(absolute_entry, dict.fromkeys(os.defpath.split(os.pathsep)))
+    )
+    require(filtered)
+    return filtered
 
 
 def executable(name, path=None):
-    path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
+    if path is None:
+        path = search_path()
+    if not path:
+        return None
+    if WINDOWS:
+        path = next(filter(None, (
+            shutil.which(os.path.join(directory, name + ".exe"), path=path)
+            for directory in path.split(os.pathsep) if os.path.isabs(directory)
+        )), None)
+    else:
+        path = shutil.which(name, path=path)
     if path and os.path.isabs(path):
         if WINDOWS:
             path = os.path.realpath(path)
@@ -338,8 +378,10 @@ def node_sdks(path=None):
     roots = {Path(path).parent for path in (binary, os.path.realpath(binary))}
     if WINDOWS:
         appdata = os.environ.get("APPDATA")
-        if appdata and os.path.isabs(appdata) and real_directory(appdata):
-            roots.add(Path(appdata) / "npm")
+        if appdata and os.path.isabs(appdata):
+            appdata = Path(appdata)
+            if real_directory(appdata):
+                roots.add(appdata / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
     scopes = {}
@@ -378,14 +420,15 @@ def server(child, found):
             frame = decode(raw)
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
+                require("result" not in frame and "error" not in frame)
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
             if "error" in frame:
                 require("result" not in frame and isinstance(frame["error"], dict))
-                if frame["error"].get("code") == -32601:
-                    raise Unsupported()
-                raise MethodFailed()
+                code = frame["error"].get("code")
+                require(type(code) is int)
+                raise Unsupported() if code == -32601 else MethodFailed()
             require(isinstance(frame["result"], dict))
             return frame["result"]
         raise ValueError()
@@ -396,7 +439,7 @@ def server(child, found):
     # Request only installed snapshots. The marketplace listing command can
     # scan remote catalogs even without its option to display available entries.
     for key, method, params, project in (
-        ("codex_apps", "app/installed", {"forceRefresh": True}, lambda r: collect(r["apps"], app)),
+        ("codex_apps", "app/installed", {"forceRefresh": False}, lambda r: collect(r["apps"], app)),
         ("codex_plugins", "plugin/installed", {}, codex_plugins),
     ):
         try:
@@ -423,18 +466,27 @@ def server(child, found):
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
             other += merge(known, mcp(row))
+            require(len(known) <= MAX_ITEMS)
         cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
             return
-        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
+        require(
+            isinstance(cursor, str)
+            and 0 < len(cursor) <= 4096
+            and cursor.isascii()
+            and cursor.isprintable()
+            and " " not in cursor
+            and cursor not in seen
+        )
         seen.add(cursor)
         params["cursor"] = cursor
     raise ValueError()
 
 
 def run_cli(command, cwd, env, deadline, found=None):
-    require(time.monotonic() < deadline)
+    if time.monotonic() >= deadline:
+        raise FutureTimeout()
     child = subprocess.Popen(
         command,
         cwd=cwd,
@@ -486,7 +538,10 @@ def scan(cli, binary, keys, deadline, path=None):
     found, fallback = {}, "failed"
     try:
         # Background services may start without HOME; use the account's own.
-        home = os.environ.get("HOME", os.path.expanduser("~"))
+        home = os.environ.get("HOME")
+        if home is None:
+            with suppress(OSError):
+                home = os.path.expanduser("~")
         if not home or not os.path.isabs(home):
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
@@ -496,24 +551,30 @@ def scan(cli, binary, keys, deadline, path=None):
                 home = pwd.getpwuid(os.getuid()).pw_dir
         require(home and os.path.isabs(home))
         # Relative or empty entries resolve against the scratch directory below.
-        env = {"HOME": home, "PATH": path or search_path()}
+        env = {"HOME": home, "PATH": path if path is not None else search_path()}
         if WINDOWS:
-            env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
-        with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
+            systemroot = os.environ.get("SYSTEMROOT")
+            require(systemroot and os.path.isabs(systemroot))
+            env.update(USERPROFILE=home, SYSTEMROOT=systemroot)
+        scratch = tempfile.TemporaryDirectory(prefix="spool-integrations-")
+        try:
+            cwd = scratch.name
             # Scratch files must not land in the shared system temp directory.
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)
-            command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-            if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
+            command = rb"app-server" if rpc else rb"(plugin(?:\|plugins)?|plugins)"
+            match = re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text)
+            if not match:
                 raise Unsupported()
             if rpc:
                 run_cli([binary, "app-server"], cwd, env, deadline, found)
             else:
-                cmd = [binary, "plugin", "list"]
+                spelling = "plugins" if match.group(1) == b"plugins" else "plugin"
+                cmd = [binary, spelling, "list"]
                 try:
                     raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (FileNotFoundError, FutureTimeout):
+                except (OSError, FutureTimeout):
                     raise
                 except Exception:
                     # Only a failure needs the option list, to tell a CLI without
@@ -525,41 +586,59 @@ def scan(cli, binary, keys, deadline, path=None):
                         raise Unsupported()
                     raise
                 found[keys[0]] = claude_plugins(raw)
+        finally:
+            with suppress(OSError):
+                scratch.cleanup()
+    except FutureTimeout:
+        fallback = "timed_out"
     except Unsupported:
         fallback = "unsupported"
     except FileNotFoundError:
-        fallback = "missing"
+        if not os.path.exists(binary):
+            fallback = "missing"
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass
-    return {key: found.get(key, source(fallback)) for key in keys}
+    return {key: found[key] if key in found else source(fallback) for key in keys}
 
 
 def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
-    path = search_path()
+    try:
+        path = search_path()
+    except ValueError:
+        path = None
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
-        ("node_sdks",): background(lambda: {"node_sdks": node_sdks(path)}),
     }
+    if path is not None:
+        jobs[("node_sdks",)] = background(lambda: {"node_sdks": node_sdks(path)})
+    else:
+        sources["node_sdks"] = source("failed")
     for cli, keys in (
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli, path)
+        try:
+            # An unusable search path fails each CLI without being checked again.
+            require(path is not None)
+            binary = executable(cli, path)
+        except Exception:
+            sources.update({key: source("failed") for key in keys})
+            continue
         if refresh and binary:
             jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
-            for key in keys:
-                sources[key] = source("offline" if binary else "missing")
+            sources.update({key: source("offline" if binary else "missing") for key in keys})
 
     wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():
         try:
             sources.update(job.result(timeout=0))
-        except Exception:
-            sources.update({key: source("failed") for key in keys})
+        except Exception as error:
+            state = "timed_out" if isinstance(error, FutureTimeout) else "failed"
+            sources.update({key: source(state) for key in keys})
     return dict(version=1, observed_at=int(time.time()), refresh=refresh, sources=sources)
 
 
@@ -577,7 +656,7 @@ def main(args):
         hint = (
             "Retry without --refresh to check local SDKs only."
             if args
-            else "Check local environment and retry."
+            else "Check directory permissions and PATH, then run integrations.py again."
         )
         print("Integration inventory unavailable. " + hint, file=sys.stderr)
         return 1

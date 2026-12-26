@@ -35,9 +35,14 @@ SPOOL_VERSION = re.compile(
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio",
            "ollama_llama_server": "Ollama"}
-SERVER_BYTES = re.compile(rb"ollama|omlx|llama-server|mlx_lm|vllm|lm studio|\.lmstudio/", re.I)
 SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)"
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
+SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
+PS_FIELDS = re.compile(rb"\s*(\S+)\s+(\S+)\s+")
+
+
+class ExplainedError(ValueError):
+    pass
 
 
 def optional(fn, *args):
@@ -113,13 +118,17 @@ def mac_available(path):
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
     if not url:
         return None
-    key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
     number, value = ref(), c.c_int64()
-    if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
-        lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
-        lib.CFRelease(number)
-    lib.CFRelease(url)
-    return value.value
+    try:
+        key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
+        converted = False
+        if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
+            converted = lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
+        return value.value if converted else None
+    finally:
+        if number:
+            lib.CFRelease(number)
+        lib.CFRelease(url)
 
 
 def mac_idle():
@@ -138,11 +147,11 @@ def mac_idle():
     iokit.IORegistryEntryCreateCFProperty.restype = ref
     iokit.IORegistryEntryCreateCFProperty.argtypes = [UINT, ref, ref, UINT]
     iokit.IOObjectRelease.argtypes = [UINT]
-    key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
-    service = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"IOHIDSystem"))
-    number = None
+    key = service = number = None
     value = c.c_int64()
     try:
+        key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
+        service = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"IOHIDSystem"))
         if not key or not service:
             raise ValueError
         number = iokit.IORegistryEntryCreateCFProperty(service, key, None, 0)
@@ -173,8 +182,9 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
-    r"serial|uuid|udid|username|user.?name|hostname|computer.?name|registered.?owner|"
-    r"logon|account.?name|product_serial|board_serial|chassis_serial|product_uuid",
+    r"serial|uuid|udid|username|user.?name|host.?name|computer.?name|registered.?owner|"
+    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"logon|account.?name|password|(?:api|private).?key|token|secret|product_serial|board_serial|chassis_serial|product_uuid",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -184,15 +194,18 @@ BLANK = re.compile(
 
 def label(text, limit=80):
     # A name a person knows. Anything that looks private is dropped whole.
-    if text is None:
+    if not isinstance(text, str) or limit < 1:
         return None
-    text = str(text).strip()
-    if len(text.splitlines()) > 1:
+    text = text.strip()
+    if any(separator in text for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
         return None
-    text = " ".join(text.split())
-    if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
+    most = int((limit + 1) // 2)
+    parts = text.split(None, most)
+    if len(parts) > most:
         return None
-    if not text.isprintable():
+    text = " ".join(parts)
+    if (not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text)
+            or not text.isprintable()):
         return None
     return text
 
@@ -210,9 +223,12 @@ def read_label(path):
     return label(optional(Path(path).read_text, "utf-8", "replace"))
 
 
+def text_lines(raw, **kwargs):
+    return io.StringIO(raw, **kwargs) if isinstance(raw, str) else (raw or ())
+
+
 def linux_processor(raw):
-    lines = raw.splitlines() if isinstance(raw, str) else raw or ()
-    for line in lines:
+    for line in text_lines(raw, newline=None):
         key, _, value = line.partition(":")
         if key.strip().lower() in ("model name", "cpu model", "hardware"):
             found = label(value)
@@ -224,8 +240,8 @@ def linux_processor(raw):
 def linux_identity(root=Path("/")):
     # product_name is the model. Serial, UUID and asset tags stay unread.
     model = read_label(root / "sys/class/dmi/id/product_name")
-    vendor = read_label(root / "sys/class/dmi/id/sys_vendor")
-    if vendor and model and vendor.lower() not in model.lower() and vendor.lower() not in (
+    vendor = read_label(root / "sys/class/dmi/id/sys_vendor") if model else None
+    if vendor and vendor.lower() not in model.lower() and vendor.lower() not in (
             "qemu", "bochs", "xen", "innotek gmbh", "vmware, inc.", "microsoft corporation"):
         model = label(vendor + " " + model) or model
     processor = None
@@ -240,8 +256,8 @@ def linux_identity(root=Path("/")):
 def mac_profile(text):
     # Only the lines a person uses to name the Mac. Serial and UUID lines are skipped.
     found = {}
-    for line in (text or "").splitlines():
-        key, _, value = line.partition(":")
+    for match in re.finditer(r"[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+", text or ""):
+        key, _, value = match.group().partition(":")
         key = key.strip()
         if key in ("Model Name", "Chip", "Processor Name"):
             found[key] = label(value)
@@ -253,12 +269,12 @@ def mac_identity(sysctl=None, profile=None):
     model = said.get("Model Name")
     chip = said.get("Chip") or said.get("Processor Name")
     if not chip:
-        chip = label(sysctl("machdep.cpu.brand_string") if sysctl else None)
+        chip = label(optional(sysctl, "machdep.cpu.brand_string") if sysctl else None)
     if chip and chip.lower().startswith("apple "):
         chip = chip[6:].strip() or chip
     if not model:
         # The identifier is not the name a person knows, but it is better than nothing.
-        model = label(sysctl("hw.model") if sysctl else None)
+        model = label(optional(sysctl, "hw.model") if sysctl else None)
     return dict(model=named(model, chip), processor=chip)
 
 
@@ -269,7 +285,7 @@ def windows_identity(read=None):
     bios = r"HARDWARE\DESCRIPTION\System\BIOS"
     cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
     model = value(bios, "SystemProductName")
-    maker = value(bios, "SystemManufacturer")
+    maker = value(bios, "SystemManufacturer") if model else None
     processor = value(cpu, "ProcessorNameString")
     if maker and model and maker.lower() not in model.lower() and maker.lower() not in (
             "microsoft corporation", "o.e.m.", "to be filled by o.e.m."):
@@ -312,23 +328,36 @@ def running():
             timer = threading.Timer(5, ps.kill)
             timer.start()
             for line in ps.stdout:
-                if not SERVER_BYTES.search(line):
+                fields = PS_FIELDS.match(line)
+                if not fields:
+                    continue
+                end = len(line)
+                while end and line[end - 1] in b"\r\n":
+                    end -= 1
+                if not SERVER_BYTES.match(line, fields.end(), end):
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
-                memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
+                command = (text.split(None, 2) + ["", ""])[2]
                 if not SERVER.match(command):
                     continue
                 try:
-                    memory_bytes = int(memory) * 1024
-                    days, sep, clock = clock.rpartition("-")
+                    memory_bytes = int(fields[1].decode("ascii")) * 1024
+                    days, sep, clock = fields[2].rpartition(b"-")
+                    parts = clock.split(b":")
+                    if not all(part.isdigit() for part in parts[:-1]):
+                        raise ValueError
+                    if not re.fullmatch(rb"[0-9]+(?:\.[0-9]+)?", parts[-1]):
+                        raise ValueError
                     seconds = 0
-                    for part in clock.split(":"):
-                        seconds = seconds * 60 + float(part)
+                    for part in parts:
+                        seconds = seconds * 60 + float(part.decode("ascii"))
                     if sep:
-                        seconds += int(days) * 86400
+                        if not days.isdigit():
+                            raise ValueError
+                        seconds += int(days.decode("ascii")) * 86400
                 except (ValueError, OverflowError):
                     continue
-                if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
+                if memory_bytes < 0 or not math.isfinite(seconds * 1000) or seconds < 0:
                     continue
                 yield memory_bytes, seconds, command
     finally:
@@ -360,16 +389,16 @@ def linux_cpu(raw, selected=None):
     if not wanted:
         return None
     work = idle = 0
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
-        parts = line.split()
+    for line in text_lines(raw):
+        if not line.lstrip().startswith("cpu"):
+            break
+        parts = line.split(None, 1)
         if not parts or parts[0] not in wanted:
             continue
-        numbers = list(map(int, parts[1:9]))
+        numbers = list(map(int, parts[1].split(None, 8)[:8])) if len(parts) > 1 else []
         if len(numbers) < 4 or min(numbers) < 0:
             return None
-        wait = numbers[4] if len(numbers) > 4 else 0
-        idle += numbers[3] + wait
+        idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
         wanted.remove(parts[0])
         if not wanted:
@@ -380,10 +409,12 @@ def linux_cpu(raw, selected=None):
 def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
-        parts = line.split()
-        if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
+    for line in text_lines(raw):
+        parts = line.split(None, 1)
+        if len(parts) < 2 or parts[0] not in names:
+            continue
+        parts = [parts[0], *parts[1].split()]
+        if len(parts) > 1 and parts[1].isdigit() and parts[2:] == unit:
             values[parts[0]] = int(parts[1])
             if len(values) == len(names):
                 break
@@ -400,19 +431,22 @@ def linux_memory(raw):
 
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
-    levels = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
-        parts = line.split()
-        if len(parts) >= 2 and parts[1].startswith("avg10="):
-            percentage = optional(float, parts[1][6:])
-            if percentage is not None and 0 <= percentage <= 100:
-                levels[parts[0]] = percentage
-    if levels.get("full", 0) >= 1:
-        return "critical"
-    if levels.get("some", 0) >= 1:
-        return "elevated"
-    return "unknown"
+    some = 0
+    try:
+        for line in text_lines(raw):
+            parts = line.split(None, 2)
+            if len(parts) >= 2 and parts[1].startswith("avg10="):
+                percentage = optional(float, parts[1][6:])
+                if percentage is not None and 0 <= percentage <= 100:
+                    if parts[0] == "some":
+                        some = percentage
+                    if parts[0] == "full" and percentage >= 1:
+                        return "critical"
+    except (OSError, ValueError):
+        # A later read failure does not erase an observed stall.
+        if some < 1:
+            raise
+    return "elevated" if some >= 1 else "unknown"
 
 
 class Linux:
@@ -421,8 +455,9 @@ class Linux:
 
     def __init__(self):
         cpus = optional(lambda: os.sched_getaffinity(0))
-        self.threads = len(cpus) if cpus else os.cpu_count()
-        self.selected = cpus if cpus and len(cpus) < (os.cpu_count() or len(cpus)) else None
+        count = os.cpu_count()
+        self.threads = len(cpus) if cpus else count
+        self.selected = cpus if cpus and (count is None or len(cpus) < count) else None
         self.page = optional(os.sysconf, "SC_PAGE_SIZE")
 
     def snapshot(self):
@@ -433,7 +468,7 @@ class Linux:
     def memory(self):
         values = optional(lambda: linux_memory(proc("meminfo"))) or linux_memory("")
         signal = memory_signal(values["ram_total_bytes"], values["ram_available_bytes"])
-        stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
+        stalls = optional(lambda: linux_stalls(proc("pressure/memory"))) if signal != "critical" else None
         values["memory_pressure"] = strongest(signal, stalls or "unknown")
         return values
 
@@ -441,8 +476,24 @@ class Linux:
         def told(supply, name):
             return optional(lambda: (supply / name).read_text().strip())
         # The battery of a mouse has the scope Device.
-        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
-                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
+        unknown = False
+        try:
+            for supply in self.supplies.iterdir():
+                kind = told(supply, "type")
+                if kind is None:
+                    unknown = True
+                if kind != "Battery" or told(supply, "scope") == "Device":
+                    continue
+                if told(supply, "present") == "0":
+                    continue
+                status = told(supply, "status")
+                if status == "Discharging":
+                    return True
+                if status not in ("Charging", "Full", "Not charging"):
+                    unknown = True
+        except FileNotFoundError:
+            return False
+        return None if unknown else False
 
     def identity(self):
         return linux_identity()
@@ -477,7 +528,7 @@ def mac_memory(total, vm, page_size, swap, level):
 def ask(argv):
     # The reply of a system tool. It sees a fixed environment and gets five seconds.
     return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=5, env=PROBE_ENV).stdout
+                          timeout=5, env=PROBE_ENV, check=True).stdout
 
 
 class Mac:
@@ -540,15 +591,15 @@ class Mac:
     def on_battery(self):
         lib = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
         lib.IOPSGetTimeRemainingEstimate.restype = c.c_double
-        return lib.IOPSGetTimeRemainingEstimate() != -2  # kIOPSTimeRemainingUnlimited
+        remaining = lib.IOPSGetTimeRemainingEstimate()
+        return None if remaining == -1 else remaining != -2  # Unknown, or kIOPSTimeRemainingUnlimited
 
     def idle(self):
         """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
         direct = optional(mac_idle)
         if direct is not None:
             return direct
-        argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
-        said = ask(argv)
+        said = ask(["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"])
         return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
 
 
@@ -579,8 +630,8 @@ def windows_memory(stats, pagefiles):
     total, available, limit, used = (pages(count, stats.page_size) for count in
                                      (stats.physical, stats.available, stats.limit, stats.committed))
     signal = memory_signal(total, available)
-    if limit and used is not None:
-        signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
+    if limit and used is not None and used <= limit:
+        signal = strongest(signal, memory_signal(limit, limit - used))
     # A dynamic commit limit can change during the read. Preserve the
     # remaining observations if the pair is temporarily inconsistent.
     if used is not None and (limit is None or used > limit):
@@ -633,17 +684,18 @@ class Windows:
             return windows_memory(stats, optional(self.pagefiles))
         fallback = MemoryStatus()
         fallback.length = c.sizeof(fallback)
-        if not optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback)):
-            return dict(ram_total_bytes=None, ram_available_bytes=None,
-                        swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
-        return dict(ram_total_bytes=fallback.physical, ram_available_bytes=fallback.available,
-                    swap_total_bytes=None, swap_used_bytes=None,
-                    memory_pressure=memory_signal(fallback.physical, fallback.available))
+        total = available = None
+        if optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback)):
+            total, available = fallback.physical, fallback.available
+        return dict(ram_total_bytes=total, ram_available_bytes=available,
+                    swap_total_bytes=None, swap_used_bytes=None, memory_pressure=memory_signal(total, available))
 
     def on_battery(self):
         status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
-        known = self.kernel.GetSystemPowerStatus(status) and status[0] in (0, 1)
-        return status[0] == 0 if known else None
+        ok = self.kernel.GetSystemPowerStatus(status)
+        if ok and status[1] == 128:  # No system battery.
+            return False
+        return status[0] == 0 if ok and status[0] in (0, 1) else None
 
     def running(self):
         ids, size, handle = (UINT * 16384)(), UINT(), c.c_void_p
@@ -679,16 +731,20 @@ class Windows:
         return shutil._ntuple_diskusage(total.value, total.value - whole.value, available.value)
 
     def identity(self):
-        def read(path, name):
-            key = optional(lambda: winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path))
-            if key is None:
-                return None
-            try:
-                return optional(lambda: winreg.QueryValueEx(key, name)[0])
-            finally:
-                winreg.CloseKey(key)
+        keys = {}
 
-        return windows_identity(read)
+        def read(path, name):
+            if path not in keys:
+                keys[path] = optional(lambda: winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path))
+            key = keys[path]
+            return optional(lambda: winreg.QueryValueEx(key, name)[0]) if key is not None else None
+
+        try:
+            return windows_identity(read)
+        finally:
+            for key in keys.values():
+                if key is not None:
+                    optional(winreg.CloseKey, key)
 
 
 def disk_fields(machine):
@@ -726,7 +782,7 @@ def sample(machine):
     if missing:
         print(f"Compute sampling could not read {' or '.join(missing)}. "
               "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
-        raise ValueError
+        raise ExplainedError
     memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
     if memory.get("memory_pressure") == "unknown":
@@ -775,7 +831,7 @@ def collect(disk_only=False):
         # The fixed reply looks like a failed reading, which invites a retry.
         print(f"Compute sampling does not support the {sys.platform} system. "
               "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
-        raise OSError
+        raise ExplainedError
     try:
         return disk_fields(machine) if disk_only else sample(machine)
     finally:
@@ -790,12 +846,12 @@ def spool():
     if len(raw) > 64 * 1024:
         raise ValueError
     record = json.loads(raw)
-    version = next(
-        place.get("version") for place in record["places"].values()
-        if isinstance(place, dict) and place.get("kind") == "cli"
-    )
-    if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
-        return {"spool": version}
+    for place in record["places"].values():
+        if not isinstance(place, dict) or place.get("kind") != "cli":
+            continue
+        version = place.get("version")
+        if isinstance(version, str) and len(version) <= 64 and SPOOL_VERSION.fullmatch(version):
+            return {"spool": version}
     return {}
 
 
@@ -806,25 +862,37 @@ def main(argv=()):
         elif argv:
             print("Compute sampling does not understand its arguments. "
                   "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
-            raise ValueError
+            raise ExplainedError
         else:
             report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
         status = 0
-    except Exception:
-        print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
+    except Exception as error:
+        if not isinstance(error, ExplainedError):
+            optional(lambda: print(
+                "Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr))
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)
         sys.stdout.flush()
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
-            reason = "the reader closed the pipe"
+            reason = ("the reader closed the pipe. Try again with a reader that stays open "
+                      "until the report is written")
+        elif getattr(error, "errno", None) == errno.EFBIG:
+            reason = "the output file reached its size limit. Choose another output file or raise the file size limit and try again"
         elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = "the output device is full"
+            reason = "the output device is full. Free space on that device and try again"
+        elif getattr(error, "errno", None) == getattr(errno, "EDQUOT", -1):
+            reason = "the output quota is exhausted. Free space within your quota or choose another output destination and try again"
+        elif getattr(error, "errno", None) == errno.EROFS:
+            reason = "the output filesystem is read-only. Choose an output destination on a writable filesystem and try again"
+        elif getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
+            reason = "permission to write the output was denied. Choose a writable output destination and try again"
         else:
-            reason = "the output is not writable"
-        print(f"Compute sampling could not write its report because {reason}.", file=sys.stderr)
+            reason = "the output is not writable. Choose a writable output destination and try again"
+        optional(lambda: print(f"Compute sampling could not write its report because {reason}.",
+                               file=sys.stderr))
         optional(lambda: sys.stdout.close())
         return 1
     return status

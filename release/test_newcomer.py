@@ -72,6 +72,26 @@ class IssueTests(unittest.TestCase):
         calls = self.decide(bad, (3, said), (4, said))
         self.assertEqual(calls, [("PATCH", "issues/4", {"state": "closed", "state_reason": "duplicate"})])
 
+    def test_extra_issue_bodies_are_not_scanned_again(self):
+        bad = newcomer.trouble(results(Fedora={"demo": "no Python"}))
+        state = newcomer.state(bad)
+        line = f"<!-- newcomer {state} -->"
+        rows = [{"number": 3, "body": line, "comments": 0}]
+        rows += [{"number": number, "body": line + "\n" + "x" * 10000, "comments": 0}
+                 for number in (4, 5)]
+        scanned = []
+        real_latest = newcomer.latest
+
+        def counted(said):
+            scanned.append(sum(map(len, said)))
+            return real_latest(said)
+
+        with patch.object(newcomer, "latest", counted):
+            calls = newcomer.decide(bad, newcomer.threads(rows, bad), LINK)
+        self.assertEqual(calls, [("PATCH", "issues/4", {"state": "closed", "state_reason": "duplicate"}),
+                                 ("PATCH", "issues/5", {"state": "closed", "state_reason": "duplicate"})])
+        self.assertEqual(sum(scanned), 3 * len(line))
+
     def test_an_issue_about_something_else_is_left_alone(self):
         other = (2, ["A release failed.", "    <!-- newcomer {} -->"])
         self.assertEqual(self.decide(results(), other), [])
@@ -101,7 +121,36 @@ class IssueTests(unittest.TestCase):
 
         with patch.object(newcomer, "STATE", Counted()):
             self.assertEqual(self.decide(bad, (3, said)), [])
-        self.assertEqual(scanned, len(issue["body"]))
+        self.assertLessEqual(scanned, len(issue["body"]))
+
+    def test_earlier_lines_in_a_comment_are_not_scanned_once_a_state_is_found(self):
+        marker = "<!-- newcomer {} -->"
+        comment = "<!-- newcomer old -->\n" + "x" * 20000 + "\n" + marker
+        scanned = []
+        real_state = newcomer.STATE
+
+        class Counted:
+            def findall(self, text):
+                scanned.append(len(text))
+                return real_state.findall(text)
+
+        with patch.object(newcomer, "STATE", Counted()):
+            self.assertEqual(newcomer.latest([comment]), "{}")
+        self.assertEqual(scanned, [len(marker)])
+
+    def test_plain_lines_after_a_state_need_no_pattern_checks(self):
+        comment = "<!-- newcomer {} -->\n" + "Someone looks into it.\n" * 1000
+        checked = []
+        real_state = newcomer.STATE
+
+        class Counted:
+            def findall(self, text):
+                checked.append(text)
+                return real_state.findall(text)
+
+        with patch.object(newcomer, "STATE", Counted()):
+            self.assertEqual(newcomer.latest([comment]), "{}")
+        self.assertEqual(checked, ["<!-- newcomer {} -->"])
 
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]
@@ -138,6 +187,56 @@ class IssueTests(unittest.TestCase):
         for system in newcomer.SYSTEMS:
             self.assertIn(system, visible)
 
+    def test_a_shared_failure_log_is_written_once_when_failure_sets_differ(self):
+        failing = {
+            system: {"demo": "the same failure log", "install": f"only on {system}"}
+            for system in newcomer.SYSTEMS
+        }
+        visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        self.assertEqual(visible.count("the same failure log"), 1)
+        self.assertEqual(visible.count("The same log as for"), len(newcomer.SYSTEMS) - 1)
+        for system in newcomer.SYSTEMS:
+            self.assertIn(system, visible)
+
+    def test_a_log_shared_by_different_steps_is_only_tailed_once(self):
+        log = "the same failure log"
+        failing = {FEDORA: {"install": log, "demo": log}}
+        with patch.object(newcomer, "tail", wraps=newcomer.tail) as tail:
+            visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        tail.assert_called_once_with(log, 2000)
+        self.assertEqual(visible.count(log), 1)
+        self.assertEqual(visible.count("The same log as for"), 1)
+        for step in failing[FEDORA]:
+            self.assertIn(newcomer.STEPS[step], visible)
+
+    def test_an_empty_log_is_not_referenced_as_shown_above(self):
+        failing = {
+            FEDORA: {"demo": "", "install": "no curl"},
+            DEBIAN: {"demo": "", "install": "no git"},
+        }
+        visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        self.assertNotIn("The same log as for", visible)
+
+    def test_a_shared_blank_log_is_only_tailed_once(self):
+        blank = "\x1b[0m" * 100
+        failing = {
+            system: {"demo": blank, "install": f"only on {system}"}
+            for system in newcomer.SYSTEMS
+        }
+        calls = 0
+        real_tail = newcomer.tail
+
+        def counted(log, most):
+            nonlocal calls
+            if log == blank:
+                calls += 1
+            return real_tail(log, most)
+
+        with patch.object(newcomer, "tail", counted):
+            visible = newcomer.describe(failing, LINK).split("-->\n", 1)[1]
+        self.assertEqual(calls, 1)
+        self.assertNotIn("The same log as for", visible)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category
@@ -151,11 +250,35 @@ class IssueTests(unittest.TestCase):
         self.assertTrue(shown.endswith("last"))
         self.assertLessEqual(len(seen), 100)
 
+    def test_the_start_of_a_long_log_is_not_searched_for_escapes(self):
+        searched = []
+
+        class Counted(str):
+            def rstrip(self, chars=None):
+                return self
+
+            def rfind(self, sub, start=0, end=None):
+                found = super().rfind(sub, start, end)
+                searched.append((len(self) if end is None else end) - (start if found < 0 else found))
+                return found
+
+        shown = newcomer.tail(Counted("x\n" * 5000 + "last"), 100)
+        self.assertTrue(shown.endswith("last"))
+        self.assertLessEqual(sum(searched), 100)
+
     def test_noise_at_the_end_does_not_hide_the_log_or_leak_escape_text(self):
         for noise in ("\x1b[0m" * 100, "\x00" * 100):
             self.assertEqual(newcomer.tail("error\n" + noise, 100), "    error")
         shown = newcomer.tail("x" * 100 + "\x1b[31m" + "y" * 97, 100)
         self.assertEqual(shown, "    " + "x" * 3 + "y" * 97)
+
+    def test_an_escape_with_an_intermediate_byte_leaves_no_text_behind(self):
+        self.assertEqual(newcomer.tail("\x1b(B\x1b[mok", 100), "    ok")
+
+    def test_an_unfinished_color_escape_leaves_no_text_behind(self):
+        for escape in ("\x1b[31", "\x9b31"):
+            with self.subTest(escape=escape):
+                self.assertEqual(newcomer.tail("error" + escape, 100), "    error")
 
     def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
         calls = []
@@ -188,6 +311,48 @@ class IssueTests(unittest.TestCase):
             (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             (folder / "spool-demo.json").write_text(json.dumps(stray), encoding="utf-8")
             self.assertEqual(list(newcomer.received(room)), [row])
+
+    def test_each_result_path_gets_one_check_before_resolution(self):
+        with tempfile.TemporaryDirectory() as room:
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            row = {"system": FEDORA, "failed": {}}
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            checks = []
+            real_lstat, real_exists = Path.lstat, Path.exists
+
+            def lstat(path):
+                checks.append(path)
+                return real_lstat(path)
+
+            def exists(path):
+                checks.append(path)
+                return real_exists(path)
+
+            with patch.object(Path, "lstat", lstat), patch.object(Path, "exists", exists):
+                self.assertEqual(list(newcomer.received(room)), [row])
+            self.assertEqual([path for path in checks if path.name == "result.json"],
+                             [Path(room) / system / "result.json" for system in newcomer.SYSTEMS])
+
+    def test_result_file_types_are_not_checked_again(self):
+        row = {"system": FEDORA, "failed": {}}
+        checks = []
+        real_is_file = Path.is_file
+
+        def is_file(path):
+            checks.append(path)
+            return real_is_file(path)
+
+        with tempfile.TemporaryDirectory() as room:
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            other = Path(room) / DEBIAN
+            other.mkdir()
+            (other / "result.json").mkdir()
+            with patch.object(Path, "is_file", is_file), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(list(newcomer.received(room)), [row])
+        self.assertEqual(checks, [])
 
     def test_a_result_cannot_speak_for_another_system(self):
         row = {"system": FEDORA, "failed": {}}
@@ -252,6 +417,8 @@ class IssueTests(unittest.TestCase):
                 self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+                self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", issue["body"])
+                self.assertIn("Fix the cause above, then run the workflow again.", issue["body"])
 
     def test_a_result_file_that_cannot_be_read_does_not_silence_the_report(self):
         calls, log = [], io.StringIO()
@@ -294,14 +461,14 @@ class IssueTests(unittest.TestCase):
                 folder = Path(room) / row["system"]
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
-            real_is_symlink = Path.is_symlink
+            real_lstat = Path.lstat
 
-            def is_symlink(path):
+            def lstat(path):
                 if path == blocked:
                     raise PermissionError(13, "Permission denied", str(path))
-                return real_is_symlink(path)
+                return real_lstat(path)
 
-            with patch.object(Path, "is_symlink", is_symlink):
+            with patch.object(Path, "lstat", lstat):
                 newcomer.main(["report", room])
             ((route, issue),) = calls
             self.assertEqual(route, "issues")
@@ -336,6 +503,26 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(issue["body"].count("### "), 1)
             self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_a_result_hard_link_cannot_read_another_jobs_file(self):
+        row = {"system": FEDORA, "failed": {}}
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            outside = Path(room) / "other-job.json"
+            outside.write_text(json.dumps(row), encoding="utf-8")
+            folder = Path(room) / "results" / FEDORA
+            folder.mkdir(parents=True)
+            os.link(outside, folder / "result.json")
+            with patch.object(Path, "read_text", side_effect=AssertionError("must not read another job")):
+                self.assertEqual(list(newcomer.received(folder.parent)), [])
+
+    def test_a_result_symlink_cannot_read_another_file_in_its_folder(self):
+        row = {"system": FEDORA, "failed": {"demo": "not a result log"}}
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "spool-demo.json").write_text(json.dumps(row), encoding="utf-8")
+            (folder / "result.json").symlink_to("spool-demo.json")
+            self.assertEqual(list(newcomer.received(room)), [])
+
     def test_a_result_symlink_cannot_read_another_systems_file(self):
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
             folder = Path(room) / FEDORA
@@ -345,6 +532,22 @@ class IssueTests(unittest.TestCase):
             (other / "result.json").write_text(json.dumps({"system": FEDORA, "failed": {}}), encoding="utf-8")
             (folder / "result.json").symlink_to(other / "result.json")
             self.assertEqual(list(newcomer.received(room)), [])
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "needs a named pipe")
+    def test_a_result_that_is_not_a_regular_file_is_not_opened(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            os.mkfifo(folder / "result.json")
+            reads = []
+
+            def read_text(path, *args, **kwargs):
+                reads.append(path)
+                raise OSError("read would block")
+
+            with patch.object(Path, "read_text", read_text):
+                self.assertEqual(list(newcomer.received(room)), [])
+            self.assertEqual(reads, [])
 
     def test_a_result_symlink_loop_does_not_silence_the_report(self):
         calls, log = [], io.StringIO()
@@ -496,6 +699,32 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
 
+    def test_a_thread_keeps_only_its_newest_state(self):
+        marker = "<!-- newcomer {} -->"
+        body = "<!-- newcomer old -->\n" + "x" * 20000
+        comment = body + "\n" + marker
+        issue = {"number": 3, "body": body, "comments": 1}
+        with patch.object(newcomer, "written", return_value=[{"body": comment}]):
+            said = newcomer.thread(issue)
+        self.assertEqual(said, [marker])
+        self.assertEqual(newcomer.latest(said), "{}")
+        self.assertLessEqual(10 * sum(map(len, said)), len(body) + len(comment))
+
+    def test_a_thread_without_a_comment_count_keeps_only_its_newest_state(self):
+        marker = "<!-- newcomer {} -->"
+        issue = {"number": 3, "body": "<!-- newcomer old -->"}
+        comments = [{"body": "Someone looks into it."} for _ in range(1000)]
+        comments.append({"body": marker})
+        with patch.object(newcomer, "written", return_value=comments) as written:
+            said = newcomer.thread(issue)
+        written.assert_called_once_with("issues/3/comments?")
+        self.assertEqual(said, [marker])
+        self.assertEqual(newcomer.latest(said), "{}")
+        self.assertLessEqual(10 * len(said), len(comments) + 1)
+        with patch.object(newcomer, "written", return_value=[{"body": "No state here."}]):
+            self.assertEqual(newcomer.thread({"number": 4, "body": "Other issue"}),
+                             ["Other issue", "No state here."])
+
     def test_a_completion_comment_is_not_posted_twice(self):
         old = newcomer.state({FEDORA: {"demo": ""}})
         empty = newcomer.state({})
@@ -568,6 +797,23 @@ class IssueTests(unittest.TestCase):
             self.assertEqual(newcomer.written("issues?state=open&direction=asc&"), [])
         self.assertIn(".pull_request == null", seen[0])
 
+    def test_a_failed_github_read_is_retried_but_a_write_is_not(self):
+        error = newcomer.subprocess.CalledProcessError(1, ["gh", "api"], stderr="connection reset")
+        calls = []
+
+        def check_output(argv, **kwargs):
+            calls.append(argv)
+            if len(calls) == 1 or "--method" in argv:
+                raise error
+            return '{"number": 3, "body": "", "comments": 0}\n'
+
+        with patch.object(newcomer.subprocess, "check_output", check_output):
+            self.assertEqual(newcomer.written("issues?"),
+                             [{"number": 3, "body": "", "comments": 0}])
+            with self.assertRaises(newcomer.subprocess.CalledProcessError):
+                newcomer.github("issues/3/comments", "--method", "POST", input="{}")
+        self.assertEqual(len(calls), 3)
+
     def test_report_explains_when_github_run_id_is_missing(self):
         for env in ({}, {"GITHUB_RUN_ID": ""}):
             with self.subTest(env=env), tempfile.TemporaryDirectory() as room, \
@@ -585,6 +831,8 @@ class IssueTests(unittest.TestCase):
                 message = newcomer.main(["report", room])
                 self.assertIn("GITHUB_RUN_ID", message)
                 self.assertIn("digits", message)
+                self.assertIn("Set it to the numeric GitHub Actions run ID", message)
+                self.assertIn("then run report again", message)
 
     def test_report_explains_when_folder_is_not_a_directory(self):
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
@@ -612,6 +860,14 @@ class IssueTests(unittest.TestCase):
                 self.assertIn("Cannot reach GitHub:", message)
                 self.assertIn(str(error), message)
 
+    def test_a_failed_report_says_how_to_retry_with_saved_results(self):
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer, "github", side_effect=RuntimeError("connection reset")):
+            message = newcomer.main(["report", room])
+        self.assertIn("connection reset", message)
+        self.assertIn("Fix the GitHub error above", message)
+        self.assertIn("then run report again with the same result directory", message)
+
     def test_report_explains_when_github_returns_invalid_json(self):
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
                 patch.object(newcomer, "github", return_value="{bad"):
@@ -626,6 +882,121 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(call.call_args.kwargs["stderr"], newcomer.subprocess.PIPE)
         self.assertIn("Cannot reach GitHub:", message)
         self.assertIn("gh: HTTP 403: rate limit exceeded", message)
+
+    def test_github_errors_cannot_issue_workflow_commands(self):
+        text = "\n::error::bad\nx ##[add-mask]secret"
+        errors = (RuntimeError(text),
+                  newcomer.subprocess.CalledProcessError(1, ["gh"], stderr=text))
+        for error in errors:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    patch.object(newcomer, "github", side_effect=error):
+                message = newcomer.main(["report", room])
+            self.assertIn("Cannot reach GitHub:", message)
+            self.assertIn(":\u200b:error:\u200b:bad", message)
+            self.assertIn("##\u200b[add-mask]secret", message)
+            self.assertNotIn("::", message)
+            self.assertNotIn("##[", message)
+
+    def test_report_includes_gh_stderr_when_github_call_times_out(self):
+        error = newcomer.subprocess.TimeoutExpired(["gh", "api"], 60, stderr=b"gh: waiting on rate limit\n")
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer.subprocess, "check_output", side_effect=error):
+            message = newcomer.main(["report", room])
+        self.assertIn("Cannot reach GitHub:", message)
+        self.assertIn("gh: waiting on rate limit", message)
+
+    def test_result_read_errors_cannot_issue_workflow_commands(self):
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(log):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text("{}", encoding="utf-8")
+            with patch.object(Path, "read_text", side_effect=OSError("::error::bad\nx ##[add-mask]secret")):
+                self.assertEqual(list(newcomer.received(room)), [])
+        out = log.getvalue()
+        self.assertIn("Cannot read ", out)
+        self.assertIn(":\u200b:error:\u200b:bad", out)
+        self.assertIn("##\u200b[add-mask]secret", out)
+        self.assertNotIn("::", out)
+        self.assertNotIn("##[", out)
+
+
+class MainTests(unittest.TestCase):
+    def test_plain_output_needs_no_unicode_category_lookups(self):
+        plain = "plain output " * 1000
+        with patch.object(newcomer.unicodedata, "category", wraps=newcomer.unicodedata.category) as category:
+            self.assertEqual(newcomer.visible(plain + "\u202e"), plain)
+        self.assertEqual(category.call_count, 1)
+        category.assert_called_once_with("\u202e")
+
+    def test_command_output_cannot_control_the_log_terminal(self):
+        text = "\x1b]52;c;c2VjcmV0\x07\x1b[31merror\x1b[0m\x08\n::error::bad\n"
+        printed = io.StringIO()
+
+        def run(argv, **options):
+            options["stdout"].write(text.encode("utf-8"))
+            return newcomer.subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(newcomer.subprocess, "run", run), contextlib.redirect_stdout(printed):
+            code, out, log = newcomer.start("spool", "--version")
+        self.assertEqual((code, out), (0, text))
+        self.assertIn(text, log)
+        self.assertEqual(printed.getvalue(), "$ spool --version\nerror\n:\u200b:error:\u200b:bad\n\n\n")
+
+    def test_malformed_inspection_fields_are_reported(self):
+        person = newcomer.Person.__new__(newcomer.Person)
+        person.inside, person.python, person.at = [], sys.executable, {}
+        for reply in ('1', 'null', '{}', '["/spool"]',
+                      '[null, 1, "digest", 493, 2]',
+                      '["/spool", "bad", "digest", 493, 2]',
+                      '["/spool", 1, null, 493, 2]'):
+            with self.subTest(reply=reply), patch.object(newcomer, "need", return_value=reply):
+                with self.assertRaisesRegex(RuntimeError, "Cannot inspect /spool"):
+                    person.look("/spool")
+
+    def test_an_inspected_path_cannot_be_an_attestation_option(self):
+        person = newcomer.Person.__new__(newcomer.Person)
+        person.inside = []
+        with patch.object(newcomer, "start", return_value=(0, "", "")) as start:
+            person.verify("--help")
+        argv = start.call_args.args
+        self.assertEqual(argv[:3], ("gh", "attestation", "verify"))
+        self.assertEqual(argv[3], os.path.abspath("--help"))
+        self.assertIn("--deny-self-hosted-runners", argv)
+
+    def test_try_explains_when_result_json_cannot_be_written(self):
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \
+                patch.object(Path, "write_text", side_effect=OSError("No space left on device")):
+            message = newcomer.main(["try", FEDORA])
+        self.assertIn("Cannot write result.json", message)
+        self.assertIn("No space left on device", message)
+        self.assertIn("Fix the filesystem error", message)
+        self.assertIn("then run try again from a writable directory", message)
+
+    def test_an_interrupted_result_write_keeps_the_file_unchanged(self):
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        root = Path(room.name).resolve()
+        old = root / "result.json"
+        old.write_text("previous result", encoding="utf-8")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(root)
+        real_write_text = Path.write_text
+
+        def interrupted(path, text, *args, **kwargs):
+            real_write_text(path, text[:5], *args, **kwargs)
+            raise OSError("No space left on device")
+
+        with patch.object(newcomer, "need", return_value="v9.8.7"), \
+                patch.object(newcomer, "Person"), patch.object(newcomer, "attempt", return_value={}), \
+                patch.object(Path, "write_text", interrupted):
+            message = newcomer.main(["try", FEDORA])
+        self.assertIn("Cannot write result.json", message)
+        self.assertEqual(old.read_text(encoding="utf-8"), "previous result")
+        self.assertEqual([path.name for path in root.iterdir()], ["result.json"])
 
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
@@ -650,7 +1021,7 @@ class PersonTests(unittest.TestCase):
         for name, says in (("curl", f"cat <<'END'\n{script}\nEND"),
                            ("gh", f"[ $1 = api ] && echo v9.8.7 && exit\n[ -f $3 ] && exit {self.verifies}"),
                            # A container that is this very computer.
-                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) cp ${2#*:} $3 ;; esac"),
+                           ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) if [ $2 = --follow-link ]; then cp ${3#*:} $4; else cp -RP ${2#*:} $3; fi ;; esac"),
                            ("dnf", 'echo "$@" >> ~/packages'), ("sudo", 'echo "$@" >> ~/packages')):
             (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
             (self.tools / name).chmod(0o755)
@@ -683,6 +1054,17 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(self.tried("Alpine on x64"), {})
         self.assertEqual((self.root / "packages").read_text(),
                          "add --no-cache ca-certificates curl git python3\n")
+
+    def test_bullseye_security_sources_are_moved_to_the_archive(self):
+        grep = self.tools / "grep"
+        grep.write_text('#!/bin/sh\n[ "$2" = bullseye ]\n')
+        grep.chmod(0o755)
+        sed = self.tools / "sed"
+        sed.write_text('#!/bin/sh\necho "$@" >> ~/sed-calls\n')
+        sed.chmod(0o755)
+        self.assertEqual(self.tried(FEDORA), {})
+        self.assertIn("s/security.debian.org/archive.debian.org/",
+                      (self.root / "sed-calls").read_text())
 
     def test_a_container_left_running_does_not_block_the_next_try(self):
         containers = set()
@@ -720,6 +1102,14 @@ class PersonTests(unittest.TestCase):
             failed = self.tried()
         self.assertEqual(list(failed), ["result"])
         self.assertIn("No space left on device", failed["result"])
+
+    def test_an_empty_release_tag_stops_the_install(self):
+        with patch.object(newcomer, "need", return_value=""), patch.object(newcomer, "Person") as person:
+            failed = self.tried()
+        person.assert_not_called()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("GitHub returned no tag for the latest release.", failed["result"])
+        self.assertIn("Check that the latest release has a tag", failed["result"])
 
     def test_a_missing_command_is_reported_instead_of_crashing(self):
         with patch.object(newcomer.subprocess, "run",
@@ -811,8 +1201,45 @@ class PersonTests(unittest.TestCase):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])
 
+    def test_a_file_that_cannot_be_copied_out_keeps_the_other_steps(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        real_start = newcomer.start
+
+        def no_copy(*argv, **options):
+            if argv[:2] == ("docker", "cp"):
+                return 1, "", "no space left on device\n"
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", no_copy):
+            failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["version", "origin"])
+        self.assertIn("no space left on device", failed["origin"])
+        self.assertIn("`gh attestation verify` never ran", failed["origin"])
+        self.assertIn("then run try again", failed["origin"])
+
+    def test_a_link_in_a_container_is_not_followed_on_the_host(self):
+        self.installer = ('mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || '
+                          '{ cp "$PROGRAM" ~/real; ln -s ~/real ~/.local/bin/spool; }')
+        links = []
+        real_start = newcomer.start
+
+        def seen(*argv, **options):
+            if argv[:3] == ("gh", "attestation", "verify"):
+                links.append(os.path.islink(argv[3]))
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", seen):
+            self.assertEqual(self.tried(FEDORA), {})
+        self.assertEqual(links, [False])
+
     def test_the_same_bytes_put_there_again_are_a_change(self):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
+        self.assertEqual(list(self.tried()), ["again"])
+
+    def test_a_repeat_install_that_changes_only_permissions_is_a_change(self):
+        self.installer = ('if [ -e ~/.local/bin/spool ]; then chmod 700 ~/.local/bin/spool; '
+                          'else mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool; '
+                          'chmod 755 ~/.local/bin/spool; fi')
         self.assertEqual(list(self.tried()), ["again"])
 
     def test_a_demo_without_a_proven_change_is_named(self):
@@ -878,6 +1305,60 @@ class PersonTests(unittest.TestCase):
         self.assertIn(changed, failed["app"])
 
 
+    def test_a_successful_repeat_install_keeps_its_log_when_inspection_fails(self):
+        self.installer = (
+            'if [ -e ~/.local/bin/spool ]; then echo "repeat install spoke"; fi; '
+            'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        )
+        real_look = newcomer.Person.look
+        reads = {}
+
+        def look(person, program):
+            reads[program] = reads.get(program, 0) + 1
+            if program == person.program and reads[program] == 2:
+                raise RuntimeError("inspection broke")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["again"])
+        self.assertIn("repeat install spoke", failed["again"])
+        self.assertIn("inspection broke", failed["again"])
+        self.assertIn("Fix the inspection error above, then run try again.", failed["again"])
+
+    def test_successful_repeat_inspection_failure_keeps_other_checks(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        self.verifies = 1
+        real_look = newcomer.Person.look
+        reads = {}
+
+        def look(person, program):
+            reads[program] = reads.get(program, 0) + 1
+            if program == person.program and reads[program] == 2:
+                raise RuntimeError("CLI inspection failed")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["version", "origin", "again"])
+        self.assertIn("CLI inspection failed", failed["again"])
+        self.assertEqual(reads, {newcomer.UNIX[2]: 2, newcomer.MAC: 2})
+
+    def test_app_install_inspection_failure_keeps_other_checks(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        self.verifies = 1
+        real_look = newcomer.Person.look
+
+        def look(person, program):
+            if program == person.app:
+                raise RuntimeError("app inspection failed")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["version", "origin", "app"])
+        self.assertIn("app inspection failed", failed["app"])
+
     def test_failed_repeat_inspection_keeps_install_logs_and_other_failures(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         self.verifies = 1
@@ -909,6 +1390,36 @@ class PersonTests(unittest.TestCase):
 
 
 class LookTests(unittest.TestCase):
+    def test_denied_metadata_access_is_not_reported_as_a_missing_file(self):
+        out = io.StringIO()
+        with patch.object(os, "stat", side_effect=PermissionError("Permission denied")), \
+                patch.object(sys, "argv", ["look", "/spool"]), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(PermissionError, "Permission denied"):
+                exec(newcomer.LOOK, {})
+        self.assertEqual(out.getvalue(), "")
+
+    def test_each_inspection_reads_file_metadata_once(self):
+        with tempfile.TemporaryDirectory() as room:
+            program = Path(room) / "spool"
+            program.write_bytes(b"installed")
+            for path in (program, Path(room), Path(room) / "missing"):
+                with self.subTest(path=path):
+                    out = io.StringIO()
+                    with patch.object(os, "stat", wraps=os.stat) as reads, \
+                            patch.object(sys, "argv", ["look", str(path)]), \
+                            contextlib.redirect_stdout(out):
+                        exec(newcomer.LOOK, {})
+                    self.assertEqual(reads.call_count, 1)
+                    if path == program:
+                        told = json.loads(out.getvalue())
+                        meta = program.stat()
+                        self.assertEqual(told, [str(program), meta.st_mtime_ns,
+                                                hashlib.sha256(b"installed").hexdigest(),
+                                                meta.st_mode, meta.st_ctime_ns])
+                    else:
+                        self.assertEqual(out.getvalue(), "")
+
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
         data = bytes(11 * 2**16 + 1)
         with tempfile.TemporaryDirectory() as room:
@@ -943,6 +1454,24 @@ class LookTests(unittest.TestCase):
         self.assertEqual(told[2], hashlib.sha256(data).hexdigest())
         self.assertGreater(len(data), 10 * 2**16)
         self.assertEqual([size for size in sizes if not 0 < size <= 2**16], [])
+
+    def test_a_replacement_with_the_same_time_stamp_is_still_a_change(self):
+        def look(path):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["look", str(path)]), contextlib.redirect_stdout(out):
+                exec(newcomer.LOOK, {})
+            return json.loads(out.getvalue())
+
+        with tempfile.TemporaryDirectory() as room:
+            path = Path(room) / "spool"
+            path.write_text("same bytes", encoding="utf-8")
+            stat = path.stat()
+            first = look(path)
+            path.unlink()
+            path.write_text("same bytes", encoding="utf-8")
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            second = look(path)
+        self.assertNotEqual(first, second)
 
 
 class WorkflowTests(unittest.TestCase):

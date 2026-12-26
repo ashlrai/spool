@@ -5,8 +5,9 @@
     python3 -I -S upkeep.py --check --tool codex --tool claude
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
-No model calls, login, app launches, or restarts. See
-docs/integrations.md for the supported managers and update boundaries.
+No model calls or login. Inventory and --check never launch or restart apps.
+--apply may restart an app with a downloaded update; --now allows this while
+it is in use. See docs/integrations.md for supported managers and update boundaries.
 """
 
 from __future__ import annotations
@@ -24,12 +25,13 @@ import platform
 import plistlib
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
-from threading import Lock
+from threading import Lock, Timer
 import time
 import unicodedata
 from urllib.parse import unquote, urlsplit
@@ -154,10 +156,29 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
-        raw = online(read_upto, response, LIMIT)
-        require(len(raw) <= LIMIT, "release_unavailable")
-        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return raw
+        deadline = time.monotonic() + 20
+        raw = bytearray()
+
+        def stop():
+            with suppress(OSError, AttributeError):
+                response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+
+        timer = Timer(max(0, deadline - time.monotonic()), stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            while len(raw) <= LIMIT:
+                require(time.monotonic() < deadline, "release_unavailable")
+                block = online(response.read, LIMIT + 1 - len(raw))
+                require(time.monotonic() < deadline, "release_unavailable")
+                if not block:
+                    break
+                raw += block
+            require(len(raw) <= LIMIT, "release_unavailable")
+            require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
+            return bytes(raw)
+        finally:
+            timer.cancel()
 
 
 def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
@@ -302,6 +323,10 @@ def mac_app(tool):
 def downloaded(install):
     """The newer version that an app's own updater has ready, and since when.
     The app shows "Restart to update" then, and the new one goes in once it ends."""
+    try:
+        installed = number(install.current)
+    except Exception:
+        return None
     bundle = APPS[install.tool][1]
     caches = HOME / "Library/Caches"
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
@@ -315,7 +340,9 @@ def downloaded(install):
         require(
             all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
         )
-        app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
+        urls = [urlsplit(said[key]) for key in ("updateBundleURL", "targetBundleURL")]
+        require(all(url.scheme == "file" and not url.netloc and not url.query and not url.fragment for url in urls))
+        app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
             and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
@@ -323,19 +350,18 @@ def downloaded(install):
             apps.append((app, order, order.parent))
     ready = []
     roots = {}
-    installed = None
-    with suppress(Exception):
-        installed = number(install.current)
     for root in dict.fromkeys(root for _, _, root in apps):
         with suppress(Exception):
-            roots[root] = root.resolve(strict=True)
+            resolved = root.resolve(strict=True)
+            require(resolved == caches.resolve(strict=True) / root.relative_to(caches))
+            roots[root] = resolved
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
             require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
             _, new = bundle_info(app, install.tool)
             newer = number(new)
-            if installed is not None and newer > installed:
+            if newer > installed:
                 ready.append((newer, new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
 
@@ -373,9 +399,13 @@ def path_key(value, platform_name=None):
     value = os.path.normcase(os.path.normpath(value))
     if platform_name is None:
         platform_name = PLATFORM
-    if platform_name != "macos":
-        return value
-    return macos_key(value)
+    return macos_key(value) if platform_name == "macos" else value
+
+
+def young_process(age):
+    # Days are before a dash.
+    hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
+    return "-" not in age and not hours and minutes < 15
 
 
 def quiet(install, cwd, now):
@@ -386,17 +416,21 @@ def quiet(install, cwd, now):
     rows = {}
     children = {}
     seen = {}
+    ages = {}
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
-        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        # Days are before a dash.
-        hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
-        young = "-" not in age and not hours and minutes < 15
+        try:
+            pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+            pid_num, parent_num = int(pid), int(parent)
+            if age not in ages:
+                ages[age] = young_process(age)
+        except ValueError as exc:
+            raise Refusal("process_state_unavailable") from exc
+        young = ages[age]
         own = seen.get(image)
         if own is None:
             norm = path_key(image)
             own = norm == root or norm.startswith(prefix)
             seen[image] = own
-        pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
         rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)
@@ -483,7 +517,8 @@ def npm_install(tool, root, launcher):
         shim = bounded(launcher).decode("utf-8").replace("\\", "/")
         require(f"node_modules/{package}/{suffix}" in shim)
     meta = decode(bounded(base / "package.json"))
-    require(meta.get("name") == package and meta.get("bin", {}).get(tool) == suffix)
+    bins = meta.get("bin")
+    require(meta.get("name") == package and isinstance(bins, dict) and bins.get(tool) == suffix)
     return Install(tool, version(tool, meta.get("version")), "npm", launcher, root)
 
 
@@ -651,7 +686,8 @@ def release(install, channel, cwd):
     if install.manager == "npm":
         name, suffix = NPM[tool]
         meta = decode(public("registry.npmjs.org", "/" + name.replace("/", "%2f") + "/latest"))
-        require(meta.get("name") == name and meta.get("bin", {}).get(tool) == suffix)
+        bins = meta.get("bin")
+        require(meta.get("name") == name and isinstance(bins, dict) and bins.get(tool) == suffix)
         return version(tool, meta.get("version"))
     token = install.package
     if token is None:
@@ -761,8 +797,9 @@ def ensure_stopped(install, cwd, scan=None):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
     sep = os.sep
-    exact = {path_key(str(path)) for path in (*paths, *roots)}
-    prefixes = tuple(path_key(str(root)).rstrip(sep) + sep for root in roots)
+    roots = [path_key(str(root)) for root in roots]
+    exact = {path_key(str(path)) for path in paths} | set(roots)
+    prefixes = tuple(root.rstrip(sep) + sep for root in roots)
     shipit = path_key(APPS[install.tool][1] + ".ShipIt") if install.app else None
     aliases = {path_key(alias) for alias in aliases}
     images = (scan or process_keys)(cwd)
@@ -774,9 +811,7 @@ def ensure_stopped(install, cwd, scan=None):
             busy = norm in exact or norm.startswith(prefixes)
         else:
             busy = norm.rsplit(sep, 1)[-1] in aliases
-        if shipit and shipit in norm and shipit in norm.split(sep):
-            busy = True
-        require(not busy, "process_running")
+        require(not busy and not (shipit and shipit in norm.split(sep)), "process_running")
 
 
 def npm_command(install, target, cwd):
@@ -796,7 +831,8 @@ def npm_command(install, target, cwd):
         )
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
-    require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
+    bins = meta.get("bin")
+    require(meta.get("name") == "npm" and isinstance(bins, dict) and bins.get("npm") == "bin/npm-cli.js")
     # The npm 11 plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
     require(number(version("npm", meta["version"]))[0] == 11, "unsupported_manager")
@@ -1045,7 +1081,8 @@ def fetch_package(source, output, deadline):
         with output.open("xb") as package:
             while written < length:
                 require(time.monotonic() < deadline, "preflight_timeout")
-                block = online(response.read, min(LIMIT, length - written))
+                block = online(response.read, min(10 * LIMIT, length - written))
+                require(time.monotonic() < deadline, "preflight_timeout")
                 require(block, "release_unavailable")
                 digest.update(block)
                 package.write(block)
@@ -1491,7 +1528,7 @@ def report(state, detail, install=None, target=None, since=None):
         "state": state,
         "detail": detail,
     }
-    return {**row, "since": since} if since else row
+    return {**row, "since": since} if since is not None else row
 
 
 def inspect(tool, args, scan):
@@ -1505,6 +1542,9 @@ def inspect(tool, args, scan):
                 return None, report("missing", "not_found")
             if not install.current:
                 return install, report("manual", "version_not_reported", install)
+            if native_package(install):
+                stage = install.path.parent / (".spool-recovery-" + install.tool)
+                require(not os.path.lexists(stage), "recovery_required")
             ready = downloaded(install) if install.app and install.manager == "app" else None
             if ready:
                 try:
@@ -1516,9 +1556,6 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            if native_package(install):
-                stage = install.path.parent / (".spool-recovery-" + install.tool)
-                require(not os.path.lexists(stage), "recovery_required")
             target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
@@ -1657,7 +1694,7 @@ def parse(argv):
             2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
         )
     if args.expect_current is not None or args.expect_available is not None:
-        if not (args.apply and args.expect_current and args.expect_available):
+        if not (args.apply and args.expect_current is not None and args.expect_available is not None):
             parser.exit(
                 2,
                 "Nothing was updated. Use --expect-current and --expect-available together with --apply. "

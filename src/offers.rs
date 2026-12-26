@@ -110,39 +110,85 @@ impl Panel {
         self.weekly_expires_at.is_some_and(|end| {
             // A near natural reset takes precedence if there is time to
             // use a fresh week before this offer will lapse.
-            let imminent = end.saturating_sub(at) <= FINAL_WINDOW;
             end > at.saturating_add(25)
                 && self.remaining_bps < 10000
-                && (self.remaining_bps == 0 || imminent)
+                && (self.remaining_bps == 0 || end.saturating_sub(at) <= FINAL_WINDOW)
                 && (self.reset_at > at.saturating_add(300) || self.reset_at >= end)
         })
     }
 }
 
-fn marker_age(state: &Path) -> Option<u64> {
-    let marker = fs::symlink_metadata(state.join(OWN)).ok()?;
+#[cfg(unix)]
+fn single_link(m: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.nlink() == 1
+}
+
+#[cfg(not(unix))]
+fn single_link(_: &fs::Metadata) -> bool {
+    true
+}
+
+fn check_file(path: &Path, m: &fs::Metadata, label: &str) -> Result<()> {
+    ensure!(
+        m.file_type().is_file(),
+        "{label} {} is not a regular file; remove it and retry",
+        path.display()
+    );
+    ensure!(
+        single_link(m),
+        "{label} {} has multiple links; remove it and retry",
+        path.display()
+    );
+    Ok(())
+}
+
+fn marker_age_of(marker: &fs::Metadata) -> Option<u64> {
     // The clock can have been set back since.
-    marker.file_type().is_file().then_some(())?;
+    (marker.file_type().is_file() && marker.len() == 0 && single_link(marker)).then_some(())?;
     Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
 }
 
-fn touch(state: &Path) -> Result<()> {
-    if marker_age(state).is_some_and(|ago| ago < 3_600) {
-        return Ok(());
-    }
-    let path = state.join(OWN);
+fn marker_age(state: &Path) -> Option<u64> {
+    marker_age_of(&meta(&state.join(OWN)).ok()??)
+}
+
+fn meta(path: &Path) -> Result<Option<fs::Metadata>> {
+    #[cfg(test)]
+    META_STATS.with(|count| count.set(count.get() + 1));
     match path.symlink_metadata() {
-        Ok(meta) => ensure!(
-            !meta.is_dir(),
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn touch(state: &Path) -> Result<()> {
+    let path = state.join(OWN);
+    if let Some(m) = meta(&path).with_context(|| {
+        format!(
+            "could not check reset marker path {}; check the state directory and retry",
+            path.display()
+        )
+    })? {
+        if marker_age_of(&m).is_some_and(|ago| ago < 3_600) {
+            return Ok(());
+        }
+        ensure!(
+            !m.is_dir(),
             "reset marker path {} is a directory; remove it and retry",
             path.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        );
     }
     #[cfg(test)]
     MARKER_WRITES.with(|count| count.set(count.get() + 1));
-    tempfile::NamedTempFile::new_in(state)?
+    tempfile::NamedTempFile::new_in(state)
+        .with_context(|| {
+            format!(
+                "could not create reset marker in {}; check the state directory and retry",
+                state.display()
+            )
+        })?
         .persist(path)
         .map_err(|err| err.error)?;
     Ok(())
@@ -193,7 +239,11 @@ impl Evidence {
     /// A free reset that is still there to be used, until when, and when it was seen.
     pub(crate) fn free_reset(&self, pool: &str, at: u64) -> Option<Value> {
         let end = self.weekly_expires_at.filter(|end| *end > at)?;
-        (self.matched && self.unspent() && self.pool_sha256 == pool)
+        (self.matched
+            && self.unspent()
+            && self.pool_sha256 == pool
+            && self.fresh(at)
+            && self.reset_at > at)
             .then(|| json!({"use_by":end,"read_at":self.observed_at}))
     }
     fn unspent(&self) -> bool {
@@ -204,8 +254,7 @@ impl Evidence {
     pub(crate) fn hold(&self, group: &str, at: u64) -> Option<u64> {
         let c = self.claim.as_ref()?;
         let end = c.requested_at.saturating_add(90);
-        (group == "claude" && c.requested_at <= at && end > at && c.status != "observed")
-            .then_some(end)
+        (group == "claude" && end > at && c.status != "observed").then_some(end)
     }
     pub(crate) fn deadline(&self, pool: &Pool, id: &str, at: u64) -> Option<u64> {
         if !matches!(id, "claude-week" | "claude-short" | "fable")
@@ -223,10 +272,7 @@ impl Evidence {
             .chain(self.boost_until)
             .filter(|&end| end > at)
             .min()?;
-        if !account(pool) || !same_pool(pool, &self.pool_sha256) {
-            return None;
-        }
-        Some(end)
+        (account(pool) && same_pool(pool, &self.pool_sha256)).then_some(end)
     }
     fn state(&self, at: u64) -> &str {
         if let Some(c) = &self.claim
@@ -245,12 +291,10 @@ impl Evidence {
             Some(end) if end > at => {
                 let live = end > at.saturating_add(25)
                     && (self.reset_at > at.saturating_add(300) || self.reset_at >= end);
-                match self.ready_since {
-                    Some(t) if live && self.observed_at.checked_sub(t).is_some_and(|n| n >= 30) => {
-                        "ready"
-                    }
-                    Some(t) if live && t <= self.observed_at => "confirming",
-                    _ => "available",
+                match self.ready_since.filter(|&t| live && t <= self.observed_at) {
+                    Some(t) if self.observed_at - t >= 30 => "ready",
+                    Some(_) => "confirming",
+                    None => "available",
                 }
             }
             _ if self.boost_until.is_some_and(|t| t > at) => "boost",
@@ -274,6 +318,11 @@ thread_local! {
     static MISSED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WEEK_REPORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DUET_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_DIR_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SWIFT_CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static META_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn update_duet(pool: &Pool, l: &mut Ledger, at: u64, p: &Panel) -> bool {
@@ -302,24 +351,25 @@ fn pool_hash(pool: &Pool) -> Result<String> {
 fn same_pool(pool: &Pool, sha256: &str) -> bool {
     pool_hash(pool).ok().as_deref() == Some(sha256)
 }
-fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64)> {
+fn current_week(pool: &Pool, l: &Ledger, at: u64) -> Option<(u64, u64, u64)> {
     if !account(pool) || l.unavailable.contains(WEEK) {
+        return None;
+    }
+    if at.checked_sub(l.usage.observed_at(WEEK)?)? > 90 {
         return None;
     }
     #[cfg(test)]
     WEEK_REPORTS.with(|count| count.set(count.get() + 1));
     let data = l.usage.report(pool, at);
     let row = &data[WEEK];
-    if !row["error"].is_null()
-        || !row["observed_at"]
-            .as_u64()
-            .is_some_and(|t| at.saturating_sub(t) <= 90 && t <= at)
-    {
+    let observed_at = row["observed_at"].as_u64()?;
+    if !row["error"].is_null() || at.checked_sub(observed_at)? > 90 {
         return None;
     }
     Some((
         row["reset_at"].as_u64()?,
         row["observed_remaining_bps"].as_u64()?,
+        observed_at,
     ))
 }
 fn idle(l: &Ledger) -> bool {
@@ -350,6 +400,16 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
     );
     Ok(())
 }
+fn check_reading(saved: Option<&Evidence>, p: &Panel, at: u64) -> Result<()> {
+    check_panel(p, at)?;
+    // A saved time still in the future means the clock was set back. It
+    // cannot order readings, and is never fresh enough to confirm one.
+    ensure!(
+        saved.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
+        "Claude usage reading is older than the last saved one; take a new reading"
+    );
+    Ok(())
+}
 fn decide(
     pool: &Pool,
     key: &str,
@@ -358,19 +418,14 @@ fn decide(
     at: u64,
     native: bool,
 ) -> Result<(Evidence, bool)> {
-    check_panel(p, at)?;
     let saved = l.claude_offer.as_ref();
-    // A saved time still in the future means the clock was set back. It
-    // cannot order readings, and is never fresh enough to confirm one.
-    ensure!(
-        saved.is_none_or(|e| e.observed_at <= p.observed_at || e.observed_at > at),
-        "Claude usage reading is older than the last saved one; take a new reading"
-    );
+    check_reading(saved, p, at)?;
     let old = saved.filter(|e| e.pool_sha256 == key);
     // `key` is the hash of this pool, made once by the caller.
     let week = current_week(pool, l, at);
-    let coupled = week
-        .is_some_and(|(reset_at, bps)| reset_at == p.reset_at && bps == u64::from(p.remaining_bps));
+    let coupled = week.is_some_and(|(reset_at, bps, _)| {
+        reset_at == p.reset_at && bps == u64::from(p.remaining_bps)
+    });
     let mut claim = saved.and_then(|e| e.claim.clone());
     // A claim made under another pool still spends its offer, but can never
     // restore a balance in this one.
@@ -385,6 +440,7 @@ fn decide(
         && c.status == "submitted"
         && coupled
         && p.observed_at > c.requested_at
+        && week.is_some_and(|(_, _, observed_at)| observed_at > c.requested_at)
         && p.reset_at == c.reset_at
         && p.remaining_bps >= 9500
         && p.remaining_bps > c.prior_bps
@@ -392,24 +448,30 @@ fn decide(
     {
         c.status = "observed".into()
     }
-    let ready_since =
-        if native && coupled && p.due(at) && idle(l) && meter::collected_by(pool, "claude", WEEK) {
-            Some(
-                old.filter(|e| {
-                    e.fresh(at)
-                        && e.matched
-                        && e.source == "macos"
-                        && e.reset_at == p.reset_at
-                        && e.weekly_expires_at == p.weekly_expires_at
-                        && e.remaining_bps == p.remaining_bps
-                })
-                .and_then(|e| e.ready_since)
-                .filter(|&t| t <= p.observed_at)
-                .unwrap_or(p.observed_at),
-            )
-        } else {
-            None
-        };
+    let ready_since = if native
+        && coupled
+        && p.due(at)
+        && p.due(p.observed_at)
+        && idle(l)
+        && meter::collected_by(pool, "claude", WEEK)
+    {
+        Some(
+            old.filter(|e| {
+                e.fresh(at)
+                    && e.matched
+                    && e.source == "macos"
+                    && e.reset_at == p.reset_at
+                    && e.weekly_expires_at == p.weekly_expires_at
+                    && e.holiday_weekly == p.holiday_weekly
+                    && e.remaining_bps == p.remaining_bps
+            })
+            .and_then(|e| e.ready_since.filter(|&t| t <= e.observed_at))
+            .filter(|&t| t <= p.observed_at && p.due(t))
+            .unwrap_or(p.observed_at),
+        )
+    } else {
+        None
+    };
     let duet = coupled && tracks_duet(pool) && p.duet_valid(at) && update_duet(pool, l, at, p);
     Ok((
         Evidence {
@@ -434,26 +496,32 @@ fn decide(
 /// included; compiler, transport and future categories stay unclassified.
 fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
     match (code, signal) {
-        (Some(41), None) => "Claude reader reported missing Accessibility for its launcher.",
-        (Some(42), None) => "Claude reader reported missing Chrome Automation for its launcher.",
-        (Some(43), None) => "Claude reader reported Chrome was not running.",
-        (Some(44), None) => "Claude reader skipped the background read: Chrome was active.",
-        (Some(45), None) => "Claude reader reported no matching usage page.",
-        (Some(46), None) => "Claude reader could not confirm one complete usage panel.",
+        (Some(41), None) => {
+            "Claude reader reported missing Accessibility for its launcher. Allow the launcher in System Settings > Privacy & Security > Accessibility and retry."
+        }
+        (Some(42), None) => {
+            "Claude reader reported missing Chrome Automation for its launcher. Allow the launcher to control Google Chrome in System Settings > Privacy & Security > Automation and retry."
+        }
+        (Some(43), None) => {
+            "Claude reader reported Chrome was not running. Open Google Chrome and retry."
+        }
+        (Some(44), None) => {
+            "Claude reader skipped the background read: Chrome was active. Switch to another app and retry."
+        }
+        (Some(45), None) => {
+            "Claude reader reported no matching usage page. Open the Claude Usage dialog in Chrome and retry."
+        }
+        (Some(46), None) => {
+            "Claude reader could not confirm one complete usage panel. Reload the Claude Usage dialog in Chrome and retry."
+        }
         _ => "No reliable Claude usage reading. The reader did not identify the cause.",
     }
 }
 
 fn swift_reads_only(args: &[&str]) -> bool {
+    #[cfg(test)]
+    SWIFT_CLASSIFICATIONS.with(|count| count.set(count.get() + 1));
     args == ["--reload"] || args == ["--open", "--reload"] || args == ["--behind", "--reload"]
-}
-
-fn swift_failure(args: &[&str], code: Option<i32>, signal: Option<i32>) -> &'static str {
-    if swift_reads_only(args) {
-        claude_read_failure(code, signal)
-    } else {
-        "Open the Claude Usage dialog in Chrome and check Accessibility access"
-    }
 }
 
 /// A fixed reason from the reader itself, not the result of another launcher probe.
@@ -469,11 +537,10 @@ impl std::fmt::Display for ClaudeReadFailure {
 impl std::error::Error for ClaudeReadFailure {}
 
 fn swift_error(args: &[&str], code: Option<i32>, signal: Option<i32>) -> anyhow::Error {
-    let why = swift_failure(args, code, signal);
     if swift_reads_only(args) {
-        ClaudeReadFailure(why).into()
+        ClaudeReadFailure(claude_read_failure(code, signal)).into()
     } else {
-        anyhow::anyhow!("{why}")
+        anyhow::anyhow!("Open the Claude Usage dialog in Chrome and check Accessibility access")
     }
 }
 
@@ -525,14 +592,14 @@ fn panel(options: &Options) -> Result<Panel> {
     transport::object(&result.stdout).context("invalid offer reading")
 }
 fn capture(input: impl Read) -> Result<Panel> {
-    let mut bytes = vec![];
+    let mut bytes = Vec::with_capacity(8193);
     input
         .take(8193)
         .read_to_end(&mut bytes)
-        .context("browser reader output could not be read; run it again")?;
+        .map_err(|_| anyhow::anyhow!("browser reader output could not be read; run it again"))?;
     ensure!(
         bytes.len() <= 8192,
-        "browser reader output exceeds 8192 bytes"
+        "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
     );
     ensure!(
         !bytes.trim_ascii().is_empty(),
@@ -558,6 +625,13 @@ fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
         }
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
+    } else if (p.duet.len() == 2
+        || p.duet
+            .values()
+            .any(|r| r.remaining_bps > 10_000 || r.reset_at <= e.observed_at))
+        && !p.duet_valid(e.observed_at)
+    {
+        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     } else {
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     }
@@ -604,6 +678,17 @@ fn reserve(
     e: &mut Evidence,
     at: u64,
 ) -> Result<Option<u64>> {
+    reserve_with(ledger, state, p, e, at, meta)
+}
+
+fn reserve_with(
+    ledger: &Ledger,
+    state: &Path,
+    p: &Panel,
+    e: &mut Evidence,
+    at: u64,
+    stat: impl Fn(&Path) -> Result<Option<fs::Metadata>>,
+) -> Result<Option<u64>> {
     let Some(end) = p.weekly_expires_at else {
         return Ok(None);
     };
@@ -624,68 +709,117 @@ fn reserve(
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
-    match dir.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
+    if let Some(m) = stat(dir).with_context(|| {
+        format!(
+            "could not check offer receipt directory {}; check the state directory and retry",
+            dir.display()
+        )
+    })? {
+        ensure!(
+            m.is_dir(),
             "offer receipt path {} is not a real directory; remove or replace it and retry",
             dir.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(dir)?,
-        Err(err) => return Err(err.into()),
+        );
+    } else {
+        fs::create_dir_all(dir).with_context(|| {
+            format!(
+                "could not create offer receipt directory {}; check the state directory and retry",
+                dir.display()
+            )
+        })?;
     }
-    let old = match path.symlink_metadata() {
-        Ok(_) => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => return Err(err.into()),
-    };
-    if old {
+    let old = stat(&path).with_context(|| {
+        format!(
+            "could not check offer receipt path {}; check the state directory and retry",
+            path.display()
+        )
+    })?;
+    if let Some(m) = &old {
+        check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
     } else {
         save(&path, &claim)?;
+        prune(dir, at);
     }
-    prune(dir, at);
     e.claim = Some(claim);
-    Ok((!old).then_some(end))
+    Ok(old.is_none().then_some(end))
+}
+
+fn prune_single_link(metadata: impl FnOnce() -> std::io::Result<fs::Metadata>) -> bool {
+    !cfg!(unix) || metadata().is_ok_and(|m| single_link(&m))
 }
 
 fn prune(dir: &Path, at: u64) {
+    #[cfg(test)]
+    RECEIPT_SCANS.with(|count| count.set(count.get() + 1));
+    let Some(cutoff) = at.checked_sub(86_400) else {
+        return;
+    };
+    #[cfg(test)]
+    RECEIPT_DIR_STATS.with(|count| count.set(count.get() + 1));
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return;
     }
+    let cutoff = cutoff.to_string();
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let Some(end) = entry
+        if !entry
             .file_name()
             .to_str()
             .and_then(|name| name.strip_prefix("claude-week-"))
             .and_then(|rest| rest.strip_suffix(".json"))
-            .and_then(|digits| {
-                digits
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|end| end.to_string() == digits)
+            .is_some_and(|digits| {
+                !digits.is_empty()
+                    && digits.len() <= 20
+                    && (digits.len() == 1 || !digits.starts_with('0'))
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && (digits.len() < cutoff.len()
+                        || (digits.len() == cutoff.len() && digits <= cutoff.as_str()))
             })
-        else {
+        {
             continue;
-        };
-        if at.saturating_sub(end) >= 86_400 && entry.file_type().is_ok_and(|t| t.is_file()) {
+        }
+        if entry.file_type().is_ok_and(|t| t.is_file()) && prune_single_link(|| entry.metadata()) {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
+fn create_state(state: &Path) -> Result<()> {
+    if let Some(m) = meta(state).with_context(|| {
+        format!(
+            "could not check state directory {}; check the state path and retry",
+            state.display()
+        )
+    })? {
+        ensure!(
+            !m.file_type().is_symlink(),
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        );
+        if m.is_dir() {
+            return Ok(());
+        }
+    }
+    fs::create_dir_all(state).with_context(|| {
+        format!(
+            "could not create state directory {}; check the state path and retry",
+            state.display()
+        )
+    })
+}
+
 fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
     let path = state.join("offers.lock");
-    match path.symlink_metadata() {
-        Ok(meta) => ensure!(
-            meta.file_type().is_file(),
-            "offer lock path {} is not a regular file; remove it and retry",
+    if let Some(m) = meta(&path).with_context(|| {
+        format!(
+            "could not check offer lock path {}; check the state directory and retry",
             path.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        )
+    })? {
+        check_file(&path, &m, "offer lock path")?;
     }
     Ok(path)
 }
@@ -715,6 +849,21 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         !options.redeem_free || (options.refresh && options.all_in),
         "free weekly reset requires a native refresh with --all-in"
     );
+    if !options.refresh
+        && !options.capture
+        && let Some(m) = meta(state)?
+    {
+        ensure!(
+            !m.file_type().is_symlink(),
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        );
+        ensure!(
+            m.is_dir(),
+            "state path {} is not a directory; remove or replace it and retry",
+            state.display()
+        );
+    }
     let supported = account(pool);
     if options.refresh {
         ensure!(supported, "Track the Claude weekly subscription first");
@@ -723,55 +872,67 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
         );
     }
-    let key = pool_hash(pool)?;
-    if let Some(pin) = options.pool_sha256.as_deref() {
+    let redeem = cfg!(target_os = "macos") && options.redeem_free;
+    let mut updated = false;
+    let native = if options.refresh {
+        create_state(state)?;
+        let lock_path = offer_lock_path(state)?;
+        let guard = lock(&lock_path).context("offer check in progress")?;
+        if redeem {
+            touch(state)?;
+        }
+        let parsed = panel(&options);
+        if let Err(error) = &parsed
+            && tracks_duet(pool)
+        {
+            let why = missed_reason(error, crate::browser::access::obstacle);
+            record_missed(state, now(), why)?;
+        }
+        let parsed = parsed?;
+        check_panel(&parsed, now())?;
+        updated = meter::claude(pool, state)?;
         ensure!(
-            pin == key,
+            updated || !options.redeem_free,
+            "confirm a current Claude Code balance before a reset"
+        );
+        Some((parsed, guard))
+    } else {
+        None
+    };
+    let key = if let Some(pin) = options.pool_sha256.as_deref() {
+        ensure!(
+            pin.len() == 64 && pin == pool_hash(pool)?,
             "pool changed since this browser reading started; review the pool and take a new reading"
         );
         ensure!(supported, "Track the Claude weekly subscription first");
-    }
+        pin.to_owned()
+    } else {
+        pool_hash(pool)?
+    };
     let evidence = if options.refresh || options.capture {
-        let redeem = cfg!(target_os = "macos") && options.redeem_free;
         let mut saved = None;
-        let mut updated = false;
-        let (p, _guard) = if options.capture {
+        let (p, _guard) = if let Some(reading) = native {
+            reading
+        } else {
             let p = capture(input)?;
             check_panel(&p, now())?;
-            fs::create_dir_all(state)?;
+            create_state(state)?;
             let lock_path = offer_lock_path(state)?;
             let guard = lock(&lock_path).context("offer check in progress")?;
             (p, guard)
-        } else {
-            fs::create_dir_all(state)?;
-            let lock_path = offer_lock_path(state)?;
-            let guard = lock(&lock_path).context("offer check in progress")?;
-            if redeem {
-                touch(state)?;
-            }
-            let parsed = panel(&options);
-            if let Err(error) = &parsed
-                && tracks_duet(pool)
-            {
-                let why = missed_reason(error, crate::browser::access::obstacle);
-                record_missed(state, now(), why)?;
-            }
-            let parsed = parsed?;
-            check_panel(&parsed, now())?;
-            updated = meter::claude(pool, state)?;
-            ensure!(
-                updated || !options.redeem_free,
-                "confirm a current Claude Code balance before a reset"
-            );
-            (parsed, guard)
         };
         let mut requested = None;
         if !redeem {
             let mut ledger = Ledger::load(state)?;
             let at = now();
+            check_reading(ledger.claude_offer.as_ref(), &p, at)?;
             if let Some(prev) = ledger.claude_offer.as_ref()
                 && same_panel(prev, &key, &p, options.refresh)
-                && !(prev.duet && tracks_duet(pool) && p.duet_valid(at))
+                && !prev.duet
+                && (!tracks_duet(pool)
+                    || same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, true))
+                    || (!prev.matched
+                        && same_missed(ledger.claude_page.as_ref(), at, unread(&p, prev, false))))
             {
                 let prev = prev.clone();
                 let (observed, current) = decide(pool, &key, &mut ledger, &p, at, options.refresh)?;

@@ -22,10 +22,6 @@ use std::{
 
 pub(super) type Numbers = [u8; 4];
 
-fn wide([a, b, c, d]: Numbers) -> [u64; 4] {
-    [a.into(), b.into(), c.into(), d.into()]
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rule {
     Alias,
@@ -73,20 +69,143 @@ impl Rule {
     }
 
     fn covers(self, values: Numbers) -> bool {
-        let mut pairs = values.into_iter().zip(self.range());
-        pairs.all(|(value, most)| (1..=most).contains(&value))
+        values
+            .into_iter()
+            .zip(self.range())
+            .all(|(value, most)| (1..=most).contains(&value))
     }
 
-    /// Every input in the range, until one is what `stop` looks for.
+    /// Every candidate input in the range, until one is what `stop` looks for.
     #[cfg(test)]
     fn inputs(self, mut stop: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
-        let [a, b, c, d] = self.range();
-        for a in 1..=a {
-            for b in 1..=b {
-                for c in 1..=c {
-                    for d in 1..=d {
-                        if stop([a, b, c, d]) {
-                            return Some([a, b, c, d]);
+        let [ma, mb, mc, md] = self.range();
+        let mut try_one = |values: Numbers| stop(values).then_some(values);
+        match self {
+            Alias => {
+                for a in 1..=ma {
+                    for b in (a + 1)..=mb {
+                        for c in a..=mc {
+                            let used = u16::from(a) * u16::from(c / a);
+                            let start = u16::from((c + 1).max(b));
+                            let rem = (start + 1 - used) % u16::from(b);
+                            let first = start + (u16::from(b) - rem) % u16::from(b);
+                            for s in (first..=u16::from(md)).step_by(usize::from(b)) {
+                                if let Some(v) = try_one([a, b, c, s as u8]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Busy => {
+                for b in 2..=mb {
+                    for a in (b + 1)..=ma {
+                        for c in (2 * a)..=mc {
+                            for s in (2 * c)..=md {
+                                if let Some(v) = try_one([a, b, c, s]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Checks => {
+                let [ma, mb, mc, md] = [ma, mb, mc, md].map(u16::from);
+                for x in 1..=(ma / 3) {
+                    let a = 3 * x;
+                    for b in 1..=mb {
+                        let lo = (x - 1) * b + 1;
+                        let hi = (x * b).min(a);
+                        let d2_lo = (2 * x - 1) * b + 1;
+                        let d2_hi = (2 * x * b).min(a).min(md);
+                        for c in lo..=hi.min(mc) {
+                            for d in (lo..=hi.min(md)).chain(d2_lo..=d2_hi) {
+                                if d != c
+                                    && let Some(v) = try_one([a as u8, b as u8, c as u8, d as u8])
+                                {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Grant => {
+                for b in 2..=mb {
+                    for a in (b + 1)..=ma {
+                        for c in ((2 * a - 1)..=mc).step_by(usize::from(a)) {
+                            for s in (c + 1)..=md {
+                                if let Some(v) = try_one([a, b, c, s]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Pause => {
+                for b in 2..=mb {
+                    for d in ((2 * b)..=md).step_by(usize::from(b)) {
+                        let max_c = (299 / u16::from(d / b)).min(u16::from(mc)) as u8;
+                        for a in ((b + 1)..=d.min(ma)).step_by(usize::from(b)) {
+                            for c in 1..=max_c {
+                                if let Some(v) = try_one([a, b, c, d]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Tie => {
+                for a in 1..=ma {
+                    for b in (a + 1)..=mb {
+                        for c in a..=mc {
+                            let x = u16::from(c / a);
+                            let lo = (x * u16::from(b)).max(u16::from(c) + 1);
+                            let hi = ((x + 1) * u16::from(b) - 1).min(u16::from(md));
+                            for s in lo..=hi {
+                                if let Some(v) = try_one([a, b, c, s as u8]) {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Turn => {
+                for c in 1..=mc {
+                    for d in 1..=md {
+                        let [cu, du] = [c, d].map(u64::from);
+                        let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
+                        let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
+                        for b in 1..=mb {
+                            let qb = q * u64::from(b);
+                            if !qb.is_multiple_of(p) {
+                                let a = qb / p;
+                                if a > u64::from(b)
+                                    && a <= u64::from(ma)
+                                    && let Some(v) = try_one([a as u8, b, c, d])
+                                {
+                                    return Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Weekly => {
+                for b in 1..=mb {
+                    for a in (b + 1)..=ma {
+                        for c in a..=mc {
+                            let first = (c + 1) + (c + 1) % 2;
+                            for s in (first..=md).step_by(2) {
+                                if let Some(v) = try_one([a, b, c, s]) {
+                                    return Some(v);
+                                }
+                            }
                         }
                     }
                 }
@@ -172,9 +291,11 @@ impl<'de> Deserialize<'de> for Evidence {
 
             fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Evidence, M::Error> {
                 Evidence::deserialize(MapAccessDeserializer::new(map))
+                    .map_err(|_| serde::de::Error::custom("invalid evidence object"))
             }
         }
         from.deserialize_map(Object)
+            .map_err(|_| serde::de::Error::custom("invalid evidence object"))
     }
 }
 
@@ -193,9 +314,12 @@ impl Challenge {
         const TEXT: [(&str, &str); 8] = [
             ("Shared limit · A gets ", ""),
             ("Busy slot · ", "-unit gap"),
-            ("Changed file · ", " checks run"),
+            ("Changed file · ", " checks run for file c alone"),
             ("Expiring credit · B loses ", ""),
-            ("Paused account · A waits ", " min longer"),
+            (
+                "Paused account · A waits ",
+                " min after the first units return",
+            ),
             ("Deadline tie · B loses ", ""),
             ("Slower worker · ", " min more a try"),
             ("Weekly plan · B gets ", ""),
@@ -219,17 +343,14 @@ impl Challenge {
     }
 
     fn change(self) -> &'static str {
-        const TEXT: [&str; 8] = [
-            "Add one shared unit",
-            "Occupy B's only slot",
-            "Change a second file",
-            "Add one credit unit for A",
-            "Add one shared unit",
-            "Delay B's credit expiry by one second",
-            "Add one minute to each try of A",
-            "Add one shared unit",
-        ];
-        TEXT[self.rule as usize]
+        match self.rule {
+            Alias | Pause | Weekly => "Add one shared unit",
+            Busy => "Occupy B's only slot",
+            Checks => "Change a second file",
+            Grant => "Add one credit unit for A",
+            Tie => "Delay B's credit expiry by one second",
+            Turn => "Add one minute to each try of A",
+        }
     }
 
     fn counts(self) -> [String; 2] {
@@ -242,10 +363,10 @@ impl Challenge {
         names.map(Into::into)
     }
 
-    fn letters(self) -> [&'static str; 4] {
+    fn letters(self) -> (&'static str, &'static str) {
         match self.rule {
-            Checks | Turn => ["a", "b", "c", "d"],
-            _ => ["a", "b", "c", "s"],
+            Checks | Turn => ("a,b,c,d", "a, b, c, d"),
+            _ => ("a,b,c,s", "a, b, c, s"),
         }
     }
 
@@ -255,7 +376,9 @@ impl Challenge {
         let minutes = if n == 1 { "minute" } else { "minutes" };
         let rule = match self.rule {
             Alias => format!(
-                "A is cheaper than B (a < b). A spends first, making exactly {n} {calls} from c. \
+                "A inherits the shared limit and names it again. Each call spends shared units only once. \
+                 A is cheaper than B (a < b). A spends first and makes as many whole calls as c allows. \
+                 That must be exactly {n} {calls} from c. \
                  B makes at least one call with the remaining shared units. Adding one unit to \
                  s must enable exactly one more B call while leaving A unchanged."
             ),
@@ -263,31 +386,34 @@ impl Challenge {
                 "B costs at least two units. A costs exactly {n} more than B. Set c to cover \
                  at least two A calls and s to cover at least twice c. A week's worth of units \
                  divided by 168 hours rounds up to one unit. The hourly budget rises to the \
-                 cheapest available call. Only B can run until its slot is occupied, then only A."
+                 cheapest available call: b while B is available and a while B is busy. \
+                 Only B can run until its only slot is occupied, then only A."
             ),
             Grant => format!(
-                "A costs more than B and B costs at least two units. A spends first from c \
-                 expiring credits. B uses the remaining shared units. Increasing c by one must \
+                "A costs more than B (a > b) and B costs at least two units (b >= 2). A spends first from c \
+                 expiring credits, making as many whole calls as c allows. This credit does not add to the shared balance. \
+                 B uses the remaining shared units. Increasing c by one must \
                  give A one more call and cost B exactly {n} calls. Both still run at least once."
             ),
             Tie => format!(
                 "A costs less than B (a < b). Both must be able to afford the same whole number of calls \
                  individually (floor(c/a) = floor(s/b)). B has an extra credit expiring at the \
-                 common deadline so B goes first. If this credit expires one second later, A \
-                 goes first. B must lose exactly {n} {calls} in the second scenario."
+                 common deadline so B goes first. This credit does not add to the shared balance. \
+                 If it expires one second later, A goes first. B must lose exactly {n} {calls} in the second scenario."
             ),
             Weekly => format!(
                 "A costs more than B (a > b). Choose an even s. Access ends in two hours, so the hourly \
-                 budget is half of s rounded up, but at least b. A goes first and spends as many of its c \
-                 units as possible within this budget. B gets exactly {n} {calls} from what is left. \
+                 budget is half of s rounded up, but at least b. A goes first and makes as many whole calls \
+                 as its c units allow within this budget. B gets exactly {n} {calls} from what is left. \
                  Adding one unit to s must enable exactly one more B call while leaving A unchanged."
             ),
             Checks => {
                 return format!(
                     "A project has files 1 to a (a is 1 to 150). File k imports file k+b, if there is \
                      one (b is 1 to 4). Each file has one check. It runs when that file changed or \
-                     any file that it leads to, over any number of imports. Files c and d are two \
-                     different ones (each 1 to a). Changing only file c must run exactly {n} checks, \
+                     any file that it leads to, over any number of imports. A check runs only once \
+                     even if it leads to both changed files. Files c and d are two different ones \
+                     (each 1 to a). Changing only file c must run exactly {n} checks, \
                      and changing file d as well must run exactly {n} more and leave exactly {n} \
                      that do not run."
                 );
@@ -299,6 +425,7 @@ impl Challenge {
                      five hours later. A call of A costs a units (1 to 32) and a call of B costs b \
                      units (2 to 8), with b < a <= s. B starts a call at minute 0 and another every \
                      c minutes (1 to 149). These calls use up all s units, so s is a multiple of b. \
+                     With one extra unit, B makes the same calls and leaves one unit unused. \
                      The next call of B, at minute c*s/b, comes before minute 300 and is refused. \
                      B then stops, and A waits for enough units for one call. A must be able to \
                      start exactly {n} {minutes} after the first units come back, and one more unit \
@@ -321,40 +448,51 @@ impl Challenge {
             }
         };
         format!(
-            "Writers A and B cost a and b units per whole call (each 1 to 8). A can spend up to c \
+            "Writers A and B cost a and b units per whole call (each 1 to 8). Initially, A can spend up to c \
              units (a to 32). Both draw from the same balance s (c < s <= 64 and s >= b). {rule}"
         )
     }
 
     pub(super) fn goal(self) -> String {
+        self.goal_with(&self.conditions())
+    }
+
+    fn goal_with(self, conditions: &str) -> String {
         format!(
             "Replace the empty fixture with a JSON array [{}] of four unsigned integers only. {}",
-            self.letters().join(","),
-            self.conditions()
+            self.letters().0,
+            conditions
         )
     }
 
     pub(super) fn prompt(self) -> String {
-        let template = json!({"version":1, "challenge":self.id(), "values":[null,null,null,null]});
+        self.prompt_with(&self.conditions())
+    }
+
+    fn prompt_with(self, conditions: &str) -> String {
+        let name = self.rule.name();
+        let n = self.n;
         format!(
             "Find one example for Spool's {} test.\n\n{}\n\n\
              Return only the JSON object below with the four nulls replaced by \
-             the integers {} in that order. Omit Markdown and commentary.\n{template}",
+             the integers {} in that order. Omit Markdown and commentary.\n\
+             {{\"challenge\":\"{name}-{n}\",\"values\":[null,null,null,null],\"version\":1}}",
             match self.rule {
                 Checks => "changed file",
                 Pause => "paused account",
                 Turn => "next worker",
                 _ => "hourly allocation",
             },
-            self.conditions(),
-            self.letters().join(", ")
+            conditions,
+            self.letters().1
         )
     }
 
     pub(super) fn summary(self, covered: bool) -> Value {
+        let conditions = self.conditions();
         json!({
             "id":self.id(), "title":self.title(), "description":self.description(),
-            "goal":self.goal(), "prompt":self.prompt(),
+            "goal":self.goal_with(&conditions), "prompt":self.prompt_with(&conditions),
             "status":if covered { "covered" } else { "open" },
         })
     }
@@ -364,7 +502,10 @@ impl Rule {
     /// Closed-form results before and after the change, for all numbers in the
     /// range that fit the setting. They share no code with the engine.
     fn outcome(self, values: Numbers) -> Option<[[u64; 2]; 2]> {
-        let [a, b, c, d] = wide(values);
+        if !self.covers(values) {
+            return None;
+        }
+        let [a, b, c, d] = values.map(u64::from);
         match self {
             Checks => {
                 if c > a || d > a || c == d {
@@ -440,45 +581,50 @@ impl Rule {
     fn expected(self, values: Numbers) -> Option<(u64, [[u64; 2]; 2])> {
         let both = self.outcome(values)?;
         let [[x, y], [p, q]] = both;
-        let [a, b, c, _] = wide(values);
+        let [a, b, c, _] = values.map(u64::from);
         let (n, meets) = match self {
             Alias => (x, y > 0 && p == x && q == y + 1),
             Busy => (a - b, true),
             Checks => (x, p == 2 * x && q == x),
             Grant => (y - q, p == x + 1 && q > 0),
             Pause => (x - y, x == p + c),
-            Tie => (y - q, true),
+            Tie => (y - q, y > q),
             Turn => (a - b, [x, p] == [1, 0]),
             // Reject the boundary if the extra unit goes to A instead.
-            Weekly => (y, p == x && q == y + 1),
+            Weekly => (y, y > 0 && p == x && q == y + 1),
         };
         meets.then_some((n, both))
     }
 
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
-        let [a, b, ..] = wide(values);
-        let checks = (self == Checks).then(|| runs(values));
-        let pauses = (self == Pause).then(|| starts(values)).transpose()?;
-        let turns = (self == Turn).then(|| job(values)).transpose()?;
-        let mut units = [None; 2];
+        let [a, b, ..] = values.map(u64::from);
+        let both = match self {
+            Checks => Some(runs(values)),
+            Pause => Some(starts(values)?),
+            Turn => Some(job(values)?),
+            _ => None,
+        };
+        let mut units = [0; 2];
         for (i, expected) in results.into_iter().enumerate() {
             let changed = i == 1;
-            let (actual, planned) = match self {
-                Checks => (checks.unwrap()[i], None),
-                Pause => (pauses.unwrap()[i], None),
-                Turn => (turns.unwrap()[i], None),
-                _ => mix(self, values, changed)?,
+            let (actual, planned) = match both {
+                Some(actuals) => (actuals[i], None),
+                None => {
+                    let (actual, planned) = mix(self, values, changed)?;
+                    units[i] = planned;
+                    (actual, Some(planned))
+                }
             };
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
-                "the engine disagrees with the public control for {} ({values:?}, changed={changed})",
+                "the engine disagrees with the public control for {} (changed={changed}): \
+                 expected {expected:?} (shared {spent:?}), got {actual:?} (shared {planned:?})",
                 self.name(),
             );
-            units[i] = planned;
         }
-        Ok(units[0].zip(units[1]).map(<[u64; 2]>::from))
+        Ok(both.is_none().then_some(units))
     }
 }
 
@@ -514,6 +660,7 @@ impl Challenge {
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
         if self.rule == Turn {
+            let n = u64::from(u8::try_from(self.n).ok()?);
             for c in 1..=8_u8 {
                 for d in 1..=8_u8 {
                     let [cu, du] = [c, d].map(u64::from);
@@ -522,9 +669,9 @@ impl Challenge {
                     let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
                         continue;
                     };
-                    let b = (p * self.n) / diff + 1;
-                    if diff * b < p * (self.n + 1)
-                        && let Some(a) = b.checked_add(self.n)
+                    let b = (p * n) / diff + 1;
+                    if diff * b < p * (n + 1)
+                        && let Some(a) = b.checked_add(n)
                         && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
                     {
                         let values = [a, b, c, d];
@@ -547,8 +694,7 @@ impl Challenge {
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {
-        if self.rule.covers(values)
-            && let Some((n, results)) = self.rule.expected(values)
+        if let Some((n, results)) = self.rule.expected(values)
             && n == self.n
         {
             let shared_units = self.rule.confirm(values, results)?;
@@ -569,14 +715,32 @@ impl Challenge {
 fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
+    let mut names = Vec::with_capacity(a);
     let files: checks::Files = (1..=a)
-        .map(|k| (name(k), (name(k), String::new())))
+        .map(|k| {
+            let file = name(k);
+            names.push(file.clone());
+            (file.clone(), (file, String::new()))
+        })
+        .collect();
+    let imports: Vec<_> = (1..=a)
+        .map(|k| {
+            if k + b <= a {
+                let target = names[k + b - 1].trim_end_matches(".py").as_bytes();
+                let mut import = Vec::with_capacity(b"import ".len() + target.len() + 1);
+                import.extend_from_slice(b"import ");
+                import.extend_from_slice(target);
+                import.push(b'\n');
+                import
+            } else {
+                Vec::new()
+            }
+        })
         .collect();
     let text = (1..=a)
-        .map(|k| {
-            let import = (k + b <= a).then(|| format!("import file{}\n", k + b));
-            (name(k), import.unwrap_or_default().into_bytes())
-        })
+        .zip(names)
+        .zip(imports)
+        .map(|((_, file), import)| (file, import))
         .collect();
     let edited = [name(c.into()), name(d.into())];
     let links = checks::links(&files, &text);
@@ -615,9 +779,15 @@ fn starts([a, b, c, s]: Numbers) -> Result<[[u64; 2]; 2]> {
             "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
         }))
     };
+    let resources = ["a".to_owned(), "b".to_owned()];
     let accepts = |pool: &Pool, ledger: &Ledger, id: &str, at| {
         let mut next = ledger.clone();
-        next.stage_at(pool, &[id.to_owned()], at).ok().map(|_| next)
+        let resource = if id == "a" {
+            &resources[..1]
+        } else {
+            &resources[1..]
+        };
+        next.stage_at(pool, resource, at).ok().map(|_| next)
     };
     let before = setup(u64::from(s))?;
     let after = setup(u64::from(s) + 1)?;
@@ -678,7 +848,7 @@ fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
         "resources":{"a":worker("a", 1),"b":worker("b", 1)}
     }))?;
     let mission = serde_json::from_value(json!({
-        "version":1,"family":"job","goal":"unused","root":".","files":[],
+        "version":1,"family":"job","goal":"unused","root":"","files":[],
         "writable":[],"verify":[],"budget":1,"timeout_ms":1000
     }))?;
     let engine = Engine {
@@ -720,8 +890,8 @@ fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
 }
 
 /// Calls of A and B in the next hour, and the shared units they spend.
-fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u64>)> {
-    let [a, b, c, s] = wide(values);
+fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], u64)> {
+    let [a, b, c, s] = values.map(u64::from);
     let step = u64::from(changed);
     let shared = if matches!(rule, Alias | Weekly) {
         s + step
@@ -770,7 +940,7 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
     let calls = |id| mix["calls"][id].as_u64();
     // A worker whose only slot is taken is not in the mix at all.
     let b_calls = if busy {
-        ensure!(calls("b").is_none(), "a busy worker gets calls");
+        ensure!(mix["calls"].get("b").is_none(), "a busy worker gets calls");
         0
     } else {
         calls("b").context("no calls for B")?
@@ -778,7 +948,7 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
     let planned = mix["windows"]["shared"]["planned"].as_u64();
     Ok((
         [calls("a").context("no calls for A")?, b_calls],
-        Some(planned.context("no shared units")?),
+        planned.context("no shared units")?,
     ))
 }
 
@@ -960,7 +1130,25 @@ mod tests {
             }
             let mut git = Command::new("git");
             git.current_dir(tmp.path())
-                .args(["merge-file", "ours", "base", "theirs"]);
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "")
+                .env("GIT_ATTR_NOSYSTEM", "1")
+                .env("HOME", tmp.path())
+                .env("XDG_CONFIG_HOME", tmp.path())
+                .env("GIT_CEILING_DIRECTORIES", tmp.path())
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .args([
+                    "-c",
+                    "core.autocrlf=false",
+                    "merge-file",
+                    "ours",
+                    "base",
+                    "theirs",
+                ]);
             let conflicts = git.status().unwrap().code().unwrap();
             (
                 conflicts,
@@ -1005,5 +1193,68 @@ mod tests {
     fn paused_account_after_side_stages_extra_b_calls_until_it_pauses() {
         assert_eq!(starts([2, 1, 1, 2]).unwrap(), [[301, 300], [301, 300]]);
         assert_eq!(starts([3, 2, 1, 3]).unwrap(), [[300, 300], [301, 300]]);
+    }
+
+    #[test]
+    fn engine_disagreement_reports_expected_and_actual_values() {
+        let err = Alias
+            .confirm([1, 2, 1, 4], [[9, 9], [1, 2]])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expected [9, 9] (shared Some(27))"), "{err}");
+        assert!(err.contains("got [1, 1] (shared Some(3))"), "{err}");
+    }
+
+    #[test]
+    fn agree_scans_only_candidate_inputs_of_each_kind() {
+        let mut visited = 0_usize;
+        for rule in RULES {
+            rule.inputs(|_| {
+                visited += 1;
+                false
+            });
+        }
+        let full: usize = RULES
+            .into_iter()
+            .map(|r| r.range().into_iter().map(usize::from).product::<usize>())
+            .sum();
+        assert!(visited * 100 < full, "visited {visited} of {full} inputs");
+    }
+
+    #[test]
+    fn deadline_tie_rejects_inputs_where_b_loses_no_calls() {
+        assert_eq!(Tie.outcome([1, 3, 1, 5]), Some([[1, 1], [1, 1]]));
+        assert_eq!(Tie.expected([1, 3, 1, 5]), None);
+    }
+
+    #[test]
+    fn weekly_plan_rejects_inputs_where_b_gets_no_calls() {
+        assert_eq!(Weekly.outcome([4, 2, 4, 10]), Some([[1, 0], [1, 1]]));
+        assert_eq!(Weekly.expected([4, 2, 4, 10]), None);
+    }
+
+    #[test]
+    fn outcome_rejects_out_of_range_and_zero_inputs() {
+        for (rule, values) in [
+            (Alias, [0, 2, 0, 4]),
+            (Alias, [1, 0, 1, 2]),
+            (Alias, [1, 2, 33, 36]),
+            (Checks, [6, 0, 1, 2]),
+            (Checks, [6, 2, 0, 2]),
+            (Pause, [3, 2, 0, 4]),
+        ] {
+            assert_eq!(rule.outcome(values), None);
+            assert_eq!(rule.expected(values), None);
+        }
+    }
+
+    #[test]
+    fn turn_search_rejects_oversized_n_without_overflow() {
+        let c = Challenge {
+            rule: Turn,
+            n: u64::MAX,
+        };
+        assert_eq!(c.search(|_| true), None);
+        assert!(c.example().is_err());
     }
 }

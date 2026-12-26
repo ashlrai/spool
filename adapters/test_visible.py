@@ -136,12 +136,14 @@ if (hits !== 1) process.exit(2);
     def test_inert_text_is_ignored_during_visible_reads(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
-function capture(inert) {
+function capture(inert, busy = false, embedded = false) {
     let next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
-    const parent = {parentElement:root, closest:s => inert && s.includes("[inert]") ? {} : null};
+    const parent = {parentElement:root, closest:s =>
+        (inert && s.includes("[inert]")) || (busy && s.includes('[aria-busy="true"]')) ||
+        (embedded && s.split(",").includes(embedded)) ? {} : null};
     const nodes = [{data:"Promotional credits: $5", length:23, parentElement:parent}];
     const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
     const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
@@ -154,6 +156,9 @@ function capture(inert) {
 }
 if (capture(false) !== '[["Promotional credits","$5"]]') process.exit(1);
 if (capture(true) !== "[]") process.exit(2);
+if (capture(false, true) !== "[]") process.exit(3);
+for (const tag of ["iframe", "object", "embed"])
+    if (capture(false, false, tag) !== "[]") process.exit(4);
 """
         self.node(harness, body)
 
@@ -183,6 +188,8 @@ if (capture({color:"rgba(255, 255, 255, 0)"}) !== "[]") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
+if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
+if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
 """
         self.node(harness, body)
 
@@ -366,6 +373,39 @@ if (hits !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_misaligned_amounts_skip_hit_testing(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let hits = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const label = "Paid credits " + i, amount = "$" + (i + 1);
+        nodes.push({data:label, length:label.length, parentElement:root,
+            rects:[{left:0, top:0, right:40, bottom:16, width:40, height:16}]});
+        nodes.push({data:amount, length:amount.length, parentElement:root,
+            rects:[{left:50, top:20, right:90, bottom:36, width:40, height:16}]});
+    }
+    for (const [data, left, top] of [["Promotional credits", 0, 50], ["$5", 0, 70]])
+        nodes.push({data, length:data.length, parentElement:root,
+            rects:[{left, top, right:left + 40, bottom:top + 16, width:40, height:16}]});
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>current.rects}),
+        elementFromPoint:()=>{ hits++; return root; }};
+    const result = BODY;
+    return {hits, result};
+}
+const {hits, result} = capture();
+if (result !== '[["Promotional credits","$5"]]') process.exit(1);
+if (hits !== 2) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_irrelevant_text_is_not_measured(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
@@ -518,7 +558,7 @@ if (replacements !== 20) process.exit(2);
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
 function capture() {
-    let ranges = 0, next = 0, current = null;
+    let ranges = 0, names = 0, next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
@@ -536,12 +576,19 @@ function capture() {
             return {selectNodeContents:()=>null, getClientRects:()=>[rect]};
         },
         elementFromPoint:()=>current.parentElement};
+    const original = RegExp.prototype.test;
+    RegExp.prototype.test = function(value) {
+        if (this.source.startsWith('^[A-Za-z0-9]')) names++;
+        return original.call(this, value);
+    };
     const result = BODY;
-    return {ranges, count:JSON.parse(result).length};
+    RegExp.prototype.test = original;
+    return {ranges, names, count:JSON.parse(result).length};
 }
-const {ranges, count} = capture();
+const {ranges, names, count} = capture();
 if (count !== 20) process.exit(1);
 if (ranges !== 1) process.exit(2);
+if (names !== 20) process.exit(3);
 """
         self.node(harness, body)
 
@@ -611,10 +658,10 @@ if (styles !== 52) process.exit(2);
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
         harness = r"""
-function capture(fill) {
+function capture(fill, left = 0) {
     const location = {href:"page"}, window = {}, top = window;
     const innerWidth = 100, innerHeight = 100;
-    const rect = {left:0, top:0, right:90, bottom:16};
+    const rect = {left, top:0, right:left + 90, bottom:16};
     const cell = {parentElement:null, opacity:"1", innerText:"Grant",
         closest:()=>null, getBoundingClientRect:()=>rect, contains:()=>true};
     const getComputedStyle = el => Object.assign(
@@ -629,6 +676,8 @@ const row = '{"rows":[["Grant"]],"accounts":[]}';
 if (capture({}) !== row) process.exit(1);
 if (capture({color:"rgba(0, 0, 0, 0)"}) !== "") process.exit(2);
 if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "") process.exit(3);
+if (capture({}, -10) !== "") process.exit(4);
+if (capture({}, 20) !== "") process.exit(5);
 """
         self.node(harness, body)
 
@@ -806,6 +855,8 @@ for (const bad of [
   (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
   t=>t.closest=s=>s.includes("aria-busy"), t=>t.closest=s=>s.includes("form"),
   t=>t.querySelector=s=>s.includes("form"), t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+  t=>t.querySelector=s=>s.split(",").includes("object"),
+  t=>t.querySelector=s=>s.split(",").includes("embed"),
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
   (_,r,c)=>c.value="Page 2",
   (_,r,c)=>{ c.value="Next page"; c.closest=s=>s.includes("form"); },
@@ -830,7 +881,7 @@ function project() {
     const visible = () => { checks++; return true; };
     const text = item => item.value;
     const rows = [], accounts = [], list = [];
-    for (let i = 0; i < 20; i++) list.push(makeTable(["Date", "Amount", "Status", "Notes"]));
+    for (let i = 0; i < 20; i++) list.push(makeTable(["Received", "State", "Balance", "Notes"]));
     list.push(makeTable(["Received", "State", "Balance", "Expires"]));
     const document = {querySelectorAll:s => s === "table" ? list : []};
     BODY
@@ -840,6 +891,66 @@ const {checks, count} = project();
 if (count !== 1) process.exit(1);
 // 4 header cells, 1 table, 1 body row, and 4 body cells for the matching table only.
 if (checks !== 10) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_oversized_table_without_rowcount_skips_body_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project() {
+    let checks = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const bodyRows = Array.from({length:40}, () => ({
+        cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+        getAttribute:()=>null, querySelector:()=>null,
+    }));
+    const grantTable = {
+        tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+        tBodies:[{rows:bodyRows.slice(0, 20)}, {rows:bodyRows.slice(20)}],
+        closest:()=>null, querySelector:()=>null, getAttribute:()=>null,
+    };
+    const visible = () => { checks++; return true; };
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const document = {querySelectorAll:s => s === "table" ? [grantTable] : []};
+    const result = (() => { BODY return "accepted"; })();
+    return {checks, result};
+}
+const {checks, result} = project();
+if (result !== "") process.exit(1);
+// Count all bodies before checking any body row or cell.
+if (checks !== 5) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_oversized_table_rowcount_skips_body_visibility_checks(self):
+        body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
+        body = body.replace("ACCOUNT_CHECK", "")
+        harness = r"""
+function project() {
+    let checks = 0;
+    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const bodyRows = Array.from({length:40}, () => ({
+        cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
+        getAttribute:()=>null, querySelector:()=>null,
+    }));
+    const grantTable = {
+        tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+        tBodies:[{rows:bodyRows}],
+        closest:()=>null, querySelector:()=>null, getAttribute:() => "41",
+    };
+    const visible = () => { checks++; return true; };
+    const text = item => item.value;
+    const rows = [], accounts = [];
+    const document = {querySelectorAll:s => s === "table" ? [grantTable] : []};
+    const result = (() => { BODY return "accepted"; })();
+    return {checks, result};
+}
+const {checks, result} = project();
+if (result !== "") process.exit(1);
+// 4 header cells and 1 table only; no body rows or cells are checked.
+if (checks !== 5) process.exit(2);
 """
         self.node(harness, body)
 
@@ -873,6 +984,73 @@ if (scans !== 2) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_account_button_aria_labels_are_read_once(self):
+        harness = r"""
+function project() {
+    let reads = 0;
+    const buttons = Array.from({length:20}, (_, i) => ({value:"Org " + i,
+        getAttribute:name => {
+            if (name === "aria-label") reads++;
+            return null;
+        },
+        closest:()=>null, querySelector:()=>null}));
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => buttons};
+    BODY
+    return {reads, accounts};
+}
+const {reads, accounts} = project();
+if (accounts.length !== 20 || accounts[19] !== "Org 19") process.exit(1);
+if (reads !== 20) process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_account_controls_do_not_need_a_separate_pagination_pass(self):
+        harness = r"""
+function project() {
+    let scans = 0, reads = 0;
+    const controls = Array.from({length:20}, (_, i) => ({value:"Org " + i,
+        getAttribute:()=>null, querySelector:()=>null, closest:()=>null}));
+    const some = Array.prototype.some;
+    Array.prototype.some = function(test) {
+        // Array.from copies the controls; identify the copy by its elements.
+        if (this.length === controls.length && this[0] === controls[0])
+            return some.call(this, (control, index, array) => {
+                scans++;
+                return test(control, index, array);
+            });
+        return some.call(this, test);
+    };
+    const visible = () => true, text = b => { reads++; return b.value; }, accounts = [];
+    const document = {querySelectorAll:()=>controls};
+    try {
+        BODY
+        return {scans, reads, accounts};
+    } finally {
+        Array.prototype.some = some;
+    }
+}
+const {scans, reads, accounts} = project();
+if (accounts.length !== 20 || accounts[19] !== "Org 19") process.exit(1);
+if (reads !== 20 || scans !== 0) process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_rel_token_pagination_control_is_not_missed(self):
+        harness = r"""
+function project() {
+    const link = {value:"Example", tagName:"A",
+        getAttribute:name => name === "rel" ? "next nofollow" : null,
+        querySelector:()=>null, closest:()=>null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:s => s.includes('a[rel~="next" i]') ? [link] : []};
+    BODY
+    return "accepted";
+}
+if (project() !== "") process.exit(1);
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_account_offered_in_an_open_menu_is_not_the_selected_one(self):
         harness = r"""
 const button = (value, role) => ({value, getAttribute:()=>null, querySelector:()=>null,
@@ -884,13 +1062,92 @@ function project(...buttons) {
     return JSON.stringify(accounts);
 }
 if (project(button("Selected Org")) !== '["Selected Org"]') process.exit(1);
-for (const role of ["menu", "listbox"]) {
+for (const role of ["menu", "listbox", "menuitem", "option"]) {
     const items = [button("Selected Org", role), button("Another Org", role)];
     if (project(button("Selected Org"), ...items) !== '["Selected Org"]') process.exit(2);
     if (project(...items) !== "[]") process.exit(3);
 }
 const astral = String.fromCodePoint(0x1F600).repeat(65);
 if (project(button(astral)) !== JSON.stringify([astral])) process.exit(4);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_short_account_names_skip_character_array_copies(self):
+        harness = r"""
+function project(names) {
+    let copies = 0;
+    const buttons = names.map(value => ({value, getAttribute:()=>null,
+        closest:()=>null, querySelector:()=>null}));
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:()=>buttons};
+    const original = Array.from;
+    Array.from = function(value) {
+        if (typeof value === "string") copies++;
+        return original.call(this, value);
+    };
+    try {
+        BODY
+        return {copies, accounts};
+    } finally {
+        Array.from = original;
+    }
+}
+const names = Array.from({length:20}, (_, i) => "Org " + i);
+const short = project(names);
+if (JSON.stringify(short.accounts) !== JSON.stringify(names)) process.exit(1);
+if (short.copies !== 0) process.exit(2);
+const astral = String.fromCodePoint(0x1F600);
+const long = project([astral.repeat(65), astral.repeat(129)]);
+if (JSON.stringify(long.accounts) !== JSON.stringify([astral.repeat(65)])) process.exit(3);
+if (long.copies !== 2) process.exit(4);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_account_buttons_with_embedded_frames_are_ignored(self):
+        harness = r"""
+function project(embedded) {
+    const button = {value:"Selected Org", getAttribute:()=>null, closest:()=>null,
+        querySelector:s => embedded && s.split(",").includes(embedded) ? {} : null};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project(false) !== '["Selected Org"]') process.exit(1);
+for (const tag of ["form", "iframe", "object", "embed"])
+    if (project(tag) !== "[]") process.exit(2);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_pagination_controls_count_when_not_visible(self):
+        harness = r"""
+function project() {
+    const org = {value:"Selected Org", getAttribute:()=>null, querySelector:()=>null, closest:()=>null};
+    const pager = {value:"Next page", getAttribute:()=>null, querySelector:()=>null, closest:()=>null};
+    const visible = b => b === org, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [org, pager]};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project() !== "") process.exit(1);
+"""
+        self.node(harness, visible._BUTTONS)
+
+    def test_pagination_buttons_skip_account_container_scans(self):
+        harness = r"""
+function project() {
+    let scans = 0;
+    const button = {value:"Next page", getAttribute:()=>null,
+        closest:()=>{ scans++; return null; },
+        querySelector:()=>{ scans++; return null; }};
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => [button]};
+    const result = (() => { BODY return "accepted"; })();
+    return {scans, result};
+}
+const {scans, result} = project();
+if (result !== "") process.exit(1);
+if (scans !== 0) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 
@@ -902,7 +1159,8 @@ function project() {
         closest:s => area && s.includes(area) ? {} : null});
     const visible = () => { checks++; return true; };
     const text = b => b.value, accounts = [];
-    const buttons = [button("Selected Org")];
+    // Loading account text cannot prove which account is selected.
+    const buttons = [button("Selected Org"), button("Loading Org", '[aria-busy="true"]')];
     for (let i = 0; i < 10; i++) {
         buttons.push(button("Action " + i, "table"));
         buttons.push(button("Submit " + i, "form"));
@@ -938,7 +1196,7 @@ const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38%
 const card = (name, reset) => node("", node(name), meter(), node(reset));
 let panel, loading = false;
 function project(...cards) {
-    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const visible = e => !e.hidden, clean = s => s.trim(), text = e => e.text, rows = [];
     panel = node("", node("", ...cards));
     node("", panel).busy = loading;
     const meters = panel.querySelectorAll;
@@ -957,6 +1215,11 @@ if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM"))
 if (project(week(), Object.assign(card("Extra usage", ""), {busy:true})) !== "") process.exit(4);
 loading = true;
 if (project(week()) !== "") process.exit(5);
+loading = false;
+// A hidden meter must not leave a partial dashboard reading.
+const hidden = card("24-hour limit", "Resets Monday 3:30 PM");
+hidden.kids[1].hidden = true;
+if (project(week(), hidden) !== "") process.exit(6);
 """
         self.node(harness, visible._METERS)
 
@@ -1073,9 +1336,42 @@ function project(extra) {
     return JSON.stringify(rows);
 }
 if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
-for (const tag of ["form", "iframe"]) {
+for (const tag of ["form", "iframe", "object", "embed"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
+"""
+        self.node(harness, visible._METERS)
+
+    def test_meter_dialog_inside_form_is_ignored(self):
+        harness = r"""
+const all = e => [e, ...e.kids.flatMap(all)];
+const node = (text, ...kids) => {
+    const self = {text, kids, querySelectorAll:() => all(self).filter(e => e.meter),
+        closest(s) {
+            if (s.includes("form") && inForm) return {};
+            if (s.includes("busy")) return null;
+            return panel;
+        },
+        querySelector:() => null,
+        get innerText() { return all(self).map(e => e.text).filter(Boolean).join("\n"); }};
+    for (const kid of kids) kid.parentElement = self;
+    return self;
+};
+const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
+let panel, inForm = false;
+function project(insideForm) {
+    inForm = insideForm;
+    const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
+    const card = node("", node("This week"), meter(), node("Resets Monday 3:30 PM"));
+    panel = node("", card);
+    const meters = panel.querySelectorAll;
+    panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
+    const document = {querySelectorAll:() => [panel]};
+    BODY
+    return JSON.stringify(rows);
+}
+if (project(false) !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
+if (project(true) !== "") process.exit(2);
 """
         self.node(harness, visible._METERS)
 
@@ -1131,6 +1427,36 @@ for (const url of [chat, usage, "https://claude.ai/settings/usage"]) if (read(ur
 for (const url of [chat + "#settings", "https://claude.ai/chat/1"]) if (read(url) !== "") process.exit(3);
 if (read(chat, usage) !== "") process.exit(4);
 if (read(chat, "https://claude.ai/chat/1") !== "") process.exit(5);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
+    def test_window_list_is_read_once_per_focus_check(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+let reads = 0;
+const tab = {url:() => "https://claude.ai/new", index:() => 1};
+const Application = () => ({running:() => true,
+    get windows() { reads++; return [{currentTab:tab, id:() => 7}]; },
+    doJavaScript:() => '{"rows":[["This week"]],"accounts":[]}'});
+BODY
+if (run(["safari", URLS]) !== '[["This week"]]') process.exit(1);
+if (reads !== 2) process.exit(2);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
+    def test_empty_browser_output_skips_second_focus_check(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:{bundleIdentifier:"com.apple.Safari"}}}};
+let reads = 0;
+const tab = {url:() => "https://claude.ai/new", index:() => 1};
+const Application = () => ({running:() => true,
+    get windows() { reads++; return [{currentTab:tab, id:() => 7}]; },
+    doJavaScript:() => ""});
+BODY
+if (run(["safari", URLS]) !== "") process.exit(1);
+if (reads !== 1) process.exit(2);
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 
@@ -1241,7 +1567,15 @@ class VisibleTests(unittest.TestCase):
         self.assertEqual(first.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(first.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(set(first.kwargs["env"]), {"PATH"})
-        self.assertEqual(self.child.wait.call_args.kwargs, {"timeout": 5})
+        self.assertGreater(self.child.wait.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(self.child.wait.call_args.kwargs["timeout"], 5)
+
+    def test_jxa_program_embeds_page_script_once_across_urls(self):
+        urls = [f"https://example.com/page/{i}" for i in range(20)]
+        program = visible._program(visible._MATCH, visible._CAPTURE, urls)
+        self.assertEqual(program.count("createTreeWalker"), 1)
+        self.assertEqual(visible._SCRIPT.count("createTreeWalker"), 1)
+        self.assertEqual(visible._PROGRAMS["claude", False].count("aria-valuetext"), 1)
 
     def test_untrusted_label_never_reaches_the_browser_command(self):
         for label in ("", " credits", "Promotional credits\n", "a" * 97,
@@ -1256,12 +1590,47 @@ class VisibleTests(unittest.TestCase):
             ("chrome", "https://example.com/usage", LABEL,
              "^Unsupported URL\\. Use an exact URL from PAGES\\.$"),
             ("chrome", URL, "bad;label",
-             "^Invalid label\\. Pass 1 to 96 characters matching the allowed label format\\.$"),
+             "^Invalid label\\. Use 1 to 96 ASCII letters, digits, spaces or \\(\\)/\\._-; "
+             "start with a letter or digit and omit surrounding spaces\\.$"),
         )
         for browser, url, label, pattern in cases:
             with self.assertRaisesRegex(ValueError, pattern):
                 visible.read_visible(browser, url, label)
         self.spawn.assert_not_called()
+
+    def test_invalid_label_guidance_describes_characters_and_spacing(self):
+        for label in (" credits", "credits ", "_credits", "crédits", "credits;", "x" * 97):
+            with self.assertRaises(ValueError) as caught:
+                visible.read_visible("chrome", URL, label)
+            self.assertEqual(str(caught.exception),
+                             "Invalid label. Use 1 to 96 ASCII letters, digits, spaces or ()/._-; "
+                             "start with a letter or digit and omit surrounding spaces.")
+        self.spawn.assert_not_called()
+
+    def test_browser_output_is_validated_before_leaving_read_visible(self):
+        self.read.return_value = PRIVATE.encode() + b"\r\n"
+        with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+
+    def test_read_visible_rejects_percentages_above_100(self):
+        for value in ("101%", "100.5% used", "999% remaining"):
+            self.read.return_value = (value + "\n").encode()
+            with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
+                visible.read_visible("chrome", URL, LABEL)
+        self.read.return_value = b"100% used\n"
+        self.assertEqual(visible.read_visible("chrome", URL, LABEL), "100% used")
+
+    def test_read_visible_reports_timeout_read_failure_and_no_observation(self):
+        self.read.return_value = b"\n"
+        with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
+        self.child.wait.side_effect = None
+        self.child.wait.return_value = 1
+        with self.assertRaisesRegex(ValueError, "^" + READ_FAILED.strip() + "$"):
+            visible.read_visible("chrome", URL, LABEL)
 
     def test_exact_page_only(self):
         for url in (URL.upper(), URL + "/", URL + "?secret=" + PRIVATE, URL + "#billing",
@@ -1284,16 +1653,48 @@ class VisibleTests(unittest.TestCase):
             self.args[index] = previous
         self.spawn.assert_not_called()
 
+    def test_oversized_grant_limit_says_what_to_correct(self):
+        self.observe(["--limit-cents", "100000000000001"], error=(
+            "The grant limit exceeds 100000000000000 cents. Check the original grant "
+            "and enter --limit-cents in cents within that limit, then retry.\n"))
+        self.spawn.assert_not_called()
+
     def test_grant_and_percentage_rounding(self):
         for text, mode, expected in (
             ("$0.00", AMOUNT, 0), ("$500", AMOUNT, 10000),
             ("$1,234.56", ["--limit-cents", "200000"], 6172),
+            ("$1,000,000,000,000", ["--limit-cents", "100000000000000"], 10000),
             ("21.005% used", ["--percent-used"], 7899),
             ("21.005% remaining", ["--percent-remaining"], 2100),
             ("100%", ["--percent-used"], 0), ("0%", ["--percent-used"], 10000),
         ):
             self.read.return_value = (text + "\n").encode()
             self.observe(mode, expected)
+
+    def test_percentage_direction_mismatch_says_what_to_check(self):
+        for shown, selected in (("remaining", "used"), ("used", "remaining")):
+            self.read.return_value = ("30% " + shown + "\n").encode()
+            self.observe(["--percent-" + selected], error=(
+                f"The visible percentage says {shown}, but --percent-{selected} "
+                "was selected. Check --label and the percentage direction, then retry.\n"))
+
+    def test_balance_above_grant_says_to_check_the_limit(self):
+        self.read.return_value = b"$500.01\n"
+        self.observe(error="The visible balance exceeds --limit-cents. Check the original grant "
+                           "and --limit-cents, then retry.\n")
+
+    def test_overlong_browser_output_stops_the_producer(self):
+        self.read.return_value = b"$" + b"1" * 300 + b"\n"
+        self.observe(error=("The browser read returned more output than this reader allows. "
+                            "Check the front tab and retry.\n"))
+        self.child.kill.assert_called_once()
+
+    def test_overlong_browser_output_after_exit_still_reports_oversized_output(self):
+        self.read.return_value = b"$" + b"1" * 300 + b"\n"
+        self.child.kill.side_effect = ProcessLookupError
+        self.observe(error=("The browser read returned more output than this reader allows. "
+                            "Check the front tab and retry.\n"))
+        self.child.kill.assert_called_once()
 
     def test_split_pipe_output_is_reassembled(self):
         self.read.side_effect = [b"$12", b".34\n", b""]
@@ -1312,20 +1713,30 @@ class VisibleTests(unittest.TestCase):
 
     def test_non_macos_platform_reports_unsupported_os(self):
         self.mock("visible.sys.platform", "linux")
-        self.observe(error="Reading the browser directly is only supported on macOS.\n")
+        self.observe(error="Reading the browser directly is only supported on macOS. "
+                           "Run this on a Mac and retry.\n")
         self.spawn.assert_not_called()
 
     def test_ambiguous_missing_private_or_invalid_output(self):
         # The automation returns empty for missing focus, changed URL,
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
-                       b"$500.01\n", b"$1,2.0\n", b"-$12\n", b"$1.999\n",
+                       b"$1,2.0\n", b"-$12\n", b"$1.999\n",
                        b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"101%\n", b"$45\n", b"30% remaining\n", b"-0.5%\n"):
+        for result in (b"101%\n", b"$45\n", b"-0.5%\n"):
             self.read.return_value = result
             self.observe(["--percent-used"])
+
+    def test_invalid_utf8_from_read_visible_does_not_leak_browser_data(self):
+        self.read.return_value = PRIVATE.encode() + b"\xff\n"
+        with self.assertRaises(ValueError) as caught:
+            visible.read_visible("chrome", URL, LABEL)
+        self.assertNotIsInstance(caught.exception, UnicodeDecodeError)
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertFalse(hasattr(caught.exception, "object"))
+        self.assertIsNone(caught.exception.__context__)
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
@@ -1338,8 +1749,19 @@ class VisibleTests(unittest.TestCase):
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
 
+    def test_timeout_after_process_exit_still_reports_timeout(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        self.child.kill.side_effect = ProcessLookupError
+        self.observe(error=TIMED_OUT)
+        self.child.kill.assert_called_once()
+
     def test_backward_clock_during_a_read_says_to_check_the_clock(self):
         self.clock.side_effect = [NOW, NOW - 1]
+        self.observe(error=("The system clock moved backward during the browser read. "
+                            "Check the system clock and retry.\n"))
+
+    def test_backward_clock_within_a_second_is_rejected(self):
+        self.clock.side_effect = [NOW + 0.9, NOW + 0.1]
         self.observe(error=("The system clock moved backward during the browser read. "
                             "Check the system clock and retry.\n"))
 
@@ -1356,6 +1778,20 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=("No visible amount matched the case-sensitive label exactly once. "
                             "Open the exact page given by --url in the front tab, keep that tab "
                             "focused, check the exact label given by --label, and retry.\n"))
+
+    def test_pipe_read_failure_stops_the_browser_process(self):
+        stopped = threading.Event()
+        self.read.side_effect = OSError("closed pipe")
+        self.child.kill.side_effect = stopped.set
+
+        def wait(timeout):
+            if not stopped.wait(0.2):
+                raise subprocess.TimeoutExpired("osascript", timeout)
+            return 1
+
+        self.child.wait.side_effect = wait
+        self.observe(error=READ_FAILED)
+        self.child.kill.assert_called_once()
 
     def test_osascript_launch_error_reports_browser_read_failure(self):
         self.spawn.side_effect = OSError("missing")
@@ -1395,6 +1831,71 @@ class VisibleTests(unittest.TestCase):
         self.read.side_effect = read
         self.child.wait.side_effect = wait
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+
+    def test_dashboard_chunks_are_appended_without_copying_prior_output(self):
+        rows = [["This week", "13% used", "Resets Saturday 4:15 AM"]]
+        payload = (json.dumps(rows).ljust(1999) + "\n").encode()
+        chunks = iter(bytes([value]) for value in payload)
+        appended = []
+
+        class Buffer(bytearray):
+            def extend(self, chunk):
+                appended.append(len(chunk))
+                super().extend(chunk)
+
+        self.mock("visible.bytearray", Buffer, create=True)
+        self.read.side_effect = lambda fd, count: next(chunks, b"")
+        self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
+        self.assertEqual(len(appended), 2000)
+        self.assertEqual(sum(appended), len(payload))
+
+    def test_dashboard_times_out_if_stdout_stays_open(self):
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def read(fd, count):
+            started.set()
+            release.wait()
+            finished.set()
+            return b""
+
+        def wait(timeout):
+            self.assertTrue(started.wait(1))
+            return 0
+
+        self.read.side_effect = read
+        self.child.wait.side_effect = wait
+        self.mock("visible.time.monotonic", side_effect=[0, 0, 5])
+        try:
+            with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+                visible.capture_dashboard("safari", "claude")
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
+
+    def test_stdout_timeout_stops_the_browser_producer(self):
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def read(fd, count):
+            started.set()
+            release.wait()
+            finished.set()
+            return b""
+
+        def wait(timeout):
+            self.assertTrue(started.wait(1))
+            return 0
+
+        self.read.side_effect = read
+        self.child.wait.side_effect = wait
+        self.child.kill.side_effect = release.set
+        self.mock("visible.time.monotonic", side_effect=[0, 0, 5])
+        try:
+            with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+                visible.capture_dashboard("safari", "claude")
+            self.child.kill.assert_called_once()
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(1))
 
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {
@@ -1446,6 +1947,14 @@ class VisibleTests(unittest.TestCase):
                 visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
 
+    def test_nonprintable_account_names_are_rejected_before_reading(self):
+        for account in ("\tSample Org", "Sample\nOrg", "Sample Org\r"):
+            with self.assertRaisesRegex(
+                    ValueError,
+                    "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"):
+                visible.capture_dashboard("chrome", "openai", account)
+        self.spawn.assert_not_called()
+
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
@@ -1462,6 +1971,14 @@ class VisibleTests(unittest.TestCase):
                     "in the front tab, check the account, wait for it to finish loading, "
                     "and retry\\.$"):
                 visible.capture_dashboard("safari", "claude")
+
+    def test_malformed_dashboard_json_does_not_retain_private_data(self):
+        self.read.return_value = PRIVATE.encode() + b"\n"
+        with self.assertRaises(ValueError) as caught:
+            visible.capture_dashboard("safari", "claude")
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertIsNone(caught.exception.__context__)
+        self.assertIsNone(caught.exception.__cause__)
 
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
@@ -1483,6 +2000,30 @@ class VisibleTests(unittest.TestCase):
                 "and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
+    def test_closed_stdout_reports_output_write_failure(self):
+        self.read.return_value = b"$12.34\n"
+        class ClosedStdout:
+            def write(self, text):
+                raise BrokenPipeError()
+        err = io.StringIO()
+        with redirect_stdout(ClosedStdout()), redirect_stderr(err):
+            code = visible.main(self.args + AMOUNT)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(),
+                         "The observation could not be written to standard output. "
+                         "Check the output stream and retry.\n")
+
+    def test_closed_stderr_does_not_replace_the_exit_status(self):
+        self.read.return_value = b"\n"
+        class ClosedStderr:
+            def write(self, text):
+                raise BrokenPipeError()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(ClosedStderr()):
+            code = visible.main(self.args + AMOUNT)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+
     def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
         with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
@@ -1496,7 +2037,8 @@ class VisibleTests(unittest.TestCase):
             visible.capture_dashboard("safari", "claude")
         self.mock("visible.sys.platform", "linux")
         with self.assertRaisesRegex(
-                ValueError, "^Reading the browser directly is only supported on macOS\\.$"):
+                ValueError, "^Reading the browser directly is only supported on macOS\\. "
+                            "Run this on a Mac and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
 

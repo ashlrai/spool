@@ -338,11 +338,72 @@ fn missing_pin_is_named_before_checking_and_recovers_when_restored() {
     fs::remove_file(r.root().join("expected.txt")).unwrap();
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("expected.txt"), "{error}");
+    assert!(
+        error.contains("missing repair pin")
+            && error.contains("expected.txt")
+            && error.contains("restore the file or correct --pin"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
     r.write("expected.txt", &expected);
     assert_eq!(r.repair(&[], 0)["state"], "finding");
+}
+
+#[test]
+fn one_refusal_names_all_missing_repair_pins() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("missing-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for file in &files {
+        args.extend(["--pin", file.as_str()]);
+    }
+    args.extend(["--pin", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(
+        error.matches("restore the files or correct --pin").count(),
+        1,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn invalid_existing_pin_before_missing_pins_still_reports_all_missing_pins() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for invalid in ["src", "private.txt", "pool.json", "../outside.txt"] {
+        let refused = r.repair(
+            &[
+                "--pin",
+                invalid,
+                "--pin",
+                "missing-b.txt",
+                "--pin",
+                "missing-a.txt",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        for missing in ["missing-a.txt", "missing-b.txt"] {
+            assert_eq!(error.matches(missing).count(), 1, "{invalid}: {error}");
+        }
+        assert_eq!(
+            error.matches("restore the files or correct --pin").count(),
+            1,
+            "{invalid}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
 }
 
 #[test]
@@ -538,6 +599,13 @@ fn new_repair_preview_reads_no_other_jobs() {
     }
     assert_eq!(removed, 1);
     let checks = r.read("count").lines().count();
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("grant.json") && error.contains(job),
+        "{error}"
+    );
+    assert_eq!(r.read("count").lines().count(), checks);
     let fresh = r.repair(&["--family", "alternate"], 0);
     assert_eq!(fresh["state"], "finding");
     assert_ne!(fresh["job"], job);
@@ -619,6 +687,84 @@ fn unpinned_verifier_file_argument_is_refused_before_checking() {
 }
 
 #[test]
+fn one_refusal_names_all_unpinned_verifier_files() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("data-{i:02}.txt")).collect();
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--failure-line",
+        "FAIL",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Fix quota",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+    ];
+    for file in &files {
+        r.write(file, "data\n");
+        args.push(file.as_str());
+    }
+    args.push(&files[0]);
+    let refused = r.call(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("--pin"), "{error}");
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, 12, "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn invalid_repair_pin_explains_how_to_recover() {
+    let r = Repo::new();
+    let refused = r.repair(&["--pin", "private.txt/child"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("private.txt/child") && error.contains("restore the file or correct --pin"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_duplicate_repair_pins() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("pin-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for file in &files {
+        r.write(file, "data\n");
+        args.extend(["--pin", file.as_str(), "--pin", file.as_str()]);
+    }
+    args.extend(["--pin", files[0].as_str()]);
+    r.write("count", "");
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn conflicting_repair_pin_is_named_before_checking() {
     let r = Repo::new();
     // One is already a worker file, the other is already pinned.
@@ -627,6 +773,119 @@ fn conflicting_repair_pin_is_named_before_checking() {
         let error = refused["error"].as_str().unwrap();
         assert!(error.contains(pin), "{error}");
     }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_conflicting_repair_pins() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("conflict-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        r.write(file, "data\n");
+        let flag = if index % 2 == 0 {
+            "--write"
+        } else {
+            "--context"
+        };
+        args.extend([flag, file.as_str(), "--pin", file.as_str()]);
+    }
+    args.extend(["--pin", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("keep checker pins separate from worker files"),
+        "{error}"
+    );
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn conflicting_pins_are_reported_before_later_invalid_pins() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for invalid in ["src", "pool.json", "../outside.txt", "private.txt/child"] {
+        let refused = r.repair(
+            &[
+                "--pin",
+                "private.txt",
+                "--pin",
+                invalid,
+                "--pin",
+                "src/quota.py",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("keep checker pins separate from worker files"),
+            "{error}"
+        );
+        for pin in ["private.txt", "src/quota.py"] {
+            assert_eq!(error.matches(pin).count(), 1, "{invalid}: {error}");
+        }
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn invalid_pin_before_conflicting_pins_still_reports_all_conflicting_pins() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for invalid in ["src", "pool.json", "../outside.txt", "private.txt/child"] {
+        let refused = r.repair(
+            &[
+                "--pin",
+                invalid,
+                "--pin",
+                "private.txt",
+                "--pin",
+                "src/quota.py",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("keep checker pins separate from worker files"),
+            "{invalid}: {error}"
+        );
+        for pin in ["private.txt", "src/quota.py"] {
+            assert_eq!(error.matches(pin).count(), 1, "{invalid}: {error}");
+        }
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_invalid_existing_repair_pins() {
+    let r = Repo::new();
+    let dirs: Vec<_> = (0..12).map(|i| format!("invalid-pin-{i:02}")).collect();
+    let mut args = Vec::new();
+    for dir in &dirs {
+        fs::create_dir(r.root().join(dir)).unwrap();
+        args.extend(["--pin", dir.as_str()]);
+    }
+    args.extend(["--pin", dirs[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert_eq!(
+        dirs.iter()
+            .filter(|dir| error.matches(dir.as_str()).count() == 1)
+            .count(),
+        12,
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
@@ -702,15 +961,56 @@ fn duplicate_repair_file_hard_links_are_refused_before_checking() {
 
 #[test]
 #[cfg(unix)]
+fn context_file_hard_linked_outside_root_is_refused_before_checking() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    fs::hard_link(&outside, r.root().join("notes.txt")).unwrap();
+    let refused = r.repair(&["--context", "notes.txt"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("notes.txt") && error.contains("hard links"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
 fn writable_file_with_another_hard_link_is_refused_before_checking() {
     let r = Repo::new();
     fs::hard_link(r.root().join("src/quota.py"), r.root().join("alias.txt")).unwrap();
     let refused = r.repair(&[], 2);
     let error = refused["error"].as_str().unwrap();
     assert!(
-        error.contains("src/quota.py") && error.contains("hard links"),
+        error.contains("src/quota.py")
+            && error.contains("hard links")
+            && error.contains("replace it with an independent copy"),
         "{error}"
     );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_duplicate_repair_hints() {
+    let r = Repo::new();
+    let ids: Vec<_> = (0..12).map(|i| format!("hint-{i:02}")).collect();
+    let hints: Vec<_> = ids.iter().map(|id| format!("{id}=PRIVATE_TEXT")).collect();
+    let mut args = Vec::new();
+    for hint in &hints {
+        args.extend(["--hint", hint.as_str(), "--hint", hint.as_str()]);
+    }
+    args.extend(["--hint", hints[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = ids
+        .iter()
+        .filter(|id| error.matches(id.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, ids.len(), "{error}");
+    assert_eq!(error.matches("use each --hint ID once").count(), 1);
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
@@ -721,7 +1021,48 @@ fn duplicate_repair_hint_is_named_before_checking() {
     let hints = ["--hint", "tuple-assert=foo", "--hint", "tuple-assert=bar"];
     let refused = r.repair(&hints, 2);
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("tuple-assert"), "{error}");
+    assert!(
+        error.contains("tuple-assert") && error.contains("use each --hint ID once"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_unknown_repair_resources() {
+    let r = Repo::new();
+    let ids: Vec<_> = (0..12).map(|i| format!("ghost-{i:02}")).collect();
+    let mut resources = ids.join(",");
+    resources.push_str(",ghost-00");
+    let refused = r.repair(&["--resource", &resources], 2);
+    let error = refused["error"].as_str().unwrap();
+    let named = ids
+        .iter()
+        .filter(|id| error.matches(id.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, 12, "{error}");
+    assert_eq!(error.matches("choose an enabled resource").count(), 1);
+    assert!(error.contains("rule"), "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_duplicate_repair_resources() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    pool["resources"]["backup"] = pool["resources"]["rule"].clone();
+    r.write("pool.json", &pool.to_string());
+    let refused = r.repair(
+        &["--resource", "backup,rule,backup", "--resource", "rule"],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    for id in ["backup", "rule"] {
+        assert_eq!(error.matches(id).count(), 1, "{error}");
+    }
+    assert_eq!(error.matches("list each resource once").count(), 1);
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
@@ -734,7 +1075,10 @@ fn bad_repair_resource_is_named_before_checking() {
     assert!(error.contains("ghost"), "{error}");
     let duplicate = r.repair(&["--resource", "rule"], 2);
     let error = duplicate["error"].as_str().unwrap();
-    assert!(error.contains("rule"), "{error}");
+    assert!(
+        error.contains("rule") && error.contains("list each resource once"),
+        "{error}"
+    );
     let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
     pool["resources"]["rule"]["disabled"] = json!(true);
     r.write("pool.json", &pool.to_string());
@@ -746,6 +1090,23 @@ fn bad_repair_resource_is_named_before_checking() {
     );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn missing_repair_file_explains_how_to_recover() {
+    let r = Repo::new();
+    let original = r.read("private.txt");
+    fs::remove_file(r.root().join("private.txt")).unwrap();
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("private.txt")
+            && error.contains("restore the file or correct --write or --context"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    r.write("private.txt", &original);
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
 }
 
 #[test]
@@ -777,7 +1138,10 @@ fn missing_repair_root_is_named_before_checking() {
         2,
     );
     let error = refused["error"].as_str().unwrap();
-    assert!(error.contains("missing root"), "{error}");
+    assert!(
+        error.contains("missing root") && error.contains("restore the directory or correct --root"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
@@ -840,6 +1204,21 @@ fn repair_pin_outside_root_is_refused_before_checking() {
             error.contains("inside the repair root") && error.contains("escape.txt"),
             "{error}"
         );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn literal_backslash_cannot_redirect_a_repair_to_another_file() {
+    let r = Repo::new();
+    let name = r"src\handoff.py";
+    r.write(name, "unrelated file\n");
+    for flag in ["--write", "--context"] {
+        let refused = r.repair(&[flag, name], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("backslash"), "{flag}: {error}");
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
@@ -983,6 +1362,65 @@ fn resubmitting_a_queued_repair_while_paused_reports_duplicate() {
 }
 
 #[test]
+fn one_refusal_names_all_duplicate_repair_files() {
+    let r = Repo::new();
+    r.write("notes.txt", "notes\n");
+    for (flag, existing) in [("--write", "src/quota.py"), ("--context", "private.txt")] {
+        let refused = r.repair(
+            &[
+                flag,
+                existing,
+                flag,
+                "notes.txt",
+                flag,
+                "./notes.txt",
+                flag,
+                existing,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains(flag), "{error}");
+        for name in [existing, "notes.txt"] {
+            assert_eq!(error.matches(name).count(), 1, "{error}");
+        }
+        assert_eq!(error.matches("list each").count(), 1, "{error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_overlapping_repair_files() {
+    let r = Repo::new();
+    let files: Vec<_> = (0..12).map(|i| format!("shared-{i:02}.txt")).collect();
+    let mut args = Vec::new();
+    for file in &files {
+        r.write(file, "data\n");
+        args.extend(["--write", file.as_str(), "--context", file.as_str()]);
+    }
+    args.extend(["--context", files[0].as_str()]);
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--write") && error.contains("--context"),
+        "{error}"
+    );
+    let named = files
+        .iter()
+        .filter(|file| error.matches(file.as_str()).count() == 1)
+        .count();
+    assert_eq!(named, files.len(), "{error}");
+    assert_eq!(
+        error.matches("remove them from --context").count(),
+        1,
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     let r = Repo::new();
     let dup_write = r.repair(&["--write", "./src/quota.py"], 2);
@@ -1074,16 +1512,39 @@ fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
     );
     let error = bad_root["error"].as_str().unwrap();
     assert!(
-        error.contains("not a directory") && error.contains("private.txt"),
+        error.contains("not a directory")
+            && error.contains("private.txt")
+            && error.contains("correct --root to name a directory"),
         "{error}"
     );
     for flag in ["--write", "--context", "--pin"] {
         let refused = r.repair(&[flag, "src"], 2);
         let error = refused["error"].as_str().unwrap();
         assert!(
-            error.contains("not a file") && error.contains("\"src\""),
+            error.contains("not a file")
+                && error.contains("\"src\"")
+                && error.contains("choose a file instead"),
             "{flag}: {error}"
         );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn one_refusal_names_all_malformed_repair_hints() {
+    let r = Repo::new();
+    let hints: Vec<_> = (0..12).map(|i| format!("malformed-{i:02}")).collect();
+    let mut args = Vec::new();
+    for hint in &hints {
+        args.extend(["--hint", hint.as_str()]);
+    }
+    let refused = r.repair(&args, 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("expected --hint ID=TEXT"), "{error}");
+    assert_eq!(error.matches("<missing =>").count(), 1, "{error}");
+    for hint in &hints {
+        assert!(!error.contains(hint.as_str()), "{error}");
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
@@ -1095,13 +1556,32 @@ fn blank_or_malformed_repair_hint_is_refused_before_checking() {
     for hint in ["missing-equals", "=missing-id", "missing-text=", "  =  "] {
         let refused = r.repair(&["--hint", hint], 2);
         let error = refused["error"].as_str().unwrap();
+        let shown = if hint.starts_with('=') || hint.starts_with(' ') {
+            "<blank ID>"
+        } else if !hint.contains('=') {
+            "<missing =>"
+        } else {
+            hint
+        };
         assert!(
-            error.contains("expected --hint ID=TEXT") && error.contains(&format!("{hint:?}")),
+            error.contains("expected --hint ID=TEXT") && error.contains(shown),
             "{hint:?}: {error}"
         );
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn malformed_hint_text_is_not_reported() {
+    let r = Repo::new();
+    for hint in ["=PRIVATE_SECRET", "PRIVATE_SECRET"] {
+        let refused = r.repair(&["--hint", hint], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("expected --hint ID=TEXT"), "{error}");
+        assert!(!error.contains("PRIVATE_SECRET"));
+    }
+    assert!(!r.root().join("count").exists());
 }
 
 #[test]
@@ -1476,6 +1956,253 @@ fn unpinned_verifier_executable_inside_root_is_refused_before_checking() {
 }
 
 #[test]
+#[cfg(unix)]
+fn worker_file_on_path_is_refused_as_verifier() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    r.write("worker-check", "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(
+        r.root().join("worker-check"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let mut paths = vec![r.root()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .args([
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "worker-check",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix check",
+            "--",
+            "worker-check",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("verifier executable cannot be a worker file")
+    );
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn root_local_verifier_on_path_requires_a_pin() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    r.write("path-check", "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(
+        r.root().join("path-check"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let mut paths = vec![r.root()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .args([
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            "path-check",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(error["error"].as_str().unwrap().contains("--pin"));
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn pinned_root_local_verifier_on_path_resolves_to_its_pinned_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    fs::create_dir(r.root().join("bin")).unwrap();
+    let runner = r.root().join("bin/run-python.sh");
+    fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![r.root().join("bin")];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path_env = std::env::join_paths(paths).unwrap();
+    let run_via_path = |more: &[&str]| -> Value {
+        let mut args = vec![
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context",
+            "private.txt",
+            "--pin",
+            "bin/run-python.sh",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+        ];
+        args.extend(more);
+        args.extend([
+            "--",
+            "run-python.sh",
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ]);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&r.0)
+            .env("PATH", &path_env)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let via_path = run_via_path(&[]);
+    assert_eq!(via_path["state"], "finding");
+    let direct = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--context",
+            "private.txt",
+            "--pin",
+            "bin/run-python.sh",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+            "--",
+            "bin/run-python.sh",
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ],
+        0,
+    );
+    assert_eq!(direct["state"], "finding");
+    assert_eq!(via_path["job"], direct["job"]);
+    let job = via_path["job"].as_str().unwrap();
+    let queued = run_via_path(&["--submit", job]);
+    assert_eq!(queued["state"], "queued");
+    let report = r.call(&["work", "--live"], 0);
+    assert_eq!(report["counts"], json!({"verified": 1}));
+}
+
+#[test]
+fn bare_verifier_runs_from_path_when_a_local_directory_has_its_name() {
+    let r = Repo::new();
+    fs::create_dir(r.root().join(PYTHON)).unwrap();
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
+    assert_eq!(r.read("count").lines().count(), 2);
+}
+
+#[test]
+fn bare_verifier_on_path_is_not_hijacked_by_local_file_or_symlink() {
+    let r = Repo::new();
+    r.write(PYTHON, "#!/bin/sh\nexit 0\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(r.root().join(PYTHON), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(r.repair(&[], 0)["state"], "finding");
+    assert_eq!(r.read("count").lines().count(), 2);
+    assert_eq!(r.repair(&["--pin", PYTHON], 0)["state"], "finding");
+    assert_eq!(r.read("count").lines().count(), 4);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let marker = r.0.path().join("hijacked");
+        let hijack = r.0.path().join("hijack.sh");
+        fs::write(
+            &hijack,
+            "#!/bin/sh\n: > \"$(dirname \"$0\")/hijacked\"\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&hijack, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(r.root().join(PYTHON)).unwrap();
+        std::os::unix::fs::symlink(&hijack, r.root().join(PYTHON)).unwrap();
+        assert_eq!(r.repair(&[], 0)["state"], "finding");
+        assert!(!marker.exists());
+        assert_eq!(r.read("count").lines().count(), 6);
+    }
+}
+
+#[test]
 fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
     let r = Repo::new();
     let missing_abs = r.0.path().join("missing-checker.sh");
@@ -1488,6 +2215,7 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
             "invalid repair verifier executable",
         ),
         (".", "is not a file"),
+        ("src", "is not a file"),
         ("./src", "is not a file"),
         (root_abs.to_str().unwrap(), "is not a file"),
     ] {
@@ -1518,7 +2246,83 @@ fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
             error.contains(expected) && error.contains(&format!("{exe:?}")),
             "{exe}: {error}"
         );
+        if exe == "./missing.sh" {
+            assert!(
+                error.contains("restore the executable or correct the verifier command"),
+                "{error}"
+            );
+        }
+        if expected == "is not a file" {
+            assert!(
+                error.contains("correct the verifier command to name an executable file"),
+                "{error}"
+            );
+        }
     }
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    let runner = r.0.path().join("run-python.sh");
+    fs::write(&runner, format!("#!/bin/sh\nexec {PYTHON} \"$@\"\n")).unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o644)).unwrap();
+    let preview = |exe: &str, code: i32| {
+        r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--context",
+                "private.txt",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "PRIVATE_FAILURE",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "PRIVATE_GOAL",
+                "--",
+                exe,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            code,
+        )
+    };
+    let refused = preview("../run-python.sh", 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("run-python.sh")
+            && error.contains("execute permission")
+            && error.contains("chmod u+x"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let relative = preview("../run-python.sh", 0);
+    assert_eq!(relative["state"], "finding");
+    let absolute = preview(runner.to_str().unwrap(), 0);
+    assert_eq!(absolute["state"], "finding");
+    assert_eq!(relative["job"], absolute["job"]);
+    std::os::unix::fs::symlink(&runner, r.root().join("run-alias.sh")).unwrap();
+    let alias = preview("run-alias.sh", 0);
+    assert_eq!(alias["state"], "finding");
+    assert_eq!(alias["job"], absolute["job"]);
 }

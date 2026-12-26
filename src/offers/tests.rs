@@ -6,21 +6,27 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
     for (code, message) in [
         (
             41,
-            "Claude reader reported missing Accessibility for its launcher.",
+            "Claude reader reported missing Accessibility for its launcher. Allow the launcher in System Settings > Privacy & Security > Accessibility and retry.",
         ),
         (
             42,
-            "Claude reader reported missing Chrome Automation for its launcher.",
+            "Claude reader reported missing Chrome Automation for its launcher. Allow the launcher to control Google Chrome in System Settings > Privacy & Security > Automation and retry.",
         ),
-        (43, "Claude reader reported Chrome was not running."),
+        (
+            43,
+            "Claude reader reported Chrome was not running. Open Google Chrome and retry.",
+        ),
         (
             44,
-            "Claude reader skipped the background read: Chrome was active.",
+            "Claude reader skipped the background read: Chrome was active. Switch to another app and retry.",
         ),
-        (45, "Claude reader reported no matching usage page."),
+        (
+            45,
+            "Claude reader reported no matching usage page. Open the Claude Usage dialog in Chrome and retry.",
+        ),
         (
             46,
-            "Claude reader could not confirm one complete usage panel.",
+            "Claude reader could not confirm one complete usage panel. Reload the Claude Usage dialog in Chrome and retry.",
         ),
     ] {
         assert_eq!(claude_read_failure(Some(code), None), message);
@@ -46,14 +52,79 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
 }
 
 #[test]
+fn missing_chrome_automation_says_where_to_restore_access() {
+    let error = swift_error(&["--reload"], Some(42), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(
+        why.contains("Allow the launcher to control Google Chrome"),
+        "{why}"
+    );
+    assert!(why.contains("Privacy & Security > Automation"), "{why}");
+}
+
+#[test]
+fn a_missing_usage_page_says_what_to_open_before_retrying() {
+    let error = swift_error(&["--reload"], Some(45), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(
+        why.contains("Open the Claude Usage dialog in Chrome and retry."),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_incomplete_usage_panel_says_how_to_retry() {
+    let error = swift_error(&["--reload"], Some(46), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(
+        why.contains("Reload the Claude Usage dialog in Chrome and retry."),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_skipped_background_read_says_how_to_retry() {
+    let error = swift_error(&["--behind", "--reload"], Some(44), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(why.contains("Switch to another app and retry."), "{why}");
+}
+
+#[test]
+fn a_closed_chrome_read_says_to_open_chrome_and_retry() {
+    let error = swift_error(&["--reload"], Some(43), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(why.contains("Open Google Chrome and retry."), "{why}");
+}
+
+#[test]
 fn a_failed_reset_submission_keeps_the_accessibility_repair_instructions() {
     assert_eq!(
-        swift_failure(&["--redeem-free", "1200", "2000"], Some(41), None),
+        swift_error(&["--redeem-free", "1200", "2000"], Some(41), None).to_string(),
         "Open the Claude Usage dialog in Chrome and check Accessibility access"
     );
     assert_eq!(
-        swift_failure(&["--reload"], Some(41), None),
-        "Claude reader reported missing Accessibility for its launcher."
+        swift_error(&["--reload"], Some(41), None).to_string(),
+        "Claude reader reported missing Accessibility for its launcher. Allow the launcher in System Settings > Privacy & Security > Accessibility and retry."
+    );
+}
+
+#[test]
+fn failed_reads_classify_arguments_once() {
+    SWIFT_CLASSIFICATIONS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let error = swift_error(&["--reload"], Some(41), None);
+        assert!(error.downcast_ref::<ClaudeReadFailure>().is_some());
+    }
+    assert_eq!(SWIFT_CLASSIFICATIONS.with(|count| count.get()), 20);
+}
+
+#[test]
+fn missing_accessibility_says_where_to_restore_access() {
+    let error = swift_error(&["--reload"], Some(41), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(
+        why.contains("Privacy & Security > Accessibility and retry"),
+        "{why}"
     );
 }
 
@@ -286,6 +357,32 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
+fn a_change_in_holiday_scope_starts_reset_confirmation_over() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    view.holiday_weekly = false;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "confirming");
+    assert_eq!(e.ready_since, Some(131));
+}
+
+#[test]
+fn a_delayed_reading_before_the_final_hour_cannot_start_confirmation() {
+    let (p, mut l, mut view) = fixture();
+    view.weekly_expires_at = Some(100 + FINAL_WINDOW + 1);
+    let e = decide(&p, &mut l, &view, 130, true).unwrap();
+    assert_eq!(e.ready_since, None);
+    l.claude_offer = Some(e);
+
+    view.observed_at = 130;
+    let next = decide(&p, &mut l, &view, 130, true).unwrap();
+    assert_eq!(next.ready_since, Some(130));
+    assert_eq!(next.state(130), "confirming");
+}
+
+#[test]
 fn a_lower_second_reading_starts_reset_confirmation_over() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
@@ -432,14 +529,48 @@ fn what_keeps_duet_from_being_read_is_remembered() {
 }
 
 #[test]
+fn invalid_duet_values_are_not_reported_as_conflicting_with_previous_numbers() {
+    let (p, mut l, mut view) = fixture();
+    view.duet.get_mut("duet-day").unwrap().reset_at = 100;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(e.matched);
+    assert!(!e.duet);
+    assert_eq!(
+        unread(&view, &e, true),
+        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
+    );
+}
+
+#[test]
+fn an_incomplete_expired_duet_reading_reports_invalid_values() {
+    let (p, mut l, mut view) = fixture();
+    view.duet.remove("duet-week");
+    view.duet.get_mut("duet-day").unwrap().reset_at = 100;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(!e.duet);
+    assert_eq!(
+        unread(&view, &e, true),
+        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
+    );
+}
+
+#[test]
 fn a_free_reset_is_shown_until_it_is_used_or_ends() {
     let (p, mut l, view) = fixture();
     let mut e = decide(&p, &mut l, &view, 100, true).unwrap();
     let sha = hash(&p).unwrap();
     let shown = Some(json!({"use_by":1200,"read_at":100}));
-    assert_eq!(e.free_reset(&sha, 1199), shown);
+    assert_eq!(e.free_reset(&sha, 99), None);
+    assert_eq!(e.free_reset(&sha, 100), shown);
+    assert_eq!(e.free_reset(&sha, 100 + VALID - 1), shown);
+    assert_eq!(e.free_reset(&sha, 100 + VALID), None);
+    assert_eq!(e.free_reset(&sha, 1199), None);
     assert_eq!(e.free_reset(&sha, 1200), None);
     assert_eq!(e.free_reset("another", 100), None);
+    let mut renewed = e.clone();
+    renewed.reset_at = 150;
+    assert_eq!(renewed.free_reset(&sha, 149), shown);
+    assert_eq!(renewed.free_reset(&sha, 150), None);
     l.claude_offer = Some(e.clone());
     let usage = meter::snapshot(&p, &l, 100, Map::new()).unwrap();
     let list = crate::holdings::list(
@@ -486,18 +617,47 @@ fn an_expired_value_in_a_reading_asks_for_a_new_one() {
 }
 
 #[test]
+fn a_full_browser_reading_needs_only_two_reads() {
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        calls: &'a std::cell::Cell<usize>,
+    }
+    impl std::io::Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls.set(self.calls.get() + 1);
+            let len = buf.len().min(self.bytes.len());
+            buf[..len].copy_from_slice(&self.bytes[..len]);
+            self.bytes = &self.bytes[len..];
+            Ok(len)
+        }
+    }
+    let (_, _, view) = fixture();
+    let mut bytes = serde_json::to_vec(&view).unwrap();
+    bytes.resize(8192, b' ');
+    let calls = std::cell::Cell::new(0);
+    let reading = capture(Counted {
+        bytes: &bytes,
+        calls: &calls,
+    })
+    .unwrap();
+    assert_eq!(reading.observed_at, view.observed_at);
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
 fn an_unreadable_browser_reading_says_it_could_not_be_read() {
     struct Broken;
     impl std::io::Read for Broken {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
-                "closed",
+                "private browser diagnostic",
             ))
         }
     }
+    let error = capture(Broken).unwrap_err();
     assert_eq!(
-        capture(Broken).unwrap_err().to_string(),
+        format!("{error:#}"),
         "browser reader output could not be read; run it again"
     );
 }
@@ -507,7 +667,7 @@ fn an_oversized_browser_reading_says_it_exceeded_the_size_limit() {
     let oversized = vec![b'x'; 8193];
     assert_eq!(
         capture(&oversized[..]).unwrap_err().to_string(),
-        "browser reader output exceeds 8192 bytes"
+        "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
     );
 }
 
@@ -516,7 +676,17 @@ fn oversized_blank_browser_output_still_reports_the_size_limit() {
     let oversized = vec![b' '; 8193];
     assert_eq!(
         capture(&oversized[..]).unwrap_err().to_string(),
-        "browser reader output exceeds 8192 bytes"
+        "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
+    );
+}
+
+#[test]
+fn oversized_browser_output_says_how_to_retry() {
+    let oversized = vec![b'x'; 8193];
+    let error = capture(&oversized[..]).unwrap_err().to_string();
+    assert!(
+        error.contains("check the browser reader and run it again"),
+        "{error}"
     );
 }
 
@@ -651,6 +821,32 @@ fn an_out_of_order_reading_explains_what_happened_and_what_to_do() {
 }
 
 #[test]
+fn repeated_reservations_do_not_scan_receipts_again() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let ready = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+
+    RECEIPT_SCANS.with(|count| count.set(0));
+    let mut first = ready.clone();
+    assert_eq!(
+        reserve(&l, d.path(), &view, &mut first, 131).unwrap(),
+        Some(1200)
+    );
+    for _ in 0..20 {
+        let mut repeated = ready.clone();
+        assert_eq!(
+            reserve(&l, d.path(), &view, &mut repeated, 131).unwrap(),
+            None
+        );
+        assert_eq!(repeated.state(131), "review");
+    }
+    assert_eq!(RECEIPT_SCANS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn reserve_prunes_expired_receipts_and_keeps_recent_ones() {
     let (p, _, mut v) = fixture();
     v.duet.clear();
@@ -747,6 +943,21 @@ fn a_reset_marker_link_is_not_evidence_of_a_check() {
     assert!(!by_itself(d.path()));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_another_file_is_not_evidence_of_a_reset_check() {
+    let d = tempfile::tempdir().unwrap();
+    let victim = d.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    fs::hard_link(&victim, d.path().join(OWN)).unwrap();
+    assert!(!by_itself(d.path()));
+
+    touch(d.path()).unwrap();
+    assert!(by_itself(d.path()));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(fs::read(d.path().join(OWN)).unwrap().is_empty());
+}
+
 #[test]
 fn a_reading_is_judged_without_hashing_the_pool_again() {
     let (p, mut l, view) = fixture();
@@ -769,6 +980,18 @@ fn an_incomplete_duet_reading_does_not_discard_a_valid_claude_reading() {
         unread(&view, &e, true),
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     );
+}
+
+#[test]
+fn a_nonempty_file_is_not_evidence_of_a_reset_check() {
+    let d = tempfile::tempdir().unwrap();
+    let marker = d.path().join(OWN);
+    fs::write(&marker, "unrelated").unwrap();
+    assert!(!by_itself(d.path()));
+
+    touch(d.path()).unwrap();
+    assert!(by_itself(d.path()));
+    assert!(fs::read(&marker).unwrap().is_empty());
 }
 
 #[test]
@@ -926,6 +1149,82 @@ fn capturing_a_reading_does_not_reload_the_ledger() {
 }
 
 #[test]
+fn an_empty_browser_pin_does_not_hash_the_pool() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let options = Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(String::new()),
+            all_in: false,
+        };
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+}
+
+#[test]
+fn wrong_length_browser_pins_do_not_hash_the_pool() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let error = run_with(
+            &p,
+            dir.path(),
+            Options {
+                refresh: false,
+                redeem_free: false,
+                open_usage: false,
+                behind: false,
+                capture: true,
+                pool_sha256: Some("short".into()),
+                all_in: false,
+            },
+            &b""[..],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+
+    let error = run_with(
+        &p,
+        dir.path(),
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some("0".repeat(64)),
+            all_in: false,
+        },
+        &b""[..],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "pool changed since this browser reading started; review the pool and take a new reading"
+    );
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
+}
+
+#[test]
 fn capturing_after_a_pool_change_explains_what_happened_and_what_to_do() {
     let (mut p, _, _) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -1074,6 +1373,11 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
         missed.why
     );
 
+    record_missed(dir.path(), at, claude_read_failure(Some(43), None).into()).unwrap();
+    WEEK_REPORTS.with(|count| count.set(0));
+    assert_eq!(capture_view(&view).unwrap().why, missed.why);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
+
     store::change(dir.path(), |ledger| {
         ledger
             .usage
@@ -1102,9 +1406,16 @@ fn browser_capture_records_why_duet_was_unread_and_clears_it_once_read() {
     }
     assert_eq!(
         Ledger::load(dir.path()).unwrap().claude_page.unwrap().why,
-        "Claude reader could not confirm one complete usage panel."
+        "Claude reader could not confirm one complete usage panel. Reload the Claude Usage dialog in Chrome and retry."
     );
+    WEEK_REPORTS.with(|count| count.set(0));
     assert!(capture_view(&view).is_none());
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+
+    WEEK_REPORTS.with(|count| count.set(0));
+    let missed = capture_view(&without_duet).unwrap();
+    assert!(missed.why.contains("shows no numbers"), "{}", missed.why);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
 }
 
 #[test]
@@ -1151,6 +1462,39 @@ fn pool_pin_requires_a_browser_capture() {
 }
 
 #[test]
+fn missing_weekly_observations_skip_usage_reports() {
+    let (p, _, view) = fixture();
+    let mut l = Ledger::default();
+    WEEK_REPORTS.with(|count| count.set(0));
+    for _ in 0..20 {
+        let e = decide(&p, &mut l, &view, 100, false).unwrap();
+        assert!(!e.matched);
+    }
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
+    l.usage.observe(&p, WEEK, 2000, 12000, 100, 100).unwrap();
+    assert!(decide(&p, &mut l, &view, 100, false).unwrap().matched);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+}
+
+#[test]
+fn stale_weekly_observations_skip_usage_reports() {
+    let (p, mut l, mut view) = fixture();
+    WEEK_REPORTS.with(|count| count.set(0));
+    view.observed_at = 191;
+    for _ in 0..20 {
+        let e = decide(&p, &mut l, &view, 191, false).unwrap();
+        assert!(!e.matched);
+    }
+    view.observed_at = 99;
+    assert!(!decide(&p, &mut l, &view, 99, false).unwrap().matched);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
+
+    view.observed_at = 190;
+    assert!(decide(&p, &mut l, &view, 190, false).unwrap().matched);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 1);
+}
+
+#[test]
 fn unmatched_captures_report_the_claude_week_only_once() {
     let (p, _, mut view) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -1182,7 +1526,7 @@ fn unmatched_captures_report_the_claude_week_only_once() {
         .unwrap();
         assert_eq!(report["state"], "unmatched");
     }
-    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 5);
+    assert_eq!(WEEK_REPORTS.with(|count| count.get()), 0);
     let missed = Ledger::load(dir.path()).unwrap().claude_page.unwrap();
     assert!(
         missed.why.contains("Claude Code did not say"),
@@ -1226,6 +1570,28 @@ fn unmatched_captures_report_the_claude_week_only_once() {
 }
 
 #[test]
+fn reserve_explains_when_the_receipt_directory_cannot_be_checked() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = reserve(&l, &state, &view, &mut e, 131).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check offer receipt directory {}; check the state directory and retry",
+            state.join("offers").display()
+        )
+    );
+    assert!(e.claim.is_none());
+}
+
+#[test]
 fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
     let (p, mut l, mut view) = fixture();
     l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
@@ -1256,6 +1622,33 @@ fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
         assert!(e.claim.is_none());
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn a_balance_before_the_reset_request_cannot_clear_the_hold() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    l.claude_offer
+        .as_mut()
+        .unwrap()
+        .claim
+        .as_mut()
+        .unwrap()
+        .requested_at = 145;
+    l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
+    view.observed_at = 150;
+    view.remaining_bps = 10000;
+    view.weekly_expires_at = None;
+    view.holiday_weekly = false;
+    let e = decide(&p, &mut l, &view, 150, true).unwrap();
+    assert!(e.matched);
+    assert_eq!(e.state(150), "submitted");
+    assert_eq!(e.hold("claude", 150), Some(235));
+
+    l.usage.observe(&p, WEEK, 10000, 12000, 151, 151).unwrap();
+    let e = decide(&p, &mut l, &view, 151, true).unwrap();
+    assert_eq!(e.state(151), "observed");
+    assert_eq!(e.hold("claude", 151), None);
 }
 
 #[test]
@@ -1354,6 +1747,15 @@ fn invalid_browser_captures_do_not_lock_or_load_the_ledger() {
 }
 
 #[test]
+fn a_clock_rollback_keeps_an_unresolved_reset_hold() {
+    let (_, l) = claimed();
+    let e = l.claude_offer.unwrap();
+    assert_eq!(e.hold("claude", 130), Some(221));
+    assert_eq!(e.hold("other", 130), None);
+    assert_eq!(e.hold("claude", 221), None);
+}
+
+#[test]
 fn reserve_waits_for_an_active_reset_hold_to_end() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();
@@ -1380,6 +1782,37 @@ fn reserve_waits_for_an_active_reset_hold_to_end() {
     );
     assert!(receipt(d.path(), 1300).exists());
     assert_eq!(e.claim.as_ref().unwrap().expires_at, 1300);
+}
+
+#[test]
+fn touch_explains_when_the_marker_cannot_be_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = touch(&state).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check reset marker path {}; check the state directory and retry",
+            state.join(OWN).display()
+        )
+    );
+}
+
+#[test]
+fn touch_reports_a_missing_state_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("missing");
+    let error = touch(&state).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not create reset marker in {}; check the state directory and retry",
+            state.display()
+        )
+    );
+    assert!(!by_itself(&state));
 }
 
 #[test]
@@ -1581,6 +2014,102 @@ fn free_weekly_reset_requires_a_claude_week_collector() {
 }
 
 #[test]
+fn pruning_before_a_day_skips_directory_checks() {
+    let d = tempfile::tempdir().unwrap();
+    let receipt = d.path().join("claude-week-0.json");
+    fs::write(&receipt, "{}").unwrap();
+    RECEIPT_DIR_STATS.with(|count| count.set(0));
+    for _ in 0..20 {
+        prune(d.path(), 86_399);
+    }
+    assert_eq!(RECEIPT_DIR_STATS.with(|count| count.get()), 0);
+    assert!(receipt.exists());
+    prune(d.path(), 86_400);
+    assert_eq!(RECEIPT_DIR_STATS.with(|count| count.get()), 1);
+    assert!(!receipt.exists());
+}
+
+#[test]
+fn recent_receipts_skip_number_parsing() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(
+            d.path().join(format!("claude-week-{}.json", 14_000 + i)),
+            "{}",
+        )
+        .unwrap();
+    }
+    let expired = d.path().join("claude-week-13600.json");
+    fs::write(&expired, "{}").unwrap();
+
+    RECEIPT_PARSES.with(|count| count.set(0));
+    prune(d.path(), 100_000);
+    assert_eq!(RECEIPT_PARSES.with(|count| count.get()), 0);
+    assert!(!expired.exists());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 20);
+}
+
+#[test]
+fn padded_receipt_names_skip_number_parsing() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(d.path().join(format!("claude-week-0{i}.json")), "{}").unwrap();
+    }
+    let canonical = d.path().join("claude-week-100.json");
+    fs::write(&canonical, "{}").unwrap();
+
+    RECEIPT_PARSES.with(|count| count.set(0));
+    prune(d.path(), 100_000);
+    assert_eq!(RECEIPT_PARSES.with(|count| count.get()), 0);
+    assert!(!canonical.exists());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 20);
+}
+
+#[test]
+fn oversized_receipt_numbers_skip_parsing() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(
+            d.path()
+                .join(format!("claude-week-10000000000000000000{i}.json")),
+            "{}",
+        )
+        .unwrap();
+    }
+    let canonical = d.path().join("claude-week-100.json");
+    fs::write(&canonical, "{}").unwrap();
+
+    RECEIPT_PARSES.with(|count| count.set(0));
+    prune(d.path(), 100_000);
+    assert_eq!(RECEIPT_PARSES.with(|count| count.get()), 0);
+    assert!(!canonical.exists());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 20);
+}
+
+#[test]
+fn expired_receipts_are_removed_without_number_parsing() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..20 {
+        fs::write(d.path().join(format!("claude-week-{}.json", 100 + i)), "{}").unwrap();
+    }
+    RECEIPT_PARSES.with(|count| count.set(0));
+    prune(d.path(), 100_000);
+    assert_eq!(RECEIPT_PARSES.with(|count| count.get()), 0);
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn prune_checks_metadata_only_when_links_can_be_checked() {
+    let called = std::cell::Cell::new(false);
+    let allowed = prune_single_link(|| {
+        called.set(true);
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    assert_eq!(called.get(), cfg!(unix));
+    assert_eq!(allowed, !cfg!(unix));
+}
+
+#[test]
 fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
     let d = tempfile::tempdir().unwrap();
     let expired = d.path().join("claude-week-100.json");
@@ -1604,6 +2133,21 @@ fn prune_only_removes_canonical_receipt_files_in_a_real_directory() {
         prune(&link, 100_000);
         assert!(victim.exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_keeps_hard_links_to_other_files() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    let link = d.path().join("claude-week-100.json");
+    fs::write(&victim, "keep").unwrap();
+    fs::hard_link(&victim, &link).unwrap();
+
+    prune(d.path(), 100_000);
+    assert_eq!(fs::read_to_string(&link).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
 }
 
 #[test]
@@ -1776,7 +2320,7 @@ fn a_future_or_overflowing_ready_since_does_not_panic_or_confirm_a_reset() {
     e.ready_since = Some(u64::MAX);
     assert_eq!(e.state(100), "available");
 
-    e.ready_since = Some(150);
+    e.ready_since = Some(101);
     assert_eq!(e.state(100), "available");
     l.claude_offer = Some(e);
 
@@ -1825,6 +2369,23 @@ fn readings_without_duet_windows_skip_duet_updates() {
     assert_eq!(DUET_UPDATES.with(|count| count.get()), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn offer_lock_rejects_a_hard_link_to_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    let path = dir.path().join("offers.lock");
+    fs::hard_link(&victim, &path).unwrap();
+    assert!(offer_lock_path(dir.path()).is_err());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "").unwrap();
+    assert_eq!(offer_lock_path(dir.path()).unwrap(), path);
+}
+
 #[test]
 fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
     let (p, _, mut view) = fixture();
@@ -1854,7 +2415,23 @@ fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
     };
 
     fs::create_dir(&lock_path).unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let options = Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        };
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
     let error = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap_err();
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
     assert_eq!(error.to_string(), expected);
     assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
     fs::remove_dir(&lock_path).unwrap();
@@ -1892,6 +2469,44 @@ fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
 
     let report = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
     assert_eq!(report["offer"]["observed_at"], at);
+}
+
+#[test]
+fn older_browser_captures_do_not_open_a_ledger_change() {
+    let (p, _, mut view) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let capture_opts = || Options {
+        refresh: false,
+        redeem_free: false,
+        open_usage: false,
+        behind: false,
+        capture: true,
+        pool_sha256: Some(key.clone()),
+        all_in: false,
+    };
+
+    LEDGER_CHANGES.with(|count| count.set(0));
+    let payload = serde_json::to_vec(&view).unwrap();
+    run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap();
+    view.observed_at = at - 1;
+    let older = serde_json::to_vec(&view).unwrap();
+    for _ in 0..20 {
+        let error = run_with(&p, dir.path(), capture_opts(), older.as_slice()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Claude usage reading is older than the last saved one; take a new reading"
+        );
+    }
+    assert_eq!(LEDGER_CHANGES.with(|count| count.get()), 1);
+    let saved = Ledger::load(dir.path()).unwrap().claude_offer.unwrap();
+    assert_eq!(saved.observed_at, at);
 }
 
 #[test]
@@ -2034,4 +2649,329 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
             )]
         );
     }
+}
+
+#[test]
+fn reserve_reports_the_path_and_remedy_for_a_receipt_that_is_not_a_file() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(131), "ready");
+
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+    fs::create_dir(&dir).unwrap();
+    let path = receipt(d.path(), 1200);
+    let expected = format!(
+        "offer receipt path {} is not a regular file; remove it and retry",
+        path.display()
+    );
+
+    fs::create_dir(&path).unwrap();
+    let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert!(e.claim.is_none());
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&path).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(e.claim.is_none());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reserve_rejects_a_receipt_linked_to_another_file() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    fs::create_dir(d.path().join("offers")).unwrap();
+    let path = receipt(d.path(), 1200);
+    fs::hard_link(&victim, &path).unwrap();
+
+    let error = reserve(&l, d.path(), &view, &mut e, 131).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "offer receipt path {} has multiple links; remove it and retry",
+            path.display()
+        )
+    );
+    assert!(e.claim.is_none());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+}
+
+#[test]
+fn touching_the_reset_marker_stats_it_only_once() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(OWN);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_605);
+
+    META_STATS.with(|count| count.set(0));
+    touch(d.path()).unwrap();
+    assert_eq!(META_STATS.with(|count| count.get()), 1);
+
+    for _ in 0..20 {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        touch(d.path()).unwrap();
+    }
+    assert_eq!(META_STATS.with(|count| count.get()), 21);
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    META_STATS.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert!(touch(d.path()).is_err());
+    }
+    assert_eq!(META_STATS.with(|count| count.get()), 20);
+}
+
+#[test]
+fn offer_lock_explains_when_the_lock_path_cannot_be_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = offer_lock_path(&state).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check offer lock path {}; check the state directory and retry",
+            state.join("offers.lock").display()
+        )
+    );
+}
+
+#[test]
+fn a_state_file_explains_why_read_only_offers_cannot_be_checked() {
+    let (p, _, _) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "state path {} is not a directory; remove or replace it and retry",
+            state.display()
+        )
+    );
+}
+
+#[test]
+fn a_state_file_explains_why_the_state_directory_cannot_be_created() {
+    let (p, _, _) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not create state directory {}; check the state path and retry",
+            state.display()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reserve_explains_when_the_receipt_directory_cannot_be_created() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = reserve(&l, &state, &view, &mut e, 131);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not create offer receipt directory {}; check the state directory and retry",
+            state.join("offers").display()
+        )
+    );
+    assert!(e.claim.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_offer_checks_do_not_follow_a_linked_state_directory() {
+    let (p, mut ledger, view) = fixture();
+    let offer = decide(&p, &mut ledger, &view, 100, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    store::change(outside.path(), |saved| {
+        saved.claude_offer = Some(offer);
+        Ok(())
+    })
+    .unwrap();
+    let state = d.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &state).unwrap();
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn offer_checks_do_not_write_through_a_symlinked_state_directory() {
+    let (p, _, mut view) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &state).unwrap();
+    let expected = format!(
+        "state path {} is a symbolic link; remove or replace it and retry",
+        state.display()
+    );
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    let at = now();
+    let key = hash(&p).unwrap();
+    view.observed_at = at;
+    view.reset_at = at + 12_000;
+    view.boost_until = Some(at + 30_000);
+    view.weekly_expires_at = Some(at + 1_200);
+    view.duet.clear();
+    let payload = serde_json::to_vec(&view).unwrap();
+    let error = run_with(
+        &p,
+        &state,
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(key),
+            all_in: false,
+        },
+        payload.as_slice(),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn reserve_explains_when_the_receipt_path_cannot_be_checked() {
+    let (p, mut l, mut view) = fixture();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 12000, 131, 131).unwrap();
+    let mut e = decide(&p, &mut l, &view, 131, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("offers");
+    fs::create_dir(&dir).unwrap();
+    let path = receipt(d.path(), 1200);
+
+    let error = reserve_with(&l, d.path(), &view, &mut e, 131, |target| {
+        if target == path.as_path() {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+        } else {
+            meta(target)
+        }
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check offer receipt path {}; check the state directory and retry",
+            path.display()
+        )
+    );
+    assert!(e.claim.is_none());
 }

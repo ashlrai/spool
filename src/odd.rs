@@ -52,6 +52,7 @@ impl Odd {
     }
 
     pub(crate) fn below(&mut self, n: usize) -> usize {
+        assert!(n > 0, "empty range; pass a positive upper bound to below");
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -80,56 +81,101 @@ impl Odd {
                 text.push(self.below(256) as u8);
             }
         } else {
-            text.extend_from_slice(self.pick(valid).as_ref());
+            let first = self.below(valid.len());
+            let bytes = valid[first].as_ref();
+            text.extend_from_slice(bytes);
             for _ in 0..=self.below(3) {
-                let other = self.pick(valid);
-                self.change(text, other);
+                let other = self.below(valid.len());
+                if other == first {
+                    self.change(text, &bytes);
+                } else {
+                    self.change(text, &valid[other]);
+                }
             }
         }
     }
 
     fn change<S: AsRef<[u8]>>(&mut self, text: &mut Vec<u8>, other: &S) {
+        self.change_with(text, other, word);
+    }
+
+    pub(crate) fn change_with<S: AsRef<[u8]>>(
+        &mut self,
+        text: &mut Vec<u8>,
+        other: &S,
+        mut find_word: impl FnMut(&[u8], usize) -> Range<usize>,
+    ) {
         let at = self.below(text.len() + 1);
         let end = (at + self.below(24)).min(text.len());
-        let word = word(text, at);
         match self.below(10) {
             0 if at < end => text[at] = self.below(256) as u8,
             1 => text.truncate(at),
             2 => drop(text.drain(at..end)),
             3 => {
                 let count = 1 + self.below(2) * self.below(200);
-                let len = end - at;
-                if len > 0 {
-                    let add = len * count;
-                    let old_len = text.len();
-                    text.resize(old_len + add, 0);
-                    text.copy_within(at..old_len, at + add);
-                    for k in 0..count {
-                        text.copy_within(at + add..at + add + len, at + k * len);
-                    }
+                if at < end {
+                    let add = (end - at) * count;
+                    text.reserve(add);
+                    repeat(text, at..end, count, || {});
+                    text[at..].rotate_right(add);
                 }
             }
             4 => drop(text.splice(at..at, self.pick(&PIECES).bytes())),
-            5 => drop(text.splice(word, self.pick(&PIECES).bytes())),
-            _ if text[word.clone()].iter().any(u8::is_ascii_digit) => {
-                text.splice(word, self.pick(&NUMBERS).bytes());
+            5 => {
+                let word = find_word(text, at);
+                text.splice(word, self.pick(&PIECES).bytes());
             }
             _ => {
-                let other = (*other).as_ref();
-                let from = self::word(other, self.below(other.len() + 1));
-                text.splice(word, other[from].iter().copied());
+                let word = find_word(text, at);
+                if text[word.clone()].iter().any(u8::is_ascii_digit) {
+                    text.splice(word, self.pick(&NUMBERS).bytes());
+                } else {
+                    let other = (*other).as_ref();
+                    let from = find_word(other, self.below(other.len() + 1));
+                    text.splice(word, other[from].iter().copied());
+                }
             }
         }
     }
 }
 
+pub(crate) fn repeat(
+    text: &mut Vec<u8>,
+    range: Range<usize>,
+    count: usize,
+    mut copied: impl FnMut(),
+) {
+    let size = range.end - range.start;
+    let start = text.len();
+    if count == 0 || size == 0 {
+        return;
+    }
+    text.extend_from_within(range);
+    copied();
+    let mut copies = 1;
+    while copies < count {
+        let next = (count - copies).min(copies);
+        text.extend_from_within(start..start + next * size);
+        copied();
+        copies += next;
+    }
+}
+
 /// The name, number or quoted text at a place.
 pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
+    word_with(text, at, || {})
+}
+
+pub(crate) fn word_with(text: &[u8], at: usize, mut inspected: impl FnMut()) -> Range<usize> {
     let at = at.min(text.len());
-    let apart = |b: &u8| b" ,:;=/{}[]()\t\r\n".contains(b);
+    let apart = |b: &u8| b" ,:;=/{}[]()\t\r\n\x0b\x0c".contains(b);
     let mut open = None;
     let mut escaped = false;
     for (i, &b) in text.iter().enumerate() {
+        if i > at && open.is_none() {
+            break;
+        }
+        inspected();
         if escaped {
             escaped = false;
         } else if open.is_some() && b == b'\\' {
@@ -143,6 +189,11 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
             } else {
                 open = Some(i);
             }
+        }
+    }
+    if let Some(from) = open {
+        if at >= from {
+            return from..text.len();
         }
     }
     let stop = |b: &u8| apart(b) || *b == b'"';
@@ -167,14 +218,13 @@ pub(crate) fn unseen<T: Eq + std::hash::Hash>(
 }
 
 fn fingerprint(text: &[u8]) -> [u64; 2] {
-    let mut first = DefaultHasher::new();
-    first.write_usize(text.len());
-    first.write(text);
     let mut second = DefaultHasher::new();
     second.write_u64(0x9e37_79b9_7f4a_7c15);
-    second.write_usize(text.len());
-    second.write(text);
-    [first.finish(), second.finish()]
+    [DefaultHasher::new(), second].map(|mut hash| {
+        hash.write_usize(text.len());
+        hash.write(text);
+        hash.finish()
+    })
 }
 
 /// Give a reader a lot of odd text. It says whether it took each one. The one
@@ -201,7 +251,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
         "no valid examples were given; pass at least one valid example"
     );
     let mut bytes = Vec::new();
-    let mut ends = Vec::with_capacity(valid.len());
+    let mut ends = Vec::with_capacity(valid.len() + 1);
+    ends.push(0);
     for text in valid {
         bytes.extend_from_slice(text.as_ref());
         ends.push(bytes.len());
@@ -213,15 +264,7 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let stopped = stop.clone();
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut start = 0;
-            let valid: Vec<&[u8]> = ends
-                .iter()
-                .map(|&end| {
-                    let slice = &bytes[start..end];
-                    start = end;
-                    slice
-                })
-                .collect();
+            let valid: Vec<&[u8]> = ends.windows(2).map(|w| &bytes[w[0]..w[1]]).collect();
             let mut known = HashMap::with_capacity(valid.len().saturating_add(MANY));
             let mut give = |text: &[u8]| {
                 let input = known.len() + 1;

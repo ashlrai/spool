@@ -154,6 +154,16 @@ test("default off, action starts polling, startup restores the alarm, off clears
   assert.deepEqual(w.local, { enabled: false });
 });
 
+test("a fresh worker clears a stale alarm left after polling was turned off", async () => {
+  const w = worker({ local: { enabled: false } });
+  await w.chrome.alarms.create("spool-usage", { periodInMinutes: 2 });
+  await w.chrome.alarms.onAlarm.fire(w.timer());
+  assert.equal(w.timer(), undefined);
+  assert.equal(w.badges.at(-1), "OFF");
+  assert.deepEqual(w.opened, []);
+  assert.deepEqual(w.sent, []);
+});
+
 test("fresh tabs per approved source, no account information in native messages", async () => {
   const profiles = ["openai", "anthropic", "grok"].map(source => ({
     source, account: "Example Org", labels: [source === "grok" ? "weekly" : "credit"],
@@ -392,7 +402,7 @@ test("user intervention, unrelated navigation or mismatched documents relinquish
     assert.ok(w.reads.length <= 2);
     await w.tick();
     assert.equal(w.opened.length, 1);
-    assert.match(w.titles.at(-1), /paused/);
+    assert.match(w.titles.at(-1), /paused\. The dashboard tab was used or changed\./);
   }
 });
 
@@ -416,6 +426,25 @@ test("timeout, malformed result and injection errors withdraw readings and clean
   }
 });
 
+test("a closed dashboard tab is not looked up again", async () => {
+  const w = worker();
+  let lookups = 0;
+  let closed = false;
+  const get = w.chrome.tabs.get;
+  w.chrome.tabs.get = async id => {
+    if (closed) lookups++;
+    return get(id);
+  };
+  const remove = w.chrome.tabs.remove;
+  w.chrome.tabs.remove = async id => {
+    await remove(id);
+    closed = true;
+  };
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.equal(lookups, 0);
+});
+
 test("an offer reaches the host only with its known fields", async () => {
   const profiles = [{ ...profile, offers: true }];
   const good = { rows, weekly_reset: "Dec 25, 2:59 AM EST", boost_until: "", claim_by: "" };
@@ -424,6 +453,12 @@ test("an offer reaches the host only with its known fields", async () => {
   assert.deepEqual(w.sent[0].payload.rows, rows);
   assert.deepEqual(w.sent[0].payload.offer, good);
   for (const offer of [
+    null,
+    undefined,
+    false,
+    "",
+    Object.assign([], good),
+    { ...good, rows: [] },
     { ...good, note: "private" },
     { ...good, rows: [["private"]] },
     { ...good, weekly_reset: { note: "private" } },
@@ -434,6 +469,7 @@ test("an offer reaches the host only with its known fields", async () => {
     const bad = worker({ profiles, read: ({ result }) => { result.result = { rows, offer }; } });
     await bad.click();
     assert.equal(bad.sent[0].payload.rows, null);
+    assert.equal("offer" in bad.sent[0].payload, false);
     assert.doesNotMatch(JSON.stringify([bad.sent, bad.titles]), /private/);
     assert.deepEqual(bad.closed, [1]);
   }
@@ -467,6 +503,24 @@ test("activation during the last ownership check invalidates even two matching r
   assert.deepEqual(w.closed, []);
   assert.equal(w.sent[0].payload.rows, null);
   assert.equal(w.session["paused.claude"], true);
+});
+
+test("a Claude redirect during the final ownership check invalidates matching readings", async () => {
+  for (const pending of [false, true]) {
+    const w = worker({ get(tab) {
+      if (w.reads.length !== 2) return;
+      if (w.finalCheck) {
+        if (pending) Object.assign(tab, { pendingUrl: redirect, status: "loading" });
+        else tab.url = redirect;
+      }
+      w.finalCheck = true;
+    } });
+    await w.click();
+    assert.equal(w.reads.length, 2);
+    assert.deepEqual(w.closed, [1]);
+    assert.equal(w.sent[0].payload.rows, null);
+    assert.deepEqual(w.session, {});
+  }
 });
 
 test("activation while the owned tab closes invalidates matching readings", async () => {
@@ -720,6 +774,24 @@ test("loaded tab waits wake on stop or tab loss and stay within the capture dead
   assert.equal(capped.sent[0].payload.observed_at, 2_000_000_015);
 });
 
+test("a completed Claude redirect wakes a read even without a loading event", async () => {
+  const w = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 2) return;
+      wait(100).then(() => {
+        tab.url = redirect;
+        chrome.tabs.onUpdated.fire(tab.id, { url: redirect }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.reads.map(({ target }) => target.frameIds ? "frame" : "document"),
+    ["frame", "document", "frame", "document"]);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("in-flight page reads wake on stop, tab loss, or allowed redirect", async () => {
   const taken = worker({
     read: ({ tab, chrome, wait, n }) => {
@@ -812,11 +884,13 @@ test("host rejection and native host failure tooltips tell the user what to run"
   await rejected.click();
   assert.equal(rejected.badges.at(-1), "!");
   assert.match(rejected.titles.at(-1), /claude: reading rejected\. Run spool browser status and check browser\.json\./);
+  assert.match(rejected.titles.at(-1), /After editing it, unregister the reader and prepare a new one in a new folder\./);
 
   const missing = worker({ send: () => { throw Error("sensitive detail"); } });
   await missing.click();
   assert.equal(missing.badges.at(-1), "!");
-  assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register\./);
+  assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./);
+  assert.match(missing.titles.at(-1), /Use your reader folder and the Spool Usage ID from chrome:\/\/extensions\./);
   assert.doesNotMatch(missing.titles.at(-1), /sensitive/);
 
   const pausedAndMissing = worker({
@@ -827,7 +901,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   assert.equal(pausedAndMissing.badges.at(-1), "!");
   assert.match(
     pausedAndMissing.titles.at(-1),
-    /claude: paused\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
+    /claude: paused\. The dashboard tab was used or changed\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./,
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
 });
@@ -839,7 +913,8 @@ test("incognito tabs are rejected without reading, closing, or reopening on alar
   assert.deepEqual(incognito.closed, []);
   assert.equal(incognito.sent[0].payload.rows, null);
   assert.equal(incognito.session["paused.claude"], true);
-  assert.match(incognito.titles.at(-1), /paused/);
+  assert.match(incognito.titles.at(-1),
+    /paused\. Chrome opened an incognito tab\. Open a normal Chrome window, then toggle off and on\./);
   await incognito.tick();
   assert.equal(incognito.opened.length, 1);
 
@@ -907,13 +982,14 @@ test("unreadable dashboard guidance names only the settings each source uses", a
   ];
   const w = worker({ profiles, read: ({ result }) => { result.result = null; } });
   await w.click();
+  const next = " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
   assert.deepEqual(w.titles.at(-1).split("\n").slice(1), [
     "claude: dashboard unavailable. It retries automatically. If it continues, check the time zone " +
-      "in browser.json, and that the page is in English with US dollars.",
+      "in browser.json, and that the page is in English with US dollars." + next,
     "grok: dashboard unavailable. It retries automatically. If it continues, check the account text " +
-      "in browser.json, and that the page is in English.",
+      "in browser.json, and that the page is in English." + next,
     "openai: dashboard unavailable. It retries automatically. If it continues, check the account text " +
-      "and time zone in browser.json, and that the page is in English with US dollars.",
+      "and time zone in browser.json, and that the page is in English with US dollars." + next,
   ]);
 });
 
@@ -926,7 +1002,7 @@ test("an unopened browser tab is named and the next poll retries it", async () =
   assert.equal(w.sent[0].payload.rows, null);
   assert.equal(w.badges.at(-1), "!");
   assert.match(w.titles.at(-1),
-    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\./);
+    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\. If it continues, restart Chrome\./);
   assert.doesNotMatch(w.titles.at(-1), /private/);
   w.chrome.tabs.create = create;
   await w.tick();
@@ -1026,4 +1102,34 @@ test("losing site access during a read stops retries and names the cause", async
   await w.tick();
   assert.deepEqual(w.sent[1].payload.rows, rows);
   assert.match(w.titles.at(-1), /claude: accepted/);
+});
+
+test("incognito pause keeps its guidance across alarms, restarts, and host errors", async () => {
+  const incognito = worker({ open: tab => { tab.incognito = true; } });
+  await incognito.click();
+  const msg = /claude: paused\. Chrome opened an incognito tab\. Open a normal Chrome window, then toggle off and on\./;
+  assert.match(incognito.titles.at(-1), msg);
+  await incognito.tick();
+  assert.match(incognito.titles.at(-1), msg);
+
+  const wake = worker({ local: incognito.local, session: incognito.session });
+  await wake.chrome.alarms.onAlarm.fire(incognito.timer());
+  assert.match(wake.titles.at(-1), msg);
+  assert.deepEqual(wake.opened, []);
+
+  await wake.click();
+  assert.deepEqual(wake.session, {});
+  await wake.click();
+  assert.match(wake.titles.at(-1), /claude: accepted/);
+
+  const broken = worker({
+    open: tab => { tab.incognito = true; },
+    send: () => { throw Error("sensitive detail"); },
+  });
+  await broken.click();
+  assert.match(
+    broken.titles.at(-1),
+    /claude: paused\. Chrome opened an incognito tab\. Open a normal Chrome window, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register reader --extension-id ID\./,
+  );
+  assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
 });

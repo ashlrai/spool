@@ -54,7 +54,11 @@ impl Scope {
     pub fn select(&self, pool: &Pool) -> Result<Vec<String>> {
         if self.fleet {
             let hosts = machines(pool);
-            ensure!(hosts.len() <= 65, "select one of at most 64 peers");
+            ensure!(
+                hosts.len() <= 65,
+                "--fleet supports at most 64 peers, found {}; use --host to select one peer",
+                hosts.len() - 1
+            );
             Ok(hosts)
         } else {
             let host = self.host.as_deref().unwrap_or(LOCAL);
@@ -72,25 +76,44 @@ pub fn allowed(pool: &Pool, host: &str) -> Result<()> {
                 .values()
                 .any(|r| !r.disabled && r.host.as_deref() == Some(host)),
         "{host} is not local or an enabled SSH alias; use one of: {}",
-        std::iter::once(LOCAL.to_owned())
-            .chain(hosts(pool))
-            .collect::<Vec<_>>()
-            .join(", ")
+        machines(pool).join(", ")
     );
     Ok(())
 }
 
 pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<T> {
-    let mut output = Map::new();
-    for batch in hosts.chunks(4) {
-        thread::scope(|s| {
-            let handles: Vec<_> = batch.iter().map(|id| (id, s.spawn(|| f(id)))).collect();
-            for (id, h) in handles {
-                output.insert(id.clone(), h.join().expect("machine task"));
-            }
-        })
+    if let [host] = hosts {
+        return Map::from([(host.clone(), f(host))]);
     }
-    output
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut rows = thread::scope(|s| {
+        // Every machine `--fleet` can select, so that none waits for another.
+        let handles: Vec<_> = (0..hosts.len().min(65))
+            .map(|_| {
+                let f = &f;
+                let next = &next;
+                s.spawn(move || {
+                    let mut rows = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(host) = hosts.get(index) else {
+                            break;
+                        };
+                        rows.push((index, f(host)));
+                    }
+                    rows
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("machine task"))
+            .collect::<Vec<_>>()
+    });
+    rows.sort_unstable_by_key(|(index, _)| *index);
+    rows.into_iter()
+        .map(|(index, row)| (hosts[index].clone(), row))
+        .collect()
 }
 
 // The embedded script is stdin, not a command-line argument (including on
@@ -120,7 +143,7 @@ pub fn deliver<T: DeserializeOwned>(
             && s.len() <= 64
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))),
-        "invalid inventory argument"
+        "invalid inventory argument: use 1 to 64 ASCII letters, digits or characters from _-.+"
     );
     let body = crate::transport::with_runtime_bytes(body);
     let loader = || format!("import sys;exec(sys.stdin.buffer.read({}))", body.len());
@@ -170,6 +193,7 @@ pub fn deliver<T: DeserializeOwned>(
                 "-T".into(),
                 "-oBatchMode=yes".into(),
                 "-oForwardAgent=no".into(),
+                "-oForwardX11=no".into(),
                 "-oClearAllForwardings=yes".into(),
                 "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
@@ -183,10 +207,17 @@ pub fn deliver<T: DeserializeOwned>(
     };
     // Not in a folder made for it. On a full disk there is no room for one, and
     // the script may be the one that makes room.
+    let joined;
+    let stdin = if files.is_empty() {
+        &body[..]
+    } else {
+        joined = [&body, files].concat();
+        &joined[..]
+    };
     let out = invoke(
         &argv,
         &std::env::temp_dir(),
-        &[&body, files].concat(),
+        stdin,
         timeout,
         512 * 1024,
         &env,
@@ -203,6 +234,10 @@ pub fn deliver<T: DeserializeOwned>(
                 "machine inventory unavailable: SSH or python3 failed on {host}; check ssh -oBatchMode=yes {host} python3 --version"
             )
         }
+    );
+    ensure!(
+        !out.stdout.iter().all(u8::is_ascii_whitespace),
+        "invalid inventory response: {host} returned no inventory data"
     );
     object(&out.stdout).context("invalid inventory response")
 }

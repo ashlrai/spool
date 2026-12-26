@@ -1,5 +1,6 @@
 """Synthetic, offline provider exports. No import from an actual account."""
 
+import errno
 import io
 import json
 import os
@@ -109,6 +110,53 @@ class Import(unittest.TestCase):
         self.assertEqual(other["memories"][0]["source"], "chatgpt-user")
         self.assertNotIn("PRIVATE", str(other))
 
+    def test_chatgpt_visits_each_conversation_row_once(self):
+        class Rows(list):
+            visits = 0
+
+            def __iter__(self):
+                for row in super().__iter__():
+                    self.visits += 1
+                    yield row
+
+        rows = Rows([conversation(), *({"id": f"other-{i}"} for i in range(200))])
+        with mock.patch.object(converter, "decode", return_value=rows):
+            result = self.convert(*self.args("chatgpt", self.chat, *SCOPE))
+        self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+        self.assertEqual(rows.visits, len(rows))
+
+    def test_chatgpt_retains_only_two_ambiguous_matches(self):
+        rows = [conversation()] * 8192
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with mock.patch.object(converter, "decode", return_value=rows), \
+                mock.patch.object(converter, "only", wraps=converter.only) as selected:
+            with self.assertRaisesRegex(converter.Refused, "^select_one_conversation$"):
+                self.convert(*args)
+        selected.assert_called_once()
+        self.assertEqual(len(selected.call_args[0][0]), 2)
+        rows[-1] = None
+        with mock.patch.object(converter, "decode", return_value=rows):
+            with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+                self.convert(*args)
+
+    def test_chatgpt_stops_id_lookups_after_two_matches(self):
+        class Row(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key in ("id", "conversation_id"):
+                    Row.reads += 1
+                return super().get(key, default)
+
+        args = converter.parse(self.args("chatgpt", self.chat, *SCOPE))
+        for size in (20, 200):
+            rows = [Row(id=CONVERSATION) for _ in range(size)]
+            Row.reads = 0
+            with self.subTest(size=size), mock.patch.object(converter, "decode", return_value=rows):
+                with self.assertRaisesRegex(converter.Refused, "^select_one_conversation$"):
+                    converter.chatgpt(b"[]", args)
+            self.assertEqual(Row.reads, 4)
+
     def test_chatgpt_ambiguous_or_incomplete_selection_is_never_guessed(self):
         for scope in ([], SCOPE[:2], SCOPE[:-1] + ["branch"], SCOPE[:-1] + ["start"],
                       SCOPE[:2] + SCOPE[-2:], ["--conversation", "other", *SCOPE[2:]],
@@ -129,7 +177,8 @@ class Import(unittest.TestCase):
     def test_rejects_invisible_tool_and_nontext_messages(self):
         for diff in (
             dict(author=dict(role="tool")), dict(metadata={"is_visually_hidden_from_conversation": True}),
-            dict(metadata={"attachments": [{}]}), dict(channel="analysis"), dict(recipient="tool"),
+            dict(metadata={"attachments": [{}]}), dict(attachments=[{}]), dict(tool_calls=[{}]),
+            dict(channel="analysis"), dict(recipient="tool"),
             dict(content=dict(content_type="multimodal_text", parts=[ANS])),
             dict(content=dict(content_type="text", parts=[{"text": ANS}])),
             dict(status="in_progress"), dict(id="alien"),
@@ -202,8 +251,67 @@ class Import(unittest.TestCase):
                 note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
         self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
         self.assertTrue(opened)
-        self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
+        self.assertEqual(len(before), 1)
+        self.assertLessEqual(before[0] * 10, 65535 + 22)
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
+
+    def test_concatenated_archive_read_skips_leading_bytes(self):
+        class Counted:
+            def __init__(self, stream):
+                self.stream = stream
+                self.bytes = 0
+
+            def read(self, size=-1):
+                data = self.stream.read(size)
+                self.bytes += len(data)
+                return data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        bundle = self.root / "concatenated-export.zip"
+        bundle.write_bytes(b"x" * (2 * 1024 * 1024) + archive([("summary.md", ANS)]))
+        opened = []
+        real = converter.os.fdopen
+
+        def counting(fd, mode, *args, **kwargs):
+            stream = real(fd, mode, *args, **kwargs)
+            if mode != "rb":
+                return stream
+            counted = Counted(stream)
+            opened.append(counted)
+            return counted
+
+        with mock.patch.object(converter.os, "fdopen", side_effect=counting):
+            note = self.convert(*self.args("claude-memory", bundle, "--member", "summary.md"))
+        self.assertEqual(note["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertTrue(opened)
+        self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
+
+    def test_ambiguous_archive_member_stops_after_two_filename_reads(self):
+        class Entry:
+            reads = 0
+
+            @property
+            def filename(self):
+                Entry.reads += 1
+                return "summary.md"
+
+        for size in (20, 200):
+            Entry.reads = 0
+            with self.subTest(size=size), \
+                    mock.patch.object(converter, "archive_entries", return_value=None), \
+                    mock.patch.object(converter.zipfile, "ZipFile") as opened:
+                opened.return_value.__enter__.return_value.infolist.return_value = [Entry() for _ in range(size)]
+                with self.assertRaisesRegex(converter.Refused, "^select_one_member$"):
+                    converter.archive_member(io.BytesIO(), "summary.md", converter.TEXT_LIMIT)
+            self.assertEqual(Entry.reads, 2)
 
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
@@ -212,6 +320,16 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_archive"):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
+
+    def test_zip_without_member_says_to_use_member(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("note.md", ANS)]))
+        args = self.args("claude-memory", bundle)
+        with self.assertRaisesRegex(converter.Refused,
+                                    "^member_required_use_member_with_exact_zip_path$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"],
+                         "member_required_use_member_with_exact_zip_path")
 
     def test_empty_member_flag_is_refused_for_regular_file(self):
         args = self.args("markdown", self.note, "--member", "")
@@ -226,6 +344,27 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
+    def test_unsupported_archive_version_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        entry = raw.rfind(b"PK\x01\x02")
+        # The directory requires an extraction version zipfile cannot read.
+        bundle.write_bytes(raw[:entry + 6] + b"\x64" + raw[entry + 7:])
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        self.assertFalse(self.output.exists())
+
+    def test_archive_member_unexpected_eof_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with mock.patch.object(converter.zipfile.ZipExtFile, "read", side_effect=EOFError):
+            with self.assertRaisesRegex(converter.Refused, "^unsupported_format$"):
+                self.convert(*args)
+        self.assertFalse(self.output.exists())
 
     def test_archive_directory_count_mismatch_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
@@ -277,6 +416,13 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
         self.assertFalse(self.output.exists())
 
+    def test_nonbreaking_space_does_not_close_a_code_fence(self):
+        chosen = "# Summary\n" + ANS
+        self.note.write_text("```\n```\u00a0\n# Summary\nPRIVATE_CODE\n```\n" + chosen
+                             + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_inline_code_line_does_not_extend_selected_section(self):
         chosen = "# Summary\n```sh\n# Other\n```\n```spool status``` shows it.\n" + ANS
         self.note.write_text(chosen + "\n# Other\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -298,6 +444,14 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_thematic_break_stays_before_the_underlined_heading(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for mark in ("***", "___", "- - -"):
+            chosen = "## Summary\n" + ANS + "\n\n" + mark
+            self.note.write_text(chosen + "\nNext section\n---\nPRIVATE_BODY\n", encoding="utf-8")
+            with self.subTest(mark=mark):
+                self.assertEqual(self.convert(*args)["memories"][0]["bytes"], len(chosen.encode()))
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -313,6 +467,16 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
 
+    def test_heading_does_not_discard_nonbreaking_spaces(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.note.write_text("# Summary\u00a0\n" + ANS, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^select_one_heading$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_heading")
+        chosen = "# Summary \t## \t\n" + ANS
+        self.note.write_text(chosen, encoding="utf-8")
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_empty_heading_ends_the_selected_section(self):
         chosen = "# Summary\n" + ANS
         self.note.write_text(chosen + "\n#\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -327,6 +491,37 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen, lines[:-2])
         self.assertEqual(match.call_count, 0)
         self.assertEqual(fullmatch.call_count, 2)
+
+    def test_heading_scan_skips_closing_mark_regex_without_trailing_hash(self):
+        lines = ["# Summary", ANS, *(f"# Section {i}" for i in range(50))]
+        with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:2])
+        self.assertEqual(sub.call_count, 0)
+        with mock.patch.object(converter.re, "sub", wraps=converter.re.sub) as sub:
+            chosen = converter.section(["# Summary ##", ANS, "# Other"], "Summary")
+        self.assertEqual(chosen, ["# Summary ##", ANS])
+        self.assertEqual(sub.call_count, 1)
+
+    def test_heading_scan_skips_underline_regex_on_bullet_lists(self):
+        lines = ["# Summary", ANS, *(f"- item {i}" for i in range(200)), "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:-2])
+        self.assertEqual(fullmatch.call_count, 2)
+
+    def test_heading_scan_skips_underlines_outside_the_selected_section(self):
+        before = [line for i in range(50) for line in (f"Before {i}", "---")]
+        after = [line for i in range(50) for line in (f"After {i}", "===")]
+        lines = [*before, "## Summary", ANS, "", "Next", "---", *after]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, ["## Summary", ANS, ""])
+        self.assertEqual(match.call_count, 2)
+        shallow = ["# Summary", ANS, *before, "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match:
+            self.assertEqual(converter.section(shallow, "Summary"), shallow[:-2])
+        self.assertEqual(match.call_count, 0)
 
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
@@ -366,6 +561,40 @@ class Import(unittest.TestCase):
         self.note.write_bytes(("é" * 2048).encode())
         self.assertEqual(self.convert(*self.args("markdown", self.note))["memories"][0]["bytes"], 4096)
 
+    def test_oversized_archive_member_asks_for_a_smaller_file(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("long.md", "x" * (converter.TEXT_LIMIT + 1))]))
+        args = self.args("claude-memory", bundle, "--member", "long.md")
+        with self.assertRaisesRegex(converter.Refused, "^source_size_select_smaller_file$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_size_select_smaller_file")
+        self.assertFalse(self.output.exists())
+
+    def test_oversized_source_asks_for_a_smaller_file(self):
+        self.note.write_bytes(b"x" * (converter.TEXT_LIMIT + 1))
+        args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "^source_size_select_smaller_file$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_size_select_smaller_file")
+        self.assertFalse(self.output.exists())
+
+    def test_empty_source_asks_for_a_nonempty_note(self):
+        self.note.write_bytes(b"")
+        args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "^select_nonempty_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_nonempty_note")
+        self.assertFalse(self.output.exists())
+
+    def test_empty_archive_member_asks_for_a_nonempty_note(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", "")]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "^select_nonempty_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_nonempty_note")
+        self.assertFalse(self.output.exists())
+
     def test_empty_selection_asks_for_a_nonempty_note(self):
         self.note.write_text("# Summary\n\n" + ANS + "\n", encoding="utf-8")
         args = self.args("markdown", self.note, "--lines", "2-2")
@@ -381,8 +610,8 @@ class Import(unittest.TestCase):
                     converter.safe_text("x" * size)
             self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text("é" * (converter.NOTE_LIMIT // 2))
-        self.assertEqual(scan.call_count, 1)
+            converter.safe_text("\u00a0" + "é" * (converter.NOTE_LIMIT // 2 - 1))
+        self.assertEqual(scan.call_count, 2)
 
     def test_printable_ascii_skips_unicode_category_lookups(self):
         category = converter.unicodedata.category
@@ -391,7 +620,7 @@ class Import(unittest.TestCase):
             converter.safe_text(note)
         self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text(note + "é")
+            converter.safe_text(note + "\u00a0")
         self.assertEqual(scan.call_count, 1)
 
     def test_printable_ascii_skips_per_character_validation(self):
@@ -404,6 +633,21 @@ class Import(unittest.TestCase):
                     yield c
 
         converter.safe_text(Text("Keep\t" + ANS))
+        self.assertEqual(Text.steps, 0)
+
+    def test_printable_unicode_skips_per_character_validation(self):
+        class Text(str):
+            steps = 0
+
+            def __iter__(self):
+                for c in str.__iter__(self):
+                    Text.steps += 1
+                    yield c
+
+        category = converter.unicodedata.category
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text(Text("é" * 64))
+        self.assertEqual(scan.call_count, 0)
         self.assertEqual(Text.steps, 0)
 
     def test_printable_ascii_skips_unicode_normalization(self):
@@ -419,7 +663,7 @@ class Import(unittest.TestCase):
     def test_repeated_characters_lookup_their_category_once(self):
         category = converter.unicodedata.category
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text("é" * 64 + "\n" + ANS)
+            converter.safe_text("\u00a0" * 64 + "\n" + ANS)
         self.assertEqual(scan.call_count, 1)
 
     def test_preview_entry_encodes_the_selected_note_once(self):
@@ -444,6 +688,42 @@ class Import(unittest.TestCase):
             result = self.convert(*self.args("markdown", self.note))
         self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
         self.assertEqual(Text.encodings, 1)
+
+    def test_review_checksum_preserves_encoder_separators(self):
+        def encode(value):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
+
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        parsed = converter.parse(args)
+        selection = {k: getattr(parsed, k) for k in ("source", "member", "conversation", "project",
+                                                    "message", "heading", "lines")}
+        packet = dict(version=1, agents=[], memories=[
+            dict(id="ctx-markdown-weekly-plan", author="operator", source="markdown", text=ANS)])
+        key = converter.digest(encode(["spool-context-v1", converter.digest(self.note.read_bytes()),
+                                       selection, packet]))
+        with mock.patch.object(converter, "encode", side_effect=encode):
+            self.assertEqual(self.convert(*args)["preview_sha256"], key)
+            result = self.convert(*args, "--expect", key, "--out", str(self.output))
+        self.assertEqual(result["status"], "written")
+        self.assertEqual(self.output.read_bytes(), encode(packet) + b"\n")
+
+    def test_written_packet_is_serialized_once(self):
+        encodings = 0
+        real = converter.json.dumps
+
+        def counted(value, **kwargs):
+            nonlocal encodings
+            encoded = real(value, **kwargs)
+            if ANS in encoded:
+                encodings += 1
+            return encoded
+
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        with mock.patch.object(converter.json, "dumps", side_effect=counted):
+            self.assertEqual(self.convert(*save)["status"], "written")
+        self.assertEqual(encodings, 1)
 
     def test_convert_encodes_a_selected_note_once(self):
         class Text(str):
@@ -496,6 +776,13 @@ class Import(unittest.TestCase):
         ranged = converter.parse(self.args("markdown", self.note, "--lines", "1-1"))
         self.assertEqual(converter.selected_text(ranged, Raw(b"one\ntwo\n"))[1], "one")
         self.assertEqual(Text.splits, 1)
+
+    def test_convert_parses_line_bounds_once(self):
+        with mock.patch.object(converter, "line_bounds", wraps=converter.line_bounds) as bounds:
+            for _ in range(3):
+                result = self.convert(*self.args("markdown", self.note, "--lines", "2-2"))
+                self.assertEqual(result["memories"][0]["bytes"], len(ANS.encode()))
+        self.assertEqual(bounds.call_count, 3)
 
     def test_line_range_stops_splitting_after_end_line(self):
         class Text(str):
@@ -628,6 +915,38 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen["memories"][0]["source"], "instinct")
         self.assertNotIn("PRIVATE", str(chosen))
 
+    def test_bold_chat_headings_require_a_single_selected_answer(self):
+        self.note.write_text("### **User**: PRIVATE_QUESTION\n### **Assistant**: " + ANS,
+                             encoding="utf-8")
+        args = self.args("markdown", self.note)
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        chosen = self.write(self.args("markdown", self.note, "--lines", "2-2"))
+        self.assertEqual(chosen["text"], "### **Assistant**: " + ANS)
+
+    def test_triply_emphasized_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        for mark in ("***", "___"):
+            self.note.write_text(mark + "User" + mark + ": PRIVATE_QUESTION\n"
+                                 + mark + "Assistant" + mark + ": " + ANS, encoding="utf-8")
+            with self.subTest(mark=mark):
+                with self.assertRaisesRegex(converter.Refused, "^select_one_note$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+                chosen = self.convert(*args, "--lines", "2-2")
+                text = mark + "Assistant" + mark + ": " + ANS
+                self.assertEqual(chosen["memories"][0]["sha256"], converter.digest(text.encode()))
+
+    def test_quoted_transcript_requires_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("> User: PRIVATE_QUESTION\n> Assistant: " + ANS, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^select_one_note$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        chosen = self.write([*args, "--lines", "2-2"])
+        self.assertEqual(chosen["text"], "> Assistant: " + ANS)
+
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
         args = self.args("markdown", self.note)
@@ -673,6 +992,26 @@ class Import(unittest.TestCase):
         self.assertEqual(status["reason"], "sensitive_content")
         self.run_adapter(["--PRIVATE_INVALID"], ok=False)
         self.assertFalse(self.output.exists())
+
+    def test_markdown_emphasis_cannot_hide_a_secret_token(self):
+        args = self.args("markdown", self.note)
+        for mark in ("_", "__"):
+            self.note.write_text("GitHub uses " + mark + "ghp_" + "g" * 36 + mark, encoding="utf-8")
+            with self.subTest(mark=mark):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+
+    def test_secret_assigned_to_a_bracketed_key_is_refused(self):
+        args = self.args("markdown", self.note)
+        for line in ('config["password"] = "PRIVATE"', "os.environ['API_KEY'] = 'PRIVATE'"):
+            self.note.write_text(line, encoding="utf-8")
+            with self.subTest(line=line), self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text('Read config["password"] from the keychain.', encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
 
     def test_stripe_key_without_label_is_refused(self):
         args = self.args("markdown", self.note)
@@ -778,6 +1117,68 @@ class Import(unittest.TestCase):
         self.note.write_text("Hugging Face tokens use the hf_ prefix.", encoding="utf-8")
         self.assertEqual(self.convert(*args)["status"], "preview")
 
+    def test_google_oauth_token_below_long_token_threshold_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Google uses ya29." + "g" * 24, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Google OAuth access tokens use the ya29. prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_pypi_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Registry uses pypi-" + "g" * 40, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("PyPI API tokens use the pypi- prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_npm_token_without_label_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Registry uses npm_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("npm access tokens use the npm_ prefix.", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_url_password_with_one_letter_scheme_is_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Service: x://user:PRIVATE@example.invalid", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.note.write_text("Service: x://example.invalid", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_url_credentials_without_colon_are_refused(self):
+        args = self.args("markdown", self.note)
+        self.note.write_text("Service: https://PRIVATE@example.invalid", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Service: https://example.invalid", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
+    def test_protocol_relative_url_credentials_are_refused(self):
+        args = self.args("markdown", self.note)
+        for url in ("//user:PRIVATE@example.invalid", "//PRIVATE@example.invalid",
+                    "//:PRIVATE@example.invalid"):
+            self.note.write_text("Service: " + url, encoding="utf-8")
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(converter.Refused, "^sensitive_content$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+        self.assertFalse(self.output.exists())
+        self.note.write_text("Service: //example.invalid/path", encoding="utf-8")
+        self.assertEqual(self.convert(*args)["status"], "preview")
+
     def test_url_password_without_username_is_refused(self):
         args = self.args("markdown", self.note)
         for scheme in ("redis", "rediss", "amqp"):
@@ -851,6 +1252,54 @@ class Import(unittest.TestCase):
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_short_packet_writes_are_completed(self):
+        real = converter.os.fdopen
+
+        class ShortWrite:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def write(self, raw):
+                return self.stream.write(raw[:3])
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        packet = converter.encode({"version": 1})
+        with mock.patch.object(converter.os, "fdopen", side_effect=lambda fd, mode: ShortWrite(real(fd, mode))):
+            converter.write_packet(self.output, packet)
+        self.assertEqual(self.output.read_bytes(), packet + b"\n")
+
+    def test_short_packet_write_removes_incomplete_output(self):
+        real = converter.os.fdopen
+
+        class ShortWrite:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def write(self, raw):
+                return self.stream.write(raw[:-1])
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        with mock.patch.object(converter.os, "fdopen", side_effect=lambda fd, mode: ShortWrite(real(fd, mode))):
+            with self.assertRaises(OSError):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
@@ -914,6 +1363,42 @@ class Import(unittest.TestCase):
                         with self.assertRaisesRegex(converter.Refused, "source_changed"):
                             self.convert(*args)
 
+    def test_permission_errors_say_what_to_check(self):
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter.os, "open", side_effect=PermissionError):
+            with self.assertRaisesRegex(converter.Refused, "^source_not_readable_check_permissions$"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "^output_not_writable_check_permissions$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+
+    def test_source_disappearing_before_inspection_reports_source_changed(self):
+        args = self.args("markdown", self.note)
+        real = converter.resolve_exact
+
+        def disappearing(path, reason):
+            real(path, reason)
+            path.unlink()
+
+        with mock.patch.object(converter, "resolve_exact", side_effect=disappearing):
+            with self.assertRaisesRegex(converter.Refused, "^source_changed$"):
+                self.convert(*args)
+        self.assertFalse(self.output.exists())
+
+    def test_source_disappearing_before_open_reports_source_changed(self):
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter.os, "open", side_effect=FileNotFoundError) as opening:
+            with self.assertRaisesRegex(converter.Refused, "^source_changed$"):
+                self.convert(*args)
+        opening.assert_called_once()
+
+    def test_source_replaced_by_symlink_before_open_reports_source_changed(self):
+        args = self.args("markdown", self.note)
+        with mock.patch.object(converter.os, "open", side_effect=OSError(errno.ELOOP, "symlink")) as opening:
+            with self.assertRaisesRegex(converter.Refused, "^source_changed$"):
+                self.convert(*args)
+        opening.assert_called_once()
+
     def test_source_change_with_restored_mtime_is_refused(self):
         real = converter.os.fstat
         for source, path, extra in (("markdown", self.note, []),
@@ -926,13 +1411,29 @@ class Import(unittest.TestCase):
                 info = real(fd)
                 calls.append(info)
                 if len(calls) == 2:
-                    return mock.Mock(st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                    return mock.Mock(st_size=info.st_size, st_nlink=info.st_nlink, st_mtime_ns=info.st_mtime_ns,
                                      st_ctime_ns=info.st_ctime_ns + 1)
                 return info
 
             with self.subTest(source=source), mock.patch.object(converter.os, "fstat", side_effect=changed):
                 with self.assertRaisesRegex(converter.Refused, "source_changed"):
                     self.convert(*self.args(source, path, *extra))
+
+    def test_source_gaining_hard_link_during_read_is_refused(self):
+        real = converter.os.fstat
+        calls = []
+
+        def changed(fd):
+            info = real(fd)
+            calls.append(info)
+            if len(calls) == 2:
+                return mock.Mock(st_size=info.st_size, st_nlink=2, st_mtime_ns=info.st_mtime_ns,
+                                 st_ctime_ns=info.st_ctime_ns)
+            return info
+
+        with mock.patch.object(converter.os, "fstat", side_effect=changed):
+            with self.assertRaisesRegex(converter.Refused, "source_changed"):
+                self.convert(*self.args("markdown", self.note))
 
     def test_existing_output_is_refused_without_reading_source_again(self):
         args = self.args("chatgpt", self.chat, *SCOPE)
@@ -1041,6 +1542,31 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
 
+    def test_symlink_loop_reports_the_affected_path(self):
+        args = self.args("markdown", self.note)
+        # Python 3.9 reports a resolution loop as RuntimeError.
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+            with self.assertRaisesRegex(converter.Refused, "^source_path$"):
+                self.convert(*args)
+            with self.assertRaisesRegex(converter.Refused, "^output_path$"):
+                converter.write_packet(self.output, converter.encode({"version": 1}))
+        self.assertFalse(self.output.exists())
+
+    def test_relative_or_linked_path_reason_says_what_path_to_use(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        cases = [(self.args("markdown", "note.md"), "source"),
+                 ([*args, "--expect", key, "--out", "project-note.json"], "output")]
+        if os.name != "nt":
+            linked = self.root / "linked"
+            linked.symlink_to(self.root, target_is_directory=True)
+            cases.append((self.args("markdown", linked / "note.md"), "source"))
+        for case, kind in cases:
+            with self.subTest(case=case):
+                self.assertEqual(self.run_adapter(case, ok=False)["reason"],
+                                 kind + "_path_use_absolute_path_without_links")
+        self.assertFalse(self.output.exists())
+
     def test_nul_byte_in_source_or_output_path_is_refused(self):
         with self.assertRaisesRegex(converter.Refused, "source_path"):
             self.convert(*self.args("markdown", str(self.root / "bad\x00.md")))
@@ -1084,6 +1610,14 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             self.convert(*note_args)
         self.assertEqual(self.run_adapter(note_args, ok=False)["reason"], "unsupported_format")
+
+    def test_overflowing_json_number_reports_unsupported_format(self):
+        exported = self.chat.read_bytes()
+        self.chat.write_bytes(exported[:2] + b'"padding":1e999,' + exported[2:])
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
     def test_oversized_json_integer_reports_unsupported_format(self):
         self.chat.write_bytes(b"[" + b"9" * 5000 + b"]")

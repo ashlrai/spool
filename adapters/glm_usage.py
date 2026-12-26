@@ -14,9 +14,10 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 """
 
 import argparse
+from collections import namedtuple
 from concurrent.futures import TimeoutError as FutureTimeout
-from decimal import Decimal
-from fractions import Fraction
+from decimal import Decimal, InvalidOperation
+# Fractional quota percentages are calculated with integer ratios.
 from functools import lru_cache
 import http.client
 import json
@@ -27,6 +28,7 @@ import socket
 import stat
 import sys
 import time
+from types import MappingProxyType
 
 
 if not globals().get("READY"):
@@ -42,6 +44,9 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
+RETRY_FETCH = "Pipe in the original JSON response or try again with --fetch."
+MISSING_FIELD = "The quota response is missing a required field. " + RETRY_FETCH
+TOO_LARGE = "The quota response is too large. " + RETRY_FETCH
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -54,7 +59,7 @@ class QuotaError(ValueError):
 
 def require(ok):
     if not ok:
-        raise ValueError()
+        raise QuotaError("The quota response is malformed. " + RETRY_FETCH)
 
 
 def deadline(*_):
@@ -65,12 +70,16 @@ def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
     connections = []
-    pending = background(lambda: fetch(connections))
+    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+    pending = background(lambda: fetch(connections, key=key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
         for connection in connections:
-            connection.close()
+            try:
+                connection.close()
+            except OSError:
+                pass  # Cleanup must not hide the timeout.
         raise
 
 
@@ -86,13 +95,14 @@ def alarm_in_use():
 def refuse(status):
     """Explain a refusal, sent as the HTTP status or as the envelope code."""
     if status in (401, 403):
-        raise QuotaError("Z.ai does not take this key. Copy the one under Plan Overview of your Personal Coding Plan.")
+        raise QuotaError("Z.ai does not take this key. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
 
-def fetch(connections=None):
-    key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
+def fetch(connections=None, *, key=None):
+    if key is None:
+        key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
             "Set ZAI_CODING_PLAN_KEY to the personal Coding Plan key without a prefix."
@@ -100,6 +110,8 @@ def fetch(connections=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
+    # An inherited HTTP debug level would print the Authorization header.
+    connection.set_debuglevel(0)
     if connections is not None:
         connections.append(connection)
     try:
@@ -111,12 +123,16 @@ def fetch(connections=None):
             raise QuotaError(NO_READING)
         size = response.length
         if size is not None and size > MAX_BYTES:
-            raise QuotaError("The quota response is too large.")
+            raise QuotaError(TOO_LARGE)
         require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
-        except http.client.IncompleteRead:
+        except http.client.IncompleteRead as error:
+            if len(error.partial) > MAX_BYTES:
+                raise QuotaError(TOO_LARGE)
             raise QuotaError(CUT_SHORT)
+        if len(raw) > MAX_BYTES:
+            raise QuotaError(TOO_LARGE)
         if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
             raise QuotaError(CUT_SHORT)
@@ -125,36 +141,45 @@ def fetch(connections=None):
             raise QuotaError(NO_READING)
         return raw
     finally:
-        connection.close()
+        try:
+            connection.close()
+        except (OSError, http.client.HTTPException):
+            pass  # Cleanup must not hide the quota result.
 
 
 def unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError()
+        raise QuotaError("The quota response has duplicate JSON fields. " + RETRY_FETCH)
     return obj
 
 
+@lru_cache(maxsize=128)
 def integer(text):
     if len(text) > 64:
-        raise ValueError()
+        require(False)
     return int(text)
 
 
-class Real:
-    __slots__ = ("text",)
+Real = namedtuple("Real", "text")
 
-    def __init__(self, text):
-        self.text = text
+
+@lru_cache(maxsize=8)
+def real(text):
+    return Real(text)
 
 
 def constant(_):
-    raise ValueError()
+    raise json.JSONDecodeError("Invalid JSON constant", "", 0)
 
 
+@lru_cache(maxsize=8)
 def number(text):
     require(len(text) <= 64)
-    value = Decimal(text)
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        require(False)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
 
@@ -162,31 +187,46 @@ def number(text):
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
     parse_int=integer,
-    parse_float=Real,
+    # Long unused tokens must not occupy the cache between responses.
+    parse_float=lambda text: real(text) if len(text) <= 64 else Real(text),
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
+@lru_cache(maxsize=32)
+def error_reply(reason):
+    return ENCODER.encode({"version": 1, "reason": reason})
+
+
 def limits(raw):
     if len(raw) > MAX_BYTES:
-        raise QuotaError("The quota response is too large.")
+        raise QuotaError(TOO_LARGE)
     require(len(raw) > 0)
-    data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict) and ("code" in data or "success" in data))
+    try:
+        data = DECODER.decode(raw.decode("utf-8"))
+    except RecursionError:
+        raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
+    require(isinstance(data, dict))
     if "code" in data:
         code = data["code"]
         require(type(code) is int)
         refuse(code)
         if code not in (0, 200):
             raise QuotaError(NO_READING)
-    if data.get("success") is False:
+    elif "success" not in data:
+        require(False)
+    success = data.get("success", True)
+    if success is False:
         raise QuotaError(NO_READING)
-    if "error" in data:
+    if data.get("error") is not None:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(data.get("success", True) is True)
-    rows = data["data"]["limits"]
-    require(isinstance(rows, list) and len(rows) <= 32)
+    require(success is True)
+    section = data.get("data")
+    rows = section.get("limits") if isinstance(section, dict) else None
+    if not isinstance(rows, list):
+        raise QuotaError(NO_READING)
+    require(len(rows) <= 32)
     return rows
 
 
@@ -197,18 +237,22 @@ def reset_time(milliseconds, now, period):
         seconds = milliseconds // 1000
         if now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000:
             return seconds
-    return None
 
 
-def summary_state(row, used, reset, now, period):
+def summary_state(milliseconds, used, reset, now, period):
     if reset is not None:
         return "exhausted" if used == 100 else "reported"
-    milliseconds = row.get("nextResetTime")
     if milliseconds is None:
-        return "reset_missing"
+        return "unused" if used == 0 else "reset_missing"
     if type(milliseconds) is int and now - DURATIONS[period] <= milliseconds // 1000 <= now:
         return "reset_elapsed"
     return "reset_invalid"
+
+
+@lru_cache(maxsize=8)
+def remaining_bps(used):
+    numerator, denominator = used.as_integer_ratio()
+    return (100 * denominator - numerator) * 100 // denominator
 
 
 def readings(rows, now, *, summary=False):
@@ -233,23 +277,22 @@ def readings(rows, now, *, summary=False):
             )
         if period in windows:
             raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
-        if row.get("disabled") is True:
+        disabled = row.get("disabled", False)
+        if disabled is True:
             windows[period] = {"state": "disabled"}
             continue
-        require(row.get("disabled", False) is False)
+        require(disabled is False)
         used = row["percentage"]
         if type(used) is Real:
             used = number(used.text)
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
-        remaining = int((100 - Fraction(used)) * 100)
-        reset = reset_time(row.get("nextResetTime"), now, period)
-        windows[period] = {"remaining_bps": remaining, "reset_at": reset}
+        milliseconds = row.get("nextResetTime")
+        reset = reset_time(milliseconds, now, period)
+        windows[period] = {"remaining_bps": remaining_bps(used), "reset_at": reset}
         if summary:
-            windows[period]["state"] = summary_state(row, used, reset, now, period)
+            windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows:
-        raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
-    if all(window.get("state") == "disabled" for window in windows.values()):
-        raise QuotaError("A quota period is disabled. " + LOOK)
+        raise QuotaError("No model quota found. Set ZAI_CODING_PLAN_KEY to the key under Plan Overview of your Personal Coding Plan, then try again with --fetch.")
     if summary:
         return {period: windows.get(period, {"state": "missing"}) for period in DURATIONS}
     return windows
@@ -263,31 +306,23 @@ class Parser(argparse.ArgumentParser):
         )
 
 
-def _parser():
-    parser = Parser(
-        description=__doc__,
-        allow_abbrev=False,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
-    mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
-    return parser
+PARSER = Parser(
+    description=__doc__,
+    allow_abbrev=False,
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
+PARSER.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
+mode = PARSER.add_mutually_exclusive_group()
+mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
+mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
-PARSER = _parser()
+Arguments = namedtuple("Arguments", "fetch map summary")
 
 
 def parse_arguments(argv):
-    return PARSER.parse_args(argv)
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
-
-
-def observe(argv):
-    args = parse_arguments(tuple(argv))
+    args = PARSER.parse_args(argv)
+    args = Arguments(args.fetch, tuple(args.map), args.summary)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
@@ -303,7 +338,14 @@ def observe(argv):
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
+    return args, MappingProxyType(mappings)
 
+
+parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+
+
+def observe(argv):
+    args, mappings = parse_arguments(tuple(argv))
     if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
     elif args.fetch:
@@ -324,25 +366,27 @@ def observe(argv):
         try:
             if sys.stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
+            elif stat.S_ISREG(mode := os.fstat(sys.stdin.fileno()).st_mode):
+                problem = "Standard input is a saved file, not a fresh quota response."
+            elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
+                raise ValueError()
             else:
-                mode = os.fstat(sys.stdin.fileno()).st_mode
-                if stat.S_ISREG(mode):
-                    problem = "Standard input is a saved file, not a fresh quota response."
-                elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
-                    raise ValueError()
+                try:
+                    raw = background(lambda stream=sys.stdin.buffer: stream.read(MAX_BYTES + 1)).result(timeout=10)
+                except FutureTimeout:
+                    # An idle pipe must not hold the one-shot process open, as with --fetch.
+                    problem = "No quota response arrived on stdin. The read timed out."
                 else:
-                    try:
-                        raw = background(lambda: sys.stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
-                    except FutureTimeout:
-                        # An idle pipe must not hold the one-shot process open, as with --fetch.
-                        raw = b""
                     problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
             raise QuotaError(problem + suffix)
     now = int(time.time())
-    windows = readings(limits(raw), now, summary=args.summary)
+    try:
+        windows = readings(limits(raw), now, summary=args.summary)
+    except KeyError:
+        raise QuotaError(MISSING_FIELD)
     sample = {"version": 1, "observed_at": now}
     if args.summary:
         # Never use the ledger's windows field, even when both periods look complete.
@@ -358,16 +402,20 @@ def observe(argv):
     windows = {
         period: window for period, window in windows.items() if window.get("state") != "disabled"
     }
+    if not windows:
+        raise QuotaError("A quota period is disabled. " + LOOK)
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
 def show(line):
     try:
+        if sys.stdout is None:
+            raise ValueError()
         print(line, flush=True)
-    except OSError:
+    except (OSError, ValueError):
         try:
             print("Could not write the quota result to standard output.", file=sys.stderr)
-        except OSError:
+        except (OSError, ValueError):
             pass
         return False
     return True
@@ -380,16 +428,20 @@ def main(argv):
         reason = str(error)
     except (TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
+    except InterruptedError:
+        reason = "The quota check was interrupted. Try again."
+    except socket.gaierror:
+        reason = "Could not resolve api.z.ai. Check your network and DNS settings, then try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
-        reason = "The quota response is not valid JSON."
+        reason = "The quota response is not valid JSON. " + RETRY_FETCH
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     else:
         return 0 if show(output) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}))
+    show(error_reply(reason))
     return 1
 
 

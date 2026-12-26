@@ -117,11 +117,16 @@ fn render(catalog: &Catalog) -> String {
         .filter_map(|(c, v)| Some((c, (*v)?)))
         .collect();
     solved.sort_by_key(|(c, _)| c.position());
-    let lines: Vec<_> = solved
-        .into_iter()
-        .map(|(c, values)| format!("  \"{}\": {values:?}", c.id()))
-        .collect();
-    format!("{{\n{}\n}}\n", lines.join(",\n"))
+    use std::fmt::Write as _;
+    let mut text = String::from("{\n");
+    for (i, (c, values)) in solved.into_iter().enumerate() {
+        if i != 0 {
+            text.push_str(",\n");
+        }
+        write!(text, "  \"{}\": {values:?}", c.id()).unwrap();
+    }
+    text.push_str("\n}\n");
+    text
 }
 
 fn parse(text: &str) -> Result<Catalog> {
@@ -146,7 +151,9 @@ fn require_open(catalog: &Catalog, c: Challenge) -> Result<()> {
     match catalog.get(&c) {
         Some(None) => Ok(()),
         Some(_) => bail!(COVERED),
-        None => bail!("challenge opens when the smaller sizes are covered"),
+        None => bail!(
+            "challenge opens when the smaller sizes are covered. Run `spool community list` to find an open one."
+        ),
     }
 }
 
@@ -157,11 +164,10 @@ fn list(table: bool, all: bool) -> Result<Value> {
         let mut out = io::stdout().lock();
         writeln!(out, "{open} open · {} covered\n", data.len() - open)?;
         writeln!(out, "{:<12} {:<10} CHALLENGE", "ID", "STATUS")?;
-        let mut rows: Vec<_> = data.iter().collect();
-        rows.sort_by_key(|(_, values)| values.is_some());
-        for (c, values) in rows {
-            let status = if values.is_some() { "covered" } else { "open" };
-            writeln!(out, "{:<12} {:<10} {}", c.id(), status, c.title())?;
+        for (covered, status) in [(false, "open"), (true, "covered")] {
+            for (c, _) in data.iter().filter(|(_, v)| v.is_some() == covered) {
+                writeln!(out, "{:<12} {:<10} {}", c.id(), status, c.title())?;
+            }
         }
         if open != 0 {
             writeln!(out, "\nRead one task with `spool community prompt ID`.")?;
@@ -182,7 +188,7 @@ fn list(table: bool, all: bool) -> Result<Value> {
     if !all {
         report["more"] = json!("spool community prompt ID");
     }
-    report["challenges"] = json!(rows);
+    report["challenges"] = Value::Array(rows);
     Ok(report)
 }
 
@@ -223,15 +229,40 @@ impl Packet {
                 anyhow::anyhow!("could not read community case file")
             }
         })?;
-        ensure!(meta.is_file(), "expected a regular case file");
+        ensure!(
+            meta.is_file(),
+            "expected a regular case file. Pass the file itself instead of a link or directory."
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                meta.nlink() == 1,
+                "case file has multiple hard links. Make a separate copy and check that copy."
+            );
+        }
+        ensure!(
+            meta.len() <= LIMIT,
+            "case exceeds 4096 bytes. Remove extra whitespace and try again."
+        );
         let mut input = Vec::new();
-        fs::File::open(file)
-            .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut input))
+        let f = fs::File::open(file)
             .ok()
             .context("could not read community case file")?;
-        ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
+        f.take(LIMIT + 1)
+            .read_to_end(&mut input)
+            .ok()
+            .context("could not read community case file")?;
+        ensure!(
+            input.len() as u64 <= LIMIT,
+            "case exceeds 4096 bytes. Remove extra whitespace and try again."
+        );
         // Some editors start a UTF-8 file with a byte order mark.
         let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        ensure!(
+            !body.iter().all(u8::is_ascii_whitespace),
+            "community case file is empty. Run `spool community list` to choose an ID, then `spool community prompt ID`; fill its JSON template, save it in the file, and retry."
+        );
         let claims: Value = object(body).context("expected a community case object")?;
         ensure!(
             ["case_sha256", "evidence"]
@@ -241,6 +272,10 @@ impl Packet {
         );
         let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
+        ensure!(
+            submitted.case_sha256.is_some() == submitted.evidence.is_some(),
+            "provide both case_sha256 and evidence or omit both"
+        );
         let c = challenge(&submitted.challenge)?;
         let actual = Self::checked(c, submitted.values)?;
         ensure!(
@@ -254,9 +289,9 @@ impl Packet {
 
     fn diff(&self) -> Result<Vec<u8>> {
         let mut data = catalog()?;
-        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
         let c = challenge(&self.challenge)?;
         require_open(&data, c)?;
+        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
         data.insert(c, Some(self.values));
         let after = Map::from([(CASES.into(), render(&data))]);
         patch::diff(&before, &after)
@@ -303,12 +338,10 @@ fn folder(path: &Path) -> &Path {
 
 /// Whether `path` ends in a `.` segment, which `Path::file_name` and `Path::parent` strip.
 fn current_dir_leaf(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    let trimmed = text.trim_end_matches(std::path::is_separator);
-    trimmed == "."
-        || trimmed
-            .strip_suffix('.')
-            .is_some_and(|head| head.ends_with(std::path::is_separator))
+    path.to_string_lossy()
+        .rsplit(std::path::is_separator)
+        .find(|part| !part.is_empty())
+        == Some(".")
 }
 
 fn filename(c: Challenge) -> String {
@@ -334,8 +367,10 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     ensure!(path.is_file(), "expected a pool file");
     let state = path.parent().unwrap().join(".spool");
     let edits: Map<String> = if let Some(file) = mission {
-        let file = file.canonicalize().ok();
-        let file = file.context("cannot find the mission")?;
+        let file = file
+            .canonicalize()
+            .ok()
+            .context("cannot find the mission")?;
         ensure!(file.is_file(), "expected a mission file");
         let (before, after) = patch::verified(&state, &file, &job)?;
         ensure!(
@@ -356,8 +391,10 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     };
     ensure!(edits.len() == 1, "expected one community fixture");
     let (name, body) = edits.iter().next().unwrap();
-    let c = challenges()
-        .find(|&c| filename(c) == *name)
+    let c = name
+        .strip_prefix("case-")
+        .and_then(|id| id.strip_suffix(".json"))
+        .and_then(|id| challenge(id).ok())
         .context("unrecognized community fixture")?;
     let values = numbers(body.as_bytes()).context("expected four small integers")?;
     Packet::checked(c, values)
@@ -366,18 +403,21 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
     let path = filename(c);
-    let meta = fs::symlink_metadata(&path);
-    if meta
-        .as_ref()
-        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    let meta = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"status":"failed"}));
+        }
+        result => result?,
+    };
+    #[cfg(unix)]
     {
-        return Ok(json!({"status":"failed"}));
+        use std::os::unix::fs::FileTypeExt;
+        ensure!(
+            !meta.file_type().is_socket(),
+            "expected a regular case file"
+        );
     }
-    let meta = meta?;
-    ensure!(
-        !meta.file_type().is_symlink() && !meta.is_dir(),
-        "expected a regular case file"
-    );
+    ensure!(meta.is_file(), "expected a regular case file");
     // One byte over the limit is enough for `numbers` to refuse the file.
     let mut data = Vec::new();
     fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
@@ -397,21 +437,19 @@ fn search(c: Challenge, probe: bool) -> Result<Value> {
     }
     let mut input = Vec::new();
     io::stdin().take(8193).read_to_end(&mut input)?;
+    ensure!(input.len() <= 8192, "expected a fresh community mission");
     let req = object::<Value>(&input).context("invalid community request")?;
     let name = filename(c);
     ensure!(
-        input.len() <= 8192
-            && req["version"] == 1
+        req["version"] == 1
             && req["role"] == "writer"
-            && req["goal"] == c.goal()
             && req["writable"] == json!([name])
-            && req["files"] == json!({&name:"[]\n"}),
+            && req["files"] == json!({&name:"[]\n"})
+            && req["goal"] == c.goal(),
         "expected a fresh community mission"
     );
-    Ok(
-        json!({"brief":"Found a numerical example by local enumeration.",
-        "edits":{name:format!("{:?}\n",c.example()?)}}),
-    )
+    Ok(json!({"brief":"Found a numerical example.",
+        "edits":{name:format!("{:?}\n",c.example()?)}}))
 }
 
 struct Prepared {
@@ -438,11 +476,12 @@ fn fresh(dir: &Path) -> Result<()> {
         bail!("choose a new directory for this challenge");
     };
     let parent = folder(dir);
-    if current_dir_leaf(dir) || parent.join(name).symlink_metadata().is_ok() {
+    let leaf = parent.join(name).symlink_metadata();
+    if current_dir_leaf(dir) || leaf.is_ok() {
         bail!("choose a new directory for this challenge");
     }
     match parent.metadata() {
-        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(meta) if meta.is_dir() => {}
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
                 && !parent
@@ -453,10 +492,28 @@ fn fresh(dir: &Path) -> Result<()> {
                         && !p.is_dir()
                 }) =>
         {
-            Ok(())
+            let mut anchor = parent;
+            while !anchor.is_dir() {
+                let next = folder(anchor);
+                if next == anchor {
+                    break;
+                }
+                anchor = next;
+            }
+            if let Err(e) = anchor.join(name).symlink_metadata() {
+                ensure!(
+                    e.kind() == io::ErrorKind::NotFound,
+                    "choose a new directory for this challenge"
+                );
+            }
         }
         _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
+    ensure!(
+        leaf.is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+        "choose a new directory for this challenge"
+    );
+    Ok(())
 }
 
 fn prepare(
@@ -467,15 +524,17 @@ fn prepare(
     source: &Path,
 ) -> Result<Prepared> {
     fresh(dir)?;
+    let offline = resources.is_empty();
+    if offline {
+        resources.push("search".into());
+    }
+    let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        resources.iter().all(|k| !k.is_empty())
-            && resources.iter().collect::<BTreeSet<_>>().len() == resources.len(),
+        keys.first().is_some_and(|k| !k.is_empty()) && keys.len() == resources.len(),
         "select distinct, enabled resources from --pool"
     );
     let exe = std::env::current_exe()?;
-    let offline = resources.is_empty();
     let pool: Pool = if offline {
-        resources.push("search".into());
         serde_json::from_value(json!({
             "version":1,"default":"local",
             "groups":{"local":{"billing":"local","slots":1,"limit":budget}},
@@ -487,7 +546,6 @@ fn prepare(
         read(source)?
     };
     pool.validate()?;
-    let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
         keys.iter()
             .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
@@ -517,7 +575,15 @@ fn prepare(
     fs::create_dir_all(folder(dir))
         .ok()
         .context("cannot create the parent directory. Choose another path for the challenge.")?;
-    fs::create_dir(dir).context("choose a new directory for this challenge")?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .context("choose a new directory for this challenge")?;
     let root = dir.canonicalize()?;
     let pool_path = if offline {
         let path = root.join("pool.json");
@@ -545,7 +611,8 @@ fn demo(selected: Option<String>) -> Result<Packet> {
         None => {
             *cases
                 .iter()
-                .min_by_key(|(_, values)| values.is_some())
+                .find(|(_, values)| values.is_none())
+                .or_else(|| cases.iter().next())
                 .context("empty community catalog")?
                 .0
         }
@@ -589,7 +656,8 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
         }
         // A trailing separator or `.` segment names a directory, so no file can be saved there.
         ensure!(
-            !path.to_string_lossy().ends_with(std::path::is_separator)
+            !path.as_os_str().is_empty()
+                && !path.to_string_lossy().ends_with(std::path::is_separator)
                 && !current_dir_leaf(path)
                 && folder(path).is_dir(),
             OUTPUT_FAILED

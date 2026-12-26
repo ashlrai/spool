@@ -734,6 +734,7 @@ fn a_reading_with_invisible_characters_is_refused() {
     // JSON escapes: an accent, a zero-width space, a direction override, a tag letter.
     for (summary, kept) in [
         (r"Caf\u00e9", true),
+        (r"A fl\u034fag", false),
         (r"A flag\u200b", false),
         (r"A flag\u202e", false),
         (r"A flag\udb40\udc41", false),
@@ -875,6 +876,110 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
         "ollama\n"
     );
     assert!(!news(&["check", "--source", "elsewhere"]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_changelog_fetch_says_how_to_retry() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let shim = f.root().join("python3");
+    fs::write(&shim, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("changelogs could not be read"), "{err}");
+    assert!(err.contains("spool news check"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repeated_source_is_requested_once_per_check() {
+    let f = Factory::new();
+    let page = changelog(&[]);
+    serve_changelog(f.root(), &page);
+    let script = format!(
+        "#!/bin/sh\nfor id; do\ncase \"$id\" in ollama|codex) echo \"$id\" >> followed;; esac\ndone\necho '{page}'\n"
+    );
+    fs::write(f.root().join("python3"), script).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "ollama,codex,ollama,codex"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let followed = fs::read_to_string(f.root().join("followed")).unwrap();
+    assert_eq!(followed.lines().collect::<Vec<_>>(), ["ollama", "codex"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_check_ignores_unrequested_pages() {
+    let f = Factory::new();
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "codex"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let view: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(view["unread"], 0);
+    let news = saved_news(&f);
+    assert!(news["sources"].get("ollama").is_none());
+    assert_eq!(news["sources"]["codex"]["failing"], true);
+    assert_eq!(news["entries"], json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_cannot_change_another_sources_entry() {
+    let f = Factory::new();
+    serve_changelog(f.root(), &changelog(&[("shared", "Ollama release")]));
+    check_news(&f);
+    let before = saved_news(&f)["entries"]["shared"].clone();
+
+    let mut page: Value = serde_json::from_str(&changelog(&[
+        ("new", "Codex release"),
+        ("shared", "Collision"),
+    ]))
+    .unwrap();
+    page["sources"]["codex"] = page["sources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ollama")
+        .unwrap();
+    serve_changelog(f.root(), &page.to_string());
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "codex"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let news = saved_news(&f);
+    assert_eq!(news["entries"]["shared"], before);
+    assert_eq!(news["entries"]["new"]["source"], "codex");
 }
 
 #[cfg(unix)]
@@ -1072,6 +1177,10 @@ fn a_worker_that_hides_its_model_server_is_named() {
     let status = f.json(&["news", "status"]);
     let note = status["note"].as_str().unwrap();
     assert!(note.contains("solo") && note.contains("--source"));
+    assert!(
+        note.contains("spool news check --source lm-studio"),
+        "{note}"
+    );
 }
 
 #[test]
@@ -1095,23 +1204,69 @@ fn an_unknown_reader_is_offered_no_choice_when_no_worker_can_read() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("no solo action for claude"), "{err}");
+    assert!(
+        err.contains("Enable a worker with a solo action in pool.json"),
+        "{err}"
+    );
     assert!(!err.contains("choose from"), "{err}");
 }
 
 #[test]
 fn a_reader_with_too_little_input_is_told_what_to_choose() {
     let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A change.")]);
     let path = f.root().join("pool.json");
     let pool = fs::read_to_string(&path).unwrap();
     fs::write(path, pool.replace("32768", "8192")).unwrap();
     let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("too little text"), "{err}");
+    assert!(err.contains("too little text (solo)"), "{err}");
     assert!(
         err.contains("at least 12,000 bytes of input context"),
         "{err}"
     );
+}
+
+#[test]
+fn no_news_needs_no_reader_input_capacity() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "8192")).unwrap();
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["status"], "nothing_new");
+    assert!(f.asked().is_empty());
+}
+
+#[test]
+fn disabled_readers_do_not_block_or_shrink_an_enabled_reader() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut small = pool["resources"]["solo"].clone();
+    small["disabled"] = json!(true);
+    small["context_bytes"] = json!(8192);
+    pool["resources"]["small"] = small;
+    pool["actions"]["small"] = json!({"writer":"small","max_attempts":4});
+    fs::write(&path, pool.to_string()).unwrap();
+
+    let out = f.run(&["news", "read", "--resource", "small", "--live"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no enabled reader in small"), "{err}");
+    assert!(err.contains("choose from solo"), "{err}");
+
+    f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);
+    f.answer(
+        json!([{"change":0,"kind":"feature","summary":"Structured output streams.",
+        "advice":"Use it.","spool":false}]),
+    );
+    let read = f.json(&["news", "read", "--resource", "small,solo", "--live"]);
+    assert_eq!(read["status"], "read", "{read}");
+    assert_eq!(read["read"]["by"], "solo", "{read}");
+    assert_eq!(read["read"]["found"], 1, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
 }
 
 #[cfg(unix)]
@@ -1553,6 +1708,73 @@ fn a_reading_with_an_uppercase_web_link_is_refused() {
 }
 
 #[test]
+fn a_reading_with_an_email_link_in_its_advice_is_refused() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v0.40", "A flag.")]);
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A flag.",
+        "advice":"Contact MAILTO:help@example.org", "spool":false}]));
+    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+    assert!(!out.status.success());
+    let status = f.json(&["news", "status"]);
+    assert_eq!(status["unread"], 1);
+    assert_eq!(status["findings"], json!([]));
+}
+
+#[test]
+fn smaller_entries_fit_after_a_large_entry_does_not() {
+    let f = Factory::new();
+    let large = "x".repeat(4_000);
+    let mut rows = vec![("ollama", "large", large.as_str()); 3];
+    rows.extend(vec![("ollama", "small", "x"); 10]);
+    f.arrive(&rows);
+    f.answer(json!([]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["entries"], 12, "{read}");
+    assert_eq!(read["unread"], 1, "{read}");
+    assert_eq!(f.asked().len(), 1);
+}
+
+#[test]
+fn many_empty_entries_share_one_reading() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "100000")).unwrap();
+    f.arrive(&vec![("glm", "", ""); 480]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for entry in news["entries"].as_object_mut().unwrap().values_mut() {
+        entry["at"] = Value::Null;
+    }
+    fs::write(path, news.to_string()).unwrap();
+    f.answer(json!([]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["entries"], 480, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
+    assert_eq!(f.asked().len(), 1);
+}
+
+#[test]
+fn titled_empty_entries_share_one_reading() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "100000")).unwrap();
+    f.arrive(&vec![("glm", "Release", ""); 300]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for entry in news["entries"].as_object_mut().unwrap().values_mut() {
+        entry["at"] = Value::Null;
+    }
+    fs::write(path, news.to_string()).unwrap();
+    f.answer(json!([]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["entries"], 300, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
+    assert_eq!(f.asked().len(), 1);
+}
+
+#[test]
 fn two_long_entries_share_one_reading() {
     // Each note is longer than half a reading. They still take one worker call.
     let f = Factory::new();
@@ -1617,6 +1839,29 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
 
 #[cfg(unix)]
 #[test]
+fn an_empty_unread_entry_is_not_covered_by_another_entry() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("");
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 1);
+    serve_changelog(f.root(), &changelog(&[("b", "Release")]));
+    assert_eq!(check_news(&f)["unread"], 2);
+    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "");
+}
+
+#[cfg(unix)]
+#[test]
+fn unread_entries_survive_when_they_leave_the_page() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A change."); 65]);
+    serve_changelog(f.root(), &changelog(&[]));
+    assert_eq!(check_news(&f)["unread"], 65);
+    assert_eq!(saved_news(&f)["entries"].as_object().unwrap().len(), 65);
+}
+
+#[cfg(unix)]
+#[test]
 fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
     let f = Factory::new();
     let names: Vec<_> = (0..66).map(|n| format!("v{n}")).collect();
@@ -1641,6 +1886,67 @@ fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
     check_news(&f);
     let news = saved_news(&f);
     assert_eq!(news["entries"].as_object().unwrap().len(), 64);
+}
+
+#[test]
+fn repeated_improvement_requests_save_the_job_once() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A fix.")]);
+    f.answer(json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":true}]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    let id = read["findings"][0]["id"].as_str().unwrap();
+    let args = [
+        "news",
+        "improve",
+        id,
+        "--mission",
+        "improve.json",
+        "--test-file",
+        "check.py",
+    ];
+    let path = f.root().join(".spool/news.json");
+    let mut writes = 0;
+    for n in 0..11 {
+        // Extra whitespace disappears only when the record is saved.
+        let marked = format!(" {}", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &marked).unwrap();
+        let queued = f.json(&args);
+        assert_eq!(queued["job"]["id"], format!("news-{id}"));
+        if n > 0 {
+            assert_eq!(queued["job"]["duplicate"], true);
+        }
+        let saved = fs::read_to_string(&path).unwrap();
+        writes += usize::from(saved != marked);
+        let news: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(news["findings"][0]["job"], format!("news-{id}"));
+    }
+    assert_eq!(writes, 1);
+}
+
+#[test]
+fn dismissing_a_finding_again_does_not_rewrite_the_news() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A fix.")]);
+    f.answer(
+        json!([{"change":0,"kind":"fix","summary":"A fix.","advice":"Use it.","spool":false}]),
+    );
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    let id = read["findings"][0]["id"].as_str().unwrap();
+    let args = ["news", "dismiss", id];
+    assert_eq!(f.json(&args)["findings"], json!([]));
+    let path = f.root().join(".spool/news.json");
+    let saved = fs::read_to_string(&path).unwrap();
+    let mut writes = 0;
+    for n in 1..=3 {
+        // Extra whitespace survives a read but disappears on a save.
+        let marked = format!("{}{saved}", " ".repeat(n));
+        fs::write(&path, &marked).unwrap();
+        assert_eq!(f.json(&args)["findings"], json!([]));
+        if fs::read_to_string(&path).unwrap() != marked {
+            writes += 1;
+        }
+    }
+    assert_eq!(writes, 0);
 }
 
 #[test]
@@ -1684,6 +1990,32 @@ fn a_failed_page_reason_loses_invisible_characters() {
     serve_changelog(f.root(), &page.to_string());
     let view = check_news(&f);
     assert_eq!(view["failed"][0]["why"], "no connection");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_blank_failed_page_reason_falls_back_to_no_answer() {
+    for blank in ["", "   ", "\u{200b}", "\u{200b} \u{202e}"] {
+        let f = Factory::new();
+        let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
+        page["sources"]["ollama"]["ok"] = json!(false);
+        page["sources"]["ollama"]["why"] = json!(blank);
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        assert_eq!(view["failed"][0]["why"], "no answer", "{blank:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn long_failed_page_reasons_do_not_fill_the_log() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[])).unwrap();
+    page["sources"]["ollama"]["ok"] = json!(false);
+    page["sources"]["ollama"]["why"] = json!("x".repeat(1_000));
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    assert_eq!(view["failed"][0]["why"], "x".repeat(400));
 }
 
 #[cfg(unix)]
@@ -1747,12 +2079,111 @@ fn a_failed_software_check_reports_why_it_failed() {
 }
 
 #[test]
+fn status_keeps_one_summary_per_source() {
+    let source = include_str!("../src/news.rs");
+    let view = source
+        .split("    fn view(&self, pool: &Pool) -> Value {")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n\n/// Many pages")
+        .next()
+        .unwrap();
+    assert_eq!(view.matches("Vec<&Entry>").count(), 0);
+
+    let f = Factory::new();
+    f.arrive(&vec![("ollama", "Release", "x"); 700]);
+    let status = f.json(&["news", "status"]);
+    assert_eq!(status["unread"], 700);
+    let sources = status["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["unread"], 700);
+    assert_eq!(sources[0]["latest"]["title"], "Release");
+}
+
+#[test]
+fn status_counts_entries_in_one_pass() {
+    let source = include_str!("../src/news.rs");
+    let view = source
+        .split("    fn view(&self, pool: &Pool) -> Value {")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n\n/// Many pages")
+        .next()
+        .unwrap();
+    assert_eq!(view.matches("self.entries.values()").count(), 1);
+    assert_eq!(view.matches("rows.get(s.id)").count(), 1);
+    assert_eq!(view.matches("rows.clone()").count(), 0);
+    assert_eq!(view.matches(".min_by_key(").count(), 0);
+
+    let f = Factory::new();
+    f.arrive(&[
+        ("ollama", "new", "A change."),
+        ("ollama", "old", "Another change."),
+    ]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    news["entries"]["e1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("text");
+    fs::write(path, news.to_string()).unwrap();
+    let status = f.json(&["news", "status"]);
+    let ollama = status["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "ollama")
+        .unwrap();
+    assert_eq!(status["unread"], 1);
+    assert_eq!(ollama["unread"], 1);
+    assert_eq!(ollama["latest"]["title"], "new");
+}
+
+#[test]
 fn status_lists_only_followed_tools_before_any_check() {
     let f = Factory::new();
     let status = f.json(&["news", "status"]);
     let rows = status["sources"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "ollama");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_entry_keeps_an_earlier_corrected_date() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    let published = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 86_400;
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(published);
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    let corrected = published - 86_400;
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(corrected);
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    assert_eq!(saved_news(&f)["entries"]["a"]["at"], corrected);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_undated_entry_keeps_a_date_added_later() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+    let published = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 86_400;
+    page["sources"]["ollama"]["entries"][0]["at"] = Value::Null;
+    serve_changelog(f.root(), &page.to_string());
+    check_news(&f);
+    page["sources"]["ollama"]["entries"][0]["at"] = json!(published);
+    serve_changelog(f.root(), &page.to_string());
+    let view = check_news(&f);
+    let ollama = view["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "ollama")
+        .unwrap();
+    assert_eq!(ollama["latest"]["at"], published);
+    assert_eq!(saved_news(&f)["entries"]["a"]["at"], published);
 }
 
 #[cfg(unix)]
@@ -1773,6 +2204,26 @@ fn a_future_dated_entry_is_clamped_to_the_check_time() {
     let news = saved_news(&f);
     let saved_at = news["entries"]["a"]["at"].as_u64().unwrap();
     assert!(saved_at <= after, "saved_at={saved_at}, after={after}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_future_read_time_does_not_hide_new_entries() {
+    let f = Factory::new();
+    f.arrive(&[]);
+    let mut news = saved_news(&f);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    news["sources"]["ollama"]["read_at"] = json!(now + 365 * 86_400);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    serve_changelog(f.root(), &changelog(&[("a", "v1")]));
+    assert_eq!(check_news(&f)["unread"], 1);
+    let after = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    assert!(
+        saved_news(&f)["sources"]["ollama"]["read_at"]
+            .as_u64()
+            .unwrap()
+            <= after
+    );
 }
 
 #[cfg(unix)]
@@ -1810,6 +2261,7 @@ fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
         "https://github.com:notaport/releases",
         "https://github.com:/releases",
         "https://github.com:0/ollama/ollama/releases",
+        "https://github.com:8443/ollama/ollama/releases",
         "https://github.com:65536/ollama/ollama/releases",
     ] {
         let f = Factory::new();
@@ -1828,6 +2280,21 @@ fn a_fetched_link_with_a_malformed_host_or_port_is_dropped() {
 }
 
 #[test]
+fn a_pool_without_followed_tools_says_how_to_choose_sources() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("\"ollama\"", "\"openai-compatible\"")).unwrap();
+    let out = f.run(&["news", "check"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no followed tools"), "{err}");
+    assert!(err.contains("spool news check --all"), "{err}");
+    assert!(err.contains("spool news status"), "{err}");
+    assert!(err.contains("spool news check --source ID"), "{err}");
+}
+
+#[test]
 fn an_unknown_source_names_what_was_rejected_and_what_to_choose() {
     let f = Factory::new();
     let out = f.run(&["news", "check", "--source", "ollama,elsewhere"]);
@@ -1836,4 +2303,233 @@ fn an_unknown_source_names_what_was_rejected_and_what_to_choose() {
     assert!(err.contains("unknown source: elsewhere"), "{err}");
     assert!(err.contains("choose from"), "{err}");
     assert!(err.contains("ollama"), "{err}");
+}
+
+#[test]
+fn a_new_reading_keeps_earlier_findings() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A change.")]);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    news["findings"] = json!(
+        (0..200)
+            .map(|n| json!({
+                "id":format!("old-{n}"), "source":"ollama", "title":"Earlier", "at":null,
+                "url":"", "kind":"fix", "summary":"A fix.", "advice":"Use it.",
+                "spool":false, "by":"solo", "found_at":1
+            }))
+            .collect::<Vec<_>>()
+    );
+    fs::write(&path, news.to_string()).unwrap();
+    f.answer(
+        json!([{"change":0,"kind":"fix","summary":"A new fix.","advice":"Use it.","spool":false}]),
+    );
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["read"]["found"], 1);
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let findings = saved["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 201);
+    assert!(findings.iter().any(|f| f["id"] == "old-0"));
+}
+
+#[test]
+fn a_reading_indexes_existing_findings_once() {
+    let source = include_str!("../src/news.rs");
+    let reading = source
+        .split("    let mut found = 0usize;")
+        .nth(1)
+        .unwrap()
+        .split("    let mut touched = BTreeSet::new();")
+        .next()
+        .unwrap();
+    assert_eq!(reading.matches("news.findings.iter()").count(), 1);
+    let loop_body = reading.split("    for p in picked {").nth(1).unwrap();
+    assert_eq!(loop_body.matches("news.findings.iter()").count(), 0);
+    assert_eq!(loop_body.matches("existing.insert(").count(), 1);
+}
+
+#[test]
+fn duplicate_findings_in_a_reading_are_counted_once() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v0.40", "Structured output can now stream.")]);
+    let item = json!({
+        "change": 0,
+        "kind": "feature",
+        "summary": "Structured output streams.",
+        "advice": "Use it to show progress.",
+        "spool": true
+    });
+    f.answer(json!([item.clone(), item]));
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["status"], "read");
+    assert_eq!(read["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(read["read"]["found"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repeated_undated_entry_takes_only_one_place_on_the_first_check() {
+    let f = Factory::new();
+    let rows = [("a", "v3"), ("a", "v3"), ("b", "v2"), ("c", "v1")];
+    let mut page: Value = serde_json::from_str(&changelog(&rows)).unwrap();
+    for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+        entry["at"] = Value::Null;
+    }
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 2);
+    let news = saved_news(&f);
+    assert!(news["entries"]["a"]["text"].is_string());
+    assert!(news["entries"]["b"]["text"].is_string());
+    assert!(news["entries"]["c"].get("text").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn undated_entries_do_not_accumulate_on_their_page() {
+    let f = Factory::new();
+    let names: Vec<_> = (0..700).map(|n| format!("v{n}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    let undated = |rows: &[(&str, &str)]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+            entry["at"] = Value::Null;
+        }
+        page.to_string()
+    };
+    serve_changelog(f.root(), &undated(&rows));
+    let view = check_news(&f);
+    assert_eq!(view["unread"], 2);
+    let kept = saved_news(&f)["entries"].as_object().unwrap().len();
+    assert_eq!(kept, 64);
+    assert!(kept * 10 <= rows.len());
+
+    // A repeat check sees nothing new, and a new top entry is the only new one.
+    assert_eq!(check_news(&f)["unread"], 2);
+    let mut next = vec![("new", "v700")];
+    next.extend_from_slice(&rows);
+    serve_changelog(f.root(), &undated(&next));
+    assert_eq!(check_news(&f)["unread"], 3);
+    assert_eq!(saved_news(&f)["entries"].as_object().unwrap().len(), 65);
+
+    // Moving the oldest entry above every saved entry is not news.
+    next.rotate_right(1);
+    serve_changelog(f.root(), &undated(&next));
+    assert_eq!(check_news(&f)["unread"], 3);
+    assert!(saved_news(&f)["entries"]["v699"].get("text").is_none());
+}
+
+#[test]
+#[cfg(unix)]
+fn cargo_repair_ignores_empty_rustup_environment_variables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let home = fs::canonicalize(&home).unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("Cargo.lock"), "version = 4\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Cargo.toml", "Cargo.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let cargo = root.path().join("cargo");
+    let check = |home_env: &std::ffi::OsStr, rustup_check: &str| {
+        fs::write(
+            &cargo,
+            format!(
+                r#"#!/bin/sh
+[ "$*" = 'metadata --locked --offline --no-deps --format-version 1' ] || exit 1
+{rustup_check}
+[ -z "${{RUSTUP_TOOLCHAIN+x}}" ] || exit 1
+printf '{{"workspace_root":"%s","packages":[{{"manifest_path":"%s/Cargo.toml","dependencies":[]}}]}}\n' "$PWD" "$PWD"
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", &path)
+            .env("HOME", home_env)
+            .env("RUSTUP_HOME", "")
+            .env("RUSTUP_TOOLCHAIN", "")
+            .args(["news", "repair", ".", "--ecosystem", "cargo", "--all"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["checked"], 0);
+        assert_eq!(report["repairs"], json!([]));
+    };
+    check(
+        home.as_os_str(),
+        r#"[ "$RUSTUP_HOME" = "$(cd "${0%/*}" && pwd -P)/home/.rustup" ] || exit 1"#,
+    );
+    check(
+        std::ffi::OsStr::new(""),
+        r#"[ -z "${RUSTUP_HOME+x}" ] || exit 1"#,
+    );
+}
+
+#[test]
+fn reading_old_entries_prunes_them_from_the_record() {
+    let f = Factory::new();
+    let path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&path).unwrap();
+    fs::write(path, pool.replace("32768", "100000")).unwrap();
+    let names: Vec<_> = (0..700).map(|n| format!("v{n}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| ("ollama", n.as_str(), "")).collect();
+    f.arrive(&rows);
+    let path = f.root().join(".spool/news.json");
+    let mut news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 2 * 86_400;
+    for (n, entry) in news["entries"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .enumerate()
+    {
+        entry["at"] = json!(old - n as u64);
+    }
+    fs::write(&path, news.to_string()).unwrap();
+    f.answer(json!([]));
+    while f.json(&["news", "read", "--resource", "solo", "--live"])["status"] == "read" {}
+    let news: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let kept = news["entries"].as_object().unwrap().len();
+    assert_eq!(kept, 64);
+    assert!(kept * 10 <= rows.len());
+    let status = f.json(&["news", "status"]);
+    assert_eq!(status["unread"], 0);
 }

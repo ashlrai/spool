@@ -59,7 +59,9 @@ def decode(raw):
 
 def bounded(fn, seconds):
     # Bound resolution and stalled pipes as well as socket operations.
-    return background(fn).result(timeout=max(0, seconds))
+    if seconds <= 0:
+        raise concurrent.futures.TimeoutError
+    return background(fn).result(timeout=seconds)
 
 
 def plan_step(byte, at):
@@ -82,15 +84,14 @@ class UsageScan:
     # One help line: indented WORD, a column gap, then text that contains "plan" as a word.
     # A column gap is a tab or two spaces. One space is prose, not a command.
     WORD = b"usage"
-    LINE = re.compile(rb"^[ \t]+usage(?:\t|[ \t]{2})", re.MULTILINE).search
+    LINE = re.compile(rb"^[ \t]+usage(?:\t|[ \t]{2})[^\n]*?\b(?i:plan)\b", re.MULTILINE).search
 
     def __init__(self):
         self.reset()
         self.found = False
 
     def reset(self):
-        self.state = self.at = self.plan = 0
-        self.gap = 0
+        self.state = self.at = self.plan = self.gap = 0
 
     def feed(self, chunk):
         if self.found:
@@ -100,11 +101,12 @@ class UsageScan:
         while pos < len(chunk):
             if fast and self.state == 0:
                 match = self.LINE(chunk, pos)
+                if match is not None and match.end() < len(chunk):
+                    self.found = True
+                    return
                 if match is not None:
-                    self.state = 4
-                    self.plan = 0
-                    pos = match.end()
-                    continue
+                    self.state = self.plan = 4
+                    return
                 last_nl = chunk.rfind(10, pos)
                 if last_nl >= 0:
                     pos = last_nl + 1
@@ -199,7 +201,7 @@ class UsageScan:
 # The --json flag's help line has the same shape.
 class JsonScan(UsageScan):
     WORD = b"--json"
-    LINE = re.compile(rb"^[ \t]+--json(?:\t|[ \t]{2})", re.MULTILINE).search
+    LINE = re.compile(rb"^[ \t]+--json(?:\t|[ \t]{2})[^\n]*?\b(?i:plan)\b", re.MULTILINE).search
 
 
 def local_process(binary, args, cwd, env, deadline, consume):
@@ -210,12 +212,17 @@ def local_process(binary, args, cwd, env, deadline, consume):
             env=env,
             cwd=cwd,
             start_new_session=not WINDOWS,
+            umask=-1 if WINDOWS else 0o077,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
     except (FileNotFoundError, PermissionError):
         raise Problem("missing") from None
+    except TimeoutError:
+        raise Problem("timeout") from None
+    except OSError:
+        raise Problem("failed") from None
 
     def read():
         with child.stdout:
@@ -226,6 +233,8 @@ def local_process(binary, args, cwd, env, deadline, consume):
         return bounded(read, deadline - time.monotonic())
     except (concurrent.futures.TimeoutError, TimeoutError, subprocess.TimeoutExpired):
         raise Problem("timeout") from None
+    except OSError:
+        raise Problem("failed") from None
     finally:
         stop_child(child)
 
@@ -234,7 +243,7 @@ def local_command(binary, args, cwd, env, deadline):
     def consume(child):
         raw = child.stdout.read(128 * 1024 + 1)
         require(len(raw) <= 128 * 1024, "oversized")
-        require(child.wait(timeout=1) == 0)
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0, "failed")
         return raw
 
     return local_process(binary, args, cwd, env, deadline, consume)
@@ -253,8 +262,7 @@ def local_scan(binary, args, cwd, env, deadline, scan):
             if scan.done():
                 # The matched line is the evidence. Stop the CLI there.
                 return True
-        require(child.wait(timeout=1) == 0)
-        return scan.end()
+        return child.wait(timeout=max(0, deadline - time.monotonic())) == 0 and scan.end()
 
     return local_process(binary, args, cwd, env, deadline, consume)
 
@@ -285,14 +293,21 @@ def inventory(usage):
         return info
 
     try:
-        entries = [
-            entry
-            for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-            if os.path.isabs(entry) and os.path.normpath(entry) == entry
-        ]
         name = "grok.exe" if WINDOWS else "grok"
-        candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
-        binary = next(filter(None, candidates), None)
+        binary = None
+        seen = set()
+        for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep)):
+            if not os.path.isabs(entry):
+                continue
+            if os.pardir in entry and os.pardir in Path(entry).parts:
+                continue
+            entry = os.path.normpath(entry)
+            if entry in seen:
+                continue
+            seen.add(entry)
+            binary = shutil.which(os.path.join(entry, name))
+            if binary:
+                break
         if not binary:
             return unavailable("missing")
         require(os.path.isabs(binary))
@@ -301,10 +316,16 @@ def inventory(usage):
             require(binary.lower().endswith(".exe"))
         deadline = time.monotonic() + 14
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
-            env = {"HOME": cwd, "PATH": os.pathsep.join(entries), "TMPDIR": cwd}
+            env = {"HOME": cwd, "PATH": os.path.dirname(binary), "TMPDIR": cwd}
             if WINDOWS:
                 systemroot = os.environ.get("SYSTEMROOT")
-                require(systemroot and os.path.isabs(systemroot) and os.path.isdir(systemroot))
+                if not (
+                    systemroot
+                    and os.path.isabs(systemroot)
+                    and os.pardir not in Path(systemroot).parts
+                    and os.path.isdir(systemroot)
+                ):
+                    return unavailable("missing_systemroot")
                 env.update(USERPROFILE=cwd, SYSTEMROOT=systemroot, TEMP=cwd, TMP=cwd)
 
             def run(*args):
@@ -319,6 +340,15 @@ def inventory(usage):
             info.update(cli="ok", cli_version=version[1].decode("ascii"))
             if not usage:
                 return info
+            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
+            home = next((
+                path for path in homes
+                if path and os.path.isabs(path) and os.pardir not in Path(path).parts
+                and os.path.isdir(path)
+            ), None)
+            if not home:
+                info["usage"] = "missing_home"
+                return info
             # Never pass a session/turn id or treat generic token statistics
             # as the user's subscription balance.
             for args, scan in (
@@ -328,12 +358,6 @@ def inventory(usage):
                 if not local_scan(binary, args, cwd, env, deadline, scan()):
                     info["usage"] = "unsupported"
                     return info
-            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
-            absolute = (path for path in homes if path and os.path.isabs(path))
-            home = next(filter(os.path.isdir, absolute), None)
-            if not home:
-                info["usage"] = "missing_home"
-                return info
             env["HOME"] = home
             if WINDOWS:
                 env["USERPROFILE"] = home
@@ -347,16 +371,15 @@ def inventory(usage):
                 return info
             info["usage"] = "unrecognized"
     except Problem as exc:
-        if str(exc) == "missing":
-            return unavailable("missing")
-        if str(exc) == "timeout":
-            if info["cli"] == "ok":
-                info["usage"] = "timeout"
-            else:
-                return unavailable("timeout")
-        if str(exc) == "oversized" and info["cli"] != "ok":
-            return unavailable("unsupported")
-        if str(exc) in ("invalid_response", "oversized") and info["cli"] == "ok":
+        reason = str(exc)
+        if reason == "missing" or (reason == "timeout" and info["cli"] != "ok"):
+            return unavailable(reason)
+        if info["cli"] != "ok":
+            if reason in ("failed", "oversized", "invalid_response"):
+                return unavailable("unsupported")
+        elif reason == "timeout":
+            info["usage"] = "timeout"
+        elif reason in ("invalid_response", "oversized", "failed"):
             info["usage"] = "invalid_response"
     except Exception:
         pass
@@ -367,7 +390,7 @@ def inventory(usage):
 def exchange(path):
     key = os.environ.get(KEY, "").strip()
     require(key, "missing")
-    require(re.fullmatch(r"[a-zA-Z0-9._-]{8,512}", key), "unauthorized")
+    require(re.fullmatch(r"[a-zA-Z0-9._-]{8,512}", key), "invalid_key")
     headers = {
         "Accept": "application/json",
         "User-Agent": "Spool-Grok/1",
@@ -380,17 +403,21 @@ def exchange(path):
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                codes = {401: "unauthorized", 403: "forbidden", 429: "rate_limited"}
+                codes = {401: "unauthorized", 403: "forbidden", 408: "timeout", 429: "rate_limited"}
                 raise Problem(codes.get(response.status, "failed"))
             content_encoding = response.getheader("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
             content_type = response.getheader("Content-Type", "")
             require("," not in content_type)
             require(content_type.split(";")[0].strip().lower() == "application/json")
+            length = response.getheader("Content-Length", None)
+            require(length is None or re.fullmatch(r"[0-9]{1,24}", length.strip()))
+            require(length is None or 0 < int(length.strip()) <= LIMIT)
             size = response.length
             require(size is None or 0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
+            require(length is None or int(length.strip()) == len(raw))
             try:
                 return decode(raw)
             except ValueError:
@@ -424,14 +451,14 @@ def cloud():
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if model not in seen:
+            if model not in seen and model.startswith(("grok-", "composer-")):
                 seen.add(model)
                 if re.fullmatch(MODEL, model):
                     found.add(model)
                     require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
+        if str(exc) in ("unauthorized", "invalid_key", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
             info["state"] = str(exc)
     except Exception:
         pass
@@ -445,11 +472,11 @@ class Arguments(argparse.ArgumentParser):
 
 
 def parse(args):
-    parser = Arguments(prog="grok.py", allow_abbrev=False)
+    parser = Arguments(prog="grok.py", allow_abbrev=False, add_help=False)
     commands = parser.add_subparsers(dest="operation", required=True)
-    local = commands.add_parser("inventory", allow_abbrev=False, help="Read local CLI metadata")
+    local = commands.add_parser("inventory", allow_abbrev=False, add_help=False, help="Read local CLI metadata")
     local.add_argument("--usage", action="store_true", help="Ask the CLI for its plan-level JSON")
-    commands.add_parser("cloud", allow_abbrev=False, help="Read Grok Build's cloud model list")
+    commands.add_parser("cloud", allow_abbrev=False, add_help=False, help="Read Grok Build's cloud model list")
     return parser.parse_args(args)
 
 
@@ -463,7 +490,14 @@ def main(args):
         result = dict(version=1, state=str(exc))
     except Exception:
         result = dict(version=1, state="failed")
-    print(canonical(result).decode())
+    try:
+        print(canonical(result).decode(), flush=True)
+    except OSError:
+        try:
+            sys.stdout.close()
+        except OSError:
+            pass
+        return 1
     return code
 
 

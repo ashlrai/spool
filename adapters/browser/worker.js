@@ -10,7 +10,9 @@ const pages = {
 };
 const alarmName = "spool-usage";
 const marker = source => "paused." + source;
-const paused = "paused. Check sign-in, then toggle off and on.";
+const incognitoMarker = source => "incognito." + source;
+const paused = "paused. The dashboard tab was used or changed. Check sign-in, then toggle off and on.";
+const pausedIncognito = "paused. Chrome opened an incognito tab. Open a normal Chrome window, then toggle off and on.";
 const owned = new Map();
 const waiting = new Map();
 let generation = 0;
@@ -71,8 +73,9 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
   const loading = !state.loaded;
+  const page = state.url;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change || !inspect(state, tab)) release(id);
-  else if (loading && state.loaded) wake(id);
+  else if (state.loaded && (loading || state.url !== page)) wake(id);
 });
 
 async function current(state) {
@@ -109,8 +112,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   }
   lease.id = tab.id;
+  lease.incognito = tab.incognito;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
   owned.set(tab.id, state);
+  let sampledPage;
   try {
     if (!inspect(state, tab)) return null;
     let previous, documentId, documentPage, waits = 0;
@@ -162,8 +167,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         owned.delete(tab.id);
         return null;
       }
-      const offer = offers && source === 'claude' ? entry.result?.offer : undefined;
-      const rows = offers ? entry.result?.rows : entry.result;
+      const { offer, rows } = offers ? entry.result ?? {} : { rows: entry.result };
       if (rows == null) {
         previous = undefined;
         continue;
@@ -175,9 +179,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       const grid = list => Array.isArray(list) && list.length <= 32 &&
         list.every(row => Array.isArray(row) && row.length === width &&
           row.every(v => printable(v)));
-      if (!grid(rows) || (!rows.length && !offer)) return null;
+      if (!grid(rows) || (!rows.length && !offers)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
-      if (offer && (!grid(offer.rows) ||
+      if (offers && (!offer || typeof offer !== "object" || Array.isArray(offer) ||
+          !grid(offer.rows) || !offer.rows.length ||
           Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
           ![offer.weekly_reset, offer.boost_until, offer.claim_by].every(v =>
             printable(v, true)))) return null;
@@ -186,6 +191,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
       if (previous === snapshot && Date.now() < deadline) {
+        sampledPage = page;
         return { rows, offer, observed_at };
       }
       previous = snapshot;
@@ -197,7 +203,8 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
       state.closing = true;
       await chrome.tabs.remove(tab.id);
-      if (owned.get(tab.id) !== state) throw new Error();
+      lease.closed = true;
+      if (owned.get(tab.id) !== state || (sampledPage && (!state.loaded || state.url !== sampledPage))) throw new Error();
     } finally {
       owned.delete(tab.id);
     }
@@ -209,38 +216,45 @@ async function sample(profile, ticket) {
   // changes, a later alarm cannot accumulate unattended tabs for this source.
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  if ((await chrome.storage.session.get(key))[key]) return paused;
+  const inc = incognitoMarker(profile.source);
+  if ((await chrome.storage.session.get(key))[key]) {
+    return (await chrome.storage.session.get(inc))[inc] ? pausedIncognito : paused;
+  }
   if (generation !== ticket) return "off";
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
   // The tab may also be gone because the person closed it or its window.
-  const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
+  const open = lease.id !== undefined && lease.closed !== true &&
+    await chrome.tabs.get(lease.id).then(() => true, () => false);
   if (generation !== ticket) return "off";
-  if (!open) await chrome.storage.session.remove(key);
+  if (!open) await chrome.storage.session.remove([key, inc]);
+  else if (lease.incognito) await chrome.storage.session.set({ [inc]: true }).catch(() => {});
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,
     observed_at: reading?.observed_at ?? Math.floor(Date.now() / 1000),
     rows: reading?.rows ?? null,
   };
-  if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
+  if (reading?.offer) payload.offer = reading.offer;
+  const note = lease.incognito ? pausedIncognito : paused;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
-    if (open) return paused;
+    if (open) return note;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
-    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically.";
+    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
     if (!reading) {
       const setting = profile.source === "claude" ? "the time zone" :
         profile.source === "grok" ? "the account text" : "the account text and time zone";
       return "dashboard unavailable. It retries automatically. If it continues, check " + setting +
         " in browser.json, and that the page is in English" +
-        (profile.source === "grok" ? "." : " with US dollars.");
+        (profile.source === "grok" ? "." : " with US dollars.") +
+        " After editing browser.json, unregister the reader and prepare a new one in a new folder.";
     }
-    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
+    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json. After editing it, unregister the reader and prepare a new one in a new folder.";
   } catch {
-    const next = " Run spool browser status or spool browser register.";
-    return (open ? paused + " Native host unavailable." : "native host unavailable.") + next;
+    const next = " Run spool browser status or spool browser register reader --extension-id ID. Use your reader folder and the Spool Usage ID from chrome://extensions.";
+    return (open ? note + " Native host unavailable." : "native host unavailable.") + next;
   }
 }
 
@@ -265,7 +279,11 @@ async function poll(ticket) {
       await display(ticket, null);
       return;
     }
-    if (enabled !== true || ticket !== generation) return;
+    if (ticket !== generation) return;
+    if (enabled !== true) {
+      await configure(false);
+      return;
+    }
     const results = await Promise.all(SPOOL.profiles.map(profile =>
       sample(profile, ticket).catch(() =>
       "browser storage unavailable. It retries automatically. If it continues, restart Chrome.")));
@@ -286,7 +304,8 @@ function configure(toggle) {
     if (!enabled) await chrome.alarms.clear(alarmName);
     if (toggle) {
       await chrome.storage.local.set({ enabled });
-      await chrome.storage.session.remove(SPOOL.profiles.map(p => marker(p.source)));
+      await chrome.storage.session.remove(
+        SPOOL.profiles.flatMap(p => [marker(p.source), incognitoMarker(p.source)]));
     }
     if (enabled) await chrome.alarms.create(alarmName, { periodInMinutes: SPOOL.interval });
     await display(ticket, enabled);

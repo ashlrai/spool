@@ -105,19 +105,34 @@ const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + bu
 pub(crate) const CHECK: &str = r#"import os
 import stat
 
-expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
+expected = b"def free_slots(total, busy):\n    return max(0, total - busy)\n"
 path = "slots.py"
-if os.path.islink(path):
-    raise SystemExit(1)
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
-    with os.fdopen(os.open(path, flags), "rb") as file:
-        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
+        raise SystemExit(1)
+    identity = (info.st_dev, info.st_ino)
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
             raise SystemExit(1)
-        actual = file.read(len(expected) + 2)
-except OSError:
+        offset = 0
+        while offset < len(expected):
+            chunk = os.read(fd, len(expected) + 1 - offset)
+            if not chunk or not expected.startswith(chunk, offset):
+                raise SystemExit(1)
+            offset += len(chunk)
+        info = os.fstat(fd)
+        if info.st_nlink != 1 or info.st_size != len(expected):
+            raise SystemExit(1)
+    finally:
+        os.close(fd)
+except OSError as error:
+    os.write(2, ("cannot read slots.py: " + str(error) + "; restore slots.py or check its permissions, then apply the requested repair\n").encode())
     raise SystemExit(2)
-raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
+raise SystemExit(0)
 "#;
 
 struct Peer<'a> {
@@ -127,6 +142,10 @@ struct Peer<'a> {
 }
 
 fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
+    ensure!(
+        !name.starts_with("//") && !name.contains("://"),
+        "model ID or path cannot be a URL or network path"
+    );
     // The server receives an identifier, never a path to open here. OpenSSH
     // joins argv, so even absolute MLX IDs must fit one literal shell word.
     ensure!(
@@ -158,10 +177,11 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     ensure!(specs.len() <= 16, "at most 16 readers per team");
     let mut hosts = BTreeSet::new();
     let mut peers = Vec::new();
+    let mut errors = Vec::new();
     for spec in specs {
-        let (alias, model) = spec
-            .split_once('=')
-            .context("use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")?;
+        let (alias, model) = spec.split_once('=').with_context(|| {
+            format!("missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL")
+        })?;
         let (host, port) = if let Some((host, raw)) = alias.split_once('@') {
             let port = if raw.bytes().all(|b| b.is_ascii_digit()) {
                 raw.parse::<u16>().ok().filter(|&port| port > 0)
@@ -188,9 +208,26 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             hosts.insert(host.to_ascii_lowercase()),
             "duplicate SSH alias {host}; remove or rename one --peer"
         );
-        validate_model(model, port)?;
+        ensure!(
+            !model.is_empty(),
+            "missing model for peer {host}; use --peer {alias}=MODEL"
+        );
+        if port.is_none() && model.starts_with('/') && !model.starts_with("//") && model.len() > 1 {
+            errors.push(format!(
+                "--peer {host}: an absolute model path needs a peer port; use --peer {host}@PORT=MODEL"
+            ));
+            continue;
+        }
+        if let Err(error) = validate_model(model, port) {
+            let message = error
+                .to_string()
+                .replace("with --port", &format!("with --peer {alias}=MODEL"));
+            errors.push(format!("--peer {host}: {message}"));
+            continue;
+        }
         peers.push(Peer { host, model, port });
     }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(peers)
 }
 
@@ -299,83 +336,64 @@ fn starter_pool(
         ],
         &[],
     );
-    for cli in ["codex", "claude", "grok"] {
-        add(cli, cli, None, &[cli, "--allow-remote"], &["HOME"]);
-    }
-    // Keep the worker in the Gemini Models bucket tracked by the agy collector.
-    add(
-        "agy",
-        "agy",
-        None,
-        &["agy", "--allow-remote", "--model", "gemini-neon"],
-        &["HOME"],
-    );
-    add(
-        "devin",
-        "devin",
-        None,
-        &[
+    for (id, extra, env) in [
+        // Keep the worker in the Gemini Models bucket tracked by the agy collector.
+        ("agy", &["--model", "gemini-neon"][..], &["HOME"][..]),
+        ("codex", &[], &["HOME"]),
+        ("claude", &[], &["HOME"]),
+        ("grok", &[], &["HOME"]),
+        (
             "devin",
-            "--allow-remote",
-            "--devin-workspace",
-            devin_workspace.unwrap_or("/REPLACE/trusted-empty-devin-directory"),
-        ],
-        &["HOME"],
-    );
-    add(
-        "glm",
-        "glm",
-        None,
-        &[
+            &[
+                "--devin-workspace",
+                devin_workspace.unwrap_or("/REPLACE/trusted-empty-devin-directory"),
+            ],
+            &["HOME"],
+        ),
+        (
             "glm",
-            "--allow-remote",
-            "--model",
-            glm_model.unwrap_or("GLM_MODEL"),
-        ],
-        &["HOME", "ZAI_CODING_PLAN_KEY"],
-    );
-    add(
-        "openai",
-        "openai",
-        None,
-        &["openai", "--allow-remote", "--model", "OPENAI_MODEL"],
-        &[
-            "OPENAI_API_KEY",
-            "OPENAI_ORGANIZATION_ID",
-            "OPENAI_PROJECT_ID",
-        ],
-    );
-    add(
-        "anthropic",
-        "anthropic",
-        None,
-        &["anthropic", "--allow-remote", "--model", "ANTHROPIC_MODEL"],
-        &["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"],
-    );
+            &["--model", glm_model.unwrap_or("GLM_MODEL")],
+            &["HOME", "ZAI_CODING_PLAN_KEY"],
+        ),
+        (
+            "openai",
+            &["--model", "OPENAI_MODEL"],
+            &[
+                "OPENAI_API_KEY",
+                "OPENAI_ORGANIZATION_ID",
+                "OPENAI_PROJECT_ID",
+            ],
+        ),
+        (
+            "anthropic",
+            &["--model", "ANTHROPIC_MODEL"],
+            &["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"],
+        ),
+    ] {
+        let mut args = vec![id, "--allow-remote"];
+        args.extend(extra);
+        add(id, id, None, &args, env);
+    }
 
     // Different hosts may consume the same subscription. Reserve against one group.
-    add("mini-ollama", "mini", Some("spool-mini"), &ollama, &[]);
-    add(
-        "studio-ollama",
-        "studio",
-        Some("spool-studio"),
-        &ollama,
-        &[],
-    );
-    add(
-        "mini-codex",
-        "codex",
-        Some("spool-mini"),
-        &["codex", "--allow-remote"],
-        &[],
-    );
-    add(
-        "studio-claude",
-        "claude",
-        Some("spool-studio"),
-        &["claude", "--allow-remote"],
-        &[],
-    );
+    for (id, group, host, args) in [
+        ("mini-ollama", "mini", "spool-mini", &ollama[..]),
+        ("studio-ollama", "studio", "spool-studio", &ollama),
+        (
+            "mini-codex",
+            "codex",
+            "spool-mini",
+            &["codex", "--allow-remote"],
+        ),
+        (
+            "studio-claude",
+            "claude",
+            "spool-studio",
+            &["claude", "--allow-remote"],
+        ),
+    ] {
+        add(id, group, Some(host), args, &[]);
+    }
     let mut readers = Vec::new();
     for (index, peer) in peers.iter().enumerate() {
         let id = format!("peer-{}", index + 1);
@@ -441,14 +459,19 @@ struct Step<'a> {
 pub(crate) fn cd(root: &Path) -> String {
     let here = std::env::current_dir().and_then(|dir| dir.canonicalize());
     let near = here.ok().and_then(|here| root.strip_prefix(here).ok());
-    // Quotes do not stop a shell from reading a leading dash as options.
+    // CDPATH can redirect a relative name, and quotes do not protect a leading dash.
     let near = near
+        .filter(|_| !cfg!(unix) || std::env::var_os("CDPATH").is_none())
         .filter(|path| !path.to_string_lossy().starts_with('-'))
         .unwrap_or(root);
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"._-/".contains(&b);
     match near.to_str() {
+        Some(name) if name.bytes().all(safe) && !near.is_absolute() && cfg!(unix) => {
+            format!("cd ./{name}")
+        }
         Some(name) if name.bytes().all(safe) => format!("cd {name}"),
         _ if cfg!(windows) => format!("Set-Location -LiteralPath {}", quoted(near)),
+        _ if !near.is_absolute() => format!("cd {}", quoted(&Path::new(".").join(near))),
         _ => format!("cd {}", quoted(near)),
     }
 }
@@ -514,6 +537,13 @@ fn create_private(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+fn prefixed_model(name: &str, prefix: &str) -> bool {
+    crate::providers::public_id(name)
+        && name
+            .strip_prefix(prefix)
+            .is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric))
+}
+
 fn console_worker(
     pool: &mut Pool,
     worker: [&str; 2],
@@ -523,11 +553,7 @@ fn console_worker(
 ) -> Result<()> {
     ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
     ensure!(
-        crate::providers::public_id(model)
-            && model
-                .strip_prefix("claude-")
-                .is_some_and(|id| { id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) })
-            && crate::providers::pinned(model),
+        prefixed_model(model, "claude-") && crate::providers::pinned(model),
         "pin an exact claude- model for {CONSOLE}"
     );
     ensure!(
@@ -853,11 +879,7 @@ pub fn init(options: Options) -> Result<Value> {
         if let Some(name) = model {
             let prefix = if *id == "openai" { "gpt-" } else { "claude-" };
             ensure!(
-                crate::providers::public_id(name)
-                    && name.strip_prefix(prefix).is_some_and(|s| s
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_alphanumeric)),
+                prefixed_model(name, prefix),
                 "expected a {prefix} model for {id}"
             );
         }
@@ -871,13 +893,11 @@ pub fn init(options: Options) -> Result<Value> {
         ensure!(
             name.len() <= 128
                 && name
-                    .to_ascii_lowercase()
-                    .strip_prefix("glm-")
-                    .is_some_and(|id| {
-                        id.split(['.', '-']).all(|part| {
-                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
-                        })
-                    }),
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-"))
+                && name[4..].split(['.', '-']).all(|part| {
+                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())
+                }),
             "expected a GLM model ID from your Coding Plan"
         );
     }
@@ -905,13 +925,13 @@ pub fn init(options: Options) -> Result<Value> {
         .unwrap_or(Path::new("."));
     let parent_dir = find(parent).with_context(|| {
         format!(
-            "parent directory {} does not exist or cannot be accessed",
+            "parent directory {} does not exist or cannot be accessed; create it or choose an accessible parent",
             parent.display()
         )
     })?;
     ensure!(
         parent_dir.is_dir(),
-        "parent {} is not a directory",
+        "parent {} is not a directory; choose a directory as the parent",
         parent.display()
     );
     let root = parent_dir.join(name);
@@ -922,13 +942,34 @@ pub fn init(options: Options) -> Result<Value> {
             path.is_absolute(),
             "--devin-workspace must be an absolute path; pass the full path to an empty pre-trusted directory"
         );
+        let info = match fs::symlink_metadata(path) {
+            Ok(info) => info,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(
+                    "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
+                    path.display()
+                );
+            }
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!(
+                    "--devin-workspace {} cannot be accessed; check its permissions",
+                    path.display()
+                )));
+            }
+        };
         ensure!(
-            !path.is_symlink(),
+            !info.file_type().is_symlink(),
             "--devin-workspace cannot be a symlink; pass the real path to an empty pre-trusted directory"
         );
         ensure!(
-            path.is_dir(),
-            "--devin-workspace must be an existing directory; create an empty directory and trust it in Devin first"
+            !info.is_file(),
+            "--devin-workspace {} is a file; choose an empty directory trusted by Devin",
+            path.display()
+        );
+        ensure!(
+            info.is_dir(),
+            "--devin-workspace {} must be an existing directory; create an empty directory and trust it in Devin first",
+            path.display()
         );
         let real = path.canonicalize().with_context(|| {
             format!(
@@ -936,23 +977,16 @@ pub fn init(options: Options) -> Result<Value> {
                 path.display()
             )
         })?;
-        let mut entries = fs::read_dir(&real).with_context(|| {
-            format!(
-                "--devin-workspace {} cannot be read; check its permissions",
-                path.display()
-            )
-        })?;
+        let first = fs::read_dir(&real)
+            .and_then(|mut entries| entries.next().transpose())
+            .with_context(|| {
+                format!(
+                    "--devin-workspace {} cannot be read; check its permissions",
+                    path.display()
+                )
+            })?;
         ensure!(
-            entries
-                .next()
-                .transpose()
-                .with_context(|| {
-                    format!(
-                        "--devin-workspace {} cannot be read; check its permissions",
-                        path.display()
-                    )
-                })?
-                .is_none(),
+            first.is_none(),
             "--devin-workspace must be empty; choose or create an empty directory trusted by Devin"
         );
         ensure!(
@@ -1043,25 +1077,30 @@ pub fn init(options: Options) -> Result<Value> {
         .iter()
         .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
     for &id in &own {
+        if !seen.insert(id.as_str()) {
+            errors.push(format!("duplicate connected account: {id}"));
+            continue;
+        }
         let need = match id.as_str() {
+            "claude" => "claude, claude-web, claude-cli or claude-cli-dual",
             "opus" => "claude-cli or claude-cli-dual",
             "fable" => "claude-cli or claude-cli-dual with fable",
             "devin" => "devin-pro, devin-max or devin-max-cli",
             "grok" => "grok or grok-cli",
+            "codex" => "codex or codex-dual",
             _ => id.as_str(),
         };
-        let r = pool
-            .resources
-            .get_mut(id)
-            .with_context(|| format!("--connect {id} requires --track {need} and --all-in"))?;
-        ensure!(
-            all_in && !pool.groups[&r.group].windows.is_empty(),
-            "--connect {id} requires --track {need} and --all-in"
-        );
-        ensure!(r.disabled, "duplicate connected account: {id}");
-        r.disabled = false;
+        match pool.resources.get_mut(id) {
+            Some(r) if all_in && !pool.groups[&r.group].windows.is_empty() => r.disabled = false,
+            _ => errors.push(format!(
+                "--connect {id} requires --track {need} and --all-in"
+            )),
+        }
     }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
     for (id, model) in grants {
         if let Some(model) = model {
             let r = pool
@@ -1145,19 +1184,29 @@ pub fn init(options: Options) -> Result<Value> {
     if console {
         console_folder(&root.join(".spool"))?;
     }
+    let write = |name: &str, content: &str| {
+        let path = root.join(name);
+        fs::write(&path, content).with_context(|| format!("cannot write {}", path.display()))
+    };
     if claude_cli {
         create_private(&root.join("claude-usage"))?;
         for (name, content) in CLAUDE_USAGE {
-            fs::write(root.join(name), content)?;
+            write(name, content)?;
         }
     }
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| claude_cli || *name != kit::CLAUDE);
     kit::put(&root, &scripts, Map::new())?;
-    fs::write(root.join("slots.py"), SOURCE)?;
-    fs::write(root.join("check.py"), CHECK)?;
-    fs::write(
-        root.join(".gitignore"),
+    let worker_sha256 = scripts
+        .iter()
+        .find_map(|(name, content)| {
+            (*name == "worker.py").then(|| digest(AsRef::<[u8]>::as_ref(*content)))
+        })
+        .context("starter kit is missing worker.py")?;
+    write("slots.py", SOURCE)?;
+    write("check.py", CHECK)?;
+    write(
+        ".gitignore",
         ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
     )?;
     mission.snapshot(&root)?;
@@ -1177,7 +1226,11 @@ pub fn init(options: Options) -> Result<Value> {
             })
         })
         .collect();
-    let steps = setup_steps(&root, &pool, all_in && (!own.is_empty() || console));
+    let steps = setup_steps(
+        &root,
+        &pool,
+        all_in && (!own.is_empty() || !described.is_empty() || console),
+    );
     let enabled: Vec<_> = pool
         .resources
         .iter()
@@ -1185,7 +1238,7 @@ pub fn init(options: Options) -> Result<Value> {
         .map(|(id, _)| id.as_str())
         .collect();
     let mut summary = match enabled.as_slice() {
-        [] => "Your factory is ready. No agent may work yet.".to_owned(),
+        [] => "Your factory is ready. No agent may work yet. To use an installed Ollama model, run `spool init NEW-DIR --model MODEL` with a new directory and its model name.".to_owned(),
         ids => format!(
             "Your factory is ready and may use {}. Nobody was contacted.",
             ids.join(", ")
@@ -1208,7 +1261,7 @@ pub fn init(options: Options) -> Result<Value> {
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": enabled,
-        "peers":peer_info, "worker": script, "worker_sha256":digest(&fs::read(&script)?), "contacted":false,
+        "peers":peer_info, "worker": script, "worker_sha256":worker_sha256, "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
     }))
@@ -1303,21 +1356,14 @@ mod tests {
     #[test]
     fn agy_connection_requires_tracking_and_both_fresh_windows() -> Result<()> {
         use crate::store::Ledger;
-        use clap::Parser;
 
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("kit");
         let connect = |tracked: &str, workers: &str| {
-            crate::app(crate::Cli::try_parse_from([
-                "spool",
-                "init",
-                dir.to_str().unwrap(),
-                "--all-in",
-                "--track",
-                tracked,
-                "--connect",
-                workers,
-            ])?)
+            cli_init(
+                &dir,
+                &["--all-in", "--track", tracked, "--connect", workers],
+            )
         };
         assert!(connect("codex", "agy").is_err());
         assert!(connect("agy", "agy,agy").is_err());

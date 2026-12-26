@@ -34,6 +34,8 @@ const none = (v) => Array.isArray(v) && !v.length;
 
 function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
+  const bps = Math.round(percent * 100);
+  if (bps / 100 === percent) return 10000 - bps;
   // The SDK supplies a Number. Use its shortest round-trip decimal and
   // floor only after exact subtraction, even for a tiny exponent like 1e-15.
   const [coefficient, exponent = "0"] = String(percent).split("e");
@@ -79,7 +81,7 @@ export function observation(report, options, now) {
   if (rates.extra_usage?.is_enabled === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
-        "Claude account, then try again.",
+        "Claude account, then run spool usage --refresh.",
     );
   }
   check(rates.extra_usage?.is_enabled === false);
@@ -109,21 +111,26 @@ export function observation(report, options, now) {
       throw new Error("Unmapped usage window");
     }
     check(!Object.hasOwn(windows, id));
-    windows[id] = reading(row, now);
+    Object.defineProperty(windows, id, {
+      value: reading(row, now), enumerable: true, configurable: true, writable: true,
+    });
   }
-  check(windows["claude-week"]);
-  if (!options.dual && windows["claude-short"]) {
-    throw told(
-      `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
-    );
+  check(Object.hasOwn(windows, "claude-week"));
+  const why = [];
+  const change = [];
+  if (!options.dual && Object.hasOwn(windows, "claude-short")) {
+    why.push("also has a limit for a few hours");
+    change.push("with claude-cli-dual in place of claude-cli");
+  } else if (options.dual && !Object.hasOwn(windows, "claude-short")) {
+    why.push("has no limit for a few hours");
+    change.push("with claude-cli in place of claude-cli-dual");
   }
-  if (options.dual && !windows["claude-short"]) {
-    throw told(
-      `Your plan has only a limit for the week. ${AGAIN} with claude-cli in place of claude-cli-dual.`,
-    );
+  if (options.fable && !Object.hasOwn(windows, "fable")) {
+    why.push("has no limit of its own for Fable");
+    change.push("without fable");
   }
-  if (options.fable && !windows.fable) {
-    throw told(`Your plan has no limit of its own for Fable. ${AGAIN} without fable.`);
+  if (why.length) {
+    throw told(`Your plan ${why.join(" and ")}. ${AGAIN} ${change.join(" and ")}.`);
   }
   if (!options.fable) delete windows.fable;
   return { version: 1, observed_at: now, windows };
@@ -131,58 +138,71 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 function efforts(row) {
   const levels = row?.supportedEffortLevels;
   if (levels === undefined) return levels;
-  check(Array.isArray(levels) && levels.length <= EFFORTS.length);
+  check(Array.isArray(levels) && levels.length <= EFFORTS.size);
   const copy = [...levels];
-  check(copy.every((level) => EFFORTS.includes(level)));
+  check(copy.every((level) => EFFORTS.has(level)));
   return copy;
 }
+
+const MODEL_ALIASES = new Set(["opus", "sonnet", "fable", "haiku", "default"]);
+const EXACT_MODEL = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
+const stripContext = (name) => (name.endsWith("[1m]") ? name.slice(0, -4) : name);
 
 function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const groups = new Map();
   const seen = new Map();
-  const order = ["opus", "sonnet", "fable", "haiku", "default"];
-  const exact = /^claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+){0,3}$/;
+  const invalid = new Set();
   for (const row of rows) {
     const { value } = row;
     check(typeof value === "string");
-    const key = value.replace(/\[1m\]$/, "");
-    if (!order.includes(key) && !exact.test(key)) continue;
-    const id = (row.resolvedModel ?? key).replace(/\[1m\]$/, "");
-    const match = id.length <= 128 && exact.exec(id);
-    if (!match) continue;
-    check(key === "default" || key === id || key === match[1]);
+    const key = stripContext(value);
+    const alias = MODEL_ALIASES.has(key);
+    if (invalid.has(key)) continue;
+    const keyMatch = alias ? null : EXACT_MODEL.exec(key);
+    if (!alias && !keyMatch) {
+      invalid.add(key);
+      continue;
+    }
+    const resolved = row.resolvedModel;
+    check(resolved == null || typeof resolved === "string");
+    const id = resolved == null ? key : stripContext(resolved);
     const prev = seen.get(key);
     if (prev === id) continue;
+    const match = id.length <= 128 && (id === key ? keyMatch : EXACT_MODEL.exec(id));
+    if (!match) continue;
+    check(key === "default" || key === id || key === match[1]);
     check(!prev);
     let group = groups.get(id);
     if (!group) {
-      group = { place: groups.size, entries: {}, family: match[1] };
+      group = { place: groups.size, entries: {}, family: match[1], present: 0 };
       groups.set(id, group);
     }
     seen.set(key, id);
     group.entries[key] = { model: id, place: group.place, efforts: efforts(row) };
+    group.present |= key === "default" ? 2 : key === id ? 4 : 1;
   }
   check(groups.size > 0);
   const models = {};
-  for (const [id, { entries, family }] of groups) {
-    if (entries[family]) models[family] = entries[family];
-    if (entries.default) models.default = entries.default;
-    if (entries[id]) models[id] = entries[id];
+  for (const [id, { entries, family, present }] of groups) {
+    if (present & 1) models[family] = entries[family];
+    if (present & 2) models.default = entries.default;
+    if (present & 4) models[id] = entries[id];
   }
   return models;
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
 // The limits count without it.
-async function aliases(stream) {
+async function aliases(stream, isClosed) {
   try {
-    return inventory(await stream.supportedModels());
+    const rows = await stream.supportedModels();
+    return isClosed() ? undefined : inventory(rows);
   } catch {
     return undefined;
   }
@@ -211,11 +231,15 @@ const CHECKED_EVENTS = new Set([
   "stream_event",
 ]);
 
-function showsOnly({ type, subtype }) {
-  if (type === "system") {
-    return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
-  }
-  return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
+const REPORT_FIELDS = [
+  "usage_report", "message", "result", "total_cost_usd", "duration_api_ms", "usage", "modelUsage",
+];
+
+function showsOnly(event) {
+  const { type } = event;
+  const known = type === "system" ? SYSTEM_EVENTS : CHECKED_EVENTS;
+  const name = type === "system" ? event.subtype : type;
+  return typeof name === "string" && name.length > 0 && !known.has(name);
 }
 
 const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
@@ -231,6 +255,7 @@ export async function collect(query, options, config) {
   });
   async function* input() {
     if (await gate) {
+      sent = true;
       yield {
         type: "user",
         session_id: "",
@@ -252,23 +277,29 @@ export async function collect(query, options, config) {
     },
   });
   let timer;
+  let answered;
+  let sent;
+  let listed;
+  let closed = false;
   const run = async () => {
     const commands = await stream.supportedCommands();
+    if (closed) return;
+    listed = true;
     check(Array.isArray(commands));
     let usage;
     for (const item of commands) {
+      check(Object.hasOwn(item, "name"));
       const name = item.name;
-      const list = item.aliases ?? [];
-      check(Array.isArray(list));
-      if (!namesUsage(name)) {
-        for (const alias of list) check(!namesUsage(alias));
-        continue;
+      const list = item.aliases;
+      check(list === undefined || Array.isArray(list));
+      if (namesUsage(name)) {
+        check(!usage && name === "usage" && Object.hasOwn(item, "builtin") && item.builtin === true);
+        usage = true;
       }
-      check(!usage && name === "usage" && item.builtin === true);
-      usage = true;
+      for (const alias of list ?? []) check(!namesUsage(alias));
     }
     if (!usage) throw told(NO_PLAN);
-    const names = options.names ? aliases(stream) : undefined;
+    const names = options.names ? aliases(stream, () => closed) : undefined;
     approve(true);
     const allowed = new Set([
       "cc-plugin-agents-md",
@@ -280,12 +311,32 @@ export async function collect(query, options, config) {
       "cc-plugin-verbs",
     ]);
     let session;
-    let answered;
+    let displaySession;
     let report;
     let observed;
     let skipped = 0;
-    for await (const event of stream) {
+    let complete = false;
+    const events = (async function* () {
+      try {
+        yield* stream;
+      } catch {
+        if (complete) return;
+        const what = answered ? "finished" : "answered";
+        throw late(
+          `Claude Code lost the connection before it ${what} /usage. ` + RETRY,
+        );
+      }
+    })();
+    for await (const event of events) {
+      if (closed) return;
       if (showsOnly(event)) {
+        const eventSession = event.session_id;
+        if (eventSession != null) {
+          check(typeof eventSession === "string" && eventSession.length);
+          if (session || displaySession) check(eventSession === (session || displaySession));
+          else displaySession = eventSession;
+        }
+        for (const field of REPORT_FIELDS) check(!Object.hasOwn(event, field));
         check(++skipped <= 256);
         continue;
       }
@@ -298,16 +349,19 @@ export async function collect(query, options, config) {
             none(event.tools) &&
             none(event.mcp_servers) &&
             Array.isArray(event.plugins) &&
-            event.plugins.every(
-              (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
-            ),
+            event.plugins.length <= allowed.size &&
+            Array.from(event.plugins).every((p) => {
+              const name = p.name;
+              return allowed.delete(name) && p.source === name + "@builtin";
+            }),
         );
+        if (displaySession) check(event.session_id === displaySession);
         session = event.session_id;
         continue;
       }
       check(event.session_id === session);
       if (event.type === "assistant") {
-        check(!answered && !event.error && !event.parent_tool_use_id);
+        check(sent && !answered && !event.error && !event.parent_tool_use_id);
         answered = true;
         report = event.usage_report;
         // The result can follow late. Date the reading by its own arrival.
@@ -330,24 +384,33 @@ export async function collect(query, options, config) {
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
-      if (!report) throw told(NO_PLAN);
+      if (report == null) throw told(NO_PLAN);
+      check(typeof report === "object" && !Array.isArray(report));
       const sample = observation(report, options, observed);
       const models = names && (await Promise.race([names, undefined]));
+      complete = true;
       return models ? { ...sample, models: { claude: models } } : sample;
     }
-    if (!answered) {
-      throw late("Claude Code closed the connection before it answered /usage. " + RETRY);
-    }
-    throw late("Claude Code closed the connection before it finished /usage. " + RETRY);
+    const what = answered ? "finished" : "answered";
+    throw late(`Claude Code closed the connection before it ${what} /usage. ` + RETRY);
   };
   try {
     const timeout = new Promise((_, reject) => {
-      const why =
-        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. " + RETRY;
-      timer = setTimeout(() => reject(late(why)), 30000);
+      timer = setTimeout(() => {
+        const what = answered ? "finish /usage" : "answer";
+        let why =
+          `Claude Code did not ${what} in 30 seconds. The computer or the network may be busy. ` + RETRY;
+        if (!sent) {
+          why = listed
+            ? "Spool did not send /usage in 30 seconds. " + RETRY
+            : "Claude Code did not list its commands in 30 seconds, so Spool never sent /usage. " + RETRY;
+        }
+        reject(late(why));
+      }, 30000);
     });
     return await Promise.race([run(), timeout]);
   } finally {
+    closed = true;
     clearTimeout(timer);
     approve(false);
     try {
@@ -363,8 +426,10 @@ export function executable(directories, windows) {
   // Never select a .cmd or .bat shim for direct native execution. Check
   // the final target as well as the name supplied by the PATH directory.
   const seen = new Set();
+  const checked = new Set();
   for (const dir of directories) {
-    if (!isAbsolute(dir)) continue;
+    if (!isAbsolute(dir) || checked.has(dir)) continue;
+    checked.add(dir);
     const candidate = join(dir, windows ? "claude.exe" : "claude");
     if (seen.has(candidate)) continue;
     seen.add(candidate);
@@ -377,6 +442,25 @@ export function executable(directories, windows) {
       // Continue to the next directory.
     }
   }
+}
+
+function windowsShim(directories) {
+  const seen = new Set();
+  for (const dir of directories) {
+    for (const name of ["claude.cmd", "claude.bat", "claude.exe"]) {
+      const candidate = join(dir, name);
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      try {
+        const path = realpathSync.native(candidate);
+        if (name === "claude.exe" && path.toLowerCase().endsWith(".exe")) continue;
+        if (statSync(path).isFile()) return true;
+      } catch {
+        // Continue to the next candidate.
+      }
+    }
+  }
+  return false;
 }
 
 async function main() {
@@ -410,13 +494,33 @@ async function main() {
   const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
   const binary = executable(directories, windows);
   if (!binary) {
+    if (windows && windowsShim(directories)) {
+      throw told(
+        "Could not start claude because PATH only has a shim, not a native claude.exe. " +
+          "Install the native Windows Claude Code, put the folder with claude.exe on PATH, " +
+          "and include PATH in env for this collector in pool.json.",
+      );
+    }
     throw told(
       "Could not start claude. Check that it is installed and that a full path to its folder is in " +
         "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
         "pool.json.",
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
+  let username = process.env.USER || (windows && process.env.USERNAME);
+  try {
+    username = userInfo().username || username;
+  } catch {
+    // A user that the computer does not know leaves only what the operator passed.
+  }
+  if (!username) {
+    const name = windows ? "USER or USERNAME" : "USER";
+    throw told(
+      `Claude Code needs the name of your user in ${name}, and this computer does not know it. ` +
+        `Set ${name}, and include it in env for this collector in pool.json.`,
+    );
+  }
+  const env = { HOME, PATH: directories.join(delimiter), USER: username };
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(
@@ -424,7 +528,7 @@ async function main() {
           "Include SYSTEMROOT in env for this collector in pool.json.",
       );
     }
-    Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
+    Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME, USERNAME: username });
   }
   const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {
     throw told(
@@ -434,9 +538,8 @@ async function main() {
   });
   let cwd;
   try {
-    const temp = realpathSync.native(tmpdir());
-    cwd = mkdtempSync(join(temp, "spool-claude-"));
-    Object.assign(env, windows ? { TEMP: temp, TMP: temp } : { TMPDIR: temp });
+    cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "spool-claude-"));
+    Object.assign(env, windows ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
   } catch {
     const name = windows ? "TEMP or TMP" : "TMPDIR";
     throw told(

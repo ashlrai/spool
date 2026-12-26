@@ -50,7 +50,15 @@ mod access;
 
 mod agents {
     pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
-        [("claude", "claude"), ("devin", "devin")].into_iter()
+        [
+            ("claude", "claude"),
+            ("devin", "devin"),
+            ("codex", "codex"),
+            ("grok", "grok"),
+            ("gemini", "gemini"),
+            ("agy", "agy"),
+        ]
+        .into_iter()
     }
 }
 
@@ -167,6 +175,8 @@ mod fleet {
     pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static CHECK_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
     pub static CHECK_DIR_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
+    pub static ENSURE_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static ENSURE_DIR_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
     pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
@@ -192,6 +202,10 @@ mod fleet {
     }
 
     pub fn ensure_dir(_: &Path) -> Result<()> {
+        ENSURE_DIR_CALLS.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = *ENSURE_DIR_ERROR.lock().unwrap_or_else(|e| e.into_inner()) {
+            bail!("{error}");
+        }
         Ok(())
     }
 
@@ -199,7 +213,7 @@ mod fleet {
         Ok(())
     }
 
-    pub trait Snapshot: Sized {
+    pub trait Snapshot: Sized + serde::de::DeserializeOwned {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
@@ -214,8 +228,13 @@ mod fleet {
             let path = Self::path(state, pool, host)?;
             Self::open(&path)
         }
-        fn open(_: &Path) -> Result<Option<Self>> {
+        fn open(path: &Path) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
+            if path.is_file() {
+                let row: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+                row.validate()?;
+                return Ok(Some(row));
+            }
             bail!("unreadable")
         }
         fn store_at(&self, _: &Path) -> Result<()> {
@@ -253,8 +272,15 @@ mod transport {
         pub stdout: Vec<u8>,
     }
 
+    thread_local! {
+        static SCRIPT: std::cell::Cell<*const u8> = const { std::cell::Cell::new(std::ptr::null()) };
+        pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     pub fn with_runtime_bytes(body: &[u8]) -> Vec<u8> {
-        body.to_vec()
+        let script = body.to_vec();
+        SCRIPT.set(script.as_ptr());
+        script
     }
 
     pub fn invoke(
@@ -265,6 +291,9 @@ mod transport {
         _: usize,
         _: &[String],
     ) -> Result<Output> {
+        if stdin.as_ptr() != SCRIPT.get() {
+            COPIES.set(COPIES.get() + 1);
+        }
         Ok(Output {
             success: true,
             stdout: json!({"argv": argv, "stdin": String::from_utf8_lossy(stdin)})
@@ -962,6 +991,93 @@ fn sign_in_scan_classifies_each_selected_worker_once() {
 }
 
 #[test]
+fn an_unfinished_sign_in_scan_does_not_supply_an_expiry() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let path = dir.path().join("local");
+    let mut report = sign_ins(1);
+    report["providers"]["devin"]["ends_at"] = json!(123);
+    write(&path, report.to_string());
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    let marker = path.with_extension("failed");
+    write(&marker, "1");
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+    fs::remove_file(marker).unwrap();
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+}
+
+#[test]
+fn an_interrupted_sign_in_clear_keeps_the_newer_expiry() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let path = dir.path().join("local");
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    let mut report = sign_ins(10);
+    report["providers"]["devin"]["ends_at"] = json!(123);
+    write(&path, report.to_string());
+    // A newer saved report still counts when clearing the marker was interrupted.
+    write(&marker, "5");
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    // A same-second replacement counts only when written after the marker.
+    write(&marker, "10");
+    stamp(&marker, 1_700_000_000);
+    stamp(&path, 1_700_000_010);
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_020);
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+    // An unreadable-predecessor sentinel counts only when replaced after the marker.
+    write(&marker, u64::MAX.to_string());
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_010);
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+    stamp(&path, 1_700_000_020);
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    // A damaged marker still withholds the expiry.
+    write(&marker, "bad");
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+}
+
+#[test]
+fn an_empty_sign_in_scan_skips_the_pool_hash() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    for refresh in [false, true] {
+        assert!(access::scan(&pool, Path::new(""), &[], refresh).is_empty());
+    }
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
 fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pool = spec::Pool::default();
@@ -1095,6 +1211,21 @@ fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
 }
 
 #[test]
+fn a_repeated_host_gets_one_sign_in_refresh() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let hosts = vec!["local".to_owned(); 32];
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, dir.path(), &hosts, true);
+    assert_eq!(view.len(), 1);
+    assert_eq!(view["local"]["scan_failed"], true);
+    let error = view["local"]["scan_error"].as_str().unwrap();
+    assert!(error.contains("sign-in scan failed: offline"), "{error}");
+    assert_eq!(fleet::READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_failed_sign_in_refresh_reads_each_saved_report_once() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pool = spec::Pool::default();
@@ -1111,6 +1242,47 @@ fn a_failed_sign_in_refresh_reads_each_saved_report_once() {
         fleet::READS.load(std::sync::atomic::Ordering::SeqCst),
         hosts.len()
     );
+}
+
+#[test]
+fn a_sign_in_refresh_prepares_the_inventory_directory_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::ENSURE_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, true);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        fleet::ENSURE_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    fleet::ENSURE_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let empty = access::scan(&pool, Path::new(""), &[], true);
+    assert!(empty.is_empty());
+    assert_eq!(
+        fleet::ENSURE_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    fleet::ENSURE_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    *fleet::ENSURE_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some("inventory directory unavailable");
+    let failed = access::scan(&pool, Path::new(""), &hosts, true);
+    *fleet::ENSURE_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    assert_eq!(
+        fleet::ENSURE_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(fleet::READS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    for host in &hosts {
+        let row = &failed[host];
+        assert_eq!(row["scan_failed"], true);
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(error.contains("inventory directory unavailable"), "{error}");
+    }
 }
 
 fn connector_labels() -> Vec<&'static str> {
@@ -1254,7 +1426,10 @@ fn only_enabled_peers_are_selectable_and_fleet_stays_bounded() {
         &["integrations"],
         &["upkeep", "status"],
     ] {
-        p.reject(&[command, &["--fleet"]].concat(), "64 peers");
+        p.reject(
+            &[command, &["--fleet"]].concat(),
+            "--fleet supports at most 64 peers, found 65; use --host to select one peer",
+        );
     }
     assert_eq!(
         p.ok(&["compute", "--host", PEER])["machines"]
@@ -2025,6 +2200,60 @@ fn status_tells_who_must_sign_in_until_the_tool_says_that_somebody_did() {
 
 #[cfg(unix)]
 #[test]
+fn an_empty_sign_in_scan_keeps_the_last_saved_report() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    let saved = sign_ins(p.now);
+    write(&path, saved.to_string());
+    let mut empty = sign_ins(p.now + 1);
+    empty["providers"] = json!({});
+    p.stub("ssh", &empty);
+    let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_in_reports_reject_unknown_provider_names() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    let saved = sign_ins(p.now);
+    write(&path, saved.to_string());
+    let mut extra = sign_ins(p.now + 1);
+    extra["providers"]["PRIVATE_tool"] = json!({"state": "missing", "evidence": "missing"});
+    let mut only_unknown = sign_ins(p.now + 1);
+    only_unknown["providers"] =
+        json!({"PRIVATE_tool": {"state": "missing", "evidence": "missing"}});
+    for bad in [&extra, &only_unknown] {
+        p.stub("ssh", bad);
+        let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert_eq!(peer["fresh"], false);
+        assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved.to_string());
+    }
+    write(&path, extra.to_string());
+    let _ = fs::remove_file(path.with_extension("failed"));
+    let report = p.ok(&["access", "--host", PEER]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["providers"]["devin"]["state"], "unknown");
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_peer_sign_in_scan_stays_failed_until_a_current_replacement() {
     let p = Pool::new();
     let data = sign_ins(p.now);
@@ -2131,6 +2360,28 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
 }
 
 #[test]
+fn an_invalid_sign_in_marker_says_how_to_fix_it() {
+    let p = Pool::new();
+    let marker = p.cache("access", "local").with_extension("failed");
+    fs::create_dir_all(&marker).unwrap();
+    let check = || {
+        let report = p.ok(&["access"]);
+        let local = &report["machines"]["local"];
+        assert_eq!(local["scan_failed"], true);
+        let error = local["scan_error"].as_str().unwrap();
+        assert!(error.contains("invalid sign-in marker"), "{error}");
+        assert!(error.contains("remove or replace it"), "{error}");
+    };
+    check();
+    fs::remove_dir(&marker).unwrap();
+    write(&marker, "0".repeat(65));
+    check();
+    fs::remove_file(&marker).unwrap();
+    write(&p.cache("access", "local"), sign_ins(p.now).to_string());
+    assert_eq!(p.ok(&["access"])["machines"]["local"]["fresh"], true);
+}
+
+#[test]
 fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     let p = Pool::new();
     let path = p.cache("access", "local");
@@ -2156,8 +2407,19 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     assert_eq!(held["scan_failed"], true);
     assert_eq!(held["fresh"], false);
     assert_eq!(held["providers"]["devin"]["state"], "signed_in");
-    write(&marker, json!(true).to_string());
-    assert_eq!(p.ok(&["access"])["machines"]["local"]["scan_failed"], true);
+    for damaged in ["", "true"] {
+        write(&marker, damaged);
+        let held = &p.ok(&["access"])["machines"]["local"];
+        assert_eq!(held["scan_failed"], true);
+        assert_eq!(held["fresh"], false);
+        assert_eq!(held["providers"]["devin"]["state"], "signed_in");
+        let error = held["scan_error"].as_str().unwrap();
+        assert!(error.contains("invalid sign-in marker"), "{error}");
+        assert!(
+            error.contains("run access --host local --refresh"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -2354,6 +2616,31 @@ fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
 
 #[cfg(unix)]
 #[test]
+fn a_sign_in_clock_mismatch_says_which_clocks_to_fix() {
+    let p = Pool::new();
+    for at in [p.now - 3600, p.now + 3600] {
+        p.stub("ssh", &sign_ins(at));
+        let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert_eq!(peer["fresh"], false);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains("more than five minutes"), "{error}");
+        assert!(
+            error.contains(&format!(
+                "synchronize the clocks on {PEER} and the coordinator"
+            )),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("run access --host {PEER} --refresh")),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_sign_in_scan_says_how_to_recover() {
     let p = Pool::new();
     let offline = ["access", "--host", PEER];
@@ -2383,6 +2670,24 @@ fn a_failed_sign_in_scan_says_how_to_recover() {
         assert_eq!(peer["fresh"], true);
         assert!(peer.get("scan_error").is_none());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_sign_in_reading_stays_superseded_when_the_cache_lock_fails() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    write(&path, sign_ins(p.now).to_string());
+    fs::create_dir(path.with_extension("lock")).unwrap();
+    let mut older = sign_ins(p.now - 1);
+    older["providers"]["devin"]["state"] = json!("signed_out");
+    p.stub("ssh", &older);
+    let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert_eq!(peer["fresh"], false);
+    assert_eq!(peer["observed_at"], p.now);
+    assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
 }
 
 #[cfg(unix)]
@@ -2849,6 +3154,7 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     p.stub("ssh", &sign_ins(p.now));
     p.ok(&["access", "--host", PEER, "--refresh"]);
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert!(calls.contains("-oForwardX11=no"), "{calls}");
     assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
     assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
 }
@@ -2996,6 +3302,105 @@ fn first_machine_sample_never_trusts_reported_model_server_idle_time() {
     let peer = &report["machines"][PEER];
     assert_eq!(peer["idle_models"], json!([]));
     assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+}
+
+#[test]
+fn single_machine_scans_reuse_the_calling_thread() {
+    let caller = std::thread::current().id();
+    let other = std::sync::atomic::AtomicUsize::new(0);
+    for n in 0..32 {
+        let hosts = [format!("host-{n}")];
+        let rows = fleet_transport::parallel(&hosts, |host| {
+            if std::thread::current().id() != caller {
+                other.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            host.to_owned()
+        });
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[&hosts[0]], hosts[0]);
+    }
+    assert_eq!(other.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_full_fleet_is_scanned_in_one_wave() {
+    let hosts: Vec<_> = (0..65).map(|n| format!("host-{n}")).collect();
+    // Calls started, and how many had started when the first one ended.
+    let state = std::sync::Mutex::new((0_usize, None::<usize>));
+    let changed = std::sync::Condvar::new();
+    fleet_transport::parallel(&hosts, |_| {
+        let mut calls = state.lock().unwrap();
+        calls.0 += 1;
+        changed.notify_all();
+        // The limit only keeps a failing run from hanging.
+        let limit = std::time::Duration::from_secs(10);
+        let mut calls = changed
+            .wait_timeout_while(calls, limit, |c| c.0 < hosts.len() && c.1.is_none())
+            .unwrap()
+            .0;
+        let started = calls.0;
+        calls.1.get_or_insert(started);
+        changed.notify_all();
+    });
+    assert_eq!(state.into_inner().unwrap().1, Some(65));
+}
+
+#[test]
+fn fleet_scan_reuses_threads_for_all_machines() {
+    let hosts: Vec<_> = (0..200).map(|n| format!("host-{n}")).collect();
+    let threads = std::sync::Mutex::new(std::collections::HashSet::new());
+    let seen = std::sync::Mutex::new(Vec::new());
+    let rows = fleet_transport::parallel(&hosts, |host| {
+        threads.lock().unwrap().insert(std::thread::current().id());
+        seen.lock().unwrap().push(host.to_owned());
+        host.to_owned()
+    });
+    assert!(threads.lock().unwrap().len() <= 65);
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort();
+    let mut expected = hosts.clone();
+    expected.sort();
+    assert_eq!(seen, expected);
+    assert_eq!(rows.len(), hosts.len());
+    for host in &hosts {
+        assert_eq!(&rows[host], host);
+    }
+    let repeated = vec!["same".to_owned(); 10];
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let rows = fleet_transport::parallel(&repeated, |_| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn invalid_inventory_arguments_say_what_is_allowed() {
+    let pool = spec::Pool::default();
+    for arg in [
+        String::new(),
+        "a".repeat(65),
+        "PRIVATE_value/path".to_owned(),
+    ] {
+        let error = fleet_transport::invoke_script::<Value>(&pool, "local", b"", &[arg], 1_000)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("1 to 64 ASCII letters, digits"), "{error}");
+        assert!(error.contains("_-.+"), "{error}");
+        assert!(!error.contains("PRIVATE_"), "{error}");
+    }
+}
+
+#[test]
+fn plain_inventory_calls_reuse_the_prepared_script() {
+    let pool = spec::Pool::default();
+    transport::COPIES.set(0);
+    for _ in 0..10 {
+        let out: Value =
+            fleet_transport::invoke_script(&pool, "local", b"print(1)\n", &[], 1_000).unwrap();
+        assert_eq!(out["stdin"], "print(1)\n");
+    }
+    assert_eq!(transport::COPIES.get(), 0);
 }
 
 #[test]
@@ -3172,6 +3577,29 @@ fn compute_cores_rejects_remote_and_fleet_scopes_before_changing_local_limit() {
         p.ok(&["compute", "--cores", "1", "--host", "local"])["spool"]["cores_allowed"],
         1
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_inventory_response_names_the_machine() {
+    let p = Pool::new();
+    for (command, host, output) in [("python3", "local", ""), ("ssh", PEER, "  \\n")] {
+        let bin = p.root().join("bin").join(command);
+        write(
+            &bin,
+            format!("#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '{output}'\n"),
+        );
+        private(&bin, 0o700);
+        let report = p.ok(&["access", "--host", host, "--refresh"]);
+        let row = &report["machines"][host];
+        assert_eq!(row["scan_failed"], true);
+        assert_eq!(row["fresh"], false);
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("{host} returned no inventory data")),
+            "{error}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -3584,6 +4012,45 @@ fn invalid_inventory_path_names_the_path_type_and_fix() {
     }
 }
 
+#[test]
+fn offline_sign_in_report_names_an_invalid_cache_file_and_fix() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&["access"]);
+    let local = &report["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    let error = local["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!(
+            "invalid inventory file: {name} is a directory, expected a regular file; remove or replace it"
+        )),
+        "{error}"
+    );
+    fs::remove_dir(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let target = p.root().join("outside.json");
+        write(&target, sign_ins(p.now).to_string());
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let report = p.ok(&["access"]);
+        let local = &report["machines"]["local"];
+        assert_eq!(local["scan_failed"], true);
+        let error = local["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid inventory file: {name} is a symlink, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    write(&path, sign_ins(p.now).to_string());
+    let report = p.ok(&["access"]);
+    assert_eq!(report["machines"]["local"]["fresh"], true);
+}
+
 #[cfg(unix)]
 #[test]
 fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
@@ -3720,4 +4187,38 @@ fn routing_cache_reads_legacy_full_sample_entries() {
     assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
     assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 9500);
     assert!(cached["machines"][PEER].get("platform").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_rejects_unknown_fields_and_invalid_legacy_samples() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let row = sample(p.now);
+    let history = json!({"machines": {(PEER): {"trend": [row.clone()], "scan_failed": false}}});
+    write(&path, history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    p.stub("ssh", &row);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let mut bad_sample = sample(p.now);
+    bad_sample["sample_ms"] = json!(0);
+    let mut extra_sample = sample(p.now);
+    extra_sample["extra"] = json!(1);
+    for bad in [
+        json!({"observed_at": p.now, "cpu_busy_bps": 10000, "extra": 1}),
+        bad_sample,
+        extra_sample,
+    ] {
+        write(&routing, json!({"machines": {(PEER): bad}}).to_string());
+        let report = p.ok(&refresh);
+        assert_eq!(report["machines"][PEER]["fresh"], true);
+        let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+        assert_eq!(
+            cached["machines"][PEER],
+            json!({"observed_at": p.now, "cpu_busy_bps": 10000})
+        );
+    }
 }

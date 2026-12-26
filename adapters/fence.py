@@ -24,6 +24,7 @@ import argparse
 from collections import deque
 from contextlib import suppress
 import ctypes
+import errno
 import heapq
 import json
 import math
@@ -79,6 +80,9 @@ KEPT = 8000
 LONGEST = 1200
 # A line without an end is not kept without end either.
 LONGEST_LINE = 1 << 20
+PARSE_ERROR = json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}) + "\n"
+# On macOS and Linux, select cannot watch a file descriptor numbered this high.
+SELECT_FDS = 1 << 10
 RUN = {
     "name": "run",
     "description": (
@@ -105,8 +109,11 @@ def aside(watch, *what):
         except OSError:
             os._exit(1)
         if not watching:  # A child of its own would keep a program waiting that waits for all of them.
-            os.setsid()
-            watch(*what)
+            try:
+                os.setsid()
+                watch(*what)
+            finally:
+                os._exit(0)
         os._exit(0)
     if os.waitpid(pid, 0)[1]:
         raise OSError("the watcher did not start")
@@ -116,7 +123,8 @@ def end_the_rest(name, *starters):
     """End what is left in the fence called NAME when one of these processes is
     gone. A program can leave its group and its parent, but not its fence."""
     events = [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT) for pid in starters]
-    select.kqueue().control(events, 1)
+    with suppress(ProcessLookupError):  # A starter that is already gone needs cleanup now.
+        select.kqueue().control(events, 1)
     ask = ctypes.CDLL(None).sandbox_check
     ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
     own, other = ctypes.c_char_p(name.encode()), ctypes.c_char_p((name + "-").encode())
@@ -145,26 +153,43 @@ def on_mac(folders, program, local=False):
     import termios
 
     name = "spool-fence-" + os.urandom(8).hex()
-    rules, settings = RULES, ["-D", "NAME=" + name]
+    rules, settings = [RULES], ["-D", "NAME=" + name]
     if local:
         # On macOS 27, netstat gets an empty list and no error below a program
         # without a developer's signature, such as a Spool built here. So this asks
         # nettop, and a server of our own has to be in its list.
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            own = "tcp", str(server.getsockname()[1])
-            listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True).stdout
+        try:
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                own = "tcp", str(server.getsockname()[1])
+                try:
+                    listed = subprocess.run(["/usr/bin/nettop", "-L", "1", "-n", "-J", "state"], stdout=subprocess.PIPE, check=True, timeout=10).stdout
+                except OSError as error:
+                    raise OSError(f"nettop did not start: {error}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
+        except subprocess.TimeoutExpired as error:
+            raise OSError("nettop did not finish within 10 seconds. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
+        except subprocess.CalledProcessError as error:
+            raise OSError(f"nettop exited with status {error.returncode}. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.") from error
         taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
         if own not in taken:
-            raise OSError("macOS does not say which servers run on this computer")
+            raise OSError("nettop did not list this computer's own test server. Check /usr/bin/nettop -L 1 -n -J state for errors, then retry.")
         others = " ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken - {own} for ip in "46")
-        rules += LOCAL.format(others and f"(deny network-outbound {others})")  # Without a port, it would refuse all.
+        rules.append(LOCAL.format(others and f"(deny network-outbound {others})"))  # Without a port, it would refuse all.
     for number, folder in enumerate(folders):
-        rules += FOLDER.format(f"FOLDER{number}")
+        rules.append(FOLDER.format(f"FOLDER{number}"))
         settings += ["-D", f"FOLDER{number}={folder}"]
-    with suppress(OSError):  # It could type into the terminal that this was started from.
-        fcntl.ioctl(os.open("/dev/tty", os.O_RDWR), termios.TIOCNOTTY)
+    # It could type into the terminal that this was started from.
+    try:
+        terminal = os.open("/dev/tty", os.O_RDWR)
+    except OSError as error:
+        if error.errno != errno.ENXIO:
+            raise
+    else:
+        try:
+            fcntl.ioctl(terminal, termios.TIOCNOTTY)
+        finally:
+            os.close(terminal)
     aside(end_the_rest, name, os.getpid(), os.getppid())
-    return ["/usr/bin/sandbox-exec", *settings, "-p", rules, "--", *program]
+    return ["/usr/bin/sandbox-exec", *settings, "-p", "".join(rules), "--", *program]
 
 
 def wait_for_the_rest(status, ours):
@@ -176,19 +201,22 @@ def wait_for_the_rest(status, ours):
             first = json.loads(said.readline() or "{}").get("child-pid")
         except (AttributeError, ValueError):
             first = None
-        said.read()
-    if not first:
+        while said.read(1 << 16):
+            pass
+    if type(first) is not int or first < 1:
         return
     pidfd = None
-    if hasattr(os, "pidfd_open"):
-        with suppress(OSError):
-            pidfd = os.pidfd_open(first)
+    with suppress(AttributeError, OSError):
+        pidfd = os.pidfd_open(first)
     if pidfd is not None:
         try:
             select.select([pidfd], [], [])
+        except ValueError:
+            pass  # A high descriptor cannot be watched by select; use /proc below.
+        else:
+            return
         finally:
             os.close(pidfd)
-        return
     with suppress(OSError):
         while Path(f"/proc/{first}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
             time.sleep(0.001)
@@ -196,16 +224,34 @@ def wait_for_the_rest(status, ours):
 
 def on_linux(folders, program, local=False):
     # An earlier command could have left a bwrap of its own where PATH looks.
-    path = [os.path.realpath(place) for place in os.environ.get("PATH", os.defpath).split(os.pathsep) if place]
-    path = [(Path(place), Path(os.path.realpath(os.path.join(place, "bwrap")))) for place in path]
-    path = [str(place) for place, target in path if not any(
-        place.is_relative_to(folder) or target.is_relative_to(folder) for folder in folders)]
-    bwrap = path and shutil.which("bwrap", path=os.pathsep.join(path))
+    bwrap, seen = None, set()
+    writable = tuple(map(Path, folders))
+    for place in dict.fromkeys(os.environ.get("PATH", os.defpath).split(os.pathsep)):
+        if not place:
+            continue
+        place = os.path.realpath(place)
+        if place in seen:
+            continue
+        seen.add(place)
+        resolved = Path(place)
+        if any(resolved.is_relative_to(folder) for folder in writable):
+            continue
+        found = shutil.which("bwrap", path=place)
+        if found:
+            target = Path(os.path.realpath(os.path.join(place, "bwrap")))
+            if not any(target.is_relative_to(folder) for folder in writable):
+                bwrap = str(target) if os.path.islink(found) else found
+                break
     if not bwrap:
-        raise OSError("no bwrap on PATH outside the folders to write in")
+        raise OSError("no bwrap on PATH outside the folders to write in; install bubblewrap or add its folder outside those folders to PATH")
     status, ours = os.pipe()
-    os.set_inheritable(ours, True)
-    aside(wait_for_the_rest, status, ours)
+    try:
+        os.set_inheritable(ours, True)
+        aside(wait_for_the_rest, status, ours)
+    except OSError:
+        os.close(status)
+        os.close(ours)
+        raise
     # Sockets of other programs are mostly in these two.
     places = "/tmp", "/run" if local else "/run/user"
     hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
@@ -223,22 +269,40 @@ def on_linux(folders, program, local=False):
     ]
 
 
-def enter(folders, program, local):
+def end_inheritance():
+    """Keep what the launcher had open from crossing an exec."""
+    try:
+        names = os.listdir("/dev/fd")
+    except OSError:
+        names = map(str, range(3, os.sysconf("SC_OPEN_MAX")))
+    for name in names:
+        with suppress(ValueError, OSError):
+            fd = int(name)
+            if fd > 2:
+                os.set_inheritable(fd, False)
+
+
+def enter(folders, program, local, environment=None):
     """Become this program, in the fence."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     argv = (on_mac if sys.platform == "darwin" else on_linux)(folders, program, local)
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and `| head` relies on it.
-    os.execv(argv[0], argv)
+    if environment is None:
+        os.execv(argv[0], argv)
+    else:
+        os.execve(argv[0], argv, environment)
 
 
 class Call:
     """A command in the fence, until all that it started is gone."""
 
-    def __init__(self, request, folders, room, command, seconds):
+    def __init__(self, request, folders, room, command, seconds, running=()):
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
         self.size, self.kept, self.length = 0, deque(), 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
         try:
+            if self.output >= SELECT_FDS:
+                raise OSError("select cannot watch the output of another command")
             self.pid = os.fork()
         except OSError:
             os.close(self.output)
@@ -246,10 +310,22 @@ class Call:
             raise
         if not self.pid:
             try:
-                for stream, file in enumerate((os.open(os.devnull, os.O_RDONLY), theirs, theirs)):
+                for call in running:
+                    with suppress(OSError):
+                        os.close(call.output)
+                with suppress(OSError):
+                    os.close(self.output)
+                null = os.open(os.devnull, os.O_RDONLY)
+                for stream, file in enumerate((null, theirs, theirs)):
                     os.dup2(file, stream)
+                    os.set_inheritable(stream, True)
+                if null > 2:
+                    with suppress(OSError):
+                        os.close(null)
                 os.chdir(room)
-                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True)
+                inherit = "HOME", "LANG", "LC_ALL", "LC_CTYPE", "PATH", "TERM", "TMPDIR", "TZ", "USER", "LOGNAME"
+                environment = {key: os.environ[key] for key in inherit if key in os.environ}
+                enter(folders, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", command], True, environment=environment)
             except Exception as error:
                 print(error, file=sys.stderr, flush=True)
             finally:
@@ -264,8 +340,11 @@ class Call:
         said = os.read(self.output, 1 << 16)
         if said:
             self.size += len(said)
-            self.kept.append((said, 0))
-            self.length += len(said)
+            if len(said) >= KEPT:
+                self.kept.clear()
+                self.length = 0
+            self.kept.append((said[-KEPT:] if len(said) >= KEPT else said, 0))
+            self.length += min(len(said), KEPT)
             while self.length > KEPT:
                 first, at = self.kept[0]
                 left = len(first) - at
@@ -286,11 +365,10 @@ class Call:
     def result(self):
         os.close(self.output)
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-        late = self.ends == float("inf")
-        text = f"Stopped after {self.seconds:g} seconds, with all that it started." if late else f"Exit code {code if code >= 0 else 128 - code}."
+        late = self.ends == float("inf") and code == -signal.SIGKILL  # It may have ended by itself just before.
+        text = f"Stopped after {self.seconds:g} seconds, with all that it started. For longer commands, set seconds up to {LONGEST}. Split commands that need longer." if late else f"Exit code {code if code >= 0 else 128 - code}."
         if self.size > KEPT:
-            text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end."
-            text += " Write long output to a file and read that file in parts."
+            text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end. Write long output to a file and read that file in parts."
         kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
         return {"content": [{"type": "text", "text": text + "\n" + kept}], "isError": late or code != 0}
 
@@ -299,7 +377,7 @@ def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     calls, by_id, rest, rest_size, cancelled = set(), {}, [], 0, object()
-    deadlines = []
+    deadlines, written = [], []
     overlong = False
 
     def finite_float(value):
@@ -309,7 +387,12 @@ def serve(folders, room):
         return number
 
     def say(request, **more):
-        print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
+        written.append(json.dumps({"jsonrpc": "2.0", "id": request, **more}) + "\n")
+
+    def flush():
+        if written:
+            print("".join(written), end="", flush=True)
+            written.clear()
 
     def frozen(value):
         if isinstance(value, list):
@@ -321,7 +404,7 @@ def serve(folders, room):
     def take(frame):
         method, given = frame.get("method"), frame.get("params")
         given = given if isinstance(given, dict) else {}
-        if method == "notifications/cancelled" and "requestId" in given:
+        if method == "notifications/cancelled" and "id" not in frame and "requestId" in given:
             for call in by_id.pop(frozen(given["requestId"]), ()):
                 call.request = cancelled
                 call.stop()
@@ -343,24 +426,25 @@ def serve(folders, room):
             text = "Follow the schema of the tool."
             if isinstance(name, str) and name != "run":
                 text = f'Unknown tool {name!r}. Call "run" instead.'
-            elif name == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
+            elif name == "run" and isinstance(command, str) and "\0" not in command and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
-                    call = Call(frame["id"], folders, room, command, seconds)
+                    key = frozen(frame["id"])
+                    call = Call(frame["id"], folders, room, command, seconds, calls)
                     calls.add(call)
                     reference = weakref.ref(call)
                     heapq.heappush(deadlines, (call.ends, id(reference), reference))
-                    call.key = key = frozen(call.request)
+                    call.key = key
                     by_id.setdefault(key, set()).add(call)
                     return
                 except OSError as error:  # No process or open file is left. The other calls go on.
-                    text = f"The command did not start: {error}"
+                    text = f"The command did not start: {error}. Wait for running commands to finish or cancel them, then retry."
             result = {"content": [{"type": "text", "text": text}], "isError": True}
         else:
             say(frame["id"], error={"code": -32601, "message": f"Method not found: {method!r}. Use initialize, ping, tools/list, or tools/call."})
             return
         say(frame["id"], result=result)
 
-    with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
+    with suppress(BrokenPipeError, ConnectionResetError, KeyboardInterrupt):  # The agent is gone.
         while True:
             if not calls:
                 deadlines.clear()
@@ -377,6 +461,7 @@ def serve(folders, room):
                     call.stop()
                 heapq.heappop(deadlines)
             wait = min(deadlines[0][0] - now if deadlines else 3600, 3600)
+            flush()
             ready = select.select([0, *calls], [], [], wait)[0]
             for call in ready:
                 if call != 0 and not call.read():
@@ -393,10 +478,12 @@ def serve(folders, room):
                 try:
                     said = os.read(0, 1 << 16)
                 except OSError:
+                    flush()
                     break
                 if not said:
                     if rest:
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        written.append(PARSE_ERROR)
+                    flush()
                     break
                 if overlong:
                     at = said.find(b"\n")
@@ -405,16 +492,17 @@ def serve(folders, room):
                     said, overlong = said[at + 1:], False
                     if not said:
                         continue
-                if b"\n" not in said:
+                parts = said.split(b"\n")
+                if len(parts) == 1:
                     rest_size += len(said)
                     if rest_size > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        written.append(PARSE_ERROR)
                         rest.clear()
                         rest_size, overlong = 0, True
                     else:
                         rest.append(said)
                     continue
-                first, *lines, tail = said.split(b"\n")
+                first, *lines, tail = parts
                 if rest:
                     if rest_size + len(first) > LONGEST_LINE:
                         first = None
@@ -425,18 +513,14 @@ def serve(folders, room):
                     rest_size = 0
                 for line in (first, *lines):
                     try:
-                        if line is None or len(line) > LONGEST_LINE:
+                        if not line or len(line) > LONGEST_LINE:
                             raise ValueError(line)
                         take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        written.append(PARSE_ERROR)
                 if tail:
-                    if len(tail) > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
-                        overlong = True
-                    else:
-                        rest.append(tail)
-                        rest_size = len(tail)
+                    rest.append(tail)
+                    rest_size = len(tail)
     for call in calls:
         call.stop()
     for call in calls:
@@ -453,25 +537,34 @@ def main():
     parser.add_argument("program", nargs="*", help="after --, what to run")
     args = parser.parse_args()
     if args.serve == bool(args.program) or args.serve and not args.write:
-        parser.error("name a program after --, or a folder with --serve")
+        parser.error("Use -- PROGRAM to run a program, or --write FOLDER --serve to start a server. Do not combine --serve with a program.")
     if sys.platform != "darwin" and not shutil.which("bwrap"):
         parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
+    args.write = list(dict.fromkeys(args.write))
     for folder in args.write:
         if not os.path.exists(folder):
             parser.exit(69, f"A folder to write in is missing: {folder}. Create it or name an existing folder.\n")
         if not os.path.isdir(folder):
             parser.exit(69, f"A path to write in is not a folder: {folder}. Name a folder instead.\n")
+    end_inheritance()
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]
+    folders = {}
     try:
-        folders = {folder: os.open(folder, os.O_RDONLY) for folder in sorted({*given})}
+        for folder in sorted({*given}):
+            folders[folder] = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as error:
-        parser.exit(69, f"Could not open a folder to write in: {error}\n")
+        for held in folders.values():
+            os.close(held)
+        parser.exit(69, f"Could not open a folder to write in: {error}. Check its access permissions or name another folder, then retry.\n")
     if args.serve:
         serve(folders, folders[given[0]])
     else:
-        enter(folders, args.program, args.local)
+        try:
+            enter(folders, args.program, args.local)
+        except OSError as error:
+            parser.exit(69, f"Could not start the fence: {error}\n")
 
 
 if __name__ == "__main__":

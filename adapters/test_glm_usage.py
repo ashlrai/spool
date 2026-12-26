@@ -161,6 +161,14 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_disabled_unselected_period_does_not_hide_a_missing_selected_window(self):
+        self.invoke(
+            envelope(dict(SHORT, disabled=True)),
+            "--map",
+            "weekly=week",
+            reason="selected period or future reset is missing",
+        )
+
     def test_default_display_shows_reported_window_beside_a_disabled_one(self):
         short = {"remaining_bps": 8765, "reset_at": NOW + 600}
         week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
@@ -239,6 +247,28 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_rejected_key_names_the_environment_variable_to_update(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.response.status = status
+                self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
+                self.response.status = 200
+                self.invoke(
+                    {"code": status, "success": False},
+                    "--summary",
+                    reason="Set ZAI_CODING_PLAN_KEY",
+                )
+
+    def test_dns_failure_names_the_host_and_how_to_recover(self):
+        self.connection.request.side_effect = glm_usage.socket.gaierror(PRIVATE)
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            reason="Could not resolve api.z.ai. Check your network and DNS settings, then try again.",
+        )
+        self.response.read.assert_not_called()
+        self.connection.close.assert_called_once_with()
+
     def test_socket_timeout_is_a_timeout_where_it_is_its_own_class(self):
         class SocketTimeout(OSError):
             """As on Python 3.9, not a TimeoutError."""
@@ -263,6 +293,11 @@ class GlmTests(unittest.TestCase):
         data = {"msg": PRIVATE, "success": False}
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
+
+    def test_null_error_field_is_not_a_reported_service_error(self):
+        data = dict(envelope(SHORT), error=None)
+        expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+        self.invoke(data, expected=expected)
 
     def test_error_field_in_a_successful_envelope_says_service_reported_error(self):
         data = dict(envelope(SHORT), error=PRIVATE)
@@ -292,6 +327,22 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(row), "--map", "5h=short", reason="future reset")
         # A time that cannot be right says nothing about that.
         self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
+
+    def test_summary_marks_an_unused_period_instead_of_a_reset_failure(self):
+        row = dict(SHORT, percentage=0)
+        del row["nextResetTime"]
+        self.invoke(
+            envelope(row, WEEK),
+            "--summary",
+            expected={
+                "5h": {"state": "unused", "remaining_bps": 10000, "reset_at": None},
+                "weekly": {
+                    "state": "exhausted",
+                    "remaining_bps": 0,
+                    "reset_at": NOW + 4 * 86400,
+                },
+            },
+        )
 
     def test_reset_beyond_period_by_part_of_a_second_is_not_admitted(self):
         row = dict(SHORT, nextResetTime=(NOW + 5 * 3600) * 1000 + 1)
@@ -329,12 +380,81 @@ class GlmTests(unittest.TestCase):
         )
         self.invoke(envelope(SHORT), *MAPS)
 
+    def test_nonstandard_json_constants_are_named_as_invalid_json(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        for constant in (b"NaN", b"Infinity", b"-Infinity"):
+            for args in ((), ("--summary",), ("--fetch",)):
+                with self.subTest(constant=constant, args=args):
+                    self.invoke(
+                        raw.replace(b"12.345", constant),
+                        *args,
+                        reason="not valid JSON",
+                    )
+
     def test_non_json_input_is_named_instead_of_checked(self):
         for bad in (b"{", b"\xff"):
             with self.subTest(bad=bad):
                 self.invoke(bad, reason="not valid JSON")
                 self.invoke(bad, "--summary", reason="not valid JSON")
                 self.invoke(bad, "--fetch", reason="not valid JSON")
+
+    def test_duplicate_json_fields_explain_why_the_response_is_rejected(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        for bad in (
+            raw.replace(b'"code": 200', b'"code": 200, "code": 200'),
+            raw.replace(b'"percentage": 12.345', b'"percentage": 0, "percentage": 12.345'),
+        ):
+            for args in ((), ("--summary",), ("--fetch",) + MAPS):
+                with self.subTest(bad=bad, args=args):
+                    self.invoke(bad, *args, reason="duplicate JSON fields")
+                    self.invoke(bad, *args, reason="--fetch")
+
+    def test_non_json_error_says_what_to_do_next(self):
+        for bad in (b"{", b"\xff"):
+            with self.subTest(bad=bad):
+                self.invoke(bad, reason="--fetch")
+                self.invoke(bad, "--fetch", reason="--fetch")
+
+    def test_decoder_recursion_says_the_response_is_too_nested(self):
+        class Decoder:
+            def decode(self, _):
+                raise RecursionError(PRIVATE)
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for args in ((), ("--summary",), ("--fetch",) + MAPS):
+                with self.subTest(args=args):
+                    data = envelope(SHORT)
+                    self.invoke(data, *args, reason="too deeply nested")
+                    self.invoke(data, *args, reason="--fetch")
+
+    def test_a_missing_model_row_field_is_named(self):
+        data = envelope({"type": "TOKENS_LIMIT"})
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(data, *args, reason="missing a required field")
+
+    def test_mistyped_percentage_names_a_malformed_response(self):
+        data = envelope(dict(SHORT, percentage=PRIVATE))
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(data, *args, reason="malformed")
+                self.invoke(data, *args, reason="--fetch")
+
+    def test_unsupported_decimal_exponent_names_a_malformed_response(self):
+        raw = json.dumps(envelope(SHORT)).encode().replace(
+            b"12.345", b"1e999999999999999999999999999999"
+        )
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(raw, *args, reason="malformed")
+                self.invoke(raw, *args, reason="try again with --fetch")
+
+    def test_oversized_json_integer_names_a_malformed_response(self):
+        raw = json.dumps(envelope(SHORT)).encode().replace(b"200", b"1" * 65, 1)
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(raw, *args, reason="malformed")
+                self.invoke(raw, *args, reason="--fetch")
 
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
@@ -399,6 +519,18 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
         self.connection.close.assert_called_once_with()
 
+    def test_fetch_disables_http_debugging_before_sending_the_key(self):
+        def request(*args, **kwargs):
+            self.connection.set_debuglevel.assert_called_once_with(0)
+
+        self.connection.request.side_effect = request
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.connection.request.assert_called_once()
+
     def test_no_key_fallback_or_fetch_on_bad_arguments(self):
         for args in (
             ("--url", PRIVATE),
@@ -427,6 +559,46 @@ class GlmTests(unittest.TestCase):
                     self.invoke(envelope(SHORT), *args, reason=text)
         self.https.assert_not_called()
         self.stdin.buffer.read.assert_not_called()
+
+    def test_rejected_map_is_not_retained_in_argument_cache(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.invoke(envelope(SHORT), "--map", "5h=../../" + PRIVATE)
+        self.assertEqual(glm_usage.parse_arguments.cache_info().currsize, 0)
+
+    def test_cached_mapping_cannot_redirect_a_later_observation(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        args = ("--map", "5h=short")
+        _, mappings = glm_usage.parse_arguments(args)
+        with self.assertRaises(TypeError):
+            mappings["5h"] = "another-job"
+        self.invoke(
+            envelope(SHORT),
+            *args,
+            expected={"short": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+
+    def test_cached_arguments_cannot_enable_fetch_for_a_later_observation(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        args, _ = glm_usage.parse_arguments(())
+        with self.assertRaises(AttributeError):
+            args.fetch = True
+        self.invoke(
+            envelope(SHORT),
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.https.assert_not_called()
+
+    def test_rejected_map_preserves_cached_valid_arguments(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        glm_usage.parse_arguments(MAPS)
+        with self.assertRaises(glm_usage.QuotaError):
+            glm_usage.parse_arguments(("--map", "daily=short"))
+        self.assertEqual(glm_usage.parse_arguments.cache_info().currsize, 1)
+        glm_usage.parse_arguments(MAPS)
+        self.assertEqual(glm_usage.parse_arguments.cache_info().hits, 1)
 
     def test_rejected_map_explains_the_argument_not_the_response(self):
         for args in (
@@ -471,12 +643,30 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    def test_delayed_fetch_keeps_the_original_plan_key(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.response.read.return_value = raw
+
+        class Pending:
+            def __init__(self, work):
+                self.work = work
+
+            def result(self, timeout):
+                glm_usage.os.environ["ZAI_CODING_PLAN_KEY"] = "another-job-key"
+                return self.work()
+
+        with patch.object(glm_usage, "background", Pending):
+            self.assertEqual(glm_usage.windows_fetch(10), raw)
+        self.connection.request.assert_called_once_with(
+            "GET", "/api/monitor/usage/quota/limit", headers={"Authorization": KEY}
+        )
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
-        def fetching(connections=None):
+        def fetching(connections=None, *, key=None):
             if connections is not None:
                 connections.append(self.connection)
 
@@ -484,6 +674,25 @@ class GlmTests(unittest.TestCase):
             work()
             return Pending()
 
+        with patch.object(glm_usage, "WINDOWS", True), patch.object(
+            glm_usage, "fetch", fetching
+        ), patch.object(glm_usage, "background", start):
+            self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.connection.close.assert_called_once_with()
+
+    def test_windows_timeout_survives_connection_close_error(self):
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        def fetching(connections=None, *, key=None):
+            connections.append(self.connection)
+
+        def start(work):
+            work()
+            return Pending()
+
+        self.connection.close.side_effect = OSError(PRIVATE)
         with patch.object(glm_usage, "WINDOWS", True), patch.object(
             glm_usage, "fetch", fetching
         ), patch.object(glm_usage, "background", start):
@@ -525,6 +734,47 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_oversized_chunked_partial_body_says_it_is_too_large(self):
+        self.response.read.side_effect = glm_usage.http.client.IncompleteRead(
+            b" " * (glm_usage.MAX_BYTES + 1)
+        )
+        self.invoke(envelope(SHORT), "--fetch", reason="too large")
+        self.connection.close.assert_called_once_with()
+
+    def test_connection_close_error_preserves_the_quota_result(self):
+        self.connection.close.side_effect = OSError(PRIVATE)
+        self.response.status = 401
+        self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
+        self.response.status = 200
+        self.response.read.side_effect = TimeoutError(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.response.read.side_effect = None
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.assertEqual(self.connection.close.call_count, 3)
+
+    def test_http_cleanup_error_preserves_the_quota_result(self):
+        self.connection.close.side_effect = glm_usage.http.client.HTTPException(PRIVATE)
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.response.status = 401
+        self.invoke(envelope(SHORT), "--fetch", reason="Set ZAI_CODING_PLAN_KEY")
+        self.assertEqual(self.connection.close.call_count, 2)
+
+    def test_interrupted_request_write_names_the_interruption(self):
+        self.connection.request.side_effect = InterruptedError(PRIVATE)
+        for args in (("--fetch",), ("--fetch", "--summary"), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(envelope(SHORT), *args, reason="interrupted. Try again")
+        self.assertEqual(self.connection.close.call_count, 3)
+        self.response.read.assert_not_called()
+
     def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
         for length in (0, None):
             with self.subTest(length=length):
@@ -543,6 +793,115 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
 
+    def test_integer_percentages_do_not_build_fractions(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        with patch.object(glm_usage, "Fraction", create=True) as fraction:
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW)
+        self.assertEqual(
+            windows,
+            {
+                "5h": {"remaining_bps": 8765, "reset_at": NOW + 600},
+                "weekly": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+            },
+        )
+        self.assertEqual(fraction.call_count, 0)
+
+    def test_fractional_percentages_do_not_build_fractions(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        with patch.object(glm_usage, "Fraction", create=True) as fraction:
+            for _ in range(100):
+                windows = glm_usage.readings(glm_usage.limits(raw), NOW)
+                self.assertEqual(
+                    windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+                )
+        self.assertEqual(fraction.call_count, 0)
+
+    def test_repeated_percentages_build_one_decimal_for_fresh_readings(self):
+        glm_usage.number.cache_clear()
+        self.addCleanup(glm_usage.number.cache_clear)
+        raw = json.dumps(envelope(SHORT)).encode()
+        for offset in range(100):
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW + offset)
+            self.assertEqual(
+                windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+            )
+        info = glm_usage.number.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertEqual(info.hits, 99)
+        self.assertEqual(info.maxsize, 8)
+
+    def test_repeated_percentages_calculate_remaining_once_for_fresh_resets(self):
+        glm_usage.remaining_bps.cache_clear()
+        self.addCleanup(glm_usage.remaining_bps.cache_clear)
+        for offset in range(100):
+            reset = NOW + 600 + offset
+            raw = json.dumps(envelope(dict(SHORT, nextResetTime=reset * 1000))).encode()
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW + offset)
+            self.assertEqual(
+                windows, {"5h": {"remaining_bps": 8765, "reset_at": reset}}
+            )
+        info = glm_usage.remaining_bps.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertEqual(info.hits, 99)
+        self.assertEqual(info.maxsize, 8)
+
+    def test_repeated_integers_are_converted_once_for_fresh_readings(self):
+        glm_usage.integer.cache_clear()
+        self.addCleanup(glm_usage.integer.cache_clear)
+        raw = json.dumps(envelope(dict(SHORT, percentage=0))).encode()
+        for offset in range(100):
+            windows = glm_usage.readings(glm_usage.limits(raw), NOW + offset)
+            self.assertEqual(
+                windows, {"5h": {"remaining_bps": 10000, "reset_at": NOW + 600}}
+            )
+        info = glm_usage.integer.cache_info()
+        self.assertEqual(info.misses, 5)
+        self.assertEqual(info.hits, 495)
+        self.assertEqual(info.maxsize, 128)
+
+    def test_repeated_float_tokens_build_one_wrapper_for_fresh_responses(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        details = [{"usage": 0.5} for _ in range(100)]
+        with patch.object(glm_usage, "Real", wraps=glm_usage.Real) as make_real:
+            for offset in range(10):
+                row = dict(MCP, usageDetails=details, remaining=offset)
+                raw = json.dumps(envelope(row)).encode()
+                rows = glm_usage.limits(raw)
+                self.assertEqual(rows[0]["remaining"], offset)
+                self.assertEqual(len(rows[0]["usageDetails"]), 100)
+                self.assertTrue(all(
+                    item["usage"].text == "0.5" for item in rows[0]["usageDetails"]
+                ))
+        self.assertEqual(make_real.call_count, 1)
+        self.assertEqual(glm_usage.real.cache_info().maxsize, 8)
+
+    def test_oversized_unused_float_tokens_are_not_retained_in_cache(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        for digit in range(1, 9):
+            token = "0." + str(digit) * 10000
+            raw = json.dumps(envelope(dict(MCP, usage=0.5))).encode()
+            raw = raw.replace(b"0.5", token.encode())
+            rows = glm_usage.limits(raw)
+            self.assertEqual(rows[0]["usage"].text, token)
+        self.assertEqual(glm_usage.real.cache_info().currsize, 0)
+        raw = json.dumps(envelope(SHORT)).encode().replace(b"12.345", token.encode())
+        with self.assertRaises(glm_usage.QuotaError):
+            glm_usage.readings(glm_usage.limits(raw), NOW)
+
+    def test_cached_float_cannot_change_a_later_quota_reading(self):
+        glm_usage.real.cache_clear()
+        self.addCleanup(glm_usage.real.cache_clear)
+        raw = json.dumps(envelope(SHORT)).encode()
+        token = glm_usage.limits(raw)[0]["percentage"]
+        with self.assertRaises(AttributeError):
+            token.text = "0"
+        self.assertEqual(
+            glm_usage.readings(glm_usage.limits(raw), NOW),
+            {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+
     def test_unused_floats_do_not_build_decimals(self):
         details = [{"modelCode": "search", "usage": count + 0.5} for count in range(100)]
         raw = json.dumps(envelope(dict(MCP, usageDetails=details), SHORT)).encode()
@@ -550,6 +909,70 @@ class GlmTests(unittest.TestCase):
             windows = glm_usage.readings(glm_usage.limits(raw), NOW)
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
+
+    def test_missing_or_mistyped_limits_section_is_no_reading(self):
+        for bad in (
+            dict(envelope(SHORT), data=None),
+            dict(envelope(SHORT), data={}),
+            dict(envelope(SHORT), data={"limits": {}}),
+        ):
+            with self.subTest(bad=bad):
+                self.invoke(bad, reason="did not return a reading")
+                self.invoke(bad, "--summary", reason="did not return a reading")
+                self.invoke(bad, "--fetch", *MAPS, reason="did not return a reading")
+
+    def test_row_disabled_flag_is_read_once_for_each_row(self):
+        class CountingRow(dict):
+            def get(self, key, default=None):
+                if key == "disabled":
+                    self.reads += 1
+                return super().get(key, default)
+
+        raw = json.dumps(envelope(WEEK, SHORT)).encode()
+        rows = []
+        for row in glm_usage.limits(raw):
+            counted = CountingRow(row)
+            counted.reads = 0
+            rows.append(counted)
+        windows = glm_usage.readings(rows, NOW)
+        self.assertEqual(
+            windows,
+            {
+                "5h": {"remaining_bps": 8765, "reset_at": NOW + 600},
+                "weekly": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+            },
+        )
+        self.assertEqual([row.reads for row in rows], [1, 1])
+
+    def test_summary_reads_each_reset_once(self):
+        class CountingRow(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "nextResetTime":
+                    self.reads += 1
+                return super().get(key, default)
+
+        for reset, state, reset_at in (
+            (None, "unused", None),
+            (NOW * 1000, "reset_elapsed", None),
+            ((NOW + 600) * 1000, "reported", NOW + 600),
+        ):
+            with self.subTest(reset=reset):
+                row = CountingRow(SHORT, percentage=0, nextResetTime=reset)
+                for offset in range(10):
+                    self.assertEqual(
+                        glm_usage.readings([row], NOW + offset, summary=True),
+                        {
+                            "5h": {
+                                "state": state,
+                                "remaining_bps": 10000,
+                                "reset_at": reset_at,
+                            },
+                            "weekly": {"state": "missing"},
+                        },
+                    )
+                self.assertEqual(row.reads, 10)
 
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
@@ -626,16 +1049,53 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+        closed = io.StringIO()
+        closed.close()
+        err = io.StringIO()
+        with redirect_stdout(closed), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
+    def test_missing_stdout_is_reported_on_stderr_and_fails(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        err = io.StringIO()
+        with patch.object(glm_usage.sys, "stdout", None), redirect_stderr(err):
+            code = glm_usage.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("standard output", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
             def result(self, timeout):
                 raise glm_usage.FutureTimeout(PRIVATE)
 
         with patch.object(glm_usage, "background", lambda work: Pending()):
-            self.invoke(envelope(SHORT), reason="arrived on stdin")
-            self.invoke(envelope(SHORT), "--summary", reason="arrived on stdin")
-            self.invoke(envelope(SHORT), *MAPS, reason="arrived on stdin")
+            self.invoke(envelope(SHORT), reason="timed out")
+            self.invoke(envelope(SHORT), "--summary", reason="timed out")
+            self.invoke(envelope(SHORT), *MAPS, reason="timed out")
         self.stdin.buffer.read.assert_not_called()
+
+    def test_delayed_stdin_read_keeps_the_original_stream(self):
+        work = []
+
+        class Pending:
+            def result(self, timeout):
+                raise glm_usage.FutureTimeout(PRIVATE)
+
+        def start(read):
+            work.append(read)
+            return Pending()
+
+        with patch.object(glm_usage, "background", start):
+            self.invoke(envelope(SHORT), reason="timed out")
+        self.stdin.buffer.read.assert_not_called()
+        with patch.object(glm_usage.sys, "stdin") as other:
+            self.assertEqual(work[0](), json.dumps(envelope(SHORT)).encode())
+            other.buffer.read.assert_not_called()
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
@@ -721,6 +1181,15 @@ class GlmTests(unittest.TestCase):
                         self.invoke(envelope(SHORT, WEEK), *args, reason="standard input")
         self.stdin.buffer.read.assert_not_called()
 
+    def test_fetch_rejects_oversized_body_without_content_length(self):
+        self.response.length = None
+        self.response.read.return_value = b" " * (glm_usage.MAX_BYTES + 1)
+        with self.assertRaises(glm_usage.QuotaError) as failure:
+            glm_usage.fetch()
+        self.assertEqual(str(failure.exception), glm_usage.TOO_LARGE)
+        self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+        self.connection.close.assert_called_once_with()
+
     def test_oversize_response_says_it_is_too_large(self):
         oversize = b" " * (glm_usage.MAX_BYTES + 1)
         self.invoke(oversize, reason="too large")
@@ -728,6 +1197,13 @@ class GlmTests(unittest.TestCase):
         self.response.length = glm_usage.MAX_BYTES + 1
         self.invoke(envelope(SHORT), "--fetch", reason="too large")
         self.assertEqual(self.response.read.call_count, 1)
+
+    def test_oversize_response_says_what_to_do_next(self):
+        oversize = b" " * (glm_usage.MAX_BYTES + 1)
+        self.invoke(oversize, reason="--fetch")
+        self.invoke(oversize, "--fetch", reason="--fetch")
+        self.response.length = glm_usage.MAX_BYTES + 1
+        self.invoke(envelope(SHORT), "--fetch", reason="--fetch")
 
     def test_observe_reuses_argument_parser_across_calls(self):
         data = envelope(SHORT, WEEK)
@@ -761,15 +1237,49 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, *MAPS, expected=expected)
         self.assertEqual(parse_args.call_count, 1)
 
+    def test_repeated_observations_check_each_mapped_window_name_once(self):
+        glm_usage.parse_arguments.cache_clear()
+        self.addCleanup(glm_usage.parse_arguments.cache_clear)
+        expected = {
+            "short": {"remaining_bps": 8765, "reset_at": NOW + 600},
+            "week": {"remaining_bps": 0, "reset_at": NOW + 4 * 86400},
+        }
+        with patch.object(glm_usage, "WINDOW_NAME", wraps=glm_usage.WINDOW_NAME) as names:
+            for _ in range(10):
+                self.invoke(envelope(SHORT, WEEK), *MAPS, expected=expected)
+        self.assertEqual(names.fullmatch.call_count, 2)
+        self.assertEqual(self.stdin.buffer.read.call_count, 10)
+
+    def test_unrelated_allowances_explain_how_to_fetch_model_quota(self):
+        for args in ((), ("--summary",), ("--fetch",) + MAPS):
+            with self.subTest(args=args):
+                self.invoke(
+                    envelope(MCP),
+                    *args,
+                    reason="Set ZAI_CODING_PLAN_KEY to the key under Plan Overview",
+                )
+                self.invoke(envelope(MCP), *args, reason="try again with --fetch")
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
                 self.invoke(envelope(), *args, reason="No model quota")
 
     def test_only_disabled_rows_report_disabled_not_missing(self):
-        for args in ((), ("--summary",), MAPS):
+        data = envelope(dict(SHORT, disabled=True), dict(WEEK, disabled=True))
+        for args in ((), MAPS):
             with self.subTest(args=args):
-                self.invoke(envelope(dict(SHORT, disabled=True), dict(WEEK, disabled=True)), *args, reason="disabled")
+                self.invoke(data, *args, reason="disabled")
+        self.invoke(
+            data,
+            "--summary",
+            expected={"5h": {"state": "disabled"}, "weekly": {"state": "disabled"}},
+        )
+        self.invoke(
+            envelope(dict(SHORT, disabled=True)),
+            "--summary",
+            expected={"5h": {"state": "disabled"}, "weekly": {"state": "missing"}},
+        )
 
     def test_envelope_code_is_read_once_per_observation(self):
         class CountingDict(dict):
@@ -777,6 +1287,44 @@ class GlmTests(unittest.TestCase):
                 if key == "code":
                     self.reads += 1
                 return super().__getitem__(key)
+
+        decoded = CountingDict(json.loads(json.dumps(envelope(SHORT))))
+        decoded.reads = 0
+
+        class Decoder:
+            def decode(self, _):
+                return decoded
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for _ in range(10):
+                self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 10)
+
+    def test_envelope_code_membership_is_checked_once_per_observation(self):
+        class CountingDict(dict):
+            def __contains__(self, key):
+                if key == "code":
+                    self.reads += 1
+                return super().__contains__(key)
+
+        decoded = CountingDict(json.loads(json.dumps(envelope(SHORT))))
+        decoded.reads = 0
+
+        class Decoder:
+            def decode(self, _):
+                return decoded
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for _ in range(10):
+                self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 10)
+
+    def test_envelope_success_flag_is_read_once_per_observation(self):
+        class CountingDict(dict):
+            def get(self, key, default=None):
+                if key == "success":
+                    self.reads += 1
+                return super().get(key, default)
 
         decoded = CountingDict(json.loads(json.dumps(envelope(SHORT))))
         decoded.reads = 0
@@ -834,6 +1382,18 @@ class GlmTests(unittest.TestCase):
             for _ in range(10):
                 self.invoke(b"{", reason="not valid JSON")
         self.assertEqual(dump.call_count, 0)
+
+    def test_repeated_error_replies_are_encoded_once(self):
+        cached_reply = getattr(glm_usage, "error_reply", None)
+        if cached_reply is not None:
+            cached_reply.cache_clear()
+            self.addCleanup(cached_reply.cache_clear)
+        with patch.object(
+            glm_usage.ENCODER, "encode", wraps=glm_usage.ENCODER.encode
+        ) as encode:
+            for _ in range(10):
+                self.invoke(b"{", reason="not valid JSON")
+        self.assertEqual(encode.call_count, 1)
 
     def test_map_rejects_window_name_starting_with_hyphen(self):
         for target in ("-", "-short", "--fetch"):

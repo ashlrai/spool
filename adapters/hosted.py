@@ -8,12 +8,14 @@
 session did is looked for in Git, so little is asked here. See docs/hosted.md.
 """
 import argparse
+import functools
 import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -27,12 +29,15 @@ PAGES = {"claude": "https://claude.ai/code", "codex": "https://chatgpt.com/codex
 CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
+LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
 
 
 if not globals().get("READY"):
     import runpy
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
+trust = functools.cache(trust)
 
 
 class Refused(Exception):
@@ -43,10 +48,14 @@ class InvalidReply(Exception):
     """The request succeeded, but its response cannot establish what happened."""
 
 
+class CodexStartTimeout(TimeoutError):
+    """Codex has not confirmed a session before its start deadline."""
+
+
 def repository(remote):
     found = re.fullmatch(
         r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com(?::\d+)?/|[^/@:]+@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
-        remote,
+        remote, re.IGNORECASE | re.ASCII,
     )
     if not found or any(part in (".", "..") for part in found[1].split("/")):
         raise Refused("The project is not on github.com, where the session would look for it.")
@@ -65,12 +74,58 @@ def codex_thread(path):
     return path.with_name(path.name + ".thread")
 
 
-def codex_note_thread(path, event):
-    thread = identity(event["thread_id"])
+def codex_stat(path):
+    checked = path.lstat()
+    if stat.S_ISLNK(checked.st_mode):
+        raise OSError("The file is a symbolic link.")
+    if not stat.S_ISREG(checked.st_mode):
+        raise OSError("The file is not a regular file.")
+    if checked.st_nlink != 1:
+        raise OSError("The file has another hard link.")
+    return checked
+
+
+def codex_check_folder(folder):
+    checked = folder.lstat()
+    if stat.S_ISLNK(checked.st_mode):
+        raise OSError("The log folder is a symbolic link.")
+    if not stat.S_ISDIR(checked.st_mode):
+        raise OSError("The log folder is not a directory.")
+
+
+def codex_read(path, checked=None):
+    if checked is None:
+        checked = codex_stat(path)
+    file = path.open("rb")
+    opened = os.fstat(file.fileno())
+    if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino):
+        file.close()
+        raise OSError("The file changed while it was opened.")
+    return file
+
+
+def codex_read_text(path):
+    with codex_read(path) as file:
+        return file.read().decode()
+
+
+def codex_write_json(path, data):
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        codex_thread(path).write_text(json.dumps(thread))
+        with temp.open("x") as file:
+            file.write(json.dumps(data))
+        temp.replace(path)
     except OSError:
         pass
+    try:
+        temp.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def codex_note_thread(path, event):
+    thread = identity(event["thread_id"])
+    codex_write_json(codex_thread(path), thread)
     return thread
 
 
@@ -85,6 +140,11 @@ def codex_events(lines, *kinds):
             except ValueError:
                 continue
             if isinstance(event, dict) and (not kinds or event.get("type") in kinds):
+                if event.get("type") == "thread.started":
+                    try:
+                        identity(event["thread_id"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
                 yield event
 
 
@@ -95,25 +155,43 @@ def codex_start(args, job):
         path = codex_log(job)
     except ValueError:
         raise Refused("The job identity is not a safe file name.") from None
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as failed:
+        raise Refused(f"The Codex log folder could not be created: {failed.strerror or failed}.") from None
+    try:
+        codex_check_folder(path.parent)
+    except OSError as failed:
+        raise Refused(f"The Codex log folder is not usable: {failed}") from None
     argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
         log = path.open("xb")  # A second session for a job ends here.
     except FileExistsError:
+        checked = codex_stat(path)
         try:
-            return started("codex", json.loads(codex_thread(path).read_text()))
+            return started("codex", json.loads(codex_read_text(codex_thread(path))))
         except (OSError, ValueError, TypeError):
             pass
-        with path.open("rb") as old:
+        with codex_read(path, checked) as old:
             for event in codex_events(old, "thread.started"):
                 return started("codex", codex_note_thread(path, event))
         raise
+    except OSError as failed:
+        raise Refused(f"The Codex job log could not be created: {failed.strerror or failed}. "
+                      "Check that Spool can write to the log folder.") from None
     with log:
         try:
             codex_mark(path).unlink(missing_ok=True)
+            codex_thread(path).unlink(missing_ok=True)
             env = {key: value for key, value in os.environ.items()
-                   if key not in (CLAUDE_KEY, DEVIN_KEY, GROK_KEY)}
+                   if key in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG",
+                              "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                              "OPENAI_API_KEY", "CODEX_API_KEY", "HTTPS_PROXY", "HTTP_PROXY",
+                              "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS")
+                   or key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY",
+                              "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION",
+                              "LC_MEASUREMENT", "LC_NAME", "LC_PAPER", "LC_TELEPHONE")}
             run = subprocess.Popen(argv, cwd=path.parent, start_new_session=True, env=env,
                                    stdin=subprocess.PIPE, stdout=log, stderr=log)
         except OSError as failed:
@@ -127,22 +205,28 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    over, pending, signed_out, last, delay = False, b"", False, "nothing", 0.2
-    with path.open("rb") as log:
+    over, pending, signed_out, last, delay = False, bytearray(), False, "nothing", 0.2
+    with codex_read(path) as log:
         while True:
             over, got = run.poll() is not None, False
             while True:
                 chunk = log.read(1 << 16)
                 if not chunk:
-                    over = run.poll() is not None
-                    if not (over and pending):
+                    if not over:
+                        over = run.poll() is not None
+                        if over:
+                            continue
+                        break
+                    if not pending:
                         break
                 got = True
+                ending = pending.endswith((b"\r", b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e", b"\x85"))
                 pending += chunk
-                lines = pending.splitlines(True)
-                pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
-                if not signed_out and any(b"Not logged in" in line for line in lines):
-                    signed_out = True
+                scan = ending or (over and not chunk) or LINE_ENDS.search(chunk)
+                lines = pending.splitlines(True) if scan else []
+                if lines:
+                    pending = bytearray() if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
+                signed_out = signed_out or any(b"Not logged in" in line for line in lines)
                 for line in reversed(lines):
                     if line.strip():
                         last = line.decode("utf-8", "replace").strip()
@@ -166,56 +250,63 @@ def codex_start(args, job):
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
-    raise TimeoutError
+    raise CodexStartTimeout
 
 
 def codex_look(args, job):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
     path = codex_log(job)
+    try:
+        codex_check_folder(path.parent)
+    except FileNotFoundError:
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
     mark = codex_mark(path)
     try:
-        old = json.loads(mark.read_text())
+        old = json.loads(codex_read_text(mark))
         at, ended = old["at"], old["end"]
         if type(at) is not int or at < 0 or type(ended) is not bool:
             raise ValueError
-        if ended:
-            return dict(state="ended")
         seen = old.get("seen")
         if type(seen) is not int or seen < at:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
-    size = path.stat().st_size
+    try:
+        checked = codex_stat(path)
+        size = checked.st_size
+    except FileNotFoundError:
+        raise InvalidReply("The Codex job log is missing. Session completion cannot be confirmed.") from None
+    if seen is not None and seen > size:
+        at, ended, seen = None, False, None
+    if ended:
+        return dict(state="ended")
     if size == seen:
         return dict(state="working")
     if seen is None or seen > size or size - at > (1 << 16):
         at = seen = max(0, size - (1 << 16))
-    fresh = b""
+    fresh = data = b""
     if seen < size:
-        with path.open("rb") as log:
+        with codex_read(path, checked) as log:
             log.seek(seen)
             fresh = log.read()
-    if fresh and fresh.splitlines() != [fresh]:
-        data = fresh
-        if at < seen:
-            with path.open("rb") as log:
-                log.seek(at)
-                data = log.read(seen - at) + fresh
+            if fresh and fresh.splitlines() != [fresh]:
+                data = fresh
+                if at < seen:
+                    log.seek(at)
+                    data = log.read(seen - at) + fresh
+    if data:
         lines = data.splitlines(True)
         if lines and not lines[-1].endswith((b"\n", b"\r")):
             data = data[:-len(lines.pop())]
         ended = any(codex_events(lines, "turn.completed", "turn.failed"))
         at += len(data)
-    try:
-        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
-    except OSError:
-        pass
+    codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh)))
     return dict(state="ended" if ended else "working")
 
 
 def identity(text):
-    if not re.fullmatch(r"[\w-]{1,128}", text):
+    if not re.fullmatch(r"[\w-]{1,128}", text, re.ASCII):
         raise ValueError("odd identity")
     return text
 
@@ -229,41 +320,53 @@ def api(host, name, method, path, body=None, headers=None):
     """One request to a maker's own service. No redirect is followed."""
     key = token(name)
     if not key:
-        raise Refused(f"{name} is not set.")
+        raise Refused(f"{name} is not set." if not os.environ.get(name) else
+                      f"{name} is not a valid API key. Check it for spaces, newlines or truncation.")
     line = http.client.HTTPSConnection(host, timeout=30, context=trust())
     try:
         try:
             line.connect()
         except OSError:
-            raise Refused(f"{host} cannot be reached.") from None
+            raise Refused(f"{host} cannot be reached. No session request was sent. "
+                          "Check the network connection and try again.") from None
         line.request(method, path, None if body is None else json.dumps(body).encode(), {
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
         reply = line.getresponse()
-        raw = reply.read(4 << 20)
+        raw = reply.read((4 << 20) + 1)
+    except (OSError, http.client.HTTPException):
+        raise InvalidReply(f"{host} did not send a complete answer.") from None
     finally:
         line.close()
-    # 409 says that it knows this job, so a session may work on it.
-    if 400 <= reply.status < 500 and reply.status != 409:
+    # A timeout or conflict does not prove that no session started.
+    if 400 <= reply.status < 500 and reply.status not in (408, 409):
         raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
                       "plan has left.")
     if not 200 <= reply.status < 300:
         raise OSError(reply.status)
+    if len(raw) > 4 << 20:
+        raise InvalidReply(f"{host} returned an answer that is too large.")
     try:
-        return json.loads(raw.strip() or b"{}")
+        data = json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):
         raise InvalidReply(f"{host} returned invalid JSON.") from None
+    if not isinstance(data, dict):
+        raise InvalidReply(f"{host} returned invalid JSON.")
+    return data
 
 
 def pull_request(items, field, remote):
     if not isinstance(items, list) or not items:
         return
-    own = repository(remote).casefold()
+    base = "https://github.com/"
+    expected = repository(remote).casefold() + "/pull/"
+    end = len(base) + len(expected)
     for item in items:
         link = item.get(field) if isinstance(item, dict) else None
-        found = isinstance(link, str) and re.fullmatch(
-            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", link)
-        if found and found[1].casefold() == own:
+        if (not isinstance(link, str) or not link.startswith(base)
+                or link[len(base):end].casefold() != expected):
+            continue
+        if re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+", link):
             return link
 
 
@@ -319,9 +422,10 @@ def grok(method, path, body=None):
 
 def grok_start(args, job):
     commit = job["commit"]
-    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+    if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit):
         raise Refused("The commit is not a full hash.")
-    remote = "https://github.com/" + repository(job["remote"])
+    commit = commit.lower()
+    remote = "https://github.com/" + repository(job["remote"]).casefold()
     # The same job always has the same identity, so it cannot begin twice.
     own = "bc-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"{remote}/{commit}/{job['job']}"))
     body = dict(agentId=own, name=job["title"], prompt=dict(text=job["task"]), autoCreatePR=True,
@@ -343,7 +447,10 @@ def grok_start(args, job):
 
 def grok_run(job):
     agent = "/" + identity(job["id"])
-    return f"{agent}/runs/" + identity(grok("GET", agent)["latestRunId"])
+    try:
+        return f"{agent}/runs/" + identity(grok("GET", agent)["latestRunId"])
+    except (KeyError, TypeError, ValueError):
+        raise InvalidReply(f"{GROK} did not return a usable latest run identity.") from None
 
 
 def grok_look(args, job):
@@ -369,16 +476,16 @@ ACTIONS = {
 
 def missing_settings(args):
     checks = {
-        "claude": [(token(CLAUDE_KEY), CLAUDE_KEY),
-                   (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""), "--routine (trig_...)")],
-        "codex": [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""), "--environment (asenvcfg_...)"),
-                  ((args.seconds or 0) > 0, "--seconds (> 0)")],
-        "devin": [(token(DEVIN_KEY), DEVIN_KEY),
-                  (re.fullmatch(r"[\w-]{1,128}", args.organization or ""), "--organization"),
-                  ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
-        "grok": [(token(GROK_KEY), GROK_KEY)],
+        "claude": lambda: [(token(CLAUDE_KEY), CLAUDE_KEY),
+                           (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or "", re.ASCII), "--routine (trig_...)")],
+        "codex": lambda: [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or "", re.ASCII), "--environment (asenvcfg_...)"),
+                          ((args.seconds or 0) > 0, "--seconds (> 0)")],
+        "devin": lambda: [(token(DEVIN_KEY), DEVIN_KEY),
+                          (re.fullmatch(r"[\w-]{1,128}", args.organization or "", re.ASCII), "--organization"),
+                          ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
+        "grok": lambda: [(token(GROK_KEY), GROK_KEY)],
     }
-    return [name for ok, name in checks[args.maker] if not ok]
+    return [name for ok, name in checks[args.maker]() if not ok]
 
 
 def lacks(args):
@@ -399,22 +506,25 @@ def answer(args):
             return dict(state="unavailable", evidence=missing)
         return dict(state="available", evidence="worker_ready", billing_class=BILLING[args.maker],
                     target=dict(kind="hosted_session", provider=args.maker))
+    fallback = "unknown" if args.action == "look" else "by_hand"
     try:
         job = json.load(sys.stdin)
         if not isinstance(job, dict):
             raise ValueError("expected a JSON object")
     except ValueError as failed:
-        why = f"The job is not valid JSON: {failed}."
-        if args.action == "start":
-            return dict(state="refused", why=why)
-        return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
+        return dict(state="refused" if args.action == "start" else fallback,
+                    why=f"The job is not valid JSON: {failed}.")
     act = ACTIONS[args.maker].get(args.action)
+    if not act:
+        return dict(state=fallback,
+                    why=f"Spool cannot {args.action} a {args.maker} session. "
+                        f"Open {PAGES[args.maker]} to {'check' if args.action == 'look' else 'stop'} it.")
     if args.action == "start":
         try:
             missing = lacks(args)
             if missing:
                 raise Refused(
-                    f"`{args.maker}` is not installed." if missing == "cli_missing" else
+                    f"`{args.maker}` was not found on PATH. Install it and see docs/hosted.md." if missing == "cli_missing" else
                     f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
                     "See docs/hosted.md."
                 )
@@ -430,17 +540,24 @@ def answer(args):
             return act(args, job)
         except Refused as no:
             return dict(state="refused", why=str(no))
+        except CodexStartTimeout:
+            return dict(state="unclear", why=f"{args.maker} did not say within {args.seconds} seconds that it "
+                                             f"started a session. The session may still start. Look for one at "
+                                             f"{PAGES[args.maker]} before trying again.")
         except Exception as failed:
             detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     try:
-        if act:
-            said = act(args, job)
-            return said if args.action == "look" else dict(state="stopped")
+        said = act(args, job)
+        return said if args.action == "look" else dict(state="stopped")
+    except (Refused, InvalidReply) as no:
+        return dict(state=fallback, why=str(no))
     except Exception:
-        pass
-    return dict(state="unknown" if args.action == "look" else "by_hand")
+        if args.action == "stop":
+            return dict(state=fallback, why=f"Spool could not confirm that the {args.maker} session stopped. "
+                                           f"Open {PAGES[args.maker]} to stop it.")
+        return dict(state=fallback)
 
 
 def main():
