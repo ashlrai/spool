@@ -408,6 +408,22 @@ print(commands[tuple(sys.argv[2:])])
         response.read.assert_called_once_with(length + 1)
         self.assertLess(response.read.call_args.args[0] * 10, grok.LIMIT + 1)
 
+    def test_transfer_encoding_is_read_once_with_a_declared_length(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        length = str(len(response.read.return_value))
+        response.getheader.side_effect = lambda h, default="": (
+            length if h == "Content-Length" else
+            "application/json" if h == "Content-Type" else default
+        )
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+        reads = [
+            call for call in response.getheader.call_args_list
+            if call.args[0] == "Transfer-Encoding"
+        ]
+        self.assertEqual(len(reads), 1)
+
     def test_content_length_is_stripped_once_for_each_cloud_reply(self):
         strips = [0]
 

@@ -417,7 +417,7 @@ def exchange(path):
             lengths = response.headers.get_all("Content-Length", [])
             require(len(lengths) <= 1)
             length = lengths[0] if lengths else None
-            require(length is None or response.getheader("Transfer-Encoding", None) is None)
+            require(length is None or transfer is None)
             declared = None
             if length is not None:
                 length = length.strip()
