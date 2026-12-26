@@ -238,12 +238,13 @@ def hold(path, base=None):
             if folder == base:
                 break
             folder = os.path.dirname(folder)
-    if not stat.S_ISREG(os.lstat(path).st_mode):
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or not ours(info):
         raise OSError(path)
     handle = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         info = os.fstat(handle)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or not ours(info) or info.st_nlink != 1:
             raise OSError(path)  # Another job may use the same file under another name.
         if WINDOWS:
             msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)

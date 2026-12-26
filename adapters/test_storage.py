@@ -1159,6 +1159,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
 
+    def test_another_users_lock_is_not_opened(self):
+        lock = self.file(self.root / "lock", b"x")
+        with patch.object(storage, "USER", storage.USER + 1), \
+                patch.object(storage.os, "open", wraps=os.open) as opened:
+            with self.assertRaises(OSError):
+                storage.hold(str(lock))
+        opened.assert_not_called()
+        self.assertEqual(lock.read_bytes(), b"x")
+
     def test_look_stops_checking_locks_once_one_is_held(self):
         folder = self.target()
         locks = [folder / "debug/.cargo-lock", *(self.file(folder / f"debug/{n}/.cargo-lock", b"") for n in range(4))]
