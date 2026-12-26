@@ -15,7 +15,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 
 import argparse
 from concurrent.futures import TimeoutError as FutureTimeout
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 # Fractional quota percentages are calculated with integer ratios.
 from functools import lru_cache
 import http.client
@@ -181,7 +181,10 @@ def constant(_):
 @lru_cache(maxsize=8)
 def number(text):
     require(len(text) <= 64)
-    value = Decimal(text)
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        require(False)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
 
