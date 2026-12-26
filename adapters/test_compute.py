@@ -1728,6 +1728,13 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.windows_identity(read),
                          {"model": "Snapdragon X Elite", "processor": "Snapdragon X Elite"})
 
+    def test_uuid_shaped_hardware_labels_stay_private(self):
+        identifier = "550e8400-e29b-41d4-a716-446655440000"
+        self.assertIsNone(m.label(identifier))
+        said = m.windows_identity(lambda _path, _name: identifier)
+        self.assertEqual(said, {"model": None, "processor": None})
+        self.assertNotIn(identifier, json.dumps(said))
+
     def test_password_bearing_hardware_labels_stay_private(self):
         secret = "password=private-value"
         self.assertIsNone(m.label(secret))
