@@ -401,6 +401,37 @@ test("a Windows shim on PATH says that a native claude.exe is needed", (t) => {
   assert.match(run(folder).reason, /Check that it is installed/);
 });
 
+test("probe each Windows shim candidate only once", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-shim-dedup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const original = fs.realpathSync.native;
+    let calls = 0;
+    fs.realpathSync.native = (...args) => {
+      if (/claude\\.(cmd|bat)$/.test(args[0])) calls++;
+      return original(...args);
+    };
+    syncBuiltinESMExports();
+    process.on('exit', () => process.stderr.write(String(calls)));
+  `;
+  const env = {
+    PATH: [root, root + sep, root, root + sep].join(delimiter),
+    HOME: root,
+    USERPROFILE: root,
+    SYSTEMROOT: root,
+  };
+  const end = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 1);
+  assert.match(JSON.parse(end.stdout).reason, /Could not start claude/);
+  assert.equal(end.stderr, "2");
+});
+
 test("probe and pass each repeated PATH directory only once", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-dedup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

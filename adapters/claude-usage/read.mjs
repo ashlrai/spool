@@ -414,10 +414,14 @@ export function executable(directories, windows) {
 }
 
 function windowsShim(directories) {
+  const seen = new Set();
   for (const dir of directories) {
     for (const name of ["claude.cmd", "claude.bat", "claude.exe"]) {
+      const candidate = join(dir, name);
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
       try {
-        const path = realpathSync.native(join(dir, name));
+        const path = realpathSync.native(candidate);
         if (name === "claude.exe" && path.toLowerCase().endsWith(".exe")) continue;
         if (statSync(path).isFile()) return true;
       } catch {
