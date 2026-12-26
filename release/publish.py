@@ -610,31 +610,28 @@ def publish(given, every=0, at_once=False):
         tag, release, at, begun, active = "v" + new, None, None, None, False
     if not ready:
         release = None
-    starting = not (at or release or active)
-    if starting and (failed := red()):
-        require(every, f"main is red: {failed}. Open the link, repair the cause, then run this again.")
-        return say(f"main is red, so {tag} waits: {failed}")
-    # Spool's own loop begins this once a judge has read what it made up to here.
-    seen = os.environ.get("SPOOL_COMMIT")
-    if starting and seen:
-        require(re.fullmatch(r"[a-f0-9]{7,40}", seen), "SPOOL_COMMIT is not a commit hash.")
-        if run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
-            return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
-    sent = outside(before, head) if starting and not at_once else None
-    if starting and not at_once and (why := held(tag, sent)):
-        return say(why)
-    found = entry_for(ROOT / CHANGELOG, tag)
-    if starting and not (found and tag == "v" + version(ROOT) and not unlisted()):
-        # The source says what is new before its packages are built.
-        text = "" if found else given or entry(tag, before)
-        newest = newest_main()
-        # Something from outside can land while an agent writes.
-        if newest != head and not at_once:
-            sent = outside(before, newest)
-            if (why := held(tag, sent)):
+    sent = None
+    if not (at or release or active):
+        if failed := red():
+            require(every, f"main is red: {failed}. Open the link, repair the cause, then run this again.")
+            return say(f"main is red, so {tag} waits: {failed}")
+        # Spool's own loop begins this once a judge has read what it made up to here.
+        if seen := os.environ.get("SPOOL_COMMIT"):
+            require(re.fullmatch(r"[a-f0-9]{7,40}", seen), "SPOOL_COMMIT is not a commit hash.")
+            if run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
+                return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
+        if not at_once and (why := held(tag, sent := outside(before, head))):
+            return say(why)
+        found = entry_for(ROOT / CHANGELOG, tag)
+        if not (found and tag == "v" + version(ROOT) and not unlisted()):
+            # The source says what is new before its packages are built.
+            text = "" if found else given or entry(tag, before)
+            newest = newest_main()
+            # Something from outside can land while an agent writes.
+            if newest != head and not at_once and (why := held(tag, sent := outside(before, newest))):
                 return say(why)
-        # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
+            # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
+            head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release and not active:
         run("git", "fetch", "--quiet", "origin", "main", timeout=300)
