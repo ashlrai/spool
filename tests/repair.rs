@@ -1117,6 +1117,41 @@ fn one_refusal_names_all_missing_repair_files() {
 }
 
 #[test]
+fn invalid_existing_file_before_missing_files_still_reports_all_missing_files() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for flag in ["--write", "--context"] {
+        for invalid in ["src", "pool.json", "../outside.txt"] {
+            let refused = r.repair(
+                &[
+                    flag,
+                    invalid,
+                    flag,
+                    "missing-b.txt",
+                    "--context",
+                    "missing-a.txt",
+                ],
+                2,
+            );
+            let error = refused["error"].as_str().unwrap();
+            for missing in ["missing-a.txt", "missing-b.txt"] {
+                assert_eq!(error.matches(missing).count(), 1, "{flag} {invalid}: {error}");
+            }
+            assert_eq!(
+                error
+                    .matches("restore the files or correct --write or --context")
+                    .count(),
+                1,
+                "{flag} {invalid}: {error}"
+            );
+        }
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn missing_repair_root_is_named_before_checking() {
     let r = Repo::new();
     let refused = r.call(
