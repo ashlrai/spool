@@ -210,6 +210,13 @@ fn form_feeds_separate_words_in_odd_text() {
 }
 
 #[test]
+fn nul_bytes_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"a\0123", 0), 0..1);
+    assert_eq!(odd::word(b"a\0 123", 4), 3..6);
+    assert_eq!(odd::word(b"\"a b\"\0\"c\"", 5), 0..5);
+}
+
+#[test]
 fn equals_separate_words_in_odd_text() {
     assert_eq!(odd::word(b"a=123", 0), 0..1);
     assert_eq!(odd::word(b"a=123", 3), 2..5);
