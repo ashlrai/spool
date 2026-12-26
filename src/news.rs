@@ -422,7 +422,7 @@ impl News {
                 .collect();
             for (key, e) in &mut self.entries {
                 let covered = e.text.as_ref().is_some_and(|old| {
-                    newer.iter().any(|(title, url, text)| {
+                    !old.is_empty() && newer.iter().any(|(title, url, text)| {
                         *title == e.title && *url == e.url && text.contains(old.as_str())
                     })
                 });

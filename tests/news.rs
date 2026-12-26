@@ -1799,6 +1799,19 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
 
 #[cfg(unix)]
 #[test]
+fn an_empty_unread_entry_is_not_covered_by_another_entry() {
+    let f = Factory::new();
+    let mut page: Value = serde_json::from_str(&changelog(&[("a", "Release")])).unwrap();
+    page["sources"]["ollama"]["entries"][0]["text"] = json!("");
+    serve_changelog(f.root(), &page.to_string());
+    assert_eq!(check_news(&f)["unread"], 1);
+    serve_changelog(f.root(), &changelog(&[("b", "Release")]));
+    assert_eq!(check_news(&f)["unread"], 2);
+    assert_eq!(saved_news(&f)["entries"]["a"]["text"], "");
+}
+
+#[cfg(unix)]
+#[test]
 fn unread_entries_survive_when_they_leave_the_page() {
     let f = Factory::new();
     f.arrive(&[("ollama", "v1", "A change."); 65]);
