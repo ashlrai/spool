@@ -379,6 +379,13 @@ class ComputeTests(unittest.TestCase):
                 list(m.running())
         self.assertEqual(events, ["start", "wait", "cancel"])
 
+    def test_failed_system_probe_does_not_accept_partial_output(self):
+        command = [sys.executable, "-I", "-S", "-c", "print('partial'); raise SystemExit(1)"]
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            m.ask(command)
+        self.assertEqual(failed.exception.returncode, 1)
+        self.assertEqual(failed.exception.stdout.strip(), b"partial")
+
     def test_system_probes_do_not_inherit_the_callers_environment(self):
         seen = []
 
