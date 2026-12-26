@@ -469,7 +469,7 @@ def written(before, changes):
                 else:
                     spool("--pool", pool, "queue", "cancel", job)
                     break
-    except (OSError, ValueError, KeyError, TypeError, ReleaseError):
+    except (OSError, ValueError, KeyError, TypeError, ReleaseError, subprocess.SubprocessError):
         pass  # A release goes out without it.
     return None
 

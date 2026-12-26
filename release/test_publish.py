@@ -930,6 +930,10 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(sent, [dict(commit=sha[:8], title="Show it[2K", text="Now[31m red")])
         self.assertEqual(own, [])
 
+    def test_a_factory_command_timeout_does_not_stop_the_release_notes(self):
+        with patch.object(publish, "run", side_effect=subprocess.TimeoutExpired("spool", 60)):
+            self.assertIsNone(publish.written("v0.1.0", []))
+
     def test_malformed_factory_output_does_not_stop_the_release_notes(self):
         answer = json.dumps({"factories": None})
         with patch.object(publish, "run", return_value=answer):
