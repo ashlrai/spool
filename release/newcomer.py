@@ -162,7 +162,15 @@ class Person:
         """The path of the program, its time stamps, checksum and mode, or None."""
         told = need(*self.inside, self.python, "-I", "-c", LOOK, program, **self.at)
         try:
-            return json.loads(told) if told else None
+            if not told:
+                return None
+            result = json.loads(told)
+            if (not isinstance(result, list) or len(result) != 5
+                    or not isinstance(result[0], str) or not result[0]
+                    or not isinstance(result[2], str)
+                    or any(type(result[i]) is not int for i in (1, 3, 4))):
+                raise ValueError("not file metadata")
+            return result
         except ValueError as error:
             raise RuntimeError(f"Cannot inspect {program}: {told}") from error
 

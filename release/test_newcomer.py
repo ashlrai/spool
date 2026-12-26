@@ -811,6 +811,17 @@ class IssueTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_malformed_inspection_fields_are_reported(self):
+        person = newcomer.Person.__new__(newcomer.Person)
+        person.inside, person.python, person.at = [], sys.executable, {}
+        for reply in ('1', 'null', '{}', '["/spool"]',
+                      '[null, 1, "digest", 493, 2]',
+                      '["/spool", "bad", "digest", 493, 2]',
+                      '["/spool", 1, null, 493, 2]'):
+            with self.subTest(reply=reply), patch.object(newcomer, "need", return_value=reply):
+                with self.assertRaisesRegex(RuntimeError, "Cannot inspect /spool"):
+                    person.look("/spool")
+
     def test_an_inspected_path_cannot_be_an_attestation_option(self):
         person = newcomer.Person.__new__(newcomer.Person)
         person.inside = []
