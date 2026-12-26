@@ -1525,6 +1525,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     parentReads = [:]
     valueReads = [:]
     subroleReads = [:]
+    nameReads = 0
     let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
     precondition(parentReads.values.reduce(0,+) == 0)
@@ -1534,6 +1535,9 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
 precondition(!confirms([node("AXButton",["AXTitle":"Cancel","AXDescription":"Close"])]))
+// Confirmation button checks reuse cached names from the modal scan.
+let extraCancels = (0..<9).map { _ in node("AXButton",["AXTitle":"Cancel"]) } + [node("AXButton",["AXDescription":"Close"])]
+precondition(confirms(extraCancels) && nameReads == 54)
 // The dialog search reads a group's children once, and the check of the confirmation once.
 let counted = node("AXGroup",[:],[node("AXStaticText",["AXValue":"Once"])])
 childReads = [:]
