@@ -185,7 +185,7 @@ def environment_for(folder, entries, windows, root):
     return clean
 
 
-def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=True):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
@@ -225,7 +225,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
+        return body.decode("utf8") if text else body
     except Exception:
         if child.returncode is None:
             try:
@@ -292,7 +292,8 @@ def help_fields(text, usage):
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    rows = decode_object(body if isinstance(body, bytes) else body.encode("utf-8"),
+                         256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -377,7 +378,7 @@ def inspect(tool, exe, folder, deadline):
                 profile = user_home() / ".claude"
                 if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                               limit=256 * 1024, profile=profile)
+                               limit=256 * 1024, profile=profile, text=False)
                     active = active_count(body)
             except (Invalid, OSError, FutureTimeout, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
                 pass

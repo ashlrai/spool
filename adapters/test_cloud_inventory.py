@@ -1278,5 +1278,27 @@ class InventoryTests(unittest.TestCase):
         self.assertNotEqual(child.wait(timeout=5), 0)
 
 
+    def test_active_session_json_is_counted_without_encoding_it_again(self):
+        body = json.dumps([AGENT]).encode("utf-8")
+        seen = []
+        decode = cloud.decode_object
+
+        def decoding(data, *args, **kw):
+            seen.append(data)
+            return decode(data, *args, **kw)
+
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                 "  --setting-sources <list>",
+            ACTIVE: body,
+        }
+        with patch.object(cloud, "decode_object", decoding):
+            row = self.inspect("claude", "Commands:\n  agents [options]  Agents",
+                               additional)
+        self.assertEqual(row["active_local"], 1)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(sum(data is not body for data in seen), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
