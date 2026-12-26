@@ -537,7 +537,11 @@ def entry(tag, before):
 def unlisted(known=None):
     """What goes out now and later versions would not know, for each list."""
     if known is None:
-        known = (ROOT / WORKERS).read_text(encoding="utf-8")
+        try:
+            known = (ROOT / WORKERS).read_text(encoding="utf-8")
+        except OSError as error:
+            detail = error.strerror or error
+            raise ReleaseError(f"Cannot read {WORKERS}: {detail}. Restore it, then run this again.") from error
     sent = {}
     for name, file in SENT.items():
         try:

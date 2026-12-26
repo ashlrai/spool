@@ -494,6 +494,15 @@ class PublishTests(unittest.TestCase):
                 publish.state(f"v{self.now}", "")
         self.assertEqual(reads, 1)
 
+    def test_a_missing_worker_list_says_what_to_restore(self):
+        (self.root / publish.WORKERS).unlink()
+        with patch.object(publish, "ROOT", self.root):
+            with self.assertRaises(publish.ReleaseError) as stopped:
+                publish.unlisted()
+        self.assertIn(f"Cannot read {publish.WORKERS}:", str(stopped.exception))
+        self.assertIn("Restore it, then run this again.", str(stopped.exception))
+        self.assertIsInstance(stopped.exception.__cause__, FileNotFoundError)
+
     def test_a_missing_worker_file_says_what_to_restore(self):
         (self.root / publish.SENT["PREVIOUS"]).unlink()
         with patch.object(publish, "ROOT", self.root):
