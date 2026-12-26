@@ -520,6 +520,75 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
+// Permission failures and extra Chrome copies stop open and refresh polling at once.
+for fatal in [PanelError.chromeCopies, .accessibility, .automation] {
+    var refreshReads = 0, refreshLookups = 0, refreshPauses = 0
+    do {
+        _ = try refreshed(selected: {
+            refreshLookups += 1
+            return tab
+        }, prior: { _ in old }, reload: { _ in true }, read: { (_: String) throws -> Screen? in
+            refreshReads += 1
+            throw fatal
+        }, pause: {
+            refreshPauses += 1
+            return true
+        })
+        preconditionFailure("Expected fatal error from refresh read")
+    } catch let error as PanelError {
+        precondition(error == fatal && refreshReads == 1 && refreshLookups == 3 && refreshPauses == 0)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+    var refreshConfirmLookups = 0, refreshConfirmPauses = 0
+    do {
+        _ = try refreshed(selected: {
+            refreshConfirmLookups += 1
+            if refreshConfirmLookups == 4 { throw fatal }
+            return tab
+        }, prior: { _ in old }, reload: { _ in true }, read: { _ in fresh }, pause: {
+            refreshConfirmPauses += 1
+            return true
+        })
+        preconditionFailure("Expected fatal error on refresh confirmation")
+    } catch let error as PanelError {
+        precondition(error == fatal && refreshConfirmLookups == 4 && refreshConfirmPauses == 0)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+    var openReads = 0, openFatalLookups = 0, openFatalPauses = 0
+    do {
+        _ = try opened(target: grokTab, lookup: {
+            openFatalLookups += 1
+            return grokTab
+        }, read: { (_: String) throws -> Screen? in
+            openReads += 1
+            throw fatal
+        }, pause: {
+            openFatalPauses += 1
+        })
+        preconditionFailure("Expected fatal error from open read")
+    } catch let error as PanelError {
+        precondition(error == fatal && openReads == 1 && openFatalLookups == 1 && openFatalPauses == 1)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+    var openConfirmLookups = 0, openConfirmPauses = 0
+    do {
+        _ = try opened(target: grokTab, lookup: {
+            openConfirmLookups += 1
+            if openConfirmLookups == 2 { throw fatal }
+            return grokTab
+        }, read: { _ in fresh }, pause: {
+            openConfirmPauses += 1
+        })
+        preconditionFailure("Expected fatal error on open confirmation")
+    } catch let error as PanelError {
+        precondition(error == fatal && openConfirmLookups == 2 && openConfirmPauses == 1)
+    } catch {
+        preconditionFailure("Unexpected error")
+    }
+}
 print("ok")
 """
 

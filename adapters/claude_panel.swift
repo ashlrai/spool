@@ -8,6 +8,9 @@ import Foundation
 
 enum PanelError: Error, Equatable {
     case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeCopies, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
+    var stopsPolling: Bool {
+        self == .chromeNotRunning || self == .chromeCopies || self == .accessibility || self == .automation
+    }
 }
 func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
     if !value { throw error }
@@ -768,7 +771,7 @@ final class ChromeUsage {
                 if try areas(site).count == 1 { return }
             } else {
                 do { _ = try usage(at:tab.url); return }
-                catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+                catch let error as PanelError where error.stopsPolling { throw error }
                 catch {}
             }
         }
@@ -800,7 +803,7 @@ private func stableUsage<Element: Equatable>(
 ) throws -> Data {
     func peek() throws -> UsageTab? {
         do { return try lookup() }
-        catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+        catch let error as PanelError where error.stopsPolling { throw error }
         catch { return nil }
     }
     var last: RenderedUsage<Element>?
@@ -818,7 +821,7 @@ private func stableUsage<Element: Equatable>(
         failure = nil
         if !current.loading {
             do { next = try read(current.url) }
-            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+            catch let error as PanelError where error.stopsPolling { throw error }
             catch let error as PanelError { failure = error }
             catch {}
         }
