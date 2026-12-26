@@ -1247,6 +1247,50 @@ class IncludedTests(unittest.TestCase):
                 "Close it after the included balance shown in --demo.\n",
             )
 
+    def test_timed_out_stdin_reader_does_not_keep_draining(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        calls = []
+        threads = []
+
+        class OpenInput:
+            @property
+            def buffer(self):
+                return self
+
+            def read(self, _limit):
+                calls.append(True)
+                entered.set()
+                release.wait()
+                return b" "
+
+        def join(reader, _timeout):
+            threads.append(reader)
+            self.assertTrue(entered.wait(2))
+
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with (
+                patch("desktop.sys.stdin", OpenInput()),
+                patch("threading.Thread.join", join),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        finally:
+            release.set()
+            for reader in threads:
+                reader.join(2)
+                if not reader.is_alive():
+                    finished.set()
+        self.assertTrue(finished.is_set())
+        self.assertEqual(calls, [True])
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("did not finish within 15 seconds", err.getvalue())
+
     def test_open_stdin_pipe_exits_cleanly(self):
         script = (
             "import sys, threading; sys.path.insert(0, sys.argv[1]); import desktop; "

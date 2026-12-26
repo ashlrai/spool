@@ -326,10 +326,11 @@ def main(argv):
                     stream = getattr(stream, "raw", stream)
                     read = stream.read
                     error = [None]
+                    stopped = threading.Event()
 
                     def read_stdin():
                         try:
-                            while len(raw) <= MAX_BYTES:
+                            while not stopped.is_set() and len(raw) <= MAX_BYTES:
                                 chunk = read(MAX_BYTES + 1 - len(raw))
                                 if chunk is None:
                                     raise OSError("Standard input would block")
@@ -343,6 +344,8 @@ def main(argv):
                     reader.start()
                     reader.join(15)
                     timed_out = reader.is_alive()
+                    if timed_out:
+                        stopped.set()
                     if not timed_out and error[0] is not None:
                         raise error[0]
                 except (AttributeError, OSError, ValueError):
