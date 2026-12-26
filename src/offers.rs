@@ -443,7 +443,9 @@ fn claude_read_failure(code: Option<i32>, signal: Option<i32>) -> &'static str {
         (Some(41), None) => "Claude reader reported missing Accessibility for its launcher.",
         (Some(42), None) => "Claude reader reported missing Chrome Automation for its launcher.",
         (Some(43), None) => "Claude reader reported Chrome was not running.",
-        (Some(44), None) => "Claude reader skipped the background read: Chrome was active.",
+        (Some(44), None) => {
+            "Claude reader skipped the background read: Chrome was active. Switch to another app and retry."
+        }
         (Some(45), None) => "Claude reader reported no matching usage page.",
         (Some(46), None) => "Claude reader could not confirm one complete usage panel.",
         _ => "No reliable Claude usage reading. The reader did not identify the cause.",

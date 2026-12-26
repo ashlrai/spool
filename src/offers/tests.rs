@@ -15,7 +15,7 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
         (43, "Claude reader reported Chrome was not running."),
         (
             44,
-            "Claude reader skipped the background read: Chrome was active.",
+            "Claude reader skipped the background read: Chrome was active. Switch to another app and retry.",
         ),
         (45, "Claude reader reported no matching usage page."),
         (
@@ -43,6 +43,13 @@ fn claude_read_failure_reports_only_fixed_child_exit_categories() {
             "No reliable Claude usage reading. The reader did not identify the cause."
         );
     }
+}
+
+#[test]
+fn a_skipped_background_read_says_how_to_retry() {
+    let error = swift_error(&["--behind", "--reload"], Some(44), None);
+    let why = missed_reason(&error, || panic!("do not probe again"));
+    assert!(why.contains("Switch to another app and retry."), "{why}");
 }
 
 #[test]
