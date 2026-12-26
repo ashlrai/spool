@@ -1134,6 +1134,29 @@ class Readiness(unittest.TestCase):
         finally:
             release.set()
 
+    def test_finished_probe_does_not_wait_until_the_reader_deadline(self):
+        now = [0.0]
+
+        def background(fn, pieces, lock):
+            pieces.append(b"Not logged in\n")
+
+            def wait(timeout):
+                now[0] += timeout
+                raise concurrent.futures.TimeoutError()
+
+            return Mock(started=True, result=Mock(side_effect=wait))
+
+        fake = Mock(returncode=1, stdout=io.BytesIO())
+        fake.poll.return_value = 1
+        fake.wait.return_value = 1
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access, "background", side_effect=background), \
+                patch.object(access.time, "monotonic", side_effect=lambda: now[0]):
+            self.assertEqual(
+                access.run(self.root, "codex", ("login", "status"), self.root, 2.0),
+                (1, "Not logged in"))
+        self.assertLessEqual(now[0], 0.1)
+
     def test_crlf_help_from_agy_is_still_advertised(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(
             b"Usage of agy:\r\nAvailable subcommands:\r\n  login           Sign in to your account\r\n"))

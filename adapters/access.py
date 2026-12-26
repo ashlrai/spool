@@ -233,11 +233,15 @@ def run(exe, tool, args, folder, deadline):
         else:
             pieces, piece_lock = [], Lock()
             reader = background(read, pieces, piece_lock)
-            try:
-                reader.result(timeout=max(0, until - time.monotonic()))
-            except TimeoutError:
-                if child.poll() is None:
-                    raise
+            while True:
+                try:
+                    reader.result(timeout=min(0.1, max(0, until - time.monotonic())))
+                    break
+                except TimeoutError:
+                    if child.poll() is not None:
+                        break
+                    if time.monotonic() >= until:
+                        raise
             with piece_lock:
                 body = b"".join(pieces)
         require(0 < len(body) <= limit)
