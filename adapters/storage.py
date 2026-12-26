@@ -84,6 +84,12 @@ def ours(info):
     return info.st_uid == USER and not getattr(info, "st_file_attributes", 0) & 0x400
 
 
+def owned(item):
+    with contextlib.suppress(FileNotFoundError):
+        return ours(item.stat(follow_symlinks=False))
+    return False
+
+
 def folders(path):
     """The real folders in a folder that belong to this user. None behind a link."""
     if os.path.realpath(path) != path:
@@ -691,7 +697,8 @@ class Storage:
         try:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                        if not item.is_symlink()
+                        if owned(item)
+                        and not item.is_symlink()
                         and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
                         and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
                                  and empty(item.path))]

@@ -843,6 +843,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
         self.assertEqual(list(self.temp.iterdir()), [small])
 
+    def test_leftovers_that_belong_to_somebody_else_are_not_errors(self):
+        foreign = self.file(self.temp / "large.iso", BLOCK * 6)
+        with patch.object(storage, "USER", storage.USER + 1):
+            report = self.sweep("--free", "all", "--leftovers")
+        self.assertTrue(report["complete"])
+        self.assertNotIn(str(foreign), report["refused"])
+        self.assertTrue(foreign.exists())
+
     def test_only_the_temp_folder_of_the_system_has_leftovers(self):
         kept = [self.file(folder / "film", BLOCK * 6) for folder in (self.home / "Movies", self.work)]
         for place in (self.home, self.root):
