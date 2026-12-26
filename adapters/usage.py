@@ -691,6 +691,8 @@ def fetch(provider, timeout, *, want_models=True):
             require(child.wait() == 0)
             if want_models and os.environ.get("SPOOL_MODELS") == "1":
                 remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
                         models = agy_models(command[0], cwd, env, min(10, remaining))

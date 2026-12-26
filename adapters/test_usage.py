@@ -478,7 +478,8 @@ print(json.dumps(%r))
                 agy_models=fake_models,
                 time=Mock(monotonic=lambda: next(times)),
             ):
-                usage.fetch("agy", 5)
+                with self.assertRaises(TimeoutError) if not expected else contextlib.nullcontext():
+                    usage.fetch("agy", 5)
             self.assertEqual(seen, expected)
 
     def test_model_list_ended_at_the_deadline_is_late_before_the_alarm_fires(self):
