@@ -419,7 +419,8 @@ def report(folder):
         if isinstance(detail, bytes):
             detail = detail.decode("utf-8", "replace")
         detail = detail.strip() if isinstance(detail, str) else ""
-        return f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
+        message = f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
+        return message.replace("::", ":\u200b:").replace("##[", "##\u200b[")
 
 
 def main(argv):

@@ -786,6 +786,21 @@ class IssueTests(unittest.TestCase):
         self.assertIn("Cannot reach GitHub:", message)
         self.assertIn("gh: HTTP 403: rate limit exceeded", message)
 
+    def test_github_errors_cannot_issue_workflow_commands(self):
+        text = "\n::error::bad\nx ##[add-mask]secret"
+        errors = (RuntimeError(text),
+                  newcomer.subprocess.CalledProcessError(1, ["gh"], stderr=text))
+        for error in errors:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as room, \
+                    patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    patch.object(newcomer, "github", side_effect=error):
+                message = newcomer.main(["report", room])
+            self.assertIn("Cannot reach GitHub:", message)
+            self.assertIn(":\u200b:error:\u200b:bad", message)
+            self.assertIn("##\u200b[add-mask]secret", message)
+            self.assertNotIn("::", message)
+            self.assertNotIn("##[", message)
+
     def test_report_includes_gh_stderr_when_github_call_times_out(self):
         error = newcomer.subprocess.TimeoutExpired(["gh", "api"], 60, stderr=b"gh: waiting on rate limit\n")
         with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
