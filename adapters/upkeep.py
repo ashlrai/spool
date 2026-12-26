@@ -417,16 +417,19 @@ def quiet(install, cwd, now):
     seen = {}
     ages = {}
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
-        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        if age not in ages:
-            ages[age] = young_process(age)
+        try:
+            pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+            pid_num, parent_num = int(pid), int(parent)
+            if age not in ages:
+                ages[age] = young_process(age)
+        except ValueError as exc:
+            raise Refusal("process_state_unavailable") from exc
         young = ages[age]
         own = seen.get(image)
         if own is None:
             norm = path_key(image)
             own = norm == root or norm.startswith(prefix)
             seen[image] = own
-        pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
         rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)

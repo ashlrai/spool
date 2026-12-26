@@ -1235,6 +1235,16 @@ class UpkeepTests(unittest.TestCase):
             u.quiet(bot, self.root, False)
         parse_age.assert_called_once_with("01:00:00")
 
+    def test_quiet_refuses_malformed_process_rows(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        for raw in (b"10 1", b"10 1 invalid /usr/bin/python3", b"bad 1 00:20 /usr/bin/python3"):
+            with (
+                self.subTest(raw=raw),
+                patch.object(u, "command", return_value=raw),
+                self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+            ):
+                u.quiet(bot, self.root, False)
+
     def test_quiet_refuses_a_process_table_with_reused_process_ids(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
         main = str(bot.path / "Contents/MacOS/Grok Bot")
