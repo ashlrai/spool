@@ -407,6 +407,18 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         response.read.assert_not_called()
 
+    def test_conflicting_http_framing_is_rejected_before_reading(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.getheader.side_effect = lambda h, default="": (
+            str(len(response.read.return_value)) if h == "Content-Length" else
+            "chunked" if h == "Transfer-Encoding" else
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        response.read.assert_not_called()
+        client.close.assert_called_once()
+
     def test_malformed_content_length_is_rejected_before_reading(self):
         client = self.reply(200, [{"id": MODEL}])
         response = client.getresponse.return_value
