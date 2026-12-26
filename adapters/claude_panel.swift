@@ -346,6 +346,8 @@ func grokRows<Element>(
                 try check(scope == .page && names.allSatisfy { $0.utf8.elementsEqual(label.utf8) })
                 panels.append(node)
                 next = .weekly
+            } else if !names.isEmpty {
+                continue
             }
         case "AXButton", "AXPopUpButton":
             if scope == .navigation {

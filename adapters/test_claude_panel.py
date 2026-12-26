@@ -704,6 +704,9 @@ editor.fields["AXValue"] = "PRIVATE"
 let credits = Node("AXGroup","AXLandmarkRegion",[Node("AXLevelIndicator","AXMeter"), Node("AXStaticText")])
 credits.fields["AXTitle"] = "API credits"
 credits.items.forEach { $0.fields["AXValue"] = "PRIVATE" }
+let privateCredit = Node("AXGroup")
+privateCredit.fields["AXRole"] = "PRIVATE"
+credits.items.append(privateCredit)
 let unrelated = Node("AXButton")
 unrelated.fields["AXTitle"] = "PRIVATE"
 let area = Node("AXWebArea","",[nav,main,credits,editor,unrelated])
