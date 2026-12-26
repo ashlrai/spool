@@ -69,8 +69,7 @@ impl Rule {
     }
 
     fn covers(self, values: Numbers) -> bool {
-        let mut pairs = values.into_iter().zip(self.range());
-        pairs.all(|(value, most)| (1..=most).contains(&value))
+        values.into_iter().zip(self.range()).all(|(value, most)| (1..=most).contains(&value))
     }
 
     /// Every candidate input in the range, until one is what `stop` looks for.
