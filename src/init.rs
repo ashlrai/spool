@@ -198,6 +198,10 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
             hosts.insert(host.to_ascii_lowercase()),
             "duplicate SSH alias {host}; remove or rename one --peer"
         );
+        ensure!(
+            !model.is_empty(),
+            "missing model for peer {host}; use --peer {alias}=MODEL"
+        );
         validate_model(model, port)?;
         peers.push(Peer { host, model, port });
     }

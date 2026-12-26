@@ -1511,6 +1511,24 @@ fn missing_peer_assignment_names_the_bad_entry() {
 }
 
 #[test]
+fn missing_peer_model_names_the_peer_and_preserves_the_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for alias in ["mini", "mini@8000"] {
+        let spec = format!("cedar=reader,{alias}=");
+        let err = invoke(
+            root,
+            &["init", "kit", "--model", "writer", "--peer", &spec],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        let expected = format!("missing model for peer mini; use --peer {alias}=MODEL");
+        assert!(text.contains(&expected), "{spec}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+}
+
+#[test]
 fn invalid_peer_port_names_the_peer_and_valid_range() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
