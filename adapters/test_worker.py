@@ -1,6 +1,7 @@
 """Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
 
 import errno
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -1949,6 +1950,97 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")
         self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
+
+    def test_task_validation_without_rendering(self):
+        feedback = dict(version=1, stage="retry", hints=["try zero"],
+                        previous_edits={"x.py": "rejected"}, previous_diff="-old\n+bad\n")
+        cases = [
+            REQUEST, dict(REQUEST, role="reader"),
+            dict(REQUEST, feedback=json.dumps(feedback)),
+            dict(REQUEST, feedback="legacy text"),
+            dict(REQUEST, version=True), dict(REQUEST, role="other"),
+            dict(REQUEST, goal=" "), dict(REQUEST, files={"x.py": 1}),
+            dict(REQUEST, writable=[]), dict(REQUEST, writable=["not-listed"]),
+            dict(REQUEST, briefs=[1]), dict(REQUEST, feedback=1),
+            dict(REQUEST, feedback="{"),
+            dict(REQUEST, feedback='{"version":1,"version":1}'),
+            dict(REQUEST, feedback=json.dumps(dict(feedback, previous_edits={"other": "bad"}))),
+            dict(REQUEST, feedback=json.dumps(dict(feedback, previous_diff=["bad"]))),
+        ]
+        for request in cases:
+            with self.subTest(request=request):
+                try:
+                    task = json.loads(worker.task_text(request))
+                except (worker.Refusal, ValueError) as expected:
+                    with self.assertRaises(type(expected)) as caught:
+                        worker.task_text(request, render=False)
+                    self.assertEqual(str(caught.exception), str(expected))
+                else:
+                    render = Mock(wraps=json.dumps)
+                    serializer = SimpleNamespace(**{**vars(json), "dumps": render})
+                    with patch.object(worker, "json", serializer):
+                        self.assertIsNone(worker.task_text(request, render=False))
+                    self.assertFalse(any(c.args and c.args[0] == task for c in render.call_args_list))
+
+    def test_dispatch_renders_only_when_used(self):
+        request = dict(REQUEST, files={"x.py": "x" * 200000})
+        raw = json.dumps(request).encode()
+        expected = worker.task_text(request)
+        task = json.loads(expected)
+
+        def answer_with_other_json(*_):
+            # Other code can serialize unrelated data between task and reply.
+            for n in range(3):
+                json.dumps({"log": n})
+            return "fixture", None
+
+        for provider, project, renders in (
+            ("codex", True, 0), ("codex", False, 1), ("local", False, 1),
+        ):
+            with self.subTest(provider=provider, project=project):
+                args = SimpleNamespace(provider=provider, project=project, timeout=10,
+                                       reading=worker.Reading(), replace=False)
+                render = Mock(wraps=json.dumps)
+                # Only replace this module's serializer, never the shared json.dumps.
+                serializer = SimpleNamespace(**{**vars(json), "dumps": render})
+                with (
+                    patch.object(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw))),
+                    patch.object(worker.sys, "stdout", SimpleNamespace(buffer=io.BytesIO())) as output,
+                    patch.object(worker, "alarm"),
+                    patch.object(worker, "answer", side_effect=answer_with_other_json) as answer,
+                    patch.object(worker, "proposal", return_value=ANSWER),
+                    patch.object(worker, "json", serializer),
+                ):
+                    worker.dispatch(args)
+                    answer.assert_called_once()
+                    called_args, called_request, handed = answer.call_args.args
+                    self.assertIs(called_args, args)
+                    self.assertTrue(called_request == request, "request changed before answer")
+                    self.assertTrue(handed == (expected if renders else None), "unexpected task")
+                    task_calls = [c for c in render.call_args_list if c.args and c.args[0] == task]
+                    self.assertEqual(len(task_calls), renders)
+                    self.assertEqual(json.loads(output.buffer.getvalue()), ANSWER)
+
+    def test_project_dispatch_still_refuses_bad_request(self):
+        malformed = (
+            json.dumps(dict(REQUEST, writable=["not-listed"])).encode(),
+            json.dumps(dict(REQUEST, feedback='{"version":1,"version":1}')).encode(),
+            b'{"version":1,"version":1}',
+        )
+        for raw in malformed:
+            args = SimpleNamespace(provider="codex", project=True, timeout=10,
+                                   reading=worker.Reading(), replace=False)
+            with (
+                self.subTest(raw=raw),
+                patch.object(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw))),
+                patch.object(worker, "alarm"),
+                patch.object(worker, "answer") as answer,
+                patch.object(worker, "proposal") as proposal,
+            ):
+                with self.assertRaises(worker.Refusal):
+                    worker.dispatch(args)
+                answer.assert_not_called()
+                proposal.assert_not_called()
 
     def test_role_specific_prompts_and_scope(self):
         reply = {"brief": "off by one", "edits": {}}
