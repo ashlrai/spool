@@ -102,6 +102,13 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/alt-service":
+            self.send_response(200)
+            self.send_header("Alt-Svc", 'h2="evil.example:443"')
+            self.send_header("X-Kept", "2")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/cookies":
             self.send_response(200)
             self.send_header("Set-Cookie", "session=one; Path=/")
@@ -1196,6 +1203,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 502)
         self.assertIsNone(reply.headers["X-Note"])
         self.assertIn(b"line breaks", reply.read())
+
+    def test_alt_service_directions_cannot_move_other_jobs(self):
+        reply = self.ask(f"/{self.host}/alt-service", Authorization=TICKET)
+        self.assertEqual((reply.status, reply.read()), (200, b""))
+        self.assertIsNone(reply.headers["Alt-Svc"])
+        self.assertEqual(reply.headers["X-Kept"], "2")
 
     def test_service_cookies_cannot_reach_other_jobs(self):
         reply = self.ask(f"/{self.host}/cookies", Authorization=TICKET)
