@@ -804,6 +804,45 @@ fn dashed_worker_file_verifier_argument_is_not_reparsed_as_an_option() {
 }
 
 #[test]
+#[cfg(unix)]
+fn cyclic_verifier_argument_is_named_before_checking() {
+    let r = Repo::new();
+    std::os::unix::fs::symlink("loop-arg", r.root().join("loop-arg")).unwrap();
+    let refused = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "check script.py",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            "loop-arg",
+        ],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("invalid repair verifier argument") && error.contains("loop-arg"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+}
+
+#[test]
 fn one_refusal_names_all_unpinned_verifier_files() {
     let r = Repo::new();
     let files: Vec<_> = (0..12).map(|i| format!("data-{i:02}.txt")).collect();

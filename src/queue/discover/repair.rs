@@ -607,9 +607,13 @@ impl Options {
                 continue;
             }
             let original = arg.clone();
-            let Ok(path) = root.join(arg.as_str()).canonicalize() else {
-                missing.insert(arg.clone());
-                continue;
+            let path = match root.join(arg.as_str()).canonicalize() {
+                Ok(path) => path,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing.insert(arg.clone());
+                    continue;
+                }
+                Err(e) => anyhow::bail!("invalid repair verifier argument {arg:?}: {e}"),
             };
             if let Some(pin) = pins.iter().find(|p| same_file(p, &path)) {
                 *arg = pin
