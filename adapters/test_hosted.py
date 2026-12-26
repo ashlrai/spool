@@ -1259,9 +1259,15 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn(hosted.PAGES["devin"], said["why"])
 
     def test_a_malformed_look_or_stop_remains_unconfirmed(self):
-        self.replies = [(200, b"not json"), (200, b"not json")]
-        self.assertEqual(self.say(*self.DEVIN, "look"), dict(version=1, state="unknown"))
-        self.assertEqual(self.say(*self.DEVIN, "stop"), dict(version=1, state="by_hand"))
+        for reply, why in [((200, b"not json"), "returned invalid JSON"),
+                           ((None, {}), "did not send a complete answer")]:
+            for action, state in [("look", "unknown"), ("stop", "by_hand")]:
+                with self.subTest(reply=reply, action=action):
+                    self.replies = [reply]
+                    said = self.say(*self.DEVIN, action)
+                    self.assertEqual(said["state"], state)
+                    self.assertIn(why, said["why"])
+                    self.assertIn(hosted.DEVIN, said["why"])
 
     def test_stop_accepts_a_whitespace_only_reply(self):
         self.replies = [(204, b" \n")]

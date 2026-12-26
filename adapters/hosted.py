@@ -516,7 +516,7 @@ def answer(args):
     try:
         said = act(args, job)
         return said if args.action == "look" else dict(state="stopped")
-    except Refused as no:
+    except (Refused, InvalidReply) as no:
         return dict(state=fallback, why=str(no))
     except Exception:
         return dict(state=fallback)
