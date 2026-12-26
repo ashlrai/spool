@@ -456,11 +456,18 @@ fn fresh(dir: &Path) -> Result<()> {
         bail!("choose a new directory for this challenge");
     };
     let parent = folder(dir);
-    if current_dir_leaf(dir) || parent.join(name).symlink_metadata().is_ok() {
+    let leaf = parent.join(name).symlink_metadata();
+    if current_dir_leaf(dir) || leaf.is_ok() {
         bail!("choose a new directory for this challenge");
     }
     match parent.metadata() {
-        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(meta) if meta.is_dir() => {
+            ensure!(
+                leaf.is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+                "choose a new directory for this challenge"
+            );
+            Ok(())
+        }
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
                 && !parent

@@ -1466,6 +1466,31 @@ fn prepare_refuses_duplicate_resources_before_reading_the_pool() {
     assert!(!root.join("PRIVATE work").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_refuses_an_oversized_directory_name_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let dir = "x".repeat(4096);
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing-pool.json",
+                "community",
+                "prepare",
+                &id,
+                &dir,
+                "--resource",
+                "search",
+            ]
+        ),
+        "choose a new directory for this challenge"
+    );
+}
+
 #[test]
 fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
     let tmp = tempfile::tempdir().unwrap();
