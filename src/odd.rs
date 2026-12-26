@@ -361,8 +361,8 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
     let took = loop {
         match end.recv_timeout(Duration::from_millis(10)) {
             Ok(Some(Ok(took))) => break took,
-            Ok(Some(Err(example))) => panic!(
-                "an example is no longer valid: {}, example {example} in the supplied list; broaden the reader or correct the example",
+            Ok(Some(Err(_))) => panic!(
+                "an example is no longer valid: {}; broaden the reader or correct the example",
                 last()
             ),
             Err(mpsc::RecvTimeoutError::Timeout) => {

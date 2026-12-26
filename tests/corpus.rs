@@ -1155,6 +1155,16 @@ fn a_refused_example_keeps_its_position_after_duplicates() {
 }
 
 #[test]
+fn a_refused_example_is_named_only_once() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each_from(vec!["[1]", "[1]", "[2]"], |text| text == b"[1]");
+    });
+    let error = failed.expect_err("a refused example was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert_eq!(error.matches("example 3 in the supplied list").count(), 1, "{error}");
+}
+
+#[test]
 fn empty_examples_are_refused() {
     let failed = std::panic::catch_unwind(|| odd::each(Vec::new(), |_| true));
     let error = failed.expect_err("empty examples were accepted");
