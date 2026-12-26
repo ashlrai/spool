@@ -629,6 +629,28 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_a_chunk_with_newlines_is_scanned_once_for_line_ends(self):
+        scans = 0
+
+        class Counted(bytes):
+            def __contains__(self, item):
+                nonlocal scans
+                scans += 1
+                return super().__contains__(item)
+
+            def split(self, sep):
+                nonlocal scans
+                scans += 1
+                return super().split(sep)
+
+        line = Counted(json.dumps(dict(id=1, method="ping")).encode() + b"\n")
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(scans, 1)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {}})
+
     def test_empty_lines_do_not_call_the_json_decoder(self):
         ping = json.dumps(dict(id=1, method="ping")).encode()
         said = io.StringIO()

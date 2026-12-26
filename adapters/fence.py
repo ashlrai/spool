@@ -493,7 +493,8 @@ def serve(folders, room):
                     said, overlong = said[at + 1:], False
                     if not said:
                         continue
-                if b"\n" not in said:
+                parts = said.split(b"\n")
+                if len(parts) == 1:
                     rest_size += len(said)
                     if rest_size > LONGEST_LINE:
                         written.append(PARSE_ERROR)
@@ -502,7 +503,7 @@ def serve(folders, room):
                     else:
                         rest.append(said)
                     continue
-                first, *lines, tail = said.split(b"\n")
+                first, *lines, tail = parts
                 if rest:
                     if rest_size + len(first) > LONGEST_LINE:
                         first = None
