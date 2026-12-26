@@ -1071,7 +1071,7 @@ test("a person reads why their plan has no reading and what to do", async () => 
   assert.equal(await why(() => {}, {}, []), none);
   assert.match(
     await why((e) => (e.usage_report.rate_limits.extra_usage.is_enabled = true)),
-    /extra usage is switched on/,
+    /extra usage is switched on.*Switch it off.*run spool usage --refresh\./,
   );
   const plan = (...limits) => (e) => (e.usage_report.rate_limits.limits = limits);
   assert.match(await why(plan(week, short)), /with claude-cli-dual in place of claude-cli\./);

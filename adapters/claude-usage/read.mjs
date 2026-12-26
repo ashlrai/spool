@@ -79,7 +79,7 @@ export function observation(report, options, now) {
   if (rates.extra_usage?.is_enabled === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
-        "Claude account, then try again.",
+        "Claude account, then run spool usage --refresh.",
     );
   }
   check(rates.extra_usage?.is_enabled === false);
