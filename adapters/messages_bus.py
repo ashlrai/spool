@@ -139,7 +139,9 @@ def bridge(args):
     # An interrupted or mismatching claim must never reach Shortcuts.
     try:
         claimed = packet(args, "claim", reviewed)
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as error:
+        if isinstance(error, Hold) and str(error) == "local_hold":
+            raise
         return 2, {"state": "claim_uncertain", "check_local_receipt": True,
                    "next": ("The engine did not return the reviewed claim packet, so nothing was "
                             "sent but the claim may have been written. Check the local receipt "

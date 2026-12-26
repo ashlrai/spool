@@ -1164,6 +1164,18 @@ class PacketTests(unittest.TestCase):
         self.assertIn("SPOOL --pool POOL bus status", json.loads(stdout.getvalue())["next"])
 
 
+    def test_refused_claim_is_held_as_a_local_hold(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            outputs = [SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode()),
+                       SimpleNamespace(returncode=1, stdout=b"")]
+            with patch.object(bus, "available", return_value=True), patch.object(bus.subprocess, "run", side_effect=outputs):
+                with self.assertRaisesRegex(bus.Hold, "local_hold"):
+                    bus.bridge(self.args)
+
+
 @unittest.skipUnless(BIN.is_file(), "build spool for the offline iMessage bus tests")
 class BridgeTests(unittest.TestCase):
     def setUp(self):
