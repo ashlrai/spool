@@ -158,10 +158,6 @@ def validated_system_root(value):
     return root if local_path(root) and re.fullmatch(r"[A-Za-z]:", root.drive) else None
 
 
-def system_root():
-    return validated_system_root(os.environ.get("SystemRoot", ""))
-
-
 def environment(folder):
     return environment_for(folder, SEARCH, WINDOWS, os.environ.get("SystemRoot", "")).copy()
 
@@ -239,7 +235,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, text=
             try:
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
-                    taskkill = (system_root() or Path(r"C:\Windows")) / "System32/taskkill.exe"
+                    root = validated_system_root(os.environ.get("SystemRoot", ""))
+                    taskkill = (root or Path(r"C:\Windows")) / "System32/taskkill.exe"
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
