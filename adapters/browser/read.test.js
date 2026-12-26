@@ -1140,3 +1140,18 @@ test("dialogs cannot supply grant text, account labels, Grok usage, or nested Cl
   fake.attrs.role = "dialog";
   assert.equal(run("openai", [button(), fake]), null);
 });
+
+test("Claude usage measures only dialogs that contain a Usage heading", () => {
+  let measures = 0;
+  const count = dialog => {
+    const measure = dialog.getBoundingClientRect;
+    dialog.getBoundingClientRect = function () {
+      measures++;
+      return measure.call(this);
+    };
+    return dialog;
+  };
+  const unrelated = Array.from({ length: 20 }, () => count(panel([], "Billing")));
+  assert.deepEqual(run("claude", [...unrelated, count(panel())]), [week]);
+  assert.equal(measures, 1);
+});

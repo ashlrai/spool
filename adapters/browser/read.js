@@ -115,7 +115,7 @@ function readDashboard(source, account, labels, offers) {
       (offers ? "," + group + ",button" : "");
     const matches = [];
     for (const d of document.querySelectorAll(dialog)) {
-      if (!rendered(d) || d.closest(unsafe + ',[role="alertdialog"]') ||
+      if (d.closest(unsafe + ',[role="alertdialog"]') ||
           d.parentElement?.closest('dialog')) continue;
       const nodes = [...d.querySelectorAll(pass)];
       const under = new Set();
@@ -131,6 +131,7 @@ function readDashboard(source, account, labels, offers) {
       }
       if (!nodes.some(h =>
         h.matches(heading) && !under.has(h) && !inside(h, blocked) && rendered(h) && text(h) === "Usage")) continue;
+      if (!rendered(d)) continue;
       matches.push({ d, nodes, under, blocked });
       if (matches.length > 1) return null;
     }
