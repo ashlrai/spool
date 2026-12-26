@@ -603,6 +603,16 @@ class PacketTests(unittest.TestCase):
                 bus.run([bus.SHORTCUTS, "list"], **opts)
             self.assertEqual(runner.call_args[1]["env"], {"PATH": "/usr/bin:/bin"})
 
+    def test_child_has_its_own_session_and_process_group(self):
+        output = bus.run([bus.sys.executable, "-c",
+                          "import os; print(os.getpid(), os.getsid(0), os.getpgrp())"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        self.assertEqual(output.returncode, 0)
+        pid, session, group = map(int, output.stdout.split())
+        self.assertEqual(session, pid)
+        self.assertEqual(group, pid)
+        self.assertNotEqual(session, os.getsid(0))
+
     def test_child_never_inherits_a_permissive_umask(self):
         with patch.object(bus.subprocess, "run") as runner:
             bus.run([bus.SHORTCUTS, "list"])
