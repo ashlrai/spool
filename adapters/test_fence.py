@@ -1179,6 +1179,17 @@ class CommandTests(unittest.TestCase):
         self.assertIn("nettop did not start", str(error.exception))
         self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
 
+    def test_macos_reports_a_nettop_that_does_not_finish(self):
+        with patch("socket.create_server") as server, \
+                patch("subprocess.run", side_effect=subprocess.TimeoutExpired(["/usr/bin/nettop"], 10)) as run, \
+                patch("fence.aside") as aside, self.assertRaises(OSError) as error:
+            server.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 5000)
+            fence.on_mac({}, ["true"], True)
+        self.assertEqual(run.call_args.kwargs["timeout"], 10)
+        aside.assert_not_called()
+        self.assertIn("nettop did not finish within 10 seconds", str(error.exception))
+        self.assertIn("Check /usr/bin/nettop -L 1 -n -J state for errors, then retry", str(error.exception))
+
     def test_macos_reports_a_failed_nettop_as_a_fence_error(self):
         failed = subprocess.CalledProcessError(1, ["/usr/bin/nettop"])
         with patch("subprocess.run", side_effect=failed), patch("fence.aside"), self.assertRaises(OSError) as error:
