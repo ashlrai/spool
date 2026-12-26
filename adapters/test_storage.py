@@ -1900,6 +1900,16 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage.os, "open", meanwhile):
             self.assertEqual(storage.told(str(settings)), {})
 
+    def test_malformed_download_folders_hide_no_lm_studio_models(self):
+        base = self.home / ".lmstudio"
+        self.file(base / "models/maker/Chat-4bit/model.safetensors")
+        for root in (["models"], {"path": "models"}, 1, True):
+            with self.subTest(root=root):
+                self.file(base / "settings.json", json.dumps({"downloadsFolder": root}).encode())
+                report = self.sweep("--free", 0)
+                self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
+                self.assertEqual(report["refused"], {})
+
     def test_malformed_settings_are_treated_as_empty(self):
         self.file(self.home / ".lmstudio/settings.json", b"not json")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
