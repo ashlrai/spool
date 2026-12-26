@@ -21,7 +21,6 @@ refreshed. It performs no navigation or sign-in. Rounded reset text is
 display-only and cannot authorize work through spool observe.
 """
 
-import copy
 import json
 import os
 from pathlib import Path
@@ -239,6 +238,8 @@ DEMO_JSON = {}
 
 
 def demo(plan):
+    import copy
+
     cached = DEMOS.get(plan)
     if cached is not None:
         return copy.deepcopy(cached)
