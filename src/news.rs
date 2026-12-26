@@ -345,7 +345,10 @@ impl News {
             };
             feed.read_at = at;
             let mut standing = BTreeSet::new();
-            page.entries.retain(|row| standing.insert(row.id.clone()));
+            page.entries.retain(|row| {
+                self.entries.get(&row.id).is_none_or(|entry| entry.source == id)
+                    && standing.insert(row.id.clone())
+            });
             // Without dates, only what stands above a known entry is new. When none
             // is known, the page is new or was rewritten, and the newest two will do.
             let fresh = page

@@ -929,6 +929,29 @@ fn an_explicit_check_ignores_unrequested_pages() {
 
 #[cfg(unix)]
 #[test]
+fn a_source_cannot_change_another_sources_entry() {
+    let f = Factory::new();
+    serve_changelog(f.root(), &changelog(&[("shared", "Ollama release")]));
+    check_news(&f);
+    let before = saved_news(&f)["entries"]["shared"].clone();
+
+    let mut page: Value = serde_json::from_str(&changelog(&[("new", "Codex release"), ("shared", "Collision")])).unwrap();
+    page["sources"]["codex"] = page["sources"].as_object_mut().unwrap().remove("ollama").unwrap();
+    serve_changelog(f.root(), &page.to_string());
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["news", "check", "--source", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let news = saved_news(&f);
+    assert_eq!(news["entries"]["shared"], before);
+    assert_eq!(news["entries"]["new"]["source"], "codex");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_reply_that_leaves_out_a_requested_source_marks_it_failing() {
     let f = Factory::new();
     serve_changelog(f.root(), &changelog(&[("a", "v1")]));
