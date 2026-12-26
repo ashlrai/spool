@@ -154,12 +154,10 @@ def publish(folder, name, payload, previous, guard):
         return staged
     finally:
         # A later writer can replace either name. Never clean up its entry.
-        item = lookup(folder, stage)
-        if item and stamp(item) == cleanup:
-            try:
+        with suppress(OSError):
+            item = lookup(folder, stage)
+            if item and stamp(item) == cleanup:
                 os.unlink(stage, dir_fd=folder)
-            except OSError:
-                pass
 
 
 def works():

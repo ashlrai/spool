@@ -733,6 +733,20 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
 
+    def test_stage_lookup_failure_does_not_fail_a_completed_install(self):
+        original = peer.lookup
+
+        def denied(fd, name):
+            item = original(fd, name)
+            if name.startswith(".worker-stage-") and item is None and self.worker.exists():
+                raise PermissionError("private diagnostic")
+            return item
+
+        with patch.object(peer, "lookup", denied):
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_already_removed_stage_file_does_not_fail_cleanup(self):
         self.prior()
         original = os.unlink
