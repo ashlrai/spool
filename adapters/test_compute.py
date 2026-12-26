@@ -632,6 +632,12 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.linux_cpu("cpu 1 2"))
         self.assertEqual(m.linux_cpu("cpu 1 2 3 4"), (6, 4))
 
+    def test_linux_cpu_accepts_leading_whitespace(self):
+        raw = " cpu 1 2 3 4\n\tcpu0 2 3 4 5\n"
+        for selected, expected in ((None, (6, 4)), ({0}, (9, 5))):
+            self.assertEqual(m.linux_cpu(raw, selected), expected)
+            self.assertEqual(m.linux_cpu(iter(raw.splitlines()), selected), expected)
+
     def test_linux_cpu_does_not_scan_stat_for_an_empty_selection(self):
         visited = []
 

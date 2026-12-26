@@ -366,7 +366,7 @@ def linux_cpu(raw, selected=None):
     work = idle = 0
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:
-        if not line.startswith("cpu"):
+        if not line.lstrip().startswith("cpu"):
             break
         parts = line.split()
         if not parts or parts[0] not in wanted:
