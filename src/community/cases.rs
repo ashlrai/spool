@@ -588,18 +588,17 @@ impl Rule {
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
-        let checks = (self == Checks).then(|| runs(values));
-        let pauses = (self == Pause).then(|| starts(values)).transpose()?;
-        let turns = (self == Turn).then(|| job(values)).transpose()?;
-        let mut units = [None; 2];
+        let (actuals, units) = match self {
+            Checks => (runs(values), None),
+            Pause => (starts(values)?, None),
+            Turn => (job(values)?, None),
+            _ => {
+                let [(a0, u0), (a1, u1)] = [mix(self, values, false)?, mix(self, values, true)?];
+                ([a0, a1], Some([u0, u1]))
+            }
+        };
         for (i, expected) in results.into_iter().enumerate() {
-            let changed = i == 1;
-            let (actual, planned) = match self {
-                Checks => (checks.unwrap()[i], None),
-                Pause => (pauses.unwrap()[i], None),
-                Turn => (turns.unwrap()[i], None),
-                _ => mix(self, values, changed)?,
-            };
+            let (changed, actual, planned) = (i == 1, actuals[i], units.map(|u| u[i]));
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
             ensure!(
                 actual == expected && planned == spent,
@@ -607,9 +606,8 @@ impl Rule {
                  expected {expected:?} (shared {spent:?}), got {actual:?} (shared {planned:?})",
                 self.name(),
             );
-            units[i] = planned;
         }
-        Ok(units[0].zip(units[1]).map(<[u64; 2]>::from))
+        Ok(units)
     }
 }
 
@@ -851,7 +849,7 @@ fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
 }
 
 /// Calls of A and B in the next hour, and the shared units they spend.
-fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u64>)> {
+fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], u64)> {
     let [a, b, c, s] = wide(values);
     let step = u64::from(changed);
     let shared = if matches!(rule, Alias | Weekly) {
@@ -909,7 +907,7 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
     let planned = mix["windows"]["shared"]["planned"].as_u64();
     Ok((
         [calls("a").context("no calls for A")?, b_calls],
-        Some(planned.context("no shared units")?),
+        planned.context("no shared units")?,
     ))
 }
 
