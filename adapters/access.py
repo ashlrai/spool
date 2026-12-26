@@ -308,8 +308,6 @@ def classify(tool, code, text):
             require(said != ["not authenticated"] or not error)
         require(len(said) == 1)
         signed_in = said != ["not authenticated"]
-        # An error can be why it found no sign-in.
-        require(signed_in or not error)
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
