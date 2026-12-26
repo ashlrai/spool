@@ -296,10 +296,9 @@ def held(tag, rows):
     if not rows:
         return None
     free = datetime.fromisoformat(rows[0]["merged_at"]) + timedelta(hours=OUTSIDE)
-    if datetime.now(timezone.utc) >= free:
-        return None
-    return (f"#{rows[0]['number']} came from outside and landed less than {OUTSIDE} hours ago, "
-            f"so {tag} waits until {free:%H:%M} UTC.")
+    if datetime.now(timezone.utc) < free:
+        return (f"#{rows[0]['number']} came from outside and landed less than {OUTSIDE} hours ago, "
+                f"so {tag} waits until {free:%H:%M} UTC.")
 
 
 def merged(since):
