@@ -425,6 +425,18 @@ class GlmTests(unittest.TestCase):
         self.response.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
         self.connection.close.assert_called_once_with()
 
+    def test_fetch_disables_http_debugging_before_sending_the_key(self):
+        def request(*args, **kwargs):
+            self.connection.set_debuglevel.assert_called_once_with(0)
+
+        self.connection.request.side_effect = request
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        self.connection.request.assert_called_once()
+
     def test_no_key_fallback_or_fetch_on_bad_arguments(self):
         for args in (
             ("--url", PRIVATE),

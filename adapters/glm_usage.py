@@ -100,6 +100,8 @@ def fetch(connections=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
+    # An inherited HTTP debug level would print the Authorization header.
+    connection.set_debuglevel(0)
     if connections is not None:
         connections.append(connection)
     try:
