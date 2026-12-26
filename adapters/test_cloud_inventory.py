@@ -245,6 +245,17 @@ class InventoryTests(unittest.TestCase):
         row = self.inspect("devin", top, {("cloud","--help"):OSError("PRIVATE_detail")})
         self.assertEqual(row["evidence"], ["devin_cloud","devin_print"])
 
+    def test_help_control_characters_cannot_invent_commands(self):
+        for separator in ("\v", "\f", "\r", "\x1b"):
+            with self.subTest(separator=repr(separator)):
+                top = ("Options:\n  --single  Description" + separator
+                       + "Commands:" + separator + "  cloud  Management")
+                row = self.inspect("grok", top, {
+                    ("cloud", "--help"): "Usage: grok cloud\nCommands:\n  send  Send",
+                }, "grok 2.0.0")
+                self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "2.0.0"})
+                self.assertEqual(self.calls, [("--version",), ("--help",)])
+
     def test_grok_never_probes_unsupported_words_as_prompts(self):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
