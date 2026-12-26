@@ -228,6 +228,15 @@ fn word_does_not_scan_the_rest_of_the_text_for_quotes() {
 }
 
 #[test]
+fn repeating_an_empty_segment_does_not_copy() {
+    let mut text = b"abcdef".to_vec();
+    let mut copies = 0;
+    odd::repeat(&mut text, 2..2, 200, || copies += 1);
+    assert_eq!(copies, 0);
+    assert_eq!(text, b"abcdef");
+}
+
+#[test]
 fn repeated_segments_take_fewer_copies() {
     let mut text = b"abcdef".to_vec();
     let mut copies = 0;

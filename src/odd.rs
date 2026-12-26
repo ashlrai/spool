@@ -152,7 +152,7 @@ pub(crate) fn repeat(
 ) {
     let size = range.end - range.start;
     let start = text.len();
-    if count == 0 {
+    if count == 0 || size == 0 {
         return;
     }
     text.extend_from_within(range);
