@@ -200,8 +200,11 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
-precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--request accessibility"))
-precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
+for (error, permission) in [(PanelError.accessibility,"accessibility"),(PanelError.automation,"automation")] {
+    let message = panelFailure(["--reload"], error)
+    precondition(message.contains("Pool sha256") && message.contains("`spool pool`"))
+    precondition(message.contains("`spool browser access --request \(permission) --expect-pool POOL_SHA256`"))
+}
 precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))

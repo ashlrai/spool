@@ -1100,9 +1100,9 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .arguments:
         return "Invalid arguments. Use --reload, --open --reload, --behind --reload, --grok [--open] --reload, --grant <openai|anthropic> [--open] --reload, or --redeem-free <deadline> <remaining>.\n"
     case .accessibility:
-        return "macOS Accessibility permission is not granted for this program. Run `spool browser access`, then allow Accessibility with `--request accessibility --expect-pool POOL_SHA256`.\n"
+        return "macOS Accessibility permission is not granted for this program. Copy the Pool sha256 from `spool pool`, then replace POOL_SHA256 in `spool browser access --request accessibility --expect-pool POOL_SHA256` and run it.\n"
     case .automation:
-        return "macOS Automation permission for Google Chrome is not granted for this program. Run `spool browser access`, then allow Automation with `--request automation --expect-pool POOL_SHA256`.\n"
+        return "macOS Automation permission for Google Chrome is not granted for this program. Copy the Pool sha256 from `spool pool`, then replace POOL_SHA256 in `spool browser access --request automation --expect-pool POOL_SHA256` and run it.\n"
     case .chromeNotRunning:
         return "Google Chrome is not running. Open Chrome and leave one signed-in copy of \(page) alone in a normal window that is not minimized; then try again.\n"
     case .chromeActive:
