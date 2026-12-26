@@ -350,6 +350,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         response.read.assert_not_called()
 
+    def test_oversized_declared_length_is_rejected_before_reading(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.getheader.side_effect = lambda h, default="": (
+            str(grok.LIMIT + 1) if h == "Content-Length" else
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        response.read.assert_not_called()
+
     def test_multiple_content_types_are_rejected_as_invalid_response(self):
         client = self.reply(200, [{"id": MODEL}])
         client.getresponse.return_value.getheader.side_effect = lambda h, default="": (
