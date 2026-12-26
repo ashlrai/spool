@@ -953,6 +953,7 @@ class WatchTests(unittest.TestCase):
             (errno.EMFILE, StopIteration, ["inspect_failed", "duplicate"]),
             (errno.ENFILE, StopIteration, ["inspect_failed", "duplicate"]),
             (errno.EINTR, StopIteration, ["inspect_failed", "duplicate"]),
+            (errno.EBUSY, StopIteration, ["inspect_failed", "duplicate"]),
             (errno.EACCES, watch.Refused, []),
         ):
             with self.subTest(number=number):

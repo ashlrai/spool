@@ -359,7 +359,7 @@ class Mission:
                     raise Refused("not_executable", "spool") from None
                 # Retry temporary failures to launch Spool on the next tick.
                 transient = (
-                    errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.EINTR,
+                    errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.EINTR, errno.EBUSY,
                     getattr(errno, "ETXTBSY", errno.EAGAIN),
                 )
                 if not isinstance(error, BlockingIOError) and error.errno not in transient:
