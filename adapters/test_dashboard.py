@@ -1470,6 +1470,17 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(calls, [])
 
+    def test_shared_meter_labels_are_validated_once_per_reading(self):
+        rows = [
+            ["Unused", f"{i} used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ] + [["This week", "0% used", "Resets Thursday 6:00 PM"]]
+        checked = mock.Mock(wraps=D["require_text"])
+        with mock.patch.dict(D["normalize"].__globals__, {"require_text": checked}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertEqual(checked.call_args_list.count(mock.call("Unused")), 1)
+
     def test_shared_meter_text_is_validated_once_per_reading(self):
         real_require_text = D["require_text"]
         rows = [
