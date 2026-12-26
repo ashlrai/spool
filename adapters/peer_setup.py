@@ -322,6 +322,7 @@ def setup(worker_sha256, expected, payload_hex):
             if saved is None or stat.S_IMODE(saved[0][2]) != 0o600:
                 # Other accounts must not read the old worker through a loose copy.
                 backup = publish(folder, backup_name, previous[1], saved, guard)
+                kept = lookup(folder, backup_name)
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
@@ -332,7 +333,10 @@ def setup(worker_sha256, expected, payload_hex):
                 finally:
                     os.close(fd)
                 os.fsync(folder)
-            kept = lookup(folder, backup_name)
+                kept = lookup(folder, backup_name)
+                unchanged(kept is not None and read(folder, backup_name) == backup)
+                current = lookup(folder, backup_name)
+                unchanged(current is not None and current.st_ctime_ns == kept.st_ctime_ns)
             unchanged(kept is not None and stamp(kept) == backup[0])
         publish(folder, WORKER, payload, previous, guard)
         prune()

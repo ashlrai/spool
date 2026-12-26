@@ -673,6 +673,24 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(synced, [OLD])
 
+    def test_reused_backup_changed_during_sync_is_not_trusted(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o600)
+        original = os.fsync
+        backup = self.backup.stat()
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), backup):
+                self.backup.write_bytes(b'x' * len(OLD))
+                os.utime(self.backup, ns=(backup.st_atime_ns, backup.st_mtime_ns))
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), b'x' * len(OLD))
+
     def test_reused_backup_is_made_private(self):
         self.prior()
         self.worker.chmod(0o600)
