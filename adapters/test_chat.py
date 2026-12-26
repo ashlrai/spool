@@ -1751,6 +1751,16 @@ class ChatTests(unittest.TestCase):
                 chat.main()
             said.assert_not_called()
 
+    def test_setup_json_too_deep_to_parse_exits_cleanly(self):
+        raw = ("[" * 10000 + "]" * 10000 + "\n").encode("ascii")
+        with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \
+             patch.object(chat.json, "loads", side_effect=RecursionError), \
+             patch.object(chat, "say") as said, \
+             patch.object(chat, "serve") as served:
+            chat.main()
+        said.assert_not_called()
+        served.assert_not_called()
+
     def test_unknown_or_missing_service_in_setup_exits_cleanly(self):
         for raw in (b"{}\n", b'{"service": "unknown"}\n', b'{"service": []}\n'):
             with patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), "utf-8")), \

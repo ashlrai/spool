@@ -941,7 +941,7 @@ def main():
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
         try:
             setup = json.loads(sys.stdin.readline())
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(setup, dict) or not isinstance(setup.get("service"), str) or setup["service"] not in SERVICES:
             return
