@@ -80,6 +80,8 @@ KEPT = 8000
 LONGEST = 1200
 # A line without an end is not kept without end either.
 LONGEST_LINE = 1 << 20
+# On macOS and Linux, select cannot watch a file descriptor numbered this high.
+SELECT_FDS = 1 << 10
 RUN = {
     "name": "run",
     "description": (
@@ -277,6 +279,10 @@ class Call:
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
         self.size, self.kept, self.length = 0, deque(), 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
+        if self.output >= SELECT_FDS:
+            os.close(self.output)
+            os.close(theirs)
+            raise OSError("select cannot watch the output of another command")
         try:
             self.pid = os.fork()
         except OSError:

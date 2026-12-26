@@ -431,6 +431,14 @@ class CommandTests(unittest.TestCase):
         self.assertIn("install bubblewrap", str(error.exception))
         self.assertIn("outside those folders to PATH", str(error.exception))
 
+    def test_a_call_whose_output_select_cannot_watch_does_not_start(self):
+        with patch("os.pipe", return_value=(1024, 1025)), patch("os.close") as close, \
+                patch("os.fork") as fork, self.assertRaises(OSError) as error:
+            fence.Call(1, {}, ".", "true", 1)
+        fork.assert_not_called()
+        self.assertEqual({closed.args[0] for closed in close.call_args_list}, {1024, 1025})
+        self.assertIn("select cannot watch", str(error.exception))
+
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))
