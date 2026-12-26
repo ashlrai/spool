@@ -1669,6 +1669,24 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(said, {"model": None, "processor": None})
                 self.assertNotIn(secret, json.dumps(said))
 
+    def test_label_rejects_many_lines_without_copying_them(self):
+        copied = []
+
+        class Text(str):
+            def strip(self):
+                return Text(super().strip())
+
+            def splitlines(self):
+                lines = super().splitlines()
+                copied.extend(lines)
+                return lines
+
+        self.assertIsNone(m.label(Text("Model\n" * 1000 + "Other")))
+        self.assertEqual(len(copied), 0)
+        for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+            self.assertIsNone(m.label("Model" + separator + "Other"))
+            self.assertEqual(m.label("Model" + separator), "Model")
+
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
         self.assertIsNone(m.label("MacBook Pro\nsecret-value"))

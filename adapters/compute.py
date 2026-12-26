@@ -195,7 +195,7 @@ def label(text, limit=80):
     if not isinstance(text, str):
         return None
     text = text.strip()
-    if len(text.splitlines()) > 1:
+    if any(separator in text for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
         return None
     text = " ".join(text.split())
     if (not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text)
