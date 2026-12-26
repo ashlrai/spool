@@ -1056,6 +1056,31 @@ fn capturing_a_reading_does_not_reload_the_ledger() {
 }
 
 #[test]
+fn an_empty_browser_pin_does_not_hash_the_pool() {
+    let (p, _, _) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let options = Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: true,
+            pool_sha256: Some(String::new()),
+            all_in: false,
+        };
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "pool changed since this browser reading started; review the pool and take a new reading"
+        );
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
+    assert!(!dir.path().join("offers.lock").exists());
+}
+
+#[test]
 fn capturing_after_a_pool_change_explains_what_happened_and_what_to_do() {
     let (mut p, _, _) = fixture();
     let dir = tempfile::tempdir().unwrap();

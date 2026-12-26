@@ -789,14 +789,16 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     } else {
         None
     };
-    let key = pool_hash(pool)?;
-    if let Some(pin) = options.pool_sha256.as_deref() {
+    let key = if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(
-            pin == key,
+            !pin.is_empty() && pin == pool_hash(pool)?,
             "pool changed since this browser reading started; review the pool and take a new reading"
         );
         ensure!(supported, "Track the Claude weekly subscription first");
-    }
+        pin.to_owned()
+    } else {
+        pool_hash(pool)?
+    };
     let evidence = if options.refresh || options.capture {
         let mut saved = None;
         let (p, _guard) = if let Some(reading) = native {
