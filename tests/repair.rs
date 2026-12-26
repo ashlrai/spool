@@ -836,6 +836,26 @@ fn one_refusal_names_all_conflicting_repair_pins() {
 }
 
 #[test]
+fn conflicting_pins_are_reported_before_later_invalid_pins() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for invalid in ["src", "pool.json", "../outside.txt", "private.txt/child"] {
+        let refused = r.repair(
+            &["--pin", "private.txt", "--pin", invalid, "--pin", "src/quota.py"],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("keep checker pins separate from worker files"), "{error}");
+        for pin in ["private.txt", "src/quota.py"] {
+            assert_eq!(error.matches(pin).count(), 1, "{invalid}: {error}");
+        }
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn worker_file_linked_to_a_pin_is_refused_before_checking() {
     use std::os::unix::fs::symlink;

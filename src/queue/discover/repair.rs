@@ -413,16 +413,24 @@ impl Options {
         let mut conflicts = BTreeSet::new();
         let mut duplicates = BTreeSet::new();
         for (name, result) in resolved_pins {
-            let path = result.with_context(|| format!("invalid repair pin {name:?}"))?;
-            let file = checked_file(
-                &root,
-                state,
-                pool_file,
-                name,
-                path,
-                "repair pin",
-                "checker pins",
-            )?;
+            let file = result
+                .with_context(|| format!("invalid repair pin {name:?}"))
+                .and_then(|path| {
+                    checked_file(
+                        &root,
+                        state,
+                        pool_file,
+                        name,
+                        path,
+                        "repair pin",
+                        "checker pins",
+                    )
+                });
+            let file = match file {
+                Ok(file) => file,
+                Err(_) if !conflicts.is_empty() => continue,
+                Err(error) => return Err(error),
+            };
             if has_file(&files, &file) {
                 conflicts.insert(name);
                 continue;
@@ -431,7 +439,11 @@ impl Options {
                 duplicates.insert(name);
                 continue;
             }
-            let path = file.to_str().context("expected a UTF-8 checker path")?;
+            let path = match file.to_str().context("expected a UTF-8 checker path") {
+                Ok(path) => path,
+                Err(_) if !conflicts.is_empty() => continue,
+                Err(error) => return Err(error),
+            };
             for arg in self.verify[usize::from(exe.is_none())..]
                 .iter_mut()
                 .filter(|arg| {
