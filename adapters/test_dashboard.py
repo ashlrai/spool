@@ -1438,6 +1438,23 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(D["DuplicateMeter"]):
             D["normalize"]("claude", [unused] * 20, ZONE, NOW, ["Unused=main"])
 
+    def test_recurring_immutable_rows_reuse_validation(self):
+        unused = ("Unused", "0% used", "Resets Thursday 6:00 PM")
+        other = ("Other", "0% used", "Resets Thursday 6:00 PM")
+        mapped = ["This week", "0% used", "Resets Thursday 6:00 PM"]
+        checked = mock.Mock(wraps=D["meter_row"])
+        with mock.patch.dict(D["normalize"].__globals__, {"meter_row": checked}):
+            result = D["normalize"](
+                "claude", [unused, other] * 20 + [mapped],
+                ZONE, NOW, ["This week=main"]
+            )
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertEqual(checked.call_count, 3)
+        with self.assertRaises(D["DuplicateMeter"]):
+            D["normalize"](
+                "claude", [unused, other, unused], ZONE, NOW, ["Unused=main"]
+            )
+
     def test_claude_normalize_scans_rows_once_for_multiple_mappings(self):
         scans = 0
 

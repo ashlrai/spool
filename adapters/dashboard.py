@@ -443,12 +443,17 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             return claude_meter(value)
         today = None
         require(isinstance(rows, (list, tuple)))
-        previous = None
+        checked_rows = {}
         check = lru_cache(maxsize=32)(require_text)
         for row in rows:
-            if row is not previous or not isinstance(row, tuple):
+            if id(row) not in checked_rows:
                 label = meter_row(row, check)[0]
-            previous = row
+                if isinstance(row, tuple):
+                    if len(checked_rows) == 32:
+                        del checked_rows[next(iter(checked_rows))]
+                    checked_rows[id(row)] = row
+            else:
+                label = row[0]
             if label in mapped:
                 if label in by_label:
                     raise DuplicateMeter(label)
