@@ -618,7 +618,9 @@ class VaultTests(unittest.TestCase):
 
     def test_a_compressed_answer_that_could_hide_a_key_is_refused(self):
         reply = self.ask(f"/{self.host}/packed", Authorization=TICKET)
-        self.assertEqual((reply.status, b"compressed" in reply.read()), (502, True))
+        error = reply.read()
+        self.assertEqual((reply.status, b"compressed" in error), (502, True))
+        self.assertIn(b"configure the service to send an uncompressed answer", error)
         # Without a body there is nothing to hide a key in.
         self.assertEqual(self.ask(f"/{self.host}/packed", "HEAD", Authorization=TICKET).status, 200)
 

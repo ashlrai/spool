@@ -480,7 +480,7 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(502, "the service tried to switch protocols, where a key could not be seen")
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
-            raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
+            raise Refused(502, "the service sent a compressed answer, where a key could not be seen; configure the service to send an uncompressed answer")
         # A part of an answer can start in the middle of a key.
         if not empty and (answer.status == 206 or answer.getheader("Content-Range")):
             raise Refused(502, "the service sent a part of an answer, where a key could not be seen")
