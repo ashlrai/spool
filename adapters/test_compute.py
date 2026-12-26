@@ -330,6 +330,10 @@ class ComputeTests(unittest.TestCase):
         decodes = []
 
         class Line(bytes):
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Line(part) if isinstance(key, slice) else part
+
             def decode(self, *args):
                 decodes.append(self)
                 return super().decode(*args)
@@ -347,6 +351,10 @@ class ComputeTests(unittest.TestCase):
         decodes = []
 
         class Line(bytes):
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Line(part) if isinstance(key, slice) else part
+
             def decode(self, *args):
                 decodes.append(self)
                 return super().decode(*args)
@@ -359,6 +367,23 @@ class ComputeTests(unittest.TestCase):
             rows = list(m.running())
         self.assertEqual(len(decodes), 1)
         self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+
+    def test_a_model_server_line_is_decoded_only_from_where_its_command_starts(self):
+        decoded = []
+
+        class Line(bytes):
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Line(part) if isinstance(key, slice) else part
+
+            def decode(self, *args):
+                decoded.append(bytes(self))
+                return super().decode(*args)
+
+        output = contextlib.nullcontext(Mock(stdout=iter([Line(b"1024 0:01.00 omlx-server\n")]), returncode=0))
+        with patch.object(m.subprocess, "Popen", return_value=output):
+            self.assertEqual(list(m.running()), [(1024**2, 1.0, "omlx-server")])
+        self.assertEqual(decoded, [b"omlx-server"])
 
     def test_programs_are_read_as_macos_and_linux_print_them(self):
         text = (b"  1024     0:01.50 /sbin/launchd\n1048576   90:12.42 omlx-server  -a b\n"

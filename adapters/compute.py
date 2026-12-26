@@ -336,8 +336,7 @@ def running():
                     end -= 1
                 if not SERVER_BYTES.match(line, fields.end(), end):
                     continue
-                text = line.decode("utf-8", "replace").rstrip("\r\n")
-                command = (text.split(None, 2) + ["", ""])[2]
+                command = line[fields.end():end].decode("utf-8", "replace")
                 if not SERVER.match(command):
                     continue
                 try:
