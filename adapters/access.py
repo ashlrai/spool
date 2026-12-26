@@ -401,10 +401,8 @@ def inspect(tool, deadline):
         matched = re.fullmatch(version, command("--version")[1])
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
-        if not advertised(command("--help")[1], tool, group):
-            return result(evidence="unsupported")
-        if args[1:] and not advertised(
-                command(group, "--help")[1], f"{tool} {group}", *args[1:]):
+        if not advertised(command("--help")[1], tool, group) or (
+                args[1:] and not advertised(command(group, "--help")[1], f"{tool} {group}", *args[1:])):
             return result(evidence="unsupported")
         return {**classify(tool, *command(*args)), "version": matched.group(1)}
 
