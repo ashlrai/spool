@@ -91,6 +91,12 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/folded-header":
+            self.send_response(200)
+            self.send_header("X-Note", "one\r\n two")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/many-headers":
             self.send_response(200)
             for i in range(20):
@@ -943,6 +949,12 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}?page=2", Authorization=TICKET)
         self.assertEqual(reply.status, 200)
         self.assertEqual(json.loads(reply.read())["path"], "/?page=2")
+
+    def test_a_folded_answer_header_goes_no_further(self):
+        reply = self.ask(f"/{self.host}/folded-header", Authorization=TICKET)
+        self.assertEqual(reply.status, 502)
+        self.assertIsNone(reply.headers["X-Note"])
+        self.assertIn(b"line breaks", reply.read())
 
     def test_an_answer_header_for_one_connection_goes_no_further(self):
         reply = self.ask(f"/{self.host}/hop", Authorization=TICKET)

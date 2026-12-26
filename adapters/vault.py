@@ -516,6 +516,8 @@ class Door(BaseHTTPRequestHandler):
         kept = []
         there = None
         for name, value in answer.getheaders():
+            if any(ord(c) < 32 and c != "\t" or ord(c) == 127 for c in value):
+                raise Refused(502, "the service sent a header value with control characters or line breaks")
             if name.lower() in drop:
                 continue
             if name.lower() in ("link", "location"):
