@@ -157,6 +157,8 @@ class Pins:
         contents = bytearray() if kind == "mission" else None
         try:
             before = stamp(target)
+            if kind == "mission" and before[2] > MAX:
+                raise Refused("invalid", "mission")
             if kind == "verify_file" and before[5] != 1:
                 raise Refused("invalid", "mission")
             self.files[path] = (target, *fingerprint(target, contents, before), kind)

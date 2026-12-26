@@ -1739,6 +1739,31 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(mark[2], 131072 * 3)
         self.assertEqual(len(digest), 32)
 
+    def test_oversized_mission_is_rejected_without_reading(self):
+        self.mission.write_bytes(b" " * (watch.MAX * 10))
+        real_fdopen = os.fdopen
+        read_bytes = 0
+
+        @contextlib.contextmanager
+        def counting_stream(fd, mode):
+            with real_fdopen(fd, mode) as stream:
+                class CountingStream:
+                    def read(self, size=-1):
+                        nonlocal read_bytes
+                        block = stream.read(size)
+                        read_bytes += len(block)
+                        return block
+
+                yield CountingStream()
+
+        with patch.object(watch.os, "fdopen", counting_stream):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(raised.exception.fields["reason"], "invalid")
+        self.assertEqual(raised.exception.fields["component"], "mission")
+        self.assertEqual(read_bytes, 0)
+        self.assertFalse(self.calls.exists())
+
     def test_mission_is_read_once_at_startup(self):
         mission_size = len(self.mission.read_bytes())
         mission = self.mission.resolve()
