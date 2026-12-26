@@ -365,6 +365,7 @@ class Models:
         for store in sorted({os.path.realpath(full(self.home, at)) for at in stores if at}):
             under = store == self.home or store.startswith(self.home + os.sep)
             folder, owner = None if store == usual else ("~" + store[len(self.home):] if under else store), {}
+            aliases = set()
             for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
                 top = os.path.join(store, tree)
                 for path in sorted(glob.glob(os.path.join(glob.escape(top), "*", "*", "*", "*"))):
@@ -385,9 +386,10 @@ class Models:
                     if not row:
                         row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)
                     else:
-                        if ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
+                        if (id(row), name) not in aliases:  # Another name for the same weights.
                             row["ids"].append(("Ollama", name))
                         row["bytes"] += more
+                    aliases.add((id(row), name))
                     owner.update((digest, row) for digest in missing)
                     named[name] = row
         here = [11434] if os.path.isdir(base) or os.path.isdir(SERVICE) else []

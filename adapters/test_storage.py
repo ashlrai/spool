@@ -1600,6 +1600,34 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((models["Chat-4bit"]["keeper"], models["org/name"]["keeper"]), ("LM Studio", "Hugging Face"))
         self.assertGreaterEqual(models["org/name"]["bytes"], len(BLOCK))
 
+    def test_many_ollama_aliases_do_not_search_the_list_of_names(self):
+        store = self.home / ".ollama/models"
+        for n in range(40):
+            self.pulled(store, f"m{n:02d}:latest", ("weights", 40_000))
+        comparisons = []
+        add = storage.Models.add
+
+        class Counting(list):
+            def __contains__(self, value):
+                for item in self:
+                    comparisons.append(1)
+                    if item == value:
+                        return True
+                return False
+
+        def counting(models, *args, **more):
+            row = add(models, *args, **more)
+            row["ids"] = Counting(row["ids"])
+            return row
+
+        with patch.object(storage.Models, "add", counting):
+            models = storage.Models(str(self.home))
+        self.assertEqual(len(models.found), 1)
+        row, = models.found.values()
+        self.assertEqual(row["bytes"], 40_000)
+        self.assertEqual(row["ids"], [("Ollama", f"m{n:02d}:latest") for n in range(40)])
+        self.assertEqual(len(comparisons), 0)
+
     def test_repeated_ollama_names_count_new_layers_once(self):
         store = self.home / ".ollama/models"
         self.pulled(store, "plain:latest", ("a", 40_000), ("b", 10_000))
