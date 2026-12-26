@@ -250,7 +250,7 @@ function readDashboard(source, account, labels, offers) {
     const label = "Weekly included usage";
     const section = singleRendered(document.querySelectorAll('div[role="region"]'), label);
     if (!section) return null;
-    if (section.closest(unsafe + "," + modal + ',[aria-busy="true"]') ||
+    if (section.closest(unsafe + "," + modal + ',[aria-busy="true"],[role="progressbar"]') ||
         section.querySelector(unsafe + "," + modal + ',[role="region"],[aria-busy="true"],[role="progressbar"]')) return null;
     const bar = singleRendered(section.querySelectorAll('[role="meter"]'));
     if (!bar || bar.getAttribute("aria-label") !== label ||

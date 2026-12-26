@@ -570,6 +570,16 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   }
 });
 
+test("Grok rejects weekly usage inside a progress bar", () => {
+  const label = "Weekly included usage";
+  const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+    "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
+  const region = element("div", { role: "region", "aria-label": label }, [bar],
+    "Weekly\nResets Mar 4, 2031 (UTC)");
+  const wrapped = element("div", { role: "progressbar" }, [region]);
+  assert.equal(run("grok", [button(), wrapped], { labels: ["weekly"] }), null);
+});
+
 test("reject missing, duplicate, obscured or malformed meters", () => {
   assert.equal(run("claude", [panel(), panel()]), null);
   assert.equal(run("claude", [panel()], { account: org }), null);
