@@ -352,7 +352,11 @@ def permit(uid, preview=None):
     alias = False
     if preview is None:
         alias = not SWE.fullmatch(uid)
-        require(not alias or SWE_FAMILY.fullmatch(uid))
+        require(
+            not alias or SWE_FAMILY.fullmatch(uid),
+            "Devin included model name is unsupported; "
+            "use a versioned SWE model such as swe-2-1-high or a family such as swe-high",
+        )
     else:
         require(uid == preview and preview_uid(uid))
     report, modern = inventory(included_only=True)

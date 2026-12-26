@@ -677,6 +677,18 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertFalse(devin.eligible({"plan": "max", "families": duplicated}, HIGH, None))
         self.assertEqual(duplicated.reads, 2)
 
+    def test_permit_explains_unsupported_included_model_names(self):
+        with patch("devin_inventory.inventory") as load:
+            for uid in ("gpt-6.2", "swe-2-1-priority-high", "glm-5.3"):
+                with self.subTest(uid=uid), self.assertRaises(ValueError) as stopped:
+                    devin.permit(uid)
+                self.assertEqual(
+                    str(stopped.exception),
+                    "Devin included model name is unsupported; "
+                    "use a versioned SWE model such as swe-2-1-high or a family such as swe-high",
+                )
+            load.assert_not_called()
+
     def test_permit_skips_inventory_for_ineligible_model_or_preview(self):
         with patch("devin_inventory.inventory") as load:
             for uid, preview in (
