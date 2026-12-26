@@ -160,16 +160,27 @@ impl Options {
         }
         // Spellings that resolve to one source must share one repair.
         let mut missing_files = BTreeSet::new();
+        let mut resolved_paths = std::collections::BTreeMap::<String, PathBuf>::new();
         let mut resolved_files = Vec::with_capacity(self.write.len() + self.context.len());
         for name in self.write.iter_mut().chain(self.context.iter_mut()) {
             if missing_files.contains(name.as_str()) {
                 continue;
             }
-            match root.join(name.as_str()).canonicalize() {
+            let result = resolved_paths
+                .get(name.as_str())
+                .cloned()
+                .map(Ok)
+                .unwrap_or_else(|| root.join(name.as_str()).canonicalize());
+            match result {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     missing_files.insert(name.clone());
                 }
-                result => resolved_files.push((name, result)),
+                result => {
+                    if let Ok(path) = &result {
+                        resolved_paths.insert(name.clone(), path.clone());
+                    }
+                    resolved_files.push((name, result));
+                }
             }
         }
         if missing_files.len() == 1 {
