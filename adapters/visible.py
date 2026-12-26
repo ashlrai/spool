@@ -350,7 +350,7 @@ def _valid_label(label):
 
 def _read(browser, script, url, limit, *extra):
     if sys.platform != "darwin":
-        raise _Problem("Reading the browser directly is only supported on macOS.")
+        raise _Problem("Reading the browser directly is only supported on macOS. Run this on a Mac and retry.")
     require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
     try:

@@ -1313,7 +1313,8 @@ class VisibleTests(unittest.TestCase):
 
     def test_non_macos_platform_reports_unsupported_os(self):
         self.mock("visible.sys.platform", "linux")
-        self.observe(error="Reading the browser directly is only supported on macOS.\n")
+        self.observe(error="Reading the browser directly is only supported on macOS. "
+                           "Run this on a Mac and retry.\n")
         self.spawn.assert_not_called()
 
     def test_ambiguous_missing_private_or_invalid_output(self):
@@ -1520,7 +1521,8 @@ class VisibleTests(unittest.TestCase):
             visible.capture_dashboard("safari", "claude")
         self.mock("visible.sys.platform", "linux")
         with self.assertRaisesRegex(
-                ValueError, "^Reading the browser directly is only supported on macOS\\.$"):
+                ValueError, "^Reading the browser directly is only supported on macOS\\. "
+                            "Run this on a Mac and retry\\.$"):
             visible.capture_dashboard("safari", "claude")
 
 
