@@ -66,22 +66,25 @@ fn same_file(a: &Path, b: &Path) -> bool {
     same
 }
 
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| {
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths).find_map(|dir| {
             let path = dir.join(name);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 path.metadata()
                     .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    .then_some(path)
             }
             #[cfg(windows)]
             {
-                path.is_file() || dir.join(format!("{name}.exe")).is_file()
+                [path, dir.join(format!("{name}.exe"))]
+                    .into_iter()
+                    .find(|p| p.is_file())
             }
             #[cfg(not(any(unix, windows)))]
-            path.is_file()
+            path.is_file().then_some(path)
         })
     })
 }
@@ -416,36 +419,25 @@ impl Options {
                     .canonicalize()
                     .with_context(|| format!("invalid repair verifier executable {exe_arg:?}; restore the executable or correct the verifier command"))?,
             )
-        } else if on_path(exe_arg) {
+        } else if let Some(path) = on_path(exe_arg) {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|dir| dir.join(exe_arg))
-                        .find(|path| {
-                            path.metadata()
-                                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                        })
-                }) {
-                    ensure!(
-                        !has_file(&files, &path),
-                        "repair verifier executable cannot be a worker file: {exe_arg:?}"
-                    );
-                    let path = path.canonicalize()?;
-                    if path.starts_with(&root) {
-                        Some(path)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
+                ensure!(
+                    !has_file(&files, &path),
+                    "repair verifier executable cannot be a worker file: {exe_arg:?}"
+                );
+                let path = path.canonicalize()?;
+                path.starts_with(&root).then_some(path)
             }
             #[cfg(not(unix))]
-            None
+            {
+                let _ = path;
+                None
+            }
         } else {
-            root.join(exe_arg).canonicalize().ok()
+            Some(root.join(exe_arg).canonicalize().ok().with_context(|| {
+                format!("invalid repair verifier executable {exe_arg:?}: not found on PATH; install it or correct the verifier command")
+            })?)
         };
         if let Some(exe) = &exe {
             ensure!(
@@ -455,11 +447,6 @@ impl Options {
             ensure!(
                 !has_file(&files, exe),
                 "repair verifier executable cannot be a worker file: {exe_arg:?}"
-            );
-        } else {
-            ensure!(
-                on_path(exe_arg),
-                "invalid repair verifier executable {exe_arg:?}: not found on PATH; install it or correct the verifier command"
             );
         }
         let mut missing_pins = BTreeSet::new();
