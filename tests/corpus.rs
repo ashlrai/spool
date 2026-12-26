@@ -907,6 +907,25 @@ fn odd_text_generates_pieces_when_given_no_valid_examples() {
 }
 
 #[test]
+fn odd_text_reads_its_starting_example_at_most_once() {
+    use std::cell::Cell;
+    struct Counted(Cell<usize>);
+    impl AsRef<[u8]> for Counted {
+        fn as_ref(&self) -> &[u8] {
+            self.0.set(self.0.get() + 1);
+            b"one two three"
+        }
+    }
+    let valid = [Counted(Cell::new(0))];
+    for seed in 0..256 {
+        valid[0].0.set(0);
+        odd::Odd::new(seed).text(&valid);
+        let reads = valid[0].0.get();
+        assert!(reads <= 1, "seed {seed} read the example {reads} times");
+    }
+}
+
+#[test]
 fn odd_text_reads_another_example_only_when_copying_a_word() {
     use std::sync::{
         Arc,

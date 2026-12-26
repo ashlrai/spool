@@ -81,10 +81,16 @@ impl Odd {
                 text.push(self.below(256) as u8);
             }
         } else {
-            text.extend_from_slice(self.pick(valid).as_ref());
+            let first = self.below(valid.len());
+            let bytes = valid[first].as_ref();
+            text.extend_from_slice(bytes);
             for _ in 0..=self.below(3) {
-                let other = self.pick(valid);
-                self.change(text, other);
+                let other = self.below(valid.len());
+                if other == first {
+                    self.change(text, &bytes);
+                } else {
+                    self.change(text, &valid[other]);
+                }
             }
         }
     }
