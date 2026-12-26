@@ -321,6 +321,20 @@ fn hourly_evidence_names_the_calls_of_each_writer() {
 }
 
 #[test]
+fn export_builds_no_candidate_filenames() {
+    let source = include_str!("../src/community.rs");
+    let export = source
+        .split_once("fn export(")
+        .unwrap()
+        .1
+        .split_once("\nfn verify(")
+        .unwrap()
+        .0;
+    let names = export.matches("filename(").count();
+    assert_eq!(names, 0, "formatted candidate filenames during export");
+}
+
+#[test]
 fn offline_queue_to_replayable_one_line_git_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

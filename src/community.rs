@@ -380,8 +380,10 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     };
     ensure!(edits.len() == 1, "expected one community fixture");
     let (name, body) = edits.iter().next().unwrap();
-    let c = challenges()
-        .find(|&c| filename(c) == *name)
+    let c = name
+        .strip_prefix("case-")
+        .and_then(|id| id.strip_suffix(".json"))
+        .and_then(|id| challenge(id).ok())
         .context("unrecognized community fixture")?;
     let values = numbers(body.as_bytes()).context("expected four small integers")?;
     Packet::checked(c, values)
