@@ -168,9 +168,10 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
     }
     // Ollama serves its cloud models on an OpenAI-compatible port too.
     // An absolute path names a file, whatever its ending.
-    let lower = name.to_ascii_lowercase();
+    let suffix = name.as_bytes().get(name.len().saturating_sub(6)..).unwrap();
     ensure!(
-        name.starts_with('/') || !(lower.ends_with("-cloud") || lower.ends_with(":cloud")),
+        name.starts_with('/')
+            || !(suffix.eq_ignore_ascii_case(b"-cloud") || suffix.eq_ignore_ascii_case(b":cloud")),
         "choose a local Ollama model"
     );
     Ok(())

@@ -800,6 +800,16 @@ fn one_attempt_reports_every_invalid_peer_entry() {
 }
 
 #[test]
+fn long_local_model_names_need_no_lowercase_copy() {
+    let source = include_str!("../src/init.rs");
+    assert_eq!(source.matches("let lower = name.to_ascii_lowercase();").count(), 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let model = "m".repeat(10_000);
+    let kit = invoke(tmp.path(), &["init", "kit", "--model", &model], 0);
+    assert_eq!(kit["enabled"], json!(["ollama"]));
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
