@@ -1632,6 +1632,30 @@ class DevinCommandTests(unittest.TestCase):
             "check the temporary directory and free disk space and try again",
         )
 
+    def test_directory_cleanup_failure_hides_private_details(self):
+        directory = str(self.scratch)
+
+        class BrokenDirectory:
+            def __enter__(self):
+                return directory
+
+            def __exit__(self, *exc):
+                raise OSError(PRIVATE)
+
+        with patch.object(devin.tempfile, "TemporaryDirectory", return_value=BrokenDirectory()):
+            try:
+                devin.inventory()
+            except devin.FailedCommand as error:
+                self.assertEqual(
+                    str(error),
+                    "Could not create temporary storage for Devin output; "
+                    "check the temporary directory and free disk space and try again",
+                )
+                self.assertNotIn(PRIVATE, traceback.format_exc())
+            else:
+                self.fail("cleanup failure was not reported")
+        self.assertEqual(len(self.args), 3)
+
     def test_missing_temporary_directory_is_reported_apart_from_other_failures(self):
         message = (
             "Could not create temporary storage for Devin output; "

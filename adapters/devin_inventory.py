@@ -271,7 +271,20 @@ def inventory(included_only=False):
         scratch = tempfile.TemporaryDirectory(prefix="spool-devin-")
     except OSError:
         raise FailedCommand(storage_failure) from None
-    with scratch as tmp:
+    class Storage:
+        def __enter__(self):
+            try:
+                return scratch.__enter__()
+            except OSError:
+                raise FailedCommand(storage_failure) from None
+
+        def __exit__(self, *exc):
+            try:
+                return scratch.__exit__(*exc)
+            except OSError:
+                raise FailedCommand(storage_failure) from None
+
+    with Storage() as tmp:
 
         def call(*args, stderr=False):
             remaining = deadline - time.monotonic()
