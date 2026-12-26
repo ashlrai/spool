@@ -1157,8 +1157,7 @@ fn run_repair(
             child.env("PATH", path).arg(flag).arg(project).args(pins);
             if matches!(ecosystem, RepairEcosystem::Pypi) {
                 for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) =
-                        env(key).and_then(|value| std::path::absolute(value).ok())
+                    if let Some(value) = env(key).and_then(|value| std::path::absolute(value).ok())
                     {
                         child.env(key, value);
                     }
@@ -1167,9 +1166,7 @@ fn run_repair(
             if matches!(ecosystem, RepairEcosystem::Cargo) {
                 let rustup = env("RUSTUP_HOME")
                     .map(PathBuf::from)
-                    .or_else(|| {
-                        env("HOME").map(|home| PathBuf::from(home).join(".rustup"))
-                    });
+                    .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".rustup")));
                 if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
                     child.env("RUSTUP_HOME", rustup);
                 }
