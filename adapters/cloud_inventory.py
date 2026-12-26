@@ -39,7 +39,8 @@ IDENTITIES = {
 }
 def local_path(path):
     return (path.is_absolute() and "\0" not in str(path)
-            and not str(path).startswith(("\\\\", "//")))
+            and not str(path).startswith(("\\\\", "//"))
+            and ".." not in path.parts)
 
 
 # Exclude relative, empty and double-slash entries even on Windows, where

@@ -1405,6 +1405,16 @@ class InventoryTests(unittest.TestCase):
             loaded = runpy.run_path(cloud.__file__)
         self.assertEqual(loaded["SEARCH"], (self.root,))
 
+    def test_local_path_rejects_parent_traversal_in_environment_paths(self):
+        traversal = self.root / "bin" / ".." / "outside"
+        with patch.dict(os.environ, PATH=str(traversal)):
+            loaded = runpy.run_path(cloud.__file__)
+        self.assertEqual(loaded["SEARCH"], ())
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5,
+                          profile=traversal / ".claude")
+
     def test_windows_cleanup_overrun_inside_reserve_still_reports(self):
         clock = [0.0]
         fake_time = Mock()
