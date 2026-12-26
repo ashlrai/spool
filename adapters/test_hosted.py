@@ -984,6 +984,17 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(loads.call_count, 1)
 
+    def test_codex_checks_a_repeated_unicode_escape_once(self):
+        noise = b"\\u00e9" * 200
+        need = (b"type", b"turn.completed", b"turn.failed")
+        with patch.object(hosted, "int", wraps=int, create=True) as converted:
+            self.assertFalse(hosted.codex_escaped(noise, need))
+        self.assertEqual(converted.call_count, 1)
+        with patch.object(hosted, "int", wraps=int, create=True) as converted:
+            self.assertTrue(hosted.codex_escaped(noise + b"\\u0074", need))
+        self.assertEqual(converted.call_count, 2)
+        self.assertFalse(hosted.codex_escaped(b"\\uXXXX" * 200, need))
+
     def test_codex_skips_unrelated_lines_with_unicode_escapes(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

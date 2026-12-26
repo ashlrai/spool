@@ -128,16 +128,20 @@ def codex_note_thread(path, event):
 
 
 def codex_escaped(line, need):
-    at = 0
+    at, previous = 0, None
     while True:
         at = line.find(b"\\u", at)
         if at < 0:
             return False
+        digits = line[at + 2:at + 6]
+        at += 2
+        if digits == previous:
+            continue
+        previous = digits
         try:
-            escaped = int(line[at + 2:at + 6], 16)
+            escaped = int(digits, 16)
         except ValueError:
             escaped = -1
-        at += 2
         if 0 <= escaped < 128 and any(escaped in part for part in need):
             return True
 
