@@ -219,9 +219,12 @@ def read_label(path):
     return label(optional(Path(path).read_text, "utf-8", "replace"))
 
 
+def text_lines(raw, **kwargs):
+    return io.StringIO(raw, **kwargs) if isinstance(raw, str) else (raw or ())
+
+
 def linux_processor(raw):
-    lines = io.StringIO(raw, newline=None) if isinstance(raw, str) else raw or ()
-    for line in lines:
+    for line in text_lines(raw, newline=None):
         key, _, value = line.partition(":")
         if key.strip().lower() in ("model name", "cpu model", "hardware"):
             found = label(value)
@@ -375,8 +378,7 @@ def linux_cpu(raw, selected=None):
     if not wanted:
         return None
     work = idle = 0
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in text_lines(raw):
         if not line.lstrip().startswith("cpu"):
             break
         parts = line.split()
@@ -396,8 +398,7 @@ def linux_cpu(raw, selected=None):
 def linux_counters(raw, names, unit, size):
     # Bytes for each name, in order. Stop reading once all are found.
     values = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in text_lines(raw):
         parts = line.split()
         if len(parts) > 1 and parts[0] in names and parts[1].isdigit() and parts[2:] == unit:
             values[parts[0]] = int(parts[1])
@@ -417,8 +418,7 @@ def linux_memory(raw):
 def linux_stalls(raw):
     # Use the kernel's 10-second PSI averages, not its cumulative stall time.
     levels = {}
-    lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
-    for line in lines:
+    for line in text_lines(raw):
         parts = line.split()
         if len(parts) >= 2 and parts[1].startswith("avg10="):
             percentage = optional(float, parts[1][6:])
