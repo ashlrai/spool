@@ -1372,7 +1372,13 @@ fn reserve_reports_the_path_and_remedy_for_a_bad_receipt_directory() {
 fn a_balance_before_the_reset_request_cannot_clear_the_hold() {
     let (p, mut l) = claimed();
     let (_, _, mut view) = fixture();
-    l.claude_offer.as_mut().unwrap().claim.as_mut().unwrap().requested_at = 145;
+    l.claude_offer
+        .as_mut()
+        .unwrap()
+        .claim
+        .as_mut()
+        .unwrap()
+        .requested_at = 145;
     l.usage.observe(&p, WEEK, 10000, 12000, 140, 140).unwrap();
     view.observed_at = 150;
     view.remaining_bps = 10000;
