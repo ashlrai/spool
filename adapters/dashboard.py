@@ -501,7 +501,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def main():
-    cli = Parser(description=__doc__, allow_abbrev=False)
+    cli = Parser(prog="dashboard.py", description=__doc__, allow_abbrev=False)
     cli.add_argument("source", choices=("claude", "grok", "anthropic", "openai"))
     cli.add_argument("--browser", required=True, choices=("chrome", "safari"))
     cli.add_argument(

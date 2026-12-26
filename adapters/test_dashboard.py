@@ -1284,6 +1284,17 @@ class Dashboard(unittest.TestCase):
             self.assertIn("not a valid IANA time zone", str(raised.exception))
             self.assertEqual(keys, [])
 
+    def test_help_does_not_print_untrusted_invocation_names(self):
+        output = io.StringIO()
+        with mock.patch.object(D["sys"], "argv", ["dashboard\nforged\x1b[31m", "--help"]), \
+                contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as raised:
+            D["main"]()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertTrue(output.getvalue().startswith("usage: dashboard.py "))
+        self.assertNotIn("forged", output.getvalue())
+        self.assertNotIn("\x1b", output.getvalue())
+
     def test_help_explains_the_required_time_zone(self):
         output = io.StringIO()
         with mock.patch.object(D["sys"], "argv", ["dashboard.py", "--help"]), \
