@@ -372,10 +372,10 @@ def observe(argv):
 def show(line):
     try:
         print(line, flush=True)
-    except OSError:
+    except (OSError, ValueError):
         try:
             print("Could not write the quota result to standard output.", file=sys.stderr)
-        except OSError:
+        except (OSError, ValueError):
             pass
         return False
     return True
