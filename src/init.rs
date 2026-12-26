@@ -1320,21 +1320,11 @@ mod tests {
     #[test]
     fn agy_connection_requires_tracking_and_both_fresh_windows() -> Result<()> {
         use crate::store::Ledger;
-        use clap::Parser;
 
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("kit");
         let connect = |tracked: &str, workers: &str| {
-            crate::app(crate::Cli::try_parse_from([
-                "spool",
-                "init",
-                dir.to_str().unwrap(),
-                "--all-in",
-                "--track",
-                tracked,
-                "--connect",
-                workers,
-            ])?)
+            cli_init(&dir, &["--all-in", "--track", tracked, "--connect", workers])
         };
         assert!(connect("codex", "agy").is_err());
         assert!(connect("agy", "agy,agy").is_err());
