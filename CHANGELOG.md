@@ -3,6 +3,16 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.26 (2026-12-26)
+
+What changed since v0.1.25, in the words of those who did it.
+
+### Changed
+
+- `Repair main: late agy model list and a slow name lookup in a test`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.25...v0.1.26)
+
 ## v0.1.25 (2026-12-26)
 
 What changed since v0.1.24, in the words of those who did it.
