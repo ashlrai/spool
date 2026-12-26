@@ -765,7 +765,8 @@ def main():
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
     parser.add_argument("--require-complete", action="store_true",
-                        help="map all Codex windows and require same-bucket views to agree on them")
+                        help="map all Codex windows and require same-bucket views to agree on them; "
+                             "find your profile with usage.py codex --inventory --fetch")
     parser.add_argument("--group", action="append",
                         help="exact agy model group; list names with usage.py agy --inventory --fetch")
     parser.add_argument("--fetch", action="store_true", help="contact Codex, agy or Muse Code for usage")

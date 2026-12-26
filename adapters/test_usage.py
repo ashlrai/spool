@@ -630,6 +630,15 @@ print(json.dumps(%r))
                       "for agy windows run usage.py agy --inventory --fetch"):
             self.assertIn(names, help_text)
 
+    def test_complete_mapping_help_says_how_to_find_the_codex_profile(self):
+        out = io.StringIO()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), "--help"]), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as stopped:
+                usage.main()
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertIn("find your profile with usage.py codex --inventory --fetch",
+                      " ".join(out.getvalue().split()))
+
     def test_group_help_says_how_to_find_exact_names(self):
         out = io.StringIO()
         with _DIRECT, patch.object(sys, "argv", [str(FILTER), "--help"]), contextlib.redirect_stdout(out):
