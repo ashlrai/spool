@@ -84,6 +84,7 @@ def forms(secret):
              upper, lower,
              upper.replace(b"%20", b"+"), lower.replace(b"%20", b"+"),
              escaped_html.encode(),
+             escaped_html.replace("&#x27;", "'").encode(),
              escaped_html.replace("&#x27;", "&#39;").encode(),
              html.escape(text, quote=False).encode()}
     for ascii_only in (True, False):

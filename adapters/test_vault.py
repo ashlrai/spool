@@ -467,6 +467,10 @@ class VaultTests(unittest.TestCase):
             with self.subTest(encoded=encoded):
                 self.assertEqual(scrub.feed(b"<p>" + encoded + b"</p>", True), b"<p>[KEY]</p>")
 
+    def test_an_html_key_with_only_double_quotes_escaped_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk&\"real'0123"}])
+        self.assertEqual(scrub.feed(b"<p>sk&amp;&quot;real'0123</p>", True), b"<p>[KEY]</p>")
+
     def test_a_short_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "short"}])
         self.assertEqual(scrub.feed(b"short", True), b"[KEY]")
