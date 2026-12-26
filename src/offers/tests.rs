@@ -666,7 +666,7 @@ fn an_oversized_browser_reading_says_it_exceeded_the_size_limit() {
     let oversized = vec![b'x'; 8193];
     assert_eq!(
         capture(&oversized[..]).unwrap_err().to_string(),
-        "browser reader output exceeds 8192 bytes"
+        "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
     );
 }
 
@@ -675,8 +675,15 @@ fn oversized_blank_browser_output_still_reports_the_size_limit() {
     let oversized = vec![b' '; 8193];
     assert_eq!(
         capture(&oversized[..]).unwrap_err().to_string(),
-        "browser reader output exceeds 8192 bytes"
+        "browser reader output exceeds 8192 bytes; check the browser reader and run it again"
     );
+}
+
+#[test]
+fn oversized_browser_output_says_how_to_retry() {
+    let oversized = vec![b'x'; 8193];
+    let error = capture(&oversized[..]).unwrap_err().to_string();
+    assert!(error.contains("check the browser reader and run it again"), "{error}");
 }
 
 #[test]
