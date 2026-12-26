@@ -470,13 +470,7 @@ fn fresh(dir: &Path) -> Result<()> {
         bail!("choose a new directory for this challenge");
     }
     match parent.metadata() {
-        Ok(meta) if meta.is_dir() => {
-            ensure!(
-                leaf.is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
-                "choose a new directory for this challenge"
-            );
-            Ok(())
-        }
+        Ok(meta) if meta.is_dir() => {}
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
                 && !parent
@@ -485,12 +479,14 @@ fn fresh(dir: &Path) -> Result<()> {
                 && !parent.ancestors().any(|p| {
                     p.components().next_back() == Some(std::path::Component::ParentDir)
                         && !p.is_dir()
-                }) =>
-        {
-            Ok(())
-        }
+                }) => {}
         _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
+    ensure!(
+        leaf.is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+        "choose a new directory for this challenge"
+    );
+    Ok(())
 }
 
 fn prepare(

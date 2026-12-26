@@ -1700,6 +1700,39 @@ fn prepare_refuses_an_oversized_directory_name_before_reading_the_pool() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_refuses_an_oversized_nested_directory_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let dir = format!("PRIVATE missing/{}", "x".repeat(4096));
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing-pool.json",
+                "community",
+                "prepare",
+                &id,
+                &dir,
+                "--resource",
+                "search",
+            ]
+        ),
+        "choose a new directory for this challenge"
+    );
+    assert_eq!(
+        refusal(
+            root,
+            &["community", "prepare", "alias-1", &dir, "--practice"]
+        ),
+        "choose a new directory for this challenge"
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
 #[test]
 fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
     let tmp = tempfile::tempdir().unwrap();
