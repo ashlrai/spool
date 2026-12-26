@@ -135,6 +135,15 @@ class Readiness(unittest.TestCase):
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
+    def test_unrepresentable_expiry_keeps_the_sign_in(self):
+        said = '{"loggedIn":true,"loginExpiresAt":"9999-01-01T00:00:00Z"}'
+        for error in (OverflowError, OSError):
+            date = Mock()
+            date.timestamp.side_effect = error
+            with patch.object(access, "datetime") as datetime:
+                datetime.strptime.return_value = date
+                self.assertEqual(access.classify("claude", 0, said), IN)
+
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
             ("codex", 0, "Not logged in"), ("codex", 1, "Logged in using ChatGPT"),
