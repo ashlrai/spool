@@ -345,7 +345,9 @@ impl News {
             let fresh = page
                 .entries
                 .iter()
-                .position(|row| self.entries.contains_key(&row.id) || feed.undated.contains(&row.id))
+                .position(|row| {
+                    self.entries.contains_key(&row.id) || feed.undated.contains(&row.id)
+                })
                 .unwrap_or(2);
             feed.undated = page
                 .entries
