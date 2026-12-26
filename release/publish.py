@@ -147,9 +147,7 @@ def wait(what, look, minutes):
 def newest_build(tag, sha=None, legacy=False):
     exact = f"&head_sha={sha}" if sha else ""
     rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}&per_page=100")
-    titles = {f"Build {tag}"}
-    if legacy:
-        titles.add("Draft release")
+    titles = {f"Build {tag}"} | ({"Draft release"} if legacy else set())
     return next((r for r in rows["workflow_runs"]
                  if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
                  and (not sha or r["head_sha"] == sha)), None)
@@ -437,9 +435,8 @@ def written(before, changes):
         pool = max(working, key=lambda path: len(Path(path).parent.parts)
                    if Path(path).parent in (ROOT, *ROOT.parents) else 0)
         # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
-        changes, most = changes[:800], 1500
-        if not any(change["text"] for change in changes):
-            most = 0
+        changes = changes[:800]
+        most = 1500 if any(change["text"] for change in changes) else 0
         payload = json.dumps(changes, indent=0, ensure_ascii=False)
         while len(payload.encode("utf-8")) > 110_000 and (most or changes):
             if most:
