@@ -262,10 +262,13 @@ class CommandTests(unittest.TestCase):
 
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--write", ".", "--serve", "--", "true"]:
-            with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(io.StringIO()), \
+            said = io.StringIO()
+            with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(said), \
                     self.assertRaises(SystemExit) as end:
                 fence.main()
             self.assertEqual(end.exception.code, 2)
+            self.assertIn("Use -- PROGRAM to run a program, or --write FOLDER --serve to start a server.", said.getvalue())
+            self.assertIn("Do not combine --serve with a program.", said.getvalue())
 
     def test_bubblewrap_opens_the_folders_last(self):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
