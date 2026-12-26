@@ -2159,6 +2159,28 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
 }
 
 #[test]
+fn an_invalid_sign_in_marker_says_how_to_fix_it() {
+    let p = Pool::new();
+    let marker = p.cache("access", "local").with_extension("failed");
+    fs::create_dir_all(&marker).unwrap();
+    let check = || {
+        let report = p.ok(&["access"]);
+        let local = &report["machines"]["local"];
+        assert_eq!(local["scan_failed"], true);
+        let error = local["scan_error"].as_str().unwrap();
+        assert!(error.contains("invalid sign-in marker"), "{error}");
+        assert!(error.contains("remove or replace it"), "{error}");
+    };
+    check();
+    fs::remove_dir(&marker).unwrap();
+    write(&marker, "0".repeat(65));
+    check();
+    fs::remove_file(&marker).unwrap();
+    write(&p.cache("access", "local"), sign_ins(p.now).to_string());
+    assert_eq!(p.ok(&["access"])["machines"]["local"]["fresh"], true);
+}
+
+#[test]
 fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
     let p = Pool::new();
     let path = p.cache("access", "local");

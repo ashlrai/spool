@@ -278,10 +278,11 @@ fn scan_with_hash(
                     }
                     Err(error) => return Err(error.into()),
                 };
-                ensure!(
-                    meta.file_type().is_file() && meta.len() <= 64,
-                    "invalid sign-in marker"
-                );
+                if !meta.file_type().is_file() || meta.len() > 64 {
+                    let error = "invalid sign-in marker: expected a regular file of at most 64 bytes; remove or replace it";
+                    dir_error = Some(error.to_owned());
+                    anyhow::bail!("{error}");
+                }
                 // The marker stores the observation time the scan started
                 // with. A newer saved report means removal was interrupted.
                 let started = fs::read_to_string(&failed)
