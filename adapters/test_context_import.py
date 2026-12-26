@@ -337,6 +337,14 @@ class Import(unittest.TestCase):
         args = self.args("markdown", self.note, "--heading", "Summary")
         self.assertEqual(self.write(args)["text"], chosen)
 
+    def test_thematic_break_stays_before_the_underlined_heading(self):
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for mark in ("***", "___", "- - -"):
+            chosen = "## Summary\n" + ANS + "\n\n" + mark
+            self.note.write_text(chosen + "\nNext section\n---\nPRIVATE_BODY\n", encoding="utf-8")
+            with self.subTest(mark=mark):
+                self.assertEqual(self.convert(*args)["memories"][0]["bytes"], len(chosen.encode()))
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
