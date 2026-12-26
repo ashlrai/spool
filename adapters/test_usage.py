@@ -2106,6 +2106,27 @@ print(json.dumps(%r))
         self.assertEqual(models, {"gemini-neon": {"model": "gemini-neon", "place": 0}})
         self.assertEqual(len(decoded), 1)
 
+    def test_agy_models_skips_orchestrator_rows_without_decoding_them(self):
+        decoded = []
+
+        class Rows(bytes):
+            def decode(self, errors="strict"):
+                decoded.append(1)
+                return super().decode(errors=errors)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return type(self)(part) if isinstance(key, slice) else part
+
+        rows = Rows(b"gemini-pro-orchestrator\tLabel\n" * 64 + b"gemini-neon\tLabel\n")
+        child = Mock(stdout=Mock(read=Mock(return_value=rows)), wait=Mock(return_value=0))
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock()
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(models, {"gemini-neon": {"model": "gemini-neon", "place": 0}})
+        self.assertEqual(len(decoded), 1)
+
     def test_agy_models_skips_non_gemini_rows_without_slicing_them(self):
         slices = 0
 
