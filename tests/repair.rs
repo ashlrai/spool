@@ -842,11 +842,21 @@ fn conflicting_pins_are_reported_before_later_invalid_pins() {
     fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
     for invalid in ["src", "pool.json", "../outside.txt", "private.txt/child"] {
         let refused = r.repair(
-            &["--pin", "private.txt", "--pin", invalid, "--pin", "src/quota.py"],
+            &[
+                "--pin",
+                "private.txt",
+                "--pin",
+                invalid,
+                "--pin",
+                "src/quota.py",
+            ],
             2,
         );
         let error = refused["error"].as_str().unwrap();
-        assert!(error.contains("keep checker pins separate from worker files"), "{error}");
+        assert!(
+            error.contains("keep checker pins separate from worker files"),
+            "{error}"
+        );
         for pin in ["private.txt", "src/quota.py"] {
             assert_eq!(error.matches(pin).count(), 1, "{invalid}: {error}");
         }
