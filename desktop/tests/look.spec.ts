@@ -82,6 +82,35 @@ test('who works is a bead on the loop, who could stands beside it, and both lead
   await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
 })
 
+test('the loop keeps the tool marks when agents start, even when their models differ',async({page})=>{
+  const {snapshot:s}=await boot(page,s=>{
+    s.workers.claude=agent('claude',{provider:'claude',model:'Opus 5.6',uses:{words:'Opus 5.6 high',name:'Opus 5.6',effort:'high',mark:'claude',exact:true,fast:false,from:{model:'tool'}}})
+    s.workers.codex=agent('codex',{provider:'codex',model:'GPT-6.3-Astra',uses:{words:'GPT-6.3-Astra extra high',name:'GPT-6.3-Astra',effort:'xhigh',mark:'openai',exact:true,fast:false,from:{model:'tool'}}})
+    s.accounts=[
+      {id:'claude',name:'Claude subscription',kind:'Subscription',mark:'claude-code',state:'ready',groups:[],workers:['claude'],limits:[]},
+      {id:'codex',name:'Codex subscription',kind:'Subscription',mark:'codex',state:'ready',groups:[],workers:['codex'],limits:[]},
+    ]
+    s.queue.jobs=[]
+  })
+  const marks=(buttons:ReturnType<typeof beads>)=>buttons.locator('img[data-brand]')
+  await expect(marks(beside(page).and(page.getByRole('button',{name:/^Claude subscription/})))).toHaveAttribute('data-brand','claude-code')
+  await expect(marks(beside(page).and(page.getByRole('button',{name:/^Codex subscription/})))).toHaveAttribute('data-brand','codex')
+  const next=async(all:Job[])=>{s.queue.jobs=all;await page.getByRole('button',{name:'Refresh usage and probes'}).click()}
+  await next([job('first','claude'),job('second','codex')])
+  await expect(marks(beads(page))).toHaveCount(2)
+  await expect(marks(beads(page).and(page.getByRole('button',{name:'Claude Code (Opus 5.6 high), first. Show its steps',exact:true})))).toHaveAttribute('data-brand','claude-code')
+  await expect(marks(beads(page).and(page.getByRole('button',{name:'Codex (GPT-6.3-Astra extra high), second. Show its steps',exact:true})))).toHaveAttribute('data-brand','codex')
+  await next(Array.from({length:12},(_,i)=>job('job-'+i,i%2?'codex':'claude')))
+  await expect(beads(page)).toHaveText(['6','6'])
+  await expect(marks(beads(page).and(page.getByRole('button',{name:'Claude Code (Opus 5.6 high): 6 jobs. Show them in Live',exact:true})))).toHaveAttribute('data-brand','claude-code')
+  await expect(marks(beads(page).and(page.getByRole('button',{name:'Codex (GPT-6.3-Astra extra high): 6 jobs. Show them in Live',exact:true})))).toHaveAttribute('data-brand','codex')
+  // Even without a bound account the idle ring names the same tool and model.
+  s.accounts=[]
+  await next([])
+  await expect(marks(beside(page).and(page.getByRole('button',{name:/^Claude Code \(Opus 5\.6 high\), /})))).toHaveAttribute('data-brand','claude-code')
+  await expect(marks(beside(page).and(page.getByRole('button',{name:/^Codex \(GPT-6\.3-Astra extra high\), /})))).toHaveAttribute('data-brand','codex')
+})
+
 test('the rings name the accounts, what is left and when it resets',async({page})=>{
   await page.clock.setFixedTime(now*1000)
   await boot(page,s=>{
@@ -135,12 +164,16 @@ test('reported persistent work stays in evidence, not the live work loop',async(
   await expect(page.locator('.bead.free')).toHaveCount(1)
   await expect.poll(()=>moves(page)).toBe(false)
   // A real queue-backed call, not a configured persistent account, still gets a bead.
-  snapshot.workers={'chatgpt-dot':agent('chatgpt-dot')}
-  snapshot.queue.jobs=[job('actual-dot-call','chatgpt-dot')]
+  snapshot.workers=Object.fromEntries(['chatgpt-dot','claude-duet','instinct'].map(id=>[id,agent(id,{provider:id,uses:{words:'Model',name:'Model',mark:'openai',exact:true,fast:false,from:{model:'tool'}}})]))
+  snapshot.queue.jobs=['chatgpt-dot','claude-duet','instinct'].map(id=>job('actual-'+id+'-call',id))
   snapshot.queue.consumer_active=true
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
-  await expect(beads(page)).toHaveCount(1)
-  await expect(beads(page)).toHaveAttribute('title',/actual-dot-call/)
+  await expect(beads(page)).toHaveCount(3)
+  for(const [id,name] of [['chatgpt-dot','OpenAI Dot'],['claude-duet','Claude Duet'],['instinct','Instinct']]){
+    const bead=beads(page).and(page.locator('[title$="actual-'+id+'-call"]'))
+    await expect(bead).toHaveAccessibleName(name+' (Model), actual-'+id+'-call. Show its steps')
+    await expect(bead.locator('img')).toHaveAttribute('data-brand',id)
+  }
   await expect(evidence).toContainText('Claude Duet')
 })
 
