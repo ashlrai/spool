@@ -555,23 +555,27 @@ def inventory(refresh):
     sources = {}
     jobs = {
         ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
-        ("node_sdks",): background(lambda: {"node_sdks": node_sdks(path)}),
     }
-    for cli, keys in (
-        ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
-        ("claude", ("claude_plugins",)),
-    ):
-        try:
-            binary = executable(cli, path)
-        except Exception:
-            for key in keys:
-                sources[key] = source("failed")
-            continue
-        if refresh and binary:
-            jobs[keys] = background(scan, cli, binary, keys, deadline, path)
-        else:
-            for key in keys:
-                sources[key] = source("offline" if binary else "missing")
+    if path is None:
+        for key in ("node_sdks", "codex_apps", "codex_plugins", "codex_mcp", "claude_plugins"):
+            sources[key] = source("failed")
+    else:
+        jobs[("node_sdks",)] = background(lambda: {"node_sdks": node_sdks(path)})
+        for cli, keys in (
+            ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
+            ("claude", ("claude_plugins",)),
+        ):
+            try:
+                binary = executable(cli, path)
+            except Exception:
+                for key in keys:
+                    sources[key] = source("failed")
+                continue
+            if refresh and binary:
+                jobs[keys] = background(scan, cli, binary, keys, deadline, path)
+            else:
+                for key in keys:
+                    sources[key] = source("offline" if binary else "missing")
 
     wait(jobs.values(), timeout=max(0, deadline - time.monotonic()) + 2)
     for keys, job in jobs.items():

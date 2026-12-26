@@ -1152,6 +1152,20 @@ class Integrations(unittest.TestCase):
         for key in ("codex_apps", "codex_plugins", "codex_mcp", "claude_plugins"):
             self.assertEqual(result["sources"][key], scan.source("failed"))
 
+    def test_unusable_search_path_is_not_rechecked_for_each_tool(self):
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            patch("integrations.os.defpath", os.pathsep.join(["", ".", "bin"])),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.search_path", wraps=scan.search_path) as resolve,
+            patch("integrations.executable", side_effect=AssertionError) as lookup,
+        ):
+            result = scan.inventory(False)
+        self.assertEqual(resolve.call_count, 1)
+        lookup.assert_not_called()
+        for key in ("node_sdks", "codex_apps", "codex_plugins", "codex_mcp", "claude_plugins"):
+            self.assertEqual(result["sources"][key], scan.source("failed"))
+
     def test_inventory_filters_the_path_once_for_all_tool_lookups(self):
         fixed = os.path.abspath(os.sep)
         entries = [fixed, ".", "bin", ""]
