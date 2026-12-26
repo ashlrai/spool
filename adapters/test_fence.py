@@ -753,6 +753,7 @@ class CommandTests(unittest.TestCase):
         with patch("os.read", return_value=chunk):
             self.assertIs(call.read(), chunk)
         self.assertLessEqual(copied[0], fence.KEPT)
+        self.assertEqual(sum(len(part) for part, _ in call.kept), fence.KEPT)
 
         copied[0] = 0
         chunks = [Counted(1000) for _ in range(10)]

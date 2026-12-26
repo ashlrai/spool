@@ -268,6 +268,11 @@ class Call:
         said = os.read(self.output, 1 << 16)
         if said:
             self.size += len(said)
+            if len(said) >= KEPT:
+                self.kept.clear()
+                self.kept.append((said[-KEPT:], 0))
+                self.length = KEPT
+                return said
             self.kept.append((said, 0))
             self.length += len(said)
             while self.length > KEPT:
