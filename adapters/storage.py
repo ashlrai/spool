@@ -705,7 +705,8 @@ class Storage:
             os.chdir(parent)
             if os.path.realpath(parent) != parent or key(os.stat(parent)) != key(os.stat(".")):
                 return 0
-            if key(os.lstat(name)) != row.key:
+            info = os.lstat(name)
+            if key(info) != row.key or info.st_ctime > was[1]:
                 return 0
             for lock in row.locks:
                 held.append(hold(name + lock, name))

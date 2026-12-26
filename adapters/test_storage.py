@@ -1026,6 +1026,17 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((folder / "debug/deps/libapp.rlib").exists())
         self.assertTrue((folder / "debug/deps/new.rlib").exists())
 
+    @unittest.skipUnless(POSIX, "file change times")
+    def test_a_rewritten_leftover_with_its_old_modification_time_stays(self):
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        told, row = self.seen(image, "leftovers")
+        before = image.stat()
+        time.sleep(0.02)
+        image.write_bytes(b"new data")
+        os.utime(image, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(told.remove(row), 0)
+        self.assertEqual(image.read_bytes(), b"new data")
+
     def test_a_new_file_created_in_the_middle_is_not_overwritten(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         told, row = self.seen(image, "leftovers")
