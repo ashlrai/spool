@@ -67,12 +67,17 @@ def codex_thread(path):
     return path.with_name(path.name + ".thread")
 
 
-def codex_read(path):
+def codex_stat(path):
     checked = path.lstat()
     if stat.S_ISLNK(checked.st_mode):
         raise OSError("The file is a symbolic link.")
     if not stat.S_ISREG(checked.st_mode):
         raise OSError("The file is not a regular file.")
+    return checked
+
+
+def codex_read(path):
+    checked = codex_stat(path)
     file = path.open("rb")
     opened = os.fstat(file.fileno())
     if (checked.st_dev, checked.st_ino) != (opened.st_dev, opened.st_ino):
@@ -251,7 +256,7 @@ def codex_look(args, job):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
-    size = path.stat().st_size
+    size = codex_stat(path).st_size
     if size == seen:
         return dict(state="working")
     if seen is None or seen > size:

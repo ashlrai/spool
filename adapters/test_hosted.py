@@ -532,6 +532,18 @@ class CodexTests(unittest.TestCase):
         with self.assertRaises(OSError):
             hosted.codex_start(args, self.job)
 
+    def test_codex_look_does_not_follow_a_symlinked_log(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        other = self.root / "other-job"
+        other.write_text('{"type": "turn.started"}\n')
+        path.write_text('{"type": "turn.started"}\n')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        path.unlink()
+        path.symlink_to(other)
+        with self.assertRaisesRegex(OSError, "symbolic link"):
+            hosted.codex_look(None, self.job)
+
     def test_codex_read_checks_file_metadata_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
