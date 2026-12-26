@@ -178,8 +178,10 @@ def opened():
 
 def open_on_mac():
     argv = ["/usr/sbin/lsof", "-n", "-P", "-w", "-F", "Di", "-u", str(USER)]
-    out = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         timeout=60).stdout
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=60)
+    result.check_returncode()
+    out = result.stdout
     pid = disk = None
     for line in out.decode("ascii", "replace").splitlines():
         if line.startswith("p"):

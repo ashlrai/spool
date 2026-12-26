@@ -1036,6 +1036,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(scanned), 0)
         self.assertTrue((folder / "report.txt").exists())
 
+    def test_a_failed_lsof_with_a_partial_list_is_treated_as_unknown(self):
+        disk, inode = storage.key(os.stat("."))
+        output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\n".encode()
+        run = storage.subprocess.CompletedProcess([], 1, stdout=output)
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                patch.object(storage.subprocess, "run", return_value=run):
+            self.assertIsNone(self.opened())
+
     def test_malformed_lsof_output_is_treated_as_unknown(self):
         for output in (b"\n", b"p1\nDnothex\ni2\n"):
             run = storage.subprocess.CompletedProcess([], 0, stdout=output)
