@@ -40,6 +40,10 @@ SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama(?:_l
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
 
 
+class ExplainedError(ValueError):
+    pass
+
+
 def optional(fn, *args):
     try:
         return fn(*args)
@@ -726,7 +730,7 @@ def sample(machine):
     if missing:
         print(f"Compute sampling could not read {' or '.join(missing)}. "
               "Check that system counters are readable (such as /proc on Linux) and try again.", file=sys.stderr)
-        raise ValueError
+        raise ExplainedError
     memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
     if memory.get("memory_pressure") == "unknown":
@@ -775,7 +779,7 @@ def collect(disk_only=False):
         # The fixed reply looks like a failed reading, which invites a retry.
         print(f"Compute sampling does not support the {sys.platform} system. "
               "Retrying will not help. Use a macOS, Linux or Windows computer.", file=sys.stderr)
-        raise OSError
+        raise ExplainedError
     try:
         return disk_fields(machine) if disk_only else sample(machine)
     finally:
@@ -806,13 +810,14 @@ def main(argv=()):
         elif argv:
             print("Compute sampling does not understand its arguments. "
                   "Run it with no arguments, or with --disk-only for only disk data.", file=sys.stderr)
-            raise ValueError
+            raise ExplainedError
         else:
             report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
         status = 0
-    except Exception:
-        print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
+    except Exception as error:
+        if not isinstance(error, ExplainedError):
+            print("Compute sampling failed. Check that system counters are readable and try again.", file=sys.stderr)
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
         print(payload)
