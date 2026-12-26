@@ -2048,6 +2048,20 @@ class VisibleTests(unittest.TestCase):
                 visible.capture_dashboard("chrome", "openai", account)
         self.spawn.assert_not_called()
 
+    def test_account_name_length_is_checked_before_whitespace_is_collapsed(self):
+        rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        account = "x" * 64 + "  " + "y" * 63
+        self.assertEqual(len(account), 129)
+        with self.assertRaisesRegex(
+                ValueError,
+                "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"):
+            visible.capture_dashboard("chrome", "openai", account)
+        self.spawn.assert_not_called()
+        normalized = "x" * 64 + " " + "y" * 63
+        self.assertEqual(len(normalized), 128)
+        self.assertEqual(visible.capture_dashboard("chrome", "openai", normalized), rows)
+
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
