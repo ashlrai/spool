@@ -323,6 +323,7 @@ thread_local! {
     static RECEIPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_DIR_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RECEIPT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECEIPT_DIGIT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SWIFT_CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static META_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -802,9 +803,13 @@ fn prune(dir: &Path, at: u64) {
             .is_some_and(|digits| {
                 !digits.is_empty()
                     && (digits.len() == 1 || !digits.starts_with('0'))
-                    && digits.bytes().all(|b| b.is_ascii_digit())
                     && (digits.len() < cutoff.len()
                         || (digits.len() == cutoff.len() && digits <= cutoff.as_str()))
+                    && digits.bytes().all(|b| {
+                        #[cfg(test)]
+                        RECEIPT_DIGIT_CHECKS.with(|count| count.set(count.get() + 1));
+                        b.is_ascii_digit()
+                    })
             })
         {
             continue;
