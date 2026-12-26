@@ -656,6 +656,10 @@ impl Options {
                 unpinned.insert(arg.clone());
             } else if path.is_dir() && !path.starts_with(&root) {
                 anyhow::bail!("keep verifier directories inside the repair root: {arg:?}");
+            } else if path.is_dir()
+                && !files.iter().any(|file| root.join(file).starts_with(&path))
+            {
+                anyhow::bail!("verifier directory {arg:?} has no worker files; list the needed files with --write or --context");
             } else if let Ok(rel) = path.strip_prefix(&root)
                 && (Path::new(arg.as_str()).is_absolute() || root.join(arg.as_str()) != path)
                 && files.iter().any(|file| Path::new(file).starts_with(rel))
