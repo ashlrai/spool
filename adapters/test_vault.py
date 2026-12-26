@@ -119,9 +119,9 @@ class Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path == "/parts":
+        if self.path in ("/parts", "/parts-as-whole"):
             data = f"--b\r\nContent-Range: bytes 4-{len(SECRET) - 1}/{len(SECRET)}\r\n\r\n{SECRET[4:]}\r\n--b--\r\n".encode()
-            self.send_response(206)
+            self.send_response(206 if self.path == "/parts" else 200)
             self.send_header("Content-Type", "multipart/byteranges; boundary=b")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -842,6 +842,12 @@ class VaultTests(unittest.TestCase):
 
     def test_a_multipart_206_answer_without_content_range_is_refused(self):
         reply = self.ask(f"/{self.host}/parts", Authorization=TICKET)
+        body = reply.read()
+        self.assertEqual((reply.status, b"part" in body), (502, True))
+        self.assertNotIn(SECRET[4:].encode(), body)
+
+    def test_multipart_byte_ranges_sent_as_a_whole_answer_are_refused(self):
+        reply = self.ask(f"/{self.host}/parts-as-whole", Authorization=TICKET)
         body = reply.read()
         self.assertEqual((reply.status, b"part" in body), (502, True))
         self.assertNotIn(SECRET[4:].encode(), body)

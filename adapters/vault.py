@@ -507,7 +507,11 @@ class Door(BaseHTTPRequestHandler):
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen; configure the service to send an uncompressed answer")
         # A part of an answer can start in the middle of a key.
-        if not empty and (answer.status == 206 or answer.getheader("Content-Range")):
+        if not empty and (
+            answer.status == 206
+            or answer.getheader("Content-Range")
+            or answer.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "multipart/byteranges"
+        ):
             raise Refused(502, "the service sent a part of an answer, where a key could not be seen; configure the service to send the whole answer")
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         stream = not empty and self.request_version != "HTTP/1.0"
