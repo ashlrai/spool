@@ -1024,6 +1024,21 @@ fn demo_with_a_current_dir_output_path_skips_the_offline_worker() {
 }
 
 #[test]
+fn alias_prompts_explain_why_the_shared_limit_counts_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "alias-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("A inherits the shared limit and names it again."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Each call spends shared units only once."),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn deadline_tie_prompts_state_the_cost_inequality() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "tie-1"], 0);
