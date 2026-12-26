@@ -1442,7 +1442,11 @@ fn cause(status: &ExitStatus, told: &Value, said: &str) -> Option<String> {
     (!status.success()).then(|| {
         let text = told["error"]
             .as_str()
-            .or_else(|| (!said.is_empty() && status.code().is_some()).then_some(said));
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                (!told.is_object() && !said.is_empty() && status.code().is_some())
+                    .then_some(said)
+            });
         text.map_or_else(
             || status.to_string(),
             |text| text.chars().take(500).collect(),

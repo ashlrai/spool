@@ -1887,6 +1887,29 @@ fn starting_and_stopping_many_commands_batches_record_writes() {
 }
 
 #[test]
+fn upkeep_reports_its_exit_status_when_the_json_error_is_empty() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    let broken = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" upkeep "*) printf '%s\n' '{"error":""}'; exit 1;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("broken");
+    executable(&new, broken);
+    fs::rename(new, place.program()).unwrap();
+    let before = place.events("upkeep").len();
+    place.until("two more upkeeps", || {
+        place.events("upkeep").len() >= before + 2
+    });
+    let last = place.events("upkeep").pop().unwrap();
+    assert!(says(&last, "error", "exit status"), "{last}");
+    place.end();
+}
+
+#[test]
 fn upkeep_logs_stdout_errors_when_stderr_is_empty() {
     let place = Place::new();
     place.start("queue work --live --for-seconds 1");
