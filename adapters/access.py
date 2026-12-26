@@ -97,7 +97,10 @@ _join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
 
 
 def join_search_path(search):
-    return _join_search_path(tuple(search))
+    search = tuple(search)
+    # A resolved directory name must not introduce another PATH entry.
+    require(all(os.pathsep not in str(folder) for folder in search))
+    return _join_search_path(search)
 
 
 def executable(name):

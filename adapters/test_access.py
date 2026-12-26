@@ -650,6 +650,13 @@ class Readiness(unittest.TestCase):
                 access.environment(self.root, False)
         self.assertEqual(len(joins), 1)
 
+    def test_path_separator_in_a_directory_cannot_add_a_search_folder(self):
+        folder = self.root / ("trusted" + os.pathsep + ".")
+        with patch.object(access, "SEARCH", (folder,)):
+            for status in (False, True):
+                with self.assertRaises(access.Unavailable):
+                    access.environment(self.root, status)
+
     def test_join_search_path_preserves_iterator_entries(self):
         search = (self.root / "first", self.root / "second")
         expected = os.pathsep.join(map(str, search))
