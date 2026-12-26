@@ -336,6 +336,12 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, "--summary", reason="not valid JSON")
                 self.invoke(bad, "--fetch", reason="not valid JSON")
 
+    def test_non_json_error_says_what_to_do_next(self):
+        for bad in (b"{", b"\xff"):
+            with self.subTest(bad=bad):
+                self.invoke(bad, reason="--fetch")
+                self.invoke(bad, "--fetch", reason="--fetch")
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (
