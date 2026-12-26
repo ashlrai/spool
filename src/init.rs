@@ -110,11 +110,11 @@ path = "slots.py"
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_size < len(expected):
+    if not stat.S_ISREG(info.st_mode) or not len(expected) <= info.st_size <= len(expected) + 1:
         raise SystemExit(1)
     with os.fdopen(os.open(path, flags), "rb") as file:
         info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > len(expected) + 1:
+        if not stat.S_ISREG(info.st_mode) or not len(expected) <= info.st_size <= len(expected) + 1:
             raise SystemExit(1)
         actual = file.read(len(expected) + 2)
 except OSError as error:

@@ -1349,6 +1349,44 @@ fn starter_check_does_not_read_an_oversized_file() {
 }
 
 #[test]
+fn starter_check_does_not_open_an_oversized_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    fs::write(kit.join("slots.py"), vec![b'x'; 4096]).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "original = os.open\n",
+        "opens = []\n",
+        "def counted(path, *args, **kwargs):\n",
+        "    opens.append(path)\n",
+        "    return original(path, *args, **kwargs)\n",
+        "os.open = counted\n",
+        "try:\n",
+        "    exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+        "except SystemExit as e:\n",
+        "    print(e.code, len(opens))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            probe,
+            verify.last().unwrap().as_str().unwrap(),
+        ])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "1 0");
+}
+
+#[test]
 fn missing_peer_assignment_names_the_bad_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
