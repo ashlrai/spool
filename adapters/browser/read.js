@@ -261,7 +261,7 @@ function readDashboard(source, account, labels, offers) {
       ["Name", "Remaining balance", null, "Expires on", "Date granted"];
     const tables = [];
     for (const table of document.querySelectorAll("table")) {
-      if (!rendered(table) || table.matches(modal) ||
+      if (!rendered(table) || table.matches(modal + ',[role="textbox"],[role="progressbar"]') ||
           table.parentElement?.closest(unsafe + "," + modal) ||
           table.tHead?.rows.length !== 1) continue;
       const cells = [...table.tHead.rows[0].cells];

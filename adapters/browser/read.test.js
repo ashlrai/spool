@@ -1155,3 +1155,14 @@ test("Claude usage measures only dialogs that contain a Usage heading", () => {
   assert.deepEqual(run("claude", [...unrelated, count(panel())]), [week]);
   assert.equal(measures, 1);
 });
+
+test("reject grant tables marked as text boxes or progress bars", () => {
+  for (const role of ["textbox", "progressbar"]) {
+    const fake = table();
+    fake.attrs.role = role;
+    assert.equal(run("openai", [button(), fake]), null);
+    const anthropic = table([promo], true);
+    anthropic.attrs.role = role;
+    assert.equal(run("anthropic", [button(), anthropic], { labels: [] }), null);
+  }
+});
