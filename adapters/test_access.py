@@ -320,6 +320,10 @@ class Readiness(unittest.TestCase):
         text = "Usage: codex [OPTIONS]\nCommands:\n  other  Other command\n  Examples:\n  login  Example only"
         self.assertFalse(access.advertised(text, "codex", "login"))
 
+    def test_command_description_ending_in_colon_does_not_end_section(self):
+        text = "Usage: codex [OPTIONS]\nCommands:\n  other Details:\n  login  Sign in"
+        self.assertTrue(access.advertised(text, "codex", "login"))
+
     def test_advertised_matches_command_names_literally(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
