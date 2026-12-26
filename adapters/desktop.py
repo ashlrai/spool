@@ -149,7 +149,7 @@ def read_rows():
                     "No display reading. desktop.swift printed more than 512 bytes. "
                     "Restore the original file or use an offline mode listed in --help."
                 )
-            code = child.wait(timeout=15)
+            code = child.wait(timeout=max(0, deadline - time.monotonic()))
         except BaseException:
             stop()
             raise

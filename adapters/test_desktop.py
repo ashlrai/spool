@@ -93,6 +93,7 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.mock("desktop.sys.platform", "darwin")
         self.mock("desktop.time.time", return_value=NOW)
+        self.monotonic = self.mock("desktop.time.monotonic", return_value=0)
         self.tools = self.mock("subprocess.run")
         self.launch = self.mock("subprocess.Popen")
         self.child = self.launch.return_value.__enter__.return_value
@@ -401,6 +402,12 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("xcode-select --install", err.getvalue())
             self.assertNotIn("panel", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
+
+    def test_reader_wait_uses_time_left_in_deadline(self):
+        self.monotonic.side_effect = [0, 0, 14, 14]
+        self.read.side_effect = [json.dumps([WEEK]).encode(), b""]
+        self.assertEqual(desktop.read_rows(), [WEEK])
+        self.child.wait.assert_called_with(timeout=1)
 
     def test_reader_timeout_is_named(self):
         self.child.wait.return_value = 1
