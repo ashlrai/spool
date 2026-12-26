@@ -386,6 +386,25 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("\n".join(lines)), "max")
         self.assertEqual(produced, 2)
 
+    def test_plan_skips_matches_for_status_words_inside_unrelated_lines(self):
+        produced = 0
+        real_finditer = devin.re.finditer
+
+        def finditer(*args, **kwargs):
+            nonlocal produced
+            for match in real_finditer(*args, **kwargs):
+                produced += 1
+                yield match
+
+        lines = ["Workspace: plan signed in logged in"] * 100
+        with patch.object(devin.re, "finditer", side_effect=finditer):
+            self.assertEqual(devin.parse_plan("\n".join([*lines, "Logged in", "Plan: Max"])), "max")
+        self.assertEqual(produced, 2)
+        self.assertEqual(
+            devin.parse_plan("Logged in\nPlan: Max\nWorkspace: authentication failed"),
+            "unknown",
+        )
+
     def test_project_skips_name_regex_for_oversize_family_labels(self):
         calls = 0
         real = devin.NAME

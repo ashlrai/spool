@@ -32,7 +32,7 @@ DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 CONTROL = re.compile(r"[\x1b\x9b\x9d\x90\x98\x9e\x9f]")
 STATUS_LINE = re.compile(
-    r"(?:\A|(?<=[\r\n]))[^\r\n]*(?:plan|signed in|logged in)[^\r\n]*",
+    r"(?:\A|(?<=[\r\n]))[ \t✓✔]*(?:plan|(?:status:[ \t✓✔]*)?(?:signed|logged) in)[^\r\n]*",
     re.I,
 )
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
