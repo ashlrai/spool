@@ -2651,6 +2651,18 @@ print(json.dumps(%r))
                          "No observation. Writing to standard output failed.")
         opened.assert_not_called()
 
+    def test_emit_keeps_the_exit_code_when_both_text_streams_are_closed(self):
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        stdout.close()
+        stderr.close()
+        with _DIRECT, patch.object(sys, "stdout", stdout), patch.object(
+            sys, "stderr", stderr
+        ):
+            with self.assertRaises(SystemExit) as stopped:
+                usage.emit("{}", 75)
+        self.assertEqual(stopped.exception.code, 75)
+
     def test_emit_keeps_the_exit_code_when_error_output_is_closed(self):
         with tempfile.TemporaryFile() as stream:
             stdout = Mock()
