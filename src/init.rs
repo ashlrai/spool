@@ -109,7 +109,8 @@ expected = b"def free_slots(total, busy):\n    return max(0, total - busy)"
 path = "slots.py"
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
-    if not stat.S_ISREG(os.lstat(path).st_mode):
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size < len(expected):
         raise SystemExit(1)
     with os.fdopen(os.open(path, flags), "rb") as file:
         info = os.fstat(file.fileno())
