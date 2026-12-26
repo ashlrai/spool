@@ -500,6 +500,11 @@ class ChatTests(unittest.TestCase):
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"
         self.assertEqual(box.parse(self.html(box, page))["text"], "status\n\ndone")
 
+    def test_html_mail_keeps_head_templates_hidden(self):
+        box = chat.Email(EMAIL)
+        page = "<head><template><div>stop</div></template><body><p>status</p></body>"
+        self.assertEqual(box.parse(self.html(box, page))["text"], "status")
+
     def test_a_self_closed_quote_does_not_reveal_its_contents(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><blockquote/>stop</blockquote>"
