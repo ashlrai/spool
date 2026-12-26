@@ -1750,6 +1750,21 @@ fn status_names_the_record_when_a_link_points_to_itself() {
 }
 
 #[test]
+fn status_gives_the_whole_line_to_start_a_command_the_system_forgot() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let record = json!({"version":1,"commands":{
+        "nights":{"args":["queue","work","--live"],"seconds":600,
+            "folder":place.pool(),"pool":place.at("pool.json")}
+    }});
+    fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
+
+    let status = place.status();
+    let line = ": spool service start --name nights queue work --live --for-seconds 600";
+    assert!(says(&status, "summary", line), "{status}");
+}
+
+#[test]
 fn status_says_why_an_unreadable_record_could_not_be_read() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();

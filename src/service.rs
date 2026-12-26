@@ -256,6 +256,18 @@ impl Kept {
         })
     }
 
+    /// The line that keeps it going as it was, under the same name.
+    fn retry(&self, name: &str) -> String {
+        let args = with_time(&self.order.args, self.order.seconds);
+        let args: Vec<_> = args.iter().map(|arg| quote(arg)).collect();
+        format!(
+            "spool {}service start --name {} {}",
+            self.pool_flag(),
+            quote(name),
+            args.join(" ")
+        )
+    }
+
     /// The same for a person, beside its name.
     fn text(&self, name: &str, wide: usize, alive: bool) -> String {
         let ago = |at: Option<u64>| countdown(now().saturating_sub(at.unwrap_or(0)).max(1));
@@ -283,16 +295,7 @@ impl Kept {
             lines.push(format!("Last run ended: {ended}"));
         }
         if self.status(alive) == "failed" {
-            let pool = self.pool_flag();
-            let args: Vec<_> = with_time(&self.order.args, self.order.seconds)
-                .iter()
-                .map(|arg| quote(arg))
-                .collect();
-            lines.push(format!(
-                "To try now: spool {pool}service start --name {} {}",
-                quote(name),
-                args.join(" ")
-            ));
+            lines.push(format!("To try now: {}", self.retry(name)));
         }
         if let Some(error) = self.failure() {
             let before = self
@@ -614,11 +617,15 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
                 "Nothing is kept going. To begin: spool {pool}service start queue work --all-in --live --learn"
             ),
             None => "Nothing starts again.".into(),
-            Some(_) if !known => format!(
-                "The system does not know about this. Give a line from above to spool {pool}service start."
+            Some((name, kept)) if !known => format!(
+                "The system does not know about this. To set it up again, run in {}: {}",
+                quote(&kept.order.folder.to_string_lossy()),
+                kept.retry(name)
             ),
-            Some(_) if !alive => format!(
-                "It starts when you sign in. To start now, give a line from above to spool {pool}service start."
+            Some((name, kept)) if !alive => format!(
+                "It starts when you sign in. To start now, run in {}: {}",
+                quote(&kept.order.folder.to_string_lossy()),
+                kept.retry(name)
             ),
             Some(_) => "It also starts when you sign in.".into(),
         }
