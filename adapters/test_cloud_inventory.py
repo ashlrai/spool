@@ -1182,6 +1182,31 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(words, [2])
 
+    def test_long_command_headings_lowercase_only_the_last_word(self):
+        sizes = []
+        heading = "Available " * 32 + "COMMANDS:"
+
+        class Heading(str):
+            def strip(self):
+                return self
+
+            def rsplit(self, *args):
+                return list(map(Heading, super().rsplit(*args)))
+
+            def lower(self):
+                sizes.append(len(self))
+                return super().lower()
+
+        class Text(str):
+            def splitlines(self):
+                return [Heading(line) if line == heading else line
+                        for line in super().splitlines()]
+
+        text = Text("Usage: codex\n" + (heading + "\n  exec  Run\n") * 16)
+        _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(sizes, [len("COMMANDS:")] * 16)
+
     def test_qualified_commands_headings_are_command_tables(self):
         for heading in ("Available Commands:", "Additional Commands:", "Available\tCommands:"):
             _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
