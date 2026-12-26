@@ -721,6 +721,34 @@ class WatchTests(unittest.TestCase):
             ["inspect_failed", "add_failed", "queued"],
         )
 
+    def test_add_retries_hash_the_job_id_once(self):
+        real_run = subprocess.run
+        attempts = []
+
+        def run(argv, **kwargs):
+            if argv[2] == "add":
+                attempts.append(argv[argv.index("--id") + 1])
+                if len(attempts) < 20:
+                    raise BlockingIOError()
+            return real_run(argv, **kwargs)
+
+        ticks = iter(range(20))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                with patch.object(watch.hashlib, "sha256", wraps=watch.hashlib.sha256) as digest:
+                    with self.assertRaises(StopIteration):
+                        watch.main()
+        first, queued = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual((first["event"], queued["event"]), ("add_failed", "queued"))
+        self.assertEqual(attempts, [queued["id"]] * 20)
+        prefix = json.dumps([str(self.mission)]).encode()[:-1] + b","
+        self.assertEqual(
+            sum(bool(call.args) and call.args[0].startswith(prefix) for call in digest.call_args_list),
+            1,
+        )
+
     def test_process_limit_failure_is_explained(self):
         real = subprocess.run
         blocked = iter([True, False, False])

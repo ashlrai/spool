@@ -369,10 +369,13 @@ class Mission:
             self.previous = None
             return "unstable", 1, "input_unstable"
         self.previous = after
-        self.pending = (contents, data)
+        if cached:
+            job = self.pending[2]
+        else:
+            identity = json.dumps([str(self.path), source, pool, definition]).encode()
+            job = "watch-" + hashlib.sha256(identity).hexdigest()
+            self.pending = (contents, data, job)
         # Rust owns the content hashes and checks all three again at publication.
-        identity = json.dumps([str(self.path), source, pool, definition]).encode()
-        job = "watch-" + hashlib.sha256(identity).hexdigest()
         receipt, code, reason = queue(
             "add",
             "--id",
