@@ -2286,6 +2286,37 @@ fn a_failed_software_check_reports_why_it_failed() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_deepwiki_error_is_cleaned_and_cut_before_it_is_shown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Factory::new();
+    let shim = f.root().join("python3");
+    let ask = |raw: &str| {
+        let page = json!({"error": raw}).to_string();
+        let script = format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{page}'\n");
+        fs::write(&shim, script).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["wiki", "owner/repo", "Why?"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let err = ask("bad\u{1b}[31m\u{200b}\u{202e} repository");
+    assert!(err.contains("bad[31m repository"), "{err}");
+    assert!(!err.contains('\u{1b}') && !err.contains('\u{202e}'), "{err}");
+    let err = ask(&"x".repeat(1_000));
+    assert!(err.contains(&"x".repeat(400)), "{err}");
+    assert!(!err.contains(&"x".repeat(401)), "{err}");
+    let err = ask(" \u{200b} ");
+    assert!(err.contains("DeepWiki did not answer"), "{err}");
+}
+
+#[test]
 fn status_keeps_one_summary_per_source() {
     let source = include_str!("../src/news.rs");
     let view = source

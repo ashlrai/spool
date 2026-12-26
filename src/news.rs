@@ -1247,7 +1247,10 @@ pub(crate) fn wiki(repository: &str, question: &str) -> Result<String> {
     ensure!(out.success, "DeepWiki did not answer");
     let said: Value = transport::object(&out.stdout).context("DeepWiki did not answer")?;
     if let Some(error) = said["error"].as_str() {
-        anyhow::bail!("{error}");
+        let error: String = error.chars().filter(|c| !hidden(*c)).take(400).collect();
+        let error = error.trim();
+        let silent = "DeepWiki did not answer";
+        anyhow::bail!("{}", if error.is_empty() { silent } else { error });
     }
     let answer = said["answer"].as_str().context("DeepWiki did not answer")?;
     Ok(answer.into())
