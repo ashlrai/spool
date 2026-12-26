@@ -110,12 +110,12 @@ path = "slots.py"
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
         raise SystemExit(1)
     fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
             raise SystemExit(1)
         actual = os.read(fd, len(expected) + 1)
         while len(actual) < len(expected) and expected.startswith(actual):

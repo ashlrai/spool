@@ -1167,6 +1167,15 @@ fn starter_check_does_not_follow_a_symlinked_slots_file() {
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(1));
+
+    fs::remove_file(kit.join("slots.py")).unwrap();
+    fs::hard_link(&outside, kit.join("slots.py")).unwrap();
+    let status = Command::new(verify[0])
+        .args(&verify[1..])
+        .current_dir(&kit)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
 }
 
 #[test]
