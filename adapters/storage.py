@@ -84,12 +84,6 @@ def ours(info):
     return info.st_uid == USER and not getattr(info, "st_file_attributes", 0) & 0x400
 
 
-def owned(item):
-    with contextlib.suppress(FileNotFoundError):
-        return ours(item.stat(follow_symlinks=False))
-    return False
-
-
 def folders(path):
     """The real folders in a folder that belong to this user. None behind a link."""
     if os.path.realpath(path) != path:
@@ -718,18 +712,20 @@ class Storage:
             with os.scandir(base) as items:
                 for item in items:
                     try:
-                        own = owned(item)
+                        if not ours(item.stat(follow_symlinks=False)):
+                            continue
+                    except FileNotFoundError:
+                        continue
                     except OSError as error:
                         self.complete = False
                         self.refused[item.path] = (
                             f"cannot be read ({error.strerror}), "
                             "check that it is yours and can be read")
                         continue
-                    if (own
-                            and not item.is_symlink()
-                            and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
-                            and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
-                                     and empty(item.path))):
+                    aside = ASIDE.fullmatch(item.name)
+                    if (not item.is_symlink()
+                            and not ((item.name.startswith("spool-") or aside) and noted(item.path))
+                            and not (aside and item.is_dir(follow_symlinks=False) and empty(item.path))):
                         rows.append(Row("leftovers", item.path, quiet=12 * HOUR))
         except OSError as error:
             # What went before this still has to be reported.
