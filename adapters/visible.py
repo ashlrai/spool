@@ -413,8 +413,7 @@ def _read(browser, script, url, limit, *extra):
         result = data[:-1].decode("utf-8")
     except UnicodeDecodeError:
         result = None
-    require(result)
-    require(len(result.encode("utf-16-le")) // 2 <= limit)
+    require(result and len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
 
