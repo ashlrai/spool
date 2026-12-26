@@ -1169,6 +1169,27 @@ test("ignore commands that arrive after the reader times out", async (t) => {
   assert.deepEqual(state, { closed: true });
 });
 
+test("ignore events that arrive after the reader times out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reply;
+  let started = false;
+  let reads = 0;
+  const pending = new Promise((done) => { reply = done; });
+  const state = {};
+  async function* data() {
+    started = true;
+    yield await pending;
+  }
+  const reading = collect(mock([builtin], data(), state), {}, {});
+  while (!started) await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(30000);
+  await assert.rejects(reading, (err) => err.exitCode === 75);
+  reply({ get type() { reads++; return "another"; } });
+  await new Promise((done) => setImmediate(done));
+  assert.equal(reads, 0);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("answering without finishing is not the same as never answering", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const [init, usage] = events();

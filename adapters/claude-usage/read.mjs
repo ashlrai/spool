@@ -318,6 +318,7 @@ export async function collect(query, options, config) {
       }
     })();
     for await (const event of events) {
+      if (closed) return;
       if (showsOnly(event)) {
         if (event.session_id != null) {
           check(typeof event.session_id === "string" && event.session_id.length);
