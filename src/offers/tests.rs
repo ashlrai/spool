@@ -2823,6 +2823,44 @@ fn reserve_explains_when_the_receipt_directory_cannot_be_created() {
 
 #[cfg(unix)]
 #[test]
+fn read_only_offer_checks_do_not_follow_a_linked_state_directory() {
+    let (p, mut ledger, view) = fixture();
+    let offer = decide(&p, &mut ledger, &view, 100, true).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    store::change(outside.path(), |saved| {
+        saved.claude_offer = Some(offer);
+        Ok(())
+    })
+    .unwrap();
+    let state = d.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &state).unwrap();
+
+    let error = run(
+        &p,
+        &state,
+        Options {
+            refresh: false,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn offer_checks_do_not_write_through_a_symlinked_state_directory() {
     let (p, _, mut view) = fixture();
     let d = tempfile::tempdir().unwrap();

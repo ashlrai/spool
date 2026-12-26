@@ -861,6 +861,15 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         !options.redeem_free || (options.refresh && options.all_in),
         "free weekly reset requires a native refresh with --all-in"
     );
+    if !options.refresh && !options.capture
+        && let Some(m) = meta(state)?
+    {
+        ensure!(
+            !m.file_type().is_symlink(),
+            "state path {} is a symbolic link; remove or replace it and retry",
+            state.display()
+        );
+    }
     let supported = account(pool);
     if options.refresh {
         ensure!(supported, "Track the Claude weekly subscription first");
