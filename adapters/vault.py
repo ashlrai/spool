@@ -416,7 +416,7 @@ class Door(BaseHTTPRequestHandler):
                 conn.putheader("Transfer-Encoding", "chunked")
             elif lengths:
                 conn.putheader("Content-Length", str(int(lengths[0])))
-            self.sent = conn.sock is not None
+            self.sent = self.sent or conn.sock is not None
             conn.endheaders()
 
         upstream = self.server.borrow(host)
@@ -428,17 +428,12 @@ class Door(BaseHTTPRequestHandler):
             try:
                 send_head(upstream)
             except (ConnectionError, ssl.SSLEOFError):
-                if not reused and upstream.sock is None:
-                    raise
                 if not reused or self.command not in ("GET", "HEAD", "OPTIONS"):
-                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
+                    raise
                 upstream.close()
                 upstream = connect(host)
                 upstream.connect()
-                try:
-                    send_head(upstream)
-                except (ConnectionError, ssl.SSLEOFError):
-                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
+                send_head(upstream)
             for key in {k["mark"]: k for k in used}.values():
                 try:
                     mark = Path(key["mark"])
@@ -464,11 +459,7 @@ class Door(BaseHTTPRequestHandler):
                 send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 send(b"0\r\n\r\n")
-            try:
-                answer = upstream.getresponse()
-            except (ConnectionError, ssl.SSLEOFError, http.client.HTTPException):
-                # It was reached, so asking again could repeat work.
-                raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
+            answer = upstream.getresponse()
             # A service may quote any key it knows, not only the one it was sent.
             self.back(answer, host, pairs)
             keep = not gone and not answer.will_close and answer.isclosed()
