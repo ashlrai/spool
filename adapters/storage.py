@@ -373,6 +373,8 @@ class Models:
                     name = ":".join(name.rsplit("/", 1))
                     try:
                         layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
+                        if any(type(size) is not int or size < 0 for size in layers.values()):
+                            raise ValueError("invalid layer size")
                         missing = [digest for digest in layers if digest not in owner]
                         more = sum(layers[digest] for digest in missing)
                         row = owner.get(max(layers, key=layers.get))

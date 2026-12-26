@@ -1629,6 +1629,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["refused"], {
             "~/kept": "keeps its models in a way that Spool does not know"})
 
+    def test_invalid_ollama_layer_sizes_hide_no_other_model(self):
+        store = self.home / ".ollama/models"
+        self.pulled(store, "good:latest", ("good", 40_000))
+        for size in (-1, True):
+            with self.subTest(size=size):
+                self.pulled(store, "bad:latest", ("weights", 40_000), ("bad", size))
+                report = self.sweep("--free", 0)
+                self.assertEqual([row["name"] for row in report["models"]], ["good:latest"])
+                self.assertEqual(report["models"][0]["bytes"], 40_000)
+                self.assertEqual(report["refused"], {
+                    "~/.ollama": "keeps its models in a way that Spool does not know"})
+
     def test_an_empty_ollama_store_only_asks_for_tags(self):
         self.given["OLLAMA"] = [[11435, str(self.root / "models")]]
         with patch.object(storage, "ask", return_value=[]) as asked:
