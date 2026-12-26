@@ -235,6 +235,18 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(which.call_count, 1)
         self.assertEqual(normpath.call_count, 1)
 
+    def test_plain_path_entries_skip_path_parsing(self):
+        os.environ["PATH"] = os.pathsep.join(
+            str(self.root / f"bin-{index}") for index in range(100)
+        )
+        with (
+            patch("grok.shutil.which", return_value=None),
+            patch("grok.Path", wraps=Path) as path,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        path.assert_not_called()
+
     def test_equivalent_noncanonical_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join(
             [str(self.root) + os.sep * count for count in range(1, 20)]

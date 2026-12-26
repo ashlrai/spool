@@ -291,7 +291,8 @@ def inventory(usage):
             dict.fromkeys(
                 os.path.normpath(entry)
                 for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-                if os.path.isabs(entry) and os.pardir not in Path(entry).parts
+                if os.path.isabs(entry)
+                and (os.pardir not in entry or os.pardir not in Path(entry).parts)
             )
         )
         name = "grok.exe" if WINDOWS else "grok"
