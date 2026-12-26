@@ -782,9 +782,7 @@ fn prune(dir: &Path, at: u64) {
         {
             continue;
         }
-        if entry.file_type().is_ok_and(|t| t.is_file())
-            && prune_single_link(|| entry.metadata())
-        {
+        if entry.file_type().is_ok_and(|t| t.is_file()) && prune_single_link(|| entry.metadata()) {
             let _ = fs::remove_file(entry.path());
         }
     }
