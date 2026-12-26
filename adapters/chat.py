@@ -762,7 +762,8 @@ class Email:
             if "\r" in line:
                 line = line.replace("\r", "")
             # Mail apps wrap a long "On ... wrote:" onto a second line.
-            intro = line.startswith("On ")
+            stripped = line.lstrip()
+            intro = stripped.startswith("On ")
             if intro:
                 intro = line.rstrip().endswith("wrote:")
                 if not intro and cut < end:
@@ -771,7 +772,6 @@ class Email:
                         more = end
                     intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
             # Outlook and some phones copy the thread unmarked below this line.
-            stripped = line.lstrip()
             copied = stripped.startswith("--") and bool(
                 re.fullmatch(r"-{2,} ?original message ?-{2,}", stripped.rstrip().lower())
             )

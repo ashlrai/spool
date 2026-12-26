@@ -843,6 +843,12 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(chat.Email.fresh(text), "status")
             self.assertEqual(box.parse(self.letter(box, body=text))["text"], "status")
 
+    def test_an_indented_reply_header_ends_new_mail(self):
+        text = "status\n\n  On Mon, Dec 21, 2026 at 9:00 PM Spool <me@x> wrote:\nold instructions"
+        self.assertEqual(chat.Email.fresh(text), "status")
+        box = chat.Email(EMAIL)
+        self.assertEqual(box.parse(self.letter(box, body=text))["text"], "status")
+
     def test_only_the_words_before_a_quote_are_copied(self):
         class Counted(str):
             copies = 0
