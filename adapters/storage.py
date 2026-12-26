@@ -461,7 +461,8 @@ class Models:
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache", {})
-        kept = (cache.get("ssd_cache_dir") if isinstance(cache, dict) else None) or os.path.join(base, "kvcache")
+        kept = cache.get("ssd_cache_dir") if isinstance(cache, dict) else None
+        kept = kept if isinstance(kept, str) and kept else os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 

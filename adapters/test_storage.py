@@ -2008,7 +2008,7 @@ class StorageTests(unittest.TestCase):
         base = self.home / ".omlx"
         self.file(base / "models/own/model.safetensors")
         self.file(base / "kvcache/1")
-        for cache in (None, [], "cache"):
+        for cache in (None, [], "cache", *({"ssd_cache_dir": value} for value in (["cache"], {"path": "cache"}, 1, True))):
             with self.subTest(cache=cache):
                 self.file(base / "settings.json", json.dumps({"cache": cache}).encode())
                 report = self.sweep("--free", 0)
