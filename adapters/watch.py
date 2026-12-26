@@ -338,7 +338,10 @@ class Mission:
             or [digest for _, digest in current] != [digest for _, digest in previous]
         )):
             return "unstable", 1, "input_unstable"
-        if (not app.once and current != previous) or current == self.settled:
+        if (not app.once and (
+            previous is None
+            or [digest for _, digest in current] != [digest for _, digest in previous]
+        )) or current == self.settled:
             return None, 0, None
         if self.pending and self.pending[3] == current:
             contents = self.pending[0]
