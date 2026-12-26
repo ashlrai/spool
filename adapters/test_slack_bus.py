@@ -645,6 +645,21 @@ class SlackTests(unittest.TestCase):
             api.assert_not_called()
         self.assertEqual(scans, [])
 
+    def test_long_surrogate_text_holds_as_invalid_receipt(self):
+        text = "x" * 1024 + chr(0xD800)
+        root = "1700000000.000001"
+        packet = dict(ROUTE, external_id=root, thread=None, text=BODY)
+        row = dict(ts="1700000000.000002", thread_ts=root, text=text)
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(packet, row, True)
+        preview = dict(ROUTE, text=text, expect="2" * 64)
+        local = SimpleNamespace(call=lambda *args, **kwargs: preview)
+        with patch.object(bus, "connected") as connected, patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.publish(local, TOKEN, "issue", preview["expect"], USER)
+            connected.assert_not_called()
+            api.assert_not_called()
+
     def test_plain_text_lengths_do_not_copy_utf8_bytes(self):
         copied = []
 
