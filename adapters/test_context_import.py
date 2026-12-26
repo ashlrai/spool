@@ -435,6 +435,13 @@ class Import(unittest.TestCase):
         self.assertEqual(chosen, ["# Summary ##", ANS])
         self.assertEqual(sub.call_count, 1)
 
+    def test_heading_scan_skips_underline_regex_on_bullet_lists(self):
+        lines = ["# Summary", ANS, *(f"- item {i}" for i in range(200)), "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:-2])
+        self.assertEqual(fullmatch.call_count, 2)
+
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
         link = zipfile.ZipInfo("link.md")
