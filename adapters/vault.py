@@ -506,19 +506,18 @@ class Door(BaseHTTPRequestHandler):
             (answer.reason or "").encode("latin-1", "replace"),
             *(part.encode("latin-1", "replace") for pair in kept for part in pair),
         ]
-        if len(raw) < 2:
-            cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
-        else:
+        boundary = None
+        if len(raw) >= 2:
             joined = b"".join(raw)
             boundary = next(
                 (bytes((n,)) for n in range(256)
                  if n not in joined and all(n not in form and n not in label for form, label in scrub.keys)),
                 None,
             )
-            if boundary is None:
-                cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
-            else:
-                cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
+        if boundary is None:
+            cleaned = [scrub.feed(item, True).decode("latin-1") for item in raw]
+        else:
+            cleaned = [part.decode("latin-1") for part in scrub.feed(boundary.join(raw), True).split(boundary)]
         self.started = True
         self.send_response_only(answer.status, cleaned[0])
         for _, name, value in zip(kept, cleaned[1::2], cleaned[2::2]):
