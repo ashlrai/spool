@@ -1475,6 +1475,20 @@ fn the_log_does_not_write_to_a_pipe() {
 }
 
 #[test]
+fn the_log_does_not_write_to_a_file_others_can_change() {
+    let place = Place::new();
+    fs::create_dir(place.at(".spool")).unwrap();
+    let log = place.at(".spool/service.log");
+    fs::write(&log, "untouched\n").unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o666)).unwrap();
+
+    place.start("usage --watch 60");
+
+    assert_eq!(fs::read_to_string(&log).unwrap(), "untouched\n");
+    place.end();
+}
+
+#[test]
 fn the_log_does_not_write_through_a_hard_link() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
