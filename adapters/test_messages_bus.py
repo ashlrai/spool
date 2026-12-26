@@ -1247,6 +1247,9 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(result["check_local_receipt"])
             self.assertIn("Check the local receipt", result["next"])
             self.assertIn("do not retry the same message", result["next"])
+            self.assertIn("Look in Messages", result["next"])
+            self.assertIn("sent after the claim was written", result["next"])
+            self.assertIn("queue it as a new message only if no such copy is present", result["next"])
             self.assertNotIn("PRIVATE", stdout.getvalue())
 
     def test_uncertain_recovery_names_bus_status_command(self):

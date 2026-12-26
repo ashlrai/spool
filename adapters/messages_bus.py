@@ -228,7 +228,9 @@ def main(argv=None):
             "state": "unavailable", "check_local_receipt": True,
             "next": ("The bridge was interrupted or hit an unexpected local error. "
                      "Check the local receipt with SPOOL --pool POOL bus status before retrying; "
-                     "if no claim was written, run the command again, otherwise do not retry the same message."),
+                     "if no claim was written, run the command again, otherwise do not retry the same message. "
+                     "Look in Messages for a copy of the reviewed text sent after the claim was written; "
+                     "queue it as a new message only if no such copy is present."),
         }
     try:
         print(json.dumps(result), flush=True)
