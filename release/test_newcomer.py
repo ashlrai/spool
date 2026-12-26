@@ -276,6 +276,11 @@ class IssueTests(unittest.TestCase):
     def test_an_escape_with_an_intermediate_byte_leaves_no_text_behind(self):
         self.assertEqual(newcomer.tail("\x1b(B\x1b[mok", 100), "    ok")
 
+    def test_an_unfinished_color_escape_leaves_no_text_behind(self):
+        for escape in ("\x1b[31", "\x9b31"):
+            with self.subTest(escape=escape):
+                self.assertEqual(newcomer.tail("error" + escape, 100), "    error")
+
     def test_only_what_the_workflow_wrote_is_read_and_each_call_is_made(self):
         calls = []
 
