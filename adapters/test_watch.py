@@ -1977,6 +1977,19 @@ class WatchTests(unittest.TestCase):
         with patch.object(watch, "os", fake_os):
             self.assertEqual(watch.open_flags(), 0x8000)
 
+    def test_fingerprint_rejects_new_hardlink_before_reading(self):
+        real_open = os.open
+        collected = bytearray()
+
+        def link_before_open(path, flags):
+            os.link(path, self.root / "linked")
+            return real_open(path, flags)
+
+        with patch.object(watch.os, "open", link_before_open):
+            with self.assertRaises(ValueError):
+                watch.fingerprint(self.source, collected)
+        self.assertEqual(collected, b"")
+
     def test_fingerprint_rejects_premature_eof(self):
         real_fdopen = os.fdopen
 
