@@ -212,6 +212,66 @@ fn standby_retries_a_torn_pool_after_takeover() {
 }
 
 #[test]
+fn standby_resumes_feed_after_the_returning_primary_dies() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b"], 1);
+    d.write(
+        "worker.py",
+        r#"import json, sys, time
+from pathlib import Path
+name, = json.load(sys.stdin)["writable"]
+root = Path(__file__).parent
+with (root / "calls").open("a") as out:
+    print(name, file=out)
+if name == "a":
+    (root / "working").touch()
+    while not (root / "finish").exists():
+        time.sleep(0.05)
+print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
+"#,
+    );
+    let work = |role: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args([
+            "queue",
+            "work",
+            "--coordinator",
+            role,
+            "--for-seconds",
+            "30",
+        ]);
+        cmd
+    };
+    let mut standby = work("standby")
+        .args(["--feed", "one=one", "--interval-seconds", "3600"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|v| d.exists("working") && v["feeds"]["one"]["jobs"] == 1);
+    let mut primary = work("primary").stdout(Stdio::null()).spawn().unwrap();
+    d.wait(|v| {
+        v["stopping"] == true
+            && matches!(
+                v["feeds"]["one"]["status"].as_str(),
+                Some("paused" | "stopped")
+            )
+    });
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    d.wait(|v| v["stopping"] == false);
+    d.write("finish", "");
+    let live = d.wait(|v| v["feeds"]["one"]["jobs"] == 2);
+    assert_eq!(live["consumer_active"], true);
+    d.wait(|v| v["counts"]["verified"] == 2);
+    d.queue(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(d.0.path().join("calls")).unwrap(),
+        "a\nb\n"
+    );
+}
+
+#[test]
 fn all_authority_is_checked_before_any_checker_or_existing_work() {
     let d = Fixture::new();
     d.profile("one", &["a"], 2);

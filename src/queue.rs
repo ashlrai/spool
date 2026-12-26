@@ -543,13 +543,16 @@ impl Queue<'_> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
     /// A new shift can clear the flag while the one before still looks.
-    fn stop_says(&self, what: &str) -> Result<bool> {
+    fn stop_request(&self) -> Result<Option<Value>> {
         let path = self.dir.join("stop");
         match read::<Value>(&path) {
-            Ok(stop) => Ok(stop[what] == true),
-            Err(_) if !path.try_exists()? => Ok(false),
+            Ok(stop) => Ok(Some(stop)),
+            Err(_) if !path.try_exists()? => Ok(None),
             Err(error) => Err(error),
         }
+    }
+    fn stop_says(&self, what: &str) -> Result<bool> {
+        Ok(self.stop_request()?.is_some_and(|stop| stop[what] == true))
     }
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
