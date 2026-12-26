@@ -591,6 +591,8 @@ fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
         }
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
+    } else if p.duet.len() == 2 && !p.duet_valid(e.observed_at) {
+        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
     } else {
         "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
     }
