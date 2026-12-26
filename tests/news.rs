@@ -1631,6 +1631,16 @@ fn an_entry_that_grows_on_its_page_is_kept_unread_once() {
 
 #[cfg(unix)]
 #[test]
+fn unread_entries_survive_when_they_leave_the_page() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v1", "A change."); 65]);
+    serve_changelog(f.root(), &changelog(&[]));
+    assert_eq!(check_news(&f)["unread"], 65);
+    assert_eq!(saved_news(&f)["entries"].as_object().unwrap().len(), 65);
+}
+
+#[cfg(unix)]
+#[test]
 fn entries_that_grew_too_old_do_not_accumulate_on_their_page() {
     let f = Factory::new();
     let names: Vec<_> = (0..66).map(|n| format!("v{n}")).collect();
