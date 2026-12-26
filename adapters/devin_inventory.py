@@ -237,11 +237,7 @@ def inventory(included_only=False):
         )
 
     home = env_path("USERPROFILE", "HOME") if os.name == "nt" else env_path("HOME")
-    entries = [
-        entry
-        for entry in dict.fromkeys(os.getenv("PATH", os.defpath).split(os.pathsep))
-        if entry and "\x00" not in entry and Path(entry).is_absolute()
-    ]
+    entries = os.getenv("PATH", os.defpath).split(os.pathsep)
     env = {"HOME": home, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":
         env.update(USERPROFILE=home, SYSTEMROOT=env_path("SYSTEMROOT"))
@@ -249,7 +245,10 @@ def inventory(included_only=False):
         if os.pathsep not in home:
             entries.append(str(Path(home) / ".local/bin"))
         entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
-    entries = list(dict.fromkeys(entries))
+    entries = [
+        entry for entry in dict.fromkeys(entries)
+        if entry and "\x00" not in entry and Path(entry).is_absolute()
+    ]
     env["PATH"] = path = os.pathsep.join(entries)
     # Absolute candidates prevent Windows which() from searching the current directory.
     if os.name == "nt":
