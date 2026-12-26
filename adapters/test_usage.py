@@ -914,7 +914,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
 
     def test_agy_inventory_reports_a_bucket_error_as_unknown(self):
         data = agy()
-        data["command"]["data"]["groups"][-1]["buckets"][-1]["error"] = PRIVATE
+        bucket = data["command"]["data"]["groups"][-1]["buckets"][-1]
+        bucket["error"] = PRIVATE
+        self.assertEqual(self.inventory(data)[-1]["5h"], {"state": "unknown"})
+        bucket["disabled"] = True
         self.assertEqual(self.inventory(data)[-1]["5h"], {"state": "unknown"})
 
     def test_claude_disabled_window_never_authorizes_work(self):

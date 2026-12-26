@@ -287,10 +287,14 @@ def agy_limits(data, group, *, fetched=False):
 def agy_reading(bucket, disabled, now):
     # Keep display-only partial readings separate from the collector's
     # all-or-nothing mappings. A disabled row can retain a stale fraction.
-    if disabled or bucket.get("disabled") is True:
+    if disabled:
+        return {"state": "disabled"}
+    if "error" in bucket:
+        return {"state": "unknown"}
+    if bucket.get("disabled") is True:
         return {"state": "disabled"}
     try:
-        require("error" not in bucket and bucket.get("disabled", False) is False)
+        require(bucket.get("disabled", False) is False)
         fraction = bucket.get("remaining_fraction")
         bps = remaining_bps(fraction, fraction=True)
         result = {"remaining_bps": bps}
