@@ -1524,7 +1524,7 @@ def report(state, detail, install=None, target=None, since=None):
         "state": state,
         "detail": detail,
     }
-    return {**row, "since": since} if since else row
+    return {**row, "since": since} if since is not None else row
 
 
 def inspect(tool, args, scan):

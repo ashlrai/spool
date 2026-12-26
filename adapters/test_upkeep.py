@@ -881,7 +881,7 @@ class UpkeepTests(unittest.TestCase):
         new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
         said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
         order.write_text(json.dumps(said))
-        os.utime(order, (1000, 1000))
+        os.utime(order, (0, 0))
         sparkle = caches / "com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
         self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261213")
         ready = self.bundle(sparkle / "c/d/Aibo.app", "claude-duet", "1.261220")
@@ -897,7 +897,7 @@ class UpkeepTests(unittest.TestCase):
                 rows = self.cli(*look, *mode)
                 self.assertEqual(rows["grok-bot"], {
                     "manager": "app", "current": "1.14.0", "available": "1.15.0",
-                    "state": "available", "detail": "restart_to_update", "since": 1000})
+                    "state": "available", "detail": "restart_to_update", "since": 0})
                 self.assertEqual((rows["claude-duet"]["available"], rows["claude-duet"]["since"]), ("1.261220", 2000))
             # Once they have ended, their own updaters go to work.
             images = ["/usr/bin/true"]
