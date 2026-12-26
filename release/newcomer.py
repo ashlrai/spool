@@ -425,7 +425,8 @@ def received(folder, errors=None):
                        "Fix the cause above, then run the workflow again.")
             if errors is not None:
                 errors[system] = message
-            print(message.replace("::", ":\u200b:").replace("##[", "##\u200b["))
+            shown = visible(ESCAPES.sub("", message).replace("\r\n", "\n").replace("\r", "\n"))
+            print(shown.replace("::", ":\u200b:").replace("##[", "##\u200b["))
 
 
 def threads(rows, failing):

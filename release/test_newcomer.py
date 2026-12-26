@@ -938,6 +938,21 @@ class IssueTests(unittest.TestCase):
         self.assertIn("Cannot reach GitHub:", message)
         self.assertIn("gh: waiting on rate limit", message)
 
+    def test_result_read_errors_cannot_control_the_log_terminal(self):
+        log = io.StringIO()
+        text = "\x1b]52;c;c2VjcmV0\x07\x1b[31merror\x1b[0m\x08\r:\x1b[0m:error::bad"
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(log):
+            folder = Path(room) / FEDORA
+            folder.mkdir()
+            (folder / "result.json").write_text("{}", encoding="utf-8")
+            with patch.object(Path, "read_text", side_effect=OSError(text)):
+                self.assertEqual(list(newcomer.received(room)), [])
+        out = log.getvalue()
+        self.assertIn("error\n:\u200b:error:\u200b:bad", out)
+        for control in ("\x1b", "\x07", "\x08", "\r", "::"):
+            self.assertNotIn(control, out)
+        self.assertNotIn("c2VjcmV0", out)
+
     def test_result_read_errors_cannot_issue_workflow_commands(self):
         log = io.StringIO()
         with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(log):
