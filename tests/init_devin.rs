@@ -2257,6 +2257,22 @@ fn starter_check_does_not_open_an_oversized_file() {
 }
 
 #[test]
+fn peer_errors_do_not_include_control_characters() {
+    let tmp = tempfile::tempdir().unwrap();
+    for peer in ["bad\nforged", "host@bad\nforged=model", "bad\nforged=model"] {
+        let err = invoke(
+            tmp.path(),
+            &["init", "kit", "--model", "writer", "--peer", peer],
+            2,
+        );
+        let text = err.as_str().unwrap();
+        assert!(text.contains("--peer cannot contain control characters"), "{text}");
+        assert!(!text.contains("forged"), "{text}");
+        assert!(!tmp.path().join("kit").exists());
+    }
+}
+
+#[test]
 fn missing_peer_assignment_names_the_bad_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

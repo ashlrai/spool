@@ -188,6 +188,10 @@ fn parse_peers(specs: &[String]) -> Result<Vec<Peer<'_>>> {
     let mut peers = Vec::new();
     let mut errors = Vec::new();
     for spec in specs {
+        if spec.chars().any(char::is_control) {
+            errors.push("--peer cannot contain control characters".into());
+            continue;
+        }
         let Some((alias, model)) = spec.split_once('=') else {
             errors.push(format!(
                 "missing '=' in {spec}; use --peer ALIAS=MODEL or ALIAS@PORT=MODEL"
