@@ -109,6 +109,7 @@ def executable(name):
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     program = name + (".exe" if WINDOWS else "")
     folded = program.casefold() if entries else None
+    scripts = tuple((name + suffix, os.path.normcase(name + suffix)) for suffix in (".cmd", ".bat")) if WINDOWS else ()
     for parent in SEARCH:
         listed = entries(parent) if entries else None
         present = listed is None or folded in listed
@@ -117,8 +118,8 @@ def executable(name):
             candidate = parent / program
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
-        if WINDOWS and any((listed is None or os.path.normcase(name + suffix) in listed)
-                           and os.path.isfile(parent / (name + suffix)) for suffix in (".cmd", ".bat")):
+        if WINDOWS and any((listed is None or folded_script in listed)
+                           and os.path.isfile(parent / script) for script, folded_script in scripts):
             raise Unavailable()
     return None
 

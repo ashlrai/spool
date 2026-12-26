@@ -672,6 +672,15 @@ class Readiness(unittest.TestCase):
             self.assertIsNone(access.executable(Name("codex")))
         self.assertEqual(len(additions), 1)
 
+    def test_windows_script_names_are_normalized_once_per_search(self):
+        folders = tuple(self.root / f"folder{i}" for i in range(20))
+        with patch.object(access, "WINDOWS", True), \
+                patch.object(access, "SEARCH", folders), \
+                patch.object(access.PATH_LISTINGS, "current", lambda parent: set(), create=True), \
+                patch.object(os.path, "normcase", wraps=os.path.normcase) as normcase:
+            self.assertIsNone(access.executable("codex"))
+        self.assertEqual(normcase.call_count, 2)
+
     def test_executable_skips_path_joins_for_unlisted_folders(self):
         joins = []
 
