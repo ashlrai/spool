@@ -339,7 +339,9 @@ def main(argv):
                     if status is None
                     else "No display reading. desktop.swift beside this adapter is a link, is not "
                     "readable, or others can write or replace it. Restore the original file "
-                    "and run chmod u+r,go-w on it and chmod go-w on its folder."
+                    "and check its ownership and permissions, its folder, and ancestor folders "
+                    "for links or unsafe ownership or permissions. Alternatively, use an "
+                    "offline mode listed in --help."
                 )
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             try:
