@@ -212,13 +212,15 @@ def limits(raw):
         data = DECODER.decode(raw.decode("utf-8"))
     except RecursionError:
         raise QuotaError("The quota response is too deeply nested. " + RETRY_FETCH)
-    require(isinstance(data, dict) and ("code" in data or "success" in data))
+    require(isinstance(data, dict))
     if "code" in data:
         code = data["code"]
         require(type(code) is int)
         refuse(code)
         if code not in (0, 200):
             raise QuotaError(NO_READING)
+    elif "success" not in data:
+        require(False)
     success = data.get("success", True)
     if success is False:
         raise QuotaError(NO_READING)

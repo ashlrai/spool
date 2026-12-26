@@ -1290,6 +1290,25 @@ class GlmTests(unittest.TestCase):
                 self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
         self.assertEqual(decoded.reads, 10)
 
+    def test_envelope_code_membership_is_checked_once_per_observation(self):
+        class CountingDict(dict):
+            def __contains__(self, key):
+                if key == "code":
+                    self.reads += 1
+                return super().__contains__(key)
+
+        decoded = CountingDict(json.loads(json.dumps(envelope(SHORT))))
+        decoded.reads = 0
+
+        class Decoder:
+            def decode(self, _):
+                return decoded
+
+        with patch.object(glm_usage, "DECODER", Decoder()):
+            for _ in range(10):
+                self.assertEqual(glm_usage.limits(b"{}"), [SHORT])
+        self.assertEqual(decoded.reads, 10)
+
     def test_envelope_success_flag_is_read_once_per_observation(self):
         class CountingDict(dict):
             def get(self, key, default=None):
