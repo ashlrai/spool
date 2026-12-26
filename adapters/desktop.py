@@ -347,8 +347,7 @@ def main(argv):
             if argv[3] == "--demo":
                 output = DEMO_JSON.get(plan)
                 if output is None:
-                    output = json.dumps(demo(plan), separators=(",", ":"))
-                    DEMO_JSON[plan] = output
+                    output = DEMO_JSON[plan] = json.dumps(demo(plan), separators=(",", ":"))
             elif argv[3] == "--stdin":
                 import threading
 
