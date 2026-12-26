@@ -1663,7 +1663,9 @@ fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
     );
     let error = bad_root["error"].as_str().unwrap();
     assert!(
-        error.contains("not a directory") && error.contains("private.txt"),
+        error.contains("not a directory")
+            && error.contains("private.txt")
+            && error.contains("correct --root to name a directory"),
         "{error}"
     );
     for flag in ["--write", "--context", "--pin"] {

@@ -125,7 +125,7 @@ impl Options {
         })?;
         ensure!(
             root.is_dir(),
-            "repair root {:?} is not a directory",
+            "repair root {:?} is not a directory; correct --root to name a directory",
             self.root
         );
         ensure!(
