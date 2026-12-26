@@ -1121,7 +1121,7 @@ class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
 
     def setUp(self):
-        self.asked, self.replies = [], []
+        self.asked, self.replies, self.contexts = [], [], []
         self.job = dict(job="offer-main-tree-12", title="tree: Repair it", task="Repair it.", commit="dc" * 20,
                         remote="git@github.com:ashlrai/spool.git", id="devin-1")
         test = self
@@ -1129,6 +1129,7 @@ class ServiceTests(unittest.TestCase):
         class Line:
             def __init__(self, host, **options):
                 test.assertEqual(options["context"].verify_mode, hosted.ssl.CERT_REQUIRED)
+                test.contexts.append(options["context"])
                 self.host = host
 
             def connect(self):
@@ -1301,6 +1302,12 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(200, dict(latestRunId="run-1")), (200, {})]
         self.assertEqual(self.say("grok", "stop")["state"], "stopped")
         self.assertEqual(self.asked[-1], ("POST", f"api.cursor.com/v1/agents/{agent}/runs/run-1/cancel", {}))
+
+    def test_a_grok_look_reuses_one_checked_context(self):
+        self.replies = [(200, dict(latestRunId="run-1")), (200, dict(status="RUNNING"))]
+        self.assertEqual(self.say("grok", "look"), dict(version=1, state="working", pull_request=None))
+        self.assertEqual(len(self.contexts), 2)
+        self.assertIs(self.contexts[0], self.contexts[1])
 
     def test_grok_retries_use_the_same_identity_for_commit_casing(self):
         for commit in ("dc" * 20, "dc" * 32):

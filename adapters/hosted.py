@@ -8,6 +8,7 @@
 session did is looked for in Git, so little is asked here. See docs/hosted.md.
 """
 import argparse
+import functools
 import http.client
 import json
 import os
@@ -38,6 +39,8 @@ if not globals().get("READY"):
     import runpy
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
+trust = functools.cache(trust)
 
 
 class Refused(Exception):
