@@ -158,17 +158,56 @@ fn refresh_host(
     Ok((row, cache_error))
 }
 
+fn marker_started(failed: &Path) -> Result<Option<Option<u64>>> {
+    let meta = match fs::symlink_metadata(failed) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        meta.file_type().is_file() && meta.len() <= 64,
+        "invalid sign-in marker: expected a regular file of at most 64 bytes; remove or replace it"
+    );
+    Ok(Some(
+        fs::read_to_string(failed)
+            .ok()
+            .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok()),
+    ))
+}
+
+fn cleared(path: &Path, failed: &Path, saved: &Access, prior: u64) -> bool {
+    let written_after = || {
+        modified(path)
+            .zip(modified(failed))
+            .is_some_and(|(report, marker)| report > marker)
+    };
+    if prior < u64::MAX {
+        saved.observed_at > prior || (saved.observed_at == prior && written_after())
+    } else {
+        // The unreadable sentinel is above every observation time. The replacement
+        // is the cache file written after that marker.
+        written_after()
+    }
+}
+
 /// From when on a sign-in can end at any moment, by the last report.
 pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Option<u64> {
     let path = Access::path(state, pool, host).ok()?;
     if !fleet::check_dir(&path).ok()? {
         return None;
     }
-    match fs::symlink_metadata(path.with_extension("failed")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return None,
-    }
+    let failed = path.with_extension("failed");
+    let prior = match marker_started(&failed).ok()? {
+        None => None,
+        Some(Some(prior)) => Some(prior),
+        Some(None) => return None,
+    };
     let said = Access::open(&path).ok()??;
+    if let Some(prior) = prior
+        && !cleared(&path, &failed, &said, prior)
+    {
+        return None;
+    }
     said.providers.get(tool)?.ends_at
 }
 
@@ -277,39 +316,27 @@ fn scan_with_hash(
                     return Ok((None, true));
                 }
                 let failed = path.with_extension("failed");
-                let meta = match fs::symlink_metadata(&failed) {
-                    Ok(meta) => meta,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        return Ok((Access::open(&path)?, true));
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                if !meta.file_type().is_file() || meta.len() > 64 {
-                    let error = "invalid sign-in marker: expected a regular file of at most 64 bytes; remove or replace it";
-                    dir_error = Some(error.to_owned());
-                    anyhow::bail!("{error}");
-                }
                 // The marker stores the observation time the scan started
                 // with. A newer saved report means removal was interrupted.
-                let started = fs::read_to_string(&failed)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<u64>(text.trim()).ok());
+                let started = match marker_started(&failed) {
+                    Ok(None) => return Ok((Access::open(&path)?, true)),
+                    Ok(Some(started)) => started,
+                    Err(error) => {
+                        let text = error.to_string();
+                        if text.starts_with("invalid sign-in marker:") {
+                            dir_error = Some(text);
+                        }
+                        return Err(error);
+                    }
+                };
                 if started.is_none() {
                     reason = "invalid sign-in marker: could not read the previous observation time";
                 }
                 let row = Access::open(&path)?;
-                let written_after = modified(&path)
-                    .zip(modified(&failed))
-                    .is_some_and(|(report, marker)| report > marker);
-                let finished = match (&row, started) {
-                    (Some(saved), Some(prior)) if prior < u64::MAX => {
-                        saved.observed_at > prior || (saved.observed_at == prior && written_after)
-                    }
-                    // The unreadable sentinel is above every observation time. The replacement
-                    // is the cache file written after that marker.
-                    (Some(_), Some(_)) => written_after,
-                    _ => false,
-                };
+                let finished = row
+                    .as_ref()
+                    .zip(started)
+                    .is_some_and(|(saved, prior)| cleared(&path, &failed, saved, prior));
                 Ok((row, finished))
             })
             .map(|(row, finished)| (row, None, (!finished).then(|| reason.to_owned())))

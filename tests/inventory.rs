@@ -1000,6 +1000,56 @@ fn an_unfinished_sign_in_scan_does_not_supply_an_expiry() {
 }
 
 #[test]
+fn an_interrupted_sign_in_clear_keeps_the_newer_expiry() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pool = spec::Pool::default();
+    let path = dir.path().join("local");
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    let mut report = sign_ins(10);
+    report["providers"]["devin"]["ends_at"] = json!(123);
+    write(&path, report.to_string());
+    // A newer saved report still counts when clearing the marker was interrupted.
+    write(&marker, "5");
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    // A same-second replacement counts only when written after the marker.
+    write(&marker, "10");
+    stamp(&marker, 1_700_000_000);
+    stamp(&path, 1_700_000_010);
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_020);
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+    // An unreadable-predecessor sentinel counts only when replaced after the marker.
+    write(&marker, u64::MAX.to_string());
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_010);
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+    stamp(&path, 1_700_000_020);
+    assert_eq!(
+        access::ends_at(&pool, dir.path(), "local", "devin"),
+        Some(123)
+    );
+    // A damaged marker still withholds the expiry.
+    write(&marker, "bad");
+    assert_eq!(access::ends_at(&pool, dir.path(), "local", "devin"), None);
+}
+
+#[test]
 fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
     let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let pool = spec::Pool::default();
