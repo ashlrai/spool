@@ -851,6 +851,30 @@ class Import(unittest.TestCase):
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_short_packet_write_removes_incomplete_output(self):
+        real = converter.os.fdopen
+
+        class ShortWrite:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def write(self, raw):
+                return self.stream.write(raw[:-1])
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        with mock.patch.object(converter.os, "fdopen", side_effect=lambda fd, mode: ShortWrite(real(fd, mode))):
+            with self.assertRaises(OSError):
+                converter.write_packet(self.output, {"version": 1})
+        self.assertFalse(self.output.exists())
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]

@@ -416,7 +416,9 @@ def write_packet(path, packet):
         raise Refused("output_exists_choose_new_path")
     try:
         with os.fdopen(fd, "wb") as target:
-            target.write(encode(packet) + b"\n")
+            raw = encode(packet) + b"\n"
+            if target.write(raw) != len(raw):
+                raise OSError("incomplete packet write")
             target.flush()
             os.fsync(target.fileno())
     except BaseException:
