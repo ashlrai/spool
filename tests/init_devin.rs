@@ -1612,6 +1612,37 @@ fn starter_check_does_not_read_a_replaced_file() {
 }
 
 #[test]
+fn starter_check_rejects_a_same_size_edit_during_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    invoke(root, &["init", "kit"], 0);
+    let kit = root.join("kit");
+    let path = kit.join("slots.py");
+    let fixed = fs::read_to_string(&path).unwrap().replace('+', "-");
+    fs::write(&path, fixed).unwrap();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(kit.join("mission.json")).unwrap()).unwrap();
+    let verify = mission["verify"].as_array().unwrap();
+    let probe = concat!(
+        "import os, sys\n",
+        "read = os.read\n",
+        "def changed(fd, size):\n",
+        "    data = read(fd, size)\n",
+        "    with open('slots.py', 'r+b') as f: f.write(b'x')\n",
+        "    os.utime('slots.py', ns=(0, 0))\n",
+        "    return data\n",
+        "os.read = changed\n",
+        "exec(compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec'))\n",
+    );
+    let out = Command::new(verify[0].as_str().unwrap())
+        .args(["-I", "-S", "-c", probe, verify.last().unwrap().as_str().unwrap()])
+        .current_dir(&kit)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
 fn starter_check_does_not_open_a_truncated_file() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

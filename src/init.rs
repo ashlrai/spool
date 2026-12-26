@@ -121,6 +121,7 @@ try:
         info = os.fstat(fd)
         if (info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected):
             mismatch()
+        modified = info.st_mtime_ns
         offset = 0
         while offset < len(expected):
             chunk = os.read(fd, len(expected) + 1 - offset)
@@ -128,7 +129,7 @@ try:
                 mismatch()
             offset += len(chunk)
         info = os.fstat(fd)
-        if info.st_nlink != 1 or info.st_size != len(expected):
+        if info.st_nlink != 1 or info.st_size != len(expected) or info.st_mtime_ns != modified:
             mismatch()
     finally:
         os.close(fd)
