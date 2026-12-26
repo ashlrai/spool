@@ -705,6 +705,7 @@ test("lines for a display never hide a report, not even before the first event",
   for (const bad of [
     [{ ...redraw, usage_report: report() }, init, usage, result],
     [init, usage, { ...other, total_cost_usd: 0.01 }, result],
+    [init, usage, { ...other, duration_api_ms: 1 }, result],
     [{ ...redraw, usage: { input_tokens: 1 } }, init, usage, result],
     [init, usage, { ...other, modelUsage: { someModel: {} } }, result],
     [redraw, usage, result],

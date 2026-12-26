@@ -299,6 +299,7 @@ export async function collect(query, options, config) {
         check(
           !Object.hasOwn(event, "usage_report") &&
             !Object.hasOwn(event, "total_cost_usd") &&
+            !Object.hasOwn(event, "duration_api_ms") &&
             !Object.hasOwn(event, "usage") &&
             !Object.hasOwn(event, "modelUsage"),
         );
