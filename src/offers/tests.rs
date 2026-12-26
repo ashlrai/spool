@@ -567,6 +567,19 @@ fn an_incomplete_expired_duet_reading_reports_invalid_values() {
 }
 
 #[test]
+fn an_incomplete_duet_reading_with_a_distant_reset_reports_invalid_values() {
+    let (p, mut l, mut view) = fixture();
+    view.duet.remove("duet-week");
+    view.duet.get_mut("duet-day").unwrap().reset_at = 100 + 86_401;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert!(!e.duet);
+    assert_eq!(
+        unread(&view, &e, 100, true),
+        "Claude's usage page shows expired or invalid numbers for Duet. Spool looks again."
+    );
+}
+
+#[test]
 fn a_free_reset_is_shown_until_it_is_used_or_ends() {
     let (p, mut l, view) = fixture();
     let mut e = decide(&p, &mut l, &view, 100, true).unwrap();
