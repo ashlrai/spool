@@ -2204,6 +2204,48 @@ fn a_job_on_hold_keeps_the_cost_of_its_broken_off_call() {
 
 #[cfg(unix)]
 #[test]
+fn the_cross_host_rehearsal_counts_effects_and_reconciles_missing_receipts() {
+    let run = |extra: &[&str]| {
+        let output = Command::new("python3")
+            .args([
+                "-B",
+                "bench/cross_host_standby.py",
+                "--spool",
+                env!("CARGO_BIN_EXE_spool"),
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let control = run(&["--control"]);
+    assert_eq!(control["duplicate_effects"], 2);
+    assert_eq!(control["effects"]["done"], 2);
+    assert_eq!(control["effects"]["interrupted"], 2);
+    let fenced = run(&[]);
+    assert_eq!(fenced["duplicate_effects"], 0);
+    assert_eq!(
+        fenced["effects"],
+        json!({"done":1,"interrupted":1,"standby":1,"returned":1})
+    );
+    assert_eq!(
+        fenced["receipts"],
+        json!({
+            "done":{"epoch":1,"status":"verified"},
+            "interrupted":{"epoch":1,"status":"uncertain"},
+            "standby":{"epoch":2,"status":"verified"},
+            "returned":{"epoch":3,"status":"verified"}
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() {
     let report = Command::new("python3")
         .args([

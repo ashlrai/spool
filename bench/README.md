@@ -169,6 +169,37 @@ This measures local crash recovery and takeover. It does not exercise a
 network partition, shared storage between machines, vault or account transfer,
 or persistent agents.
 
+## Rehearse a cross-host fence offline
+
+This separate #563 rehearsal runs real queue commands against two scratch
+installations without a shared queue or lock. They use one local bare Git
+remote as an append-only journal. No network, credentials, or real workers
+are used.
+
+```sh
+python3 -B bench/cross_host_standby.py --spool target/debug/spool --control
+python3 -B bench/cross_host_standby.py --spool target/debug/spool
+```
+
+The control manually switches between the two installations and retries the
+same work under different local queue IDs. In the fenced run the harness
+publishes the dispatch intent before submitting a job locally and records a
+receipt after verification. The next owner acquires a higher epoch with a
+fast-forward push. It keeps verified receipts and marks abandoned intents
+uncertain rather than replaying them. The fake writer records effects before
+returning, so a crash between the effect and receipt is visible. Timing starts
+at the primary crash or the explicit handback and ends at the first new job's
+fake worker start. These cross-process stamps use the same machine's wall
+clock, so a clock adjustment can affect the measurement.
+
+This is a protocol rehearsal, not a coordinator option. It uses a one-second
+expiry on one machine's clock, explicit handback after a drain, and
+preassigned logical job keys. The live queue still uses its local locks.
+Production use needs cross-host failure detection without a shared clock,
+job and input transfer, stable job identities, and fencing at admission and
+effect sinks. This does not prove exactly-once effects or a 30-second target
+on a real network.
+
 ## A Linux window fixture for Hands
 
 `hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
