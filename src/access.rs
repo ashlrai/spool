@@ -137,7 +137,7 @@ fn refresh_host(
             row.validate()?;
             ensure!(
                 now().abs_diff(row.observed_at) <= 300,
-                "machine clock mismatch"
+                "machine clock mismatch: sign-in report differs from coordinator time by more than five minutes; synchronize the clocks on {host} and the coordinator"
             );
             ensure!(
                 previous == u64::MAX || row.observed_at >= previous,

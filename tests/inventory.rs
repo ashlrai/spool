@@ -2543,6 +2543,26 @@ fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
 
 #[cfg(unix)]
 #[test]
+fn a_sign_in_clock_mismatch_says_which_clocks_to_fix() {
+    let p = Pool::new();
+    for at in [p.now - 3600, p.now + 3600] {
+        p.stub("ssh", &sign_ins(at));
+        let report = p.ok(&["access", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert_eq!(peer["fresh"], false);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains("more than five minutes"), "{error}");
+        assert!(
+            error.contains(&format!("synchronize the clocks on {PEER} and the coordinator")),
+            "{error}"
+        );
+        assert!(error.contains(&format!("run access --host {PEER} --refresh")), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_sign_in_scan_says_how_to_recover() {
     let p = Pool::new();
     let offline = ["access", "--host", PEER];
