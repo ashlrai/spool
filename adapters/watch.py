@@ -233,7 +233,7 @@ class Mission:
         if (inode := directory(self.root)) is None:
             raise Refused("missing", "source_root")
         pins.roots[root] = self.root, inode
-        for check in checks:
+        for check in dict.fromkeys(checks):
             # Pin the named path; contained() already checked its resolved target.
             check_path, target = contained(self.path.parent, check, "verify_file", pins.contained)
             pins.pin(check_path, "verify_file", target)

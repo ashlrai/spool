@@ -1105,6 +1105,17 @@ class WatchTests(unittest.TestCase):
             ["queued"] * 50,
         )
 
+    def test_duplicate_verify_paths_are_checked_once(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=["guard.py"] * 100)))
+        with patch.object(watch, "contained", wraps=watch.contained) as contained:
+            mission = watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(
+            [call.args[1] for call in contained.call_args_list if call.args[2] == "verify_file"],
+            ["guard.py"],
+        )
+        self.assertIn(self.guard, mission.pin_keys)
+
     def test_verify_file_containment_is_checked_for_every_mission(self):
         nested = self.root / "nested"
         (nested / "src").mkdir(parents=True)
