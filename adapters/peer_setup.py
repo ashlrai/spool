@@ -207,8 +207,11 @@ def works():
             for number in filter(str.isdecimal, os.listdir("/proc")):
                 require(time.monotonic() < deadline)
                 with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                    if os.fstat(called.fileno()).st_uid == uid:
-                        for arg in called.read().split(b"\0"):
+                    owner = os.fstat(called.fileno()).st_uid
+                    if owner == uid:
+                        cmdline = called.read()
+                        require(os.fstat(called.fileno()).st_uid == owner)
+                        for arg in cmdline.split(b"\0"):
                             if basename not in arg:
                                 continue
                             if arg != cached[0]:

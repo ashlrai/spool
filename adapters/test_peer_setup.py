@@ -335,6 +335,20 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 2)
         self.assertGreaterEqual(len(args), 10 * normalize.call_count)
 
+    def test_linux_process_scan_checks_the_owner_again_after_reading(self):
+        class Cmdline(io.BytesIO):
+            def fileno(self):
+                return 123
+
+        own = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
+        foreign = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid() + 1, 0, 0, 0, 0, 0))
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["123"]), \
+                patch.object(peer.os, "fstat", side_effect=[own, foreign]), \
+                patch("builtins.open", return_value=Cmdline(b"spool-home/worker.py\0")):
+            with self.assertRaises(ValueError):
+                self.works()
+
     def test_missing_process_table_is_unsafe_not_changed(self):
         with patch.object(peer, "works", self.works):
             with patch.object(peer.sys, "platform", "linux"), \
