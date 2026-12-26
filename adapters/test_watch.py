@@ -766,6 +766,26 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_once_timeout_explains_what_to_check(self):
+        output = io.StringIO()
+        timeout = subprocess.TimeoutExpired([str(self.controller), "queue", "inspect"], 10)
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(subprocess, "run", side_effect=timeout) as run:
+                self.assertEqual(watch.main(), 124)
+        run.assert_called_once()
+        (failure,) = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="inspect_failed",
+                mission=1,
+                code=124,
+                reason="spool_timeout",
+                action="check that spool responds, then run watch again",
+            ),
+        )
+
     def test_spool_exit_codes_124_and_tempfail_are_reported_as_spool_exit(self):
         for code in (124, watch.EX_TEMPFAIL):
             with self.subTest(code=code):

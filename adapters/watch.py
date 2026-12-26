@@ -456,6 +456,8 @@ def main():
                         if app.once and reason == "input_unstable"
                         else "check source files; watch retries on the next tick"
                         if reason == "input_unstable"
+                        else "check that spool responds, then run watch again"
+                        if app.once and reason == "spool_timeout"
                         else "run watch again" if app.once else "watch retries on the next tick"
                     ),
                 )
