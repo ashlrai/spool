@@ -297,6 +297,7 @@ def enter(folders, program, local, environment=None, bwrap=None):
     else:
         argv = on_linux(folders, program, local, bwrap)
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and `| head` relies on it.
+    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)  # Python ignores this too. Past `ulimit -f`, it ends a program.
     if environment is None:
         os.execv(argv[0], argv)
     else:
