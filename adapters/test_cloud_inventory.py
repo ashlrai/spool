@@ -266,13 +266,17 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row,cloud.empty("unrecognized"))
         self.assertEqual(self.calls,[("--version",)])
         row = self.inspect("claude","",additional={("--help",):"Usage: other\n  --cloud"})
-        self.assertEqual(row,cloud.empty("unrecognized"))
+        self.assertEqual(row,{**cloud.empty("unrecognized"),"cli_version":"2.1.354"})
         row = self.inspect("grok","",version=OSError("PRIVATE_details"))
         self.assertEqual(row,cloud.empty("failed"))
         with patch.object(cloud,"MAC",False), patch.object(cloud,"WINDOWS",False):
             report=cloud.report()
         self.assertEqual(set(report["providers"]),set(VERSION))
         self.assertTrue(all(row==cloud.empty("missing") for row in report["providers"].values()))
+
+    def test_unrecognized_help_keeps_the_validated_cli_version(self):
+        row = self.inspect("codex", "", additional={("--help",): "Usage: other\n  --cloud"})
+        self.assertEqual(row, {**cloud.empty("unrecognized"), "cli_version": "0.179.0"})
 
     def test_unstarted_probe_does_not_lose_the_report(self):
         def backgrounded(function, tool, deadline):

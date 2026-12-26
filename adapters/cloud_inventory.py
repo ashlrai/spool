@@ -325,7 +325,10 @@ def inspect(tool, exe, folder, deadline):
         args = [*prefix, *commands, "--help"]
         return help_fields(run(exe, args, folder, deadline), " ".join((tool, *commands)))
 
-    flags, commands = help_for()
+    try:
+        flags, commands = help_for()
+    except (Invalid, UnicodeError):
+        return {**empty("unrecognized"), "cli_version": version}
 
     answered = set()
 
