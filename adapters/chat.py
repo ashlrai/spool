@@ -436,7 +436,8 @@ class Slack:
                 continue
             latest = m["ts"]
             after = ts
-            if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
+            if (m.get("user") == self.person and not m.get("subtype")
+                    and not m.get("bot_id") and m.get("text")):
                 # Slack escapes exactly these three.
                 text = m["text"]
                 if not isinstance(text, str):

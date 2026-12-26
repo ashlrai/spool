@@ -2143,6 +2143,19 @@ class ChatTests(unittest.TestCase):
                 bot = chat.Slack(dict(SLACK, cursor=cursor))
                 self.assertEqual(bot.after, "1699999400.000000")
 
+    def test_slack_skips_bot_messages_but_stores_the_cursor(self):
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        rows = [dict(ts="1001.000001", user=SLACK["person"], text="status"),
+                dict(ts="1002.000001", user=SLACK["person"], bot_id="B00000001", text="stop")]
+        with patch.object(bot, "api", return_value=dict(messages=rows)):
+            got = list(bot.read())
+        self.assertEqual([m["text"] for m in got], ["status"])
+        self.assertEqual(got[0]["cursor"], "1002.000001")
+        self.assertEqual(bot.after, "1002.000001")
+        with patch.object(bot, "api", return_value=dict(messages=[dict(rows[1], ts="1003.000001")])):
+            self.assertEqual(list(bot.read()), [dict(event="cursor", cursor="1003.000001")])
+
     def test_a_malformed_cursor_falls_back_to_a_fresh_start(self):
         for bad in ("bad", "nan", "inf", [], -1, "-1"):
             self.assertEqual(chat.Telegram(dict(TELEGRAM, cursor=bad)).after, 0)
