@@ -980,6 +980,21 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         window["usedPercent"] = 100
         self.check({"rateLimits": {"primary": window}}, *CODEX, short=0)
 
+    def test_codex_window_reads_each_balance_once(self):
+        reads = []
+
+        class Window(dict):
+            def __getitem__(self, key):
+                if key == "usedPercent":
+                    reads.append(key)
+                return super().__getitem__(key)
+
+        for used in range(64):
+            window = Window(usedPercent=used, resetsAt=RESET)
+            self.assertEqual(usage.codex_window(window, RESET - 1),
+                             (10000 - used * 100, RESET, None))
+        self.assertEqual(len(reads), 64)
+
     def test_codex_plan_block_requires_an_explicit_exhausted_window(self):
         window = {"usedPercent": 99.999, "resetsAt": RESET}
         data = {"rateLimits": {"limitId": "codex", "primary": window},
