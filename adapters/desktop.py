@@ -216,6 +216,10 @@ def report(rows, now, plan=None):
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
+def reject_constant(value):
+    raise json.JSONDecodeError("Invalid JSON constant", value, 0)
+
+
 def unique(pairs):
     obj = {}
     for key, value in pairs:
@@ -353,7 +357,9 @@ def main(argv):
                         "Send only the included balance shown in --demo."
                     )
                 try:
-                    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                    data = json.loads(
+                        raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant
+                    )
                 except RecursionError:
                     raise Failure(
                         "No reading. The input JSON is nested too deeply. Compare it with --demo."

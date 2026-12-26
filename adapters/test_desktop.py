@@ -986,6 +986,18 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_non_json_constants_in_stdin_are_named(self):
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                payload = json.dumps(obj).replace('"remaining_bps": 6300',
+                                                  '"remaining_bps": ' + constant)
+                self.read(
+                    payload.encode(), "max",
+                    error="No reading. The input is not one UTF-8 JSON document. Compare it with --demo.",
+                )
+
     def test_deeply_nested_stdin_is_named(self):
         out, err = io.StringIO(), io.StringIO()
         with (
