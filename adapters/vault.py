@@ -499,7 +499,7 @@ class Door(BaseHTTPRequestHandler):
             or (lengths and codings)
             or any(v.strip().lower() != "chunked" for v in codings)
         ):
-            raise Refused(502, "the service sent an answer whose length was not clear")
+            raise Refused(502, "the service sent an answer whose length was not clear; configure it to send one correct Content-Length or use chunked transfer encoding alone")
         # No upgrade was asked for, so the bytes after this are not HTTP.
         if answer.status == 101:
             raise Refused(502, "the service tried to switch protocols, where a key could not be seen")

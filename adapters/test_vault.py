@@ -771,7 +771,10 @@ class VaultTests(unittest.TestCase):
 
     def test_an_answer_with_conflicting_body_lengths_is_refused(self):
         reply = self.ask(f"/{self.host}/lengths", Authorization=TICKET)
-        self.assertEqual((reply.status, b"length" in reply.read()), (502, True))
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn("the service sent an answer whose length was not clear", error)
+        self.assertIn("send one correct Content-Length or use chunked transfer encoding alone", error)
         self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
     def test_an_empty_answer_with_repeated_body_length_sends_one_length(self):
