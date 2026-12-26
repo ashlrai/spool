@@ -199,7 +199,7 @@ def label(text, limit=80):
     text = text.strip()
     if any(separator in text for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
         return None
-    most = (limit + 1) // 2
+    most = int((limit + 1) // 2)
     parts = text.split(None, most)
     if len(parts) > most:
         return None

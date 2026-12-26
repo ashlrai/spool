@@ -1852,6 +1852,13 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(m.label(" ".join(["a"] * 41)))
         self.assertIsNone(m.label("a", limit=0))
 
+    def test_label_accepts_floating_point_limits(self):
+        self.assertEqual(m.label("a", limit=80.0), "a")
+        self.assertEqual(m.label("ab", limit=2.5), "ab")
+        self.assertIsNone(m.label("abc", limit=2.5))
+        self.assertEqual(m.label("a b", limit=3.0), "a b")
+        self.assertIsNone(m.label("a b", limit=2.5))
+
     def test_label_drops_multiline_hardware_values(self):
         self.assertEqual(m.label("MacBook Pro\n"), "MacBook Pro")
         self.assertIsNone(m.label("MacBook Pro\nsecret-value"))
