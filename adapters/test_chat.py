@@ -2117,8 +2117,8 @@ class ChatTests(unittest.TestCase):
                 self.trouble("offline", lambda: list(box.read()))
             self.assertEqual(mail.left, 1, bad)
 
-    def test_non_positive_newest_mail_generation_does_not_fall_back_to_an_older_one(self):
-        for bad in (b"0", b"-1"):
+    def test_invalid_newest_mail_generation_does_not_fall_back_to_an_older_one(self):
+        for bad in (b"0", b"-1", b"", b"   ", b"bad", None):
             box = chat.Email(dict(EMAIL, cursor="8:4"))
             mail = self.mailbox(8, 20, {})
             mail.left = 0

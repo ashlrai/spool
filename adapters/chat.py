@@ -659,7 +659,7 @@ class Email:
             try:
                 value = int(item.split(None, 1)[0] if isinstance(item, (bytes, str)) else item)
             except (IndexError, TypeError, ValueError):
-                continue
+                raise Trouble("offline") from None
             if value <= 0:
                 raise Trouble("offline")
             return value
