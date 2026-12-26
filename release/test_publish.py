@@ -1200,6 +1200,20 @@ class PublishTests(unittest.TestCase):
             read.assert_not_called()
             run.assert_called_once_with("spool", "factories", "--json")
 
+    def test_a_checkout_file_cannot_be_sent_as_the_changelog(self):
+        secret = self.root / "private.md"
+        secret.write_text("## v0.1.0 (2026-01-01)\n\nPrivate account key.\n", encoding="utf-8")
+        path = self.root / publish.CHANGELOG
+        path.unlink()
+        path.symlink_to(secret)
+        answer = json.dumps({"factories": [dict(pool=str(self.root / "pool.json"), state="working")]})
+        with patch.multiple(publish, ROOT=self.root), \
+                patch.object(publish, "run", return_value=answer), \
+                patch.object(publish, "entries", wraps=publish.entries) as read, \
+                patch.object(publish.time, "sleep"):
+            self.assertIsNone(publish.written("v0.1.0", []))
+        read.assert_not_called()
+
     def test_malformed_job_text_leaves_release_notes_to_the_fallback(self):
         for text in (42, " \n\t"):
             with self.subTest(text=text):

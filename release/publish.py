@@ -478,8 +478,8 @@ def written(before, changes):
                 changes = changes[:len(changes) // 2]
             payload = json.dumps(changes, indent=0, ensure_ascii=False)
         root = ROOT.resolve()
-        require((ROOT / CHANGELOG).resolve().is_relative_to(root),
-                "The changelog points outside this checkout.")
+        require((ROOT / CHANGELOG).resolve() == root / CHANGELOG,
+                "The changelog is not the file in this checkout.")
         older = entries(ROOT / CHANGELOG, 2)
         pages = {path.stem: heading(path)
                  for path in sorted((ROOT / "docs").glob("*.md"))
