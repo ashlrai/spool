@@ -81,7 +81,7 @@ function readDashboard(source, account, labels, offers) {
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
       const controls = nodes.filter(b => b.matches("button") && item[0].contains(b) &&
-        !inside(b, blocked) && rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
+        !inside(b, blocked) && rendered(b) && !b.disabled && !b.closest('[aria-disabled="true"]') &&
         (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
       const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
         /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));

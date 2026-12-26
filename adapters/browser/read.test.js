@@ -275,6 +275,9 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   for (const node of [group, promo]) node.innerText = node.innerText.replace("2:59 AM EST", "8:59 AM GMT+1");
   const { weekly_reset, claim_by } = run("claude", [p], opts).offer;
   assert.deepEqual([weekly_reset, claim_by], ["Dec 25, 8:59 AM GMT+1", "Dec 25, 8:59 AM GMT+1"]);
+  group.attrs["aria-disabled"] = "true";
+  assert.equal(run("claude", [p], opts).offer.weekly_reset, "");
+  delete group.attrs["aria-disabled"];
   group.children[0].disabled = true;
   assert.equal(run("claude", [p], opts).offer.weekly_reset, "");
   p.children.push(group);
