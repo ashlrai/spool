@@ -278,6 +278,30 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("Plan: Max"), "unknown")
             self.assertEqual((matches, searches), (1, 0))
 
+    def test_plan_does_not_produce_unused_lines_after_rejection(self):
+        produced = 0
+        real_split, real_finditer = devin.re.split, devin.re.finditer
+
+        def split(*args, **kwargs):
+            nonlocal produced
+            lines = real_split(*args, **kwargs)
+            produced += len(lines)
+            return lines
+
+        def finditer(*args, **kwargs):
+            nonlocal produced
+            for match in real_finditer(*args, **kwargs):
+                produced += 1
+                yield match
+
+        with (
+            patch.object(devin.re, "split", side_effect=split),
+            patch.object(devin.re, "finditer", side_effect=finditer),
+        ):
+            text = "\n".join(["Plan Max"] + ["Status: checking"] * 100)
+            self.assertEqual(devin.parse_plan(text), "unknown")
+        self.assertEqual(produced, 1)
+
     def test_project_skips_swe_matching_for_free_models_that_cannot_be_swe(self):
         models = [model(f"glm-{i}") for i in range(100)]
         calls = 0
