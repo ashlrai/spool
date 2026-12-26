@@ -833,6 +833,18 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("remove write permission for the group and others", result["next"])
                 runner.assert_not_called()
 
+    def test_privileged_engine_is_held_before_any_subprocess_runs(self):
+        self.args.__dict__.update(action="preview", spool=Path("/trusted/spool"),
+                                  pool=Path("/trusted/pool.json"))
+        for bit in (bus.stat.S_ISUID, bus.stat.S_ISGID):
+            info = SimpleNamespace(st_mode=0o100700 | bit, st_uid=0)
+            with patch.object(bus.os, "lstat", return_value=info), \
+                    patch.object(bus.os, "access", return_value=True), \
+                    patch.object(bus.subprocess, "run") as runner:
+                with self.assertRaisesRegex(bus.Hold, "invalid_engine"):
+                    bus.bridge(self.args)
+                runner.assert_not_called()
+
     def test_invalid_engine_says_nothing_was_sent_and_how_to_fix_it(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "not-spool"

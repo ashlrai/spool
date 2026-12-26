@@ -116,6 +116,8 @@ def bridge(args):
         except (OSError, ValueError):
             valid = False
         check(valid, "invalid_paths")
+        check(path != args.spool or not info.st_mode & (stat.S_ISUID | stat.S_ISGID),
+              "invalid_engine")
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
@@ -191,7 +193,7 @@ def main(argv=None):
                               "Resolve both paths to real files, ensure they are owned by the operator or root, "
                               "remove write permission for the group and others, then retry." % nothing),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this run %s. "
-                               "Point --spool at that file, make it executable if needed, then retry." % nothing),
+                               "Point --spool at that file, remove set-user-ID and set-group-ID permissions, make it executable if needed, then retry." % nothing),
             "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this run %s. "
                               "Pass a message ID of 1 to 64 ASCII letters, digits, underscores, or hyphens "
                               "starting with a letter or digit; a 64-character lowercase hex pool_sha256; "
