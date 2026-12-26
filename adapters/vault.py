@@ -97,7 +97,10 @@ def forms(secret):
 def table(pairs):
     """Every encoding of these keys. A reply used to rebuild this for each header."""
     shared = {secret: forms(secret.encode()) for secret in dict.fromkeys(secret for _, secret in pairs)}
-    entries = [(form, f"[{name}]".encode()) for name, secret in pairs for form in shared[secret]]
+    entries = []
+    for name, secret in pairs:
+        label = f"[{name}]".encode()
+        entries.extend((form, label) for form in shared[secret])
     entries.sort(key=lambda item: len(item[0]), reverse=True)
     return tuple(entries)
 

@@ -1277,6 +1277,23 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 2)
 
+    def test_a_keys_label_is_encoded_once_for_all_its_forms(self):
+        class Name(str):
+            formats = 0
+
+            def __format__(self, spec):
+                type(self).formats += 1
+                return super().__format__(spec)
+
+        secret = 'sk /é&"\'?>?'
+        forms = vault.forms(secret.encode())
+        self.assertGreaterEqual(len(forms), 10)
+        vault.table.cache_clear()
+        entries = vault.table(((Name("KEY"), secret),))
+        self.assertEqual(Name.formats, 1)
+        self.assertEqual({form for form, _ in entries}, set(forms))
+        self.assertEqual({label for _, label in entries}, {b"[KEY]"})
+
     def test_names_that_share_a_secret_build_its_encodings_once(self):
         keys = [{"name": f"K{i}", "secret": SECRET} for i in range(20)]
         vault.table.cache_clear()
