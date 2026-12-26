@@ -1666,6 +1666,14 @@ class VisibleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
             visible.read_visible("chrome", URL, LABEL)
 
+    def test_read_visible_rejects_percentages_above_100(self):
+        for value in ("101%", "100.5% used", "999% remaining"):
+            self.read.return_value = (value + "\n").encode()
+            with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
+                visible.read_visible("chrome", URL, LABEL)
+        self.read.return_value = b"100% used\n"
+        self.assertEqual(visible.read_visible("chrome", URL, LABEL), "100% used")
+
     def test_read_visible_reports_timeout_read_failure_and_no_observation(self):
         self.read.return_value = b"\n"
         with self.assertRaisesRegex(ValueError, "^" + NO_OBSERVATION.strip() + "$"):
