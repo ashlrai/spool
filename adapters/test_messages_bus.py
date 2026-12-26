@@ -651,8 +651,25 @@ class PacketTests(unittest.TestCase):
         self.assertIn("nothing was sent", result["next"])
         self.assertIn("claim may have been written", result["next"])
         self.assertIn("Check the local receipt", result["next"])
-        self.assertIn("sent after the claim was written", result["next"])
-        self.assertNotIn("only if it is absent", result["next"])
+        self.assertIn("queue it as a new message regardless of identical copies", result["next"])
+        self.assertNotIn("only if", result["next"])
+
+    def test_lost_claim_requeues_even_when_another_action_sent_identical_text(self):
+        self.args.__dict__.update(action="submit", confirm="instinct",
+                                  spool=Path("/trusted/spool"), pool=Path("/trusted/pool.json"))
+        info = SimpleNamespace(st_mode=0o100700, st_uid=0)
+        with patch.object(bus.os, "lstat", return_value=info), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus, "available", return_value=True), \
+                patch.object(bus, "packet", side_effect=[self.row, subprocess.TimeoutExpired(["spool"], 10)]), \
+                patch.object(bus.subprocess, "run") as runner:
+            code, result = bus.bridge(self.args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["state"], "claim_uncertain")
+        runner.assert_not_called()
+        self.assertIn("queue it as a new message regardless of identical copies in Messages", result["next"])
+        self.assertIn("this run did not invoke the Shortcut", result["next"])
+        self.assertNotIn("only if no such copy is present", result["next"])
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
         data = json.dumps(dict(self.row, text="a" * 30000)).encode()

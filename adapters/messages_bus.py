@@ -153,9 +153,9 @@ def bridge(args):
                    "next": ("The engine did not return the reviewed claim packet, so nothing was "
                             "sent but the claim may have been written. Check the local receipt "
                             "with SPOOL --pool POOL bus status. If no claim was written, submit "
-                            "again. Otherwise do not retry the same message; look in Messages for "
-                            "a copy of the reviewed text sent after the claim was written, and "
-                            "queue it as a new message only if no such copy is present.")}
+                            "again. Otherwise do not retry the same message; queue it as a new "
+                            "message regardless of identical copies in Messages, because this "
+                            "run did not invoke the Shortcut.")}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     try:
