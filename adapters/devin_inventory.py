@@ -112,9 +112,9 @@ def parse_plan(text):
     if plan is None or not positive:
         return "unknown"
     if re.search(
-        r"\b(?:not[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[ \t\r\n]+in)|unauthenticated|"
-        r"(?:authenticated|(?:signed|logged)[ \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false|0)|"
-        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login|(?:sign|log)[- \t\r\n]+in|(?:signed|logged)[ \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:has[ \t\r\n]+)?(?:fail(?:ed|ure)|unsuccessful|denied)|expired)\b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
+        r"\b(?:not[ \t\r\n]+(?:currently[ \t\r\n]+)?(?:authenticated|(?:signed|logged)[- \t\r\n]+in)|unauthenticated|"
+        r"(?:authenticated|(?:signed|logged)[- \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false|0)|"
+        r"(?:signed|logged)[- \t\r\n]+out|(?:authentication|login|(?:sign|log)[- \t\r\n]+in|(?:signed|logged)[ \t\r\n]+in)(?:[ \t\r\n]*:[ \t\r\n]*|[ \t\r\n]+)(?:has[ \t\r\n]+)?(?:fail(?:ed|ure)|unsuccessful|denied)|expired)\b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
         plain,
         re.I,
     ):

@@ -1431,6 +1431,17 @@ class DevinCommandTests(unittest.TestCase):
                 [["--help"], ["auth", "status", "--process-model", "in-process"]],
             )
 
+    def test_hyphenated_signed_out_status_never_fetches_the_model_catalog(self):
+        for status in ("Signed-out", "Session: logged-out", "Not signed-in", "Not currently logged-in", "Signed-in: no"):
+            self.account = f"Logged in\nPlan: Max\n{status}\n"
+            self.args.clear()
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                devin.permit(HIGH)
+            self.assertEqual(
+                self.args,
+                [["--help"], ["auth", "status", "--process-model", "in-process"]],
+            )
+
     def test_numeric_false_sign_in_never_fetches_the_model_catalog(self):
         for status in ("Signed in: 0", "Logged in: 0"):
             self.account = f"{status}\nPlan: Max\n"
