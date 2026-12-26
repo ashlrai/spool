@@ -1329,6 +1329,14 @@ class VisibleTests(unittest.TestCase):
             self.read.return_value = result
             self.observe(["--percent-used"])
 
+    def test_invalid_utf8_from_read_visible_does_not_leak_browser_data(self):
+        self.read.return_value = PRIVATE.encode() + b"\xff\n"
+        with self.assertRaises(ValueError) as caught:
+            visible.read_visible("chrome", URL, LABEL)
+        self.assertNotIsInstance(caught.exception, UnicodeDecodeError)
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        self.assertFalse(hasattr(caught.exception, "object"))
+
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
         self.observe(error=TIMED_OUT)
