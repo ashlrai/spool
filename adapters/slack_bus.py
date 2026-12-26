@@ -361,7 +361,7 @@ def publish(local, token, msg, digest, sender):
 
 
 def reconcile(local, token, msg, digest, stamp, sender):
-    check(re.fullmatch(STAMP, stamp))
+    check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
     root = packet.get("thread")

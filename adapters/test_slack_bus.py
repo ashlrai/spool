@@ -1058,6 +1058,17 @@ class SlackTests(unittest.TestCase):
                 connected.assert_not_called()
                 api.assert_not_called()
 
+    def test_reconcile_holds_non_string_timestamps_before_doing_work(self):
+        for value in (None, 1700000000, True, [], {}):
+            with self.subTest(timestamp=value), patch.object(bus, "Local") as local, \
+                    patch.object(bus, "pending_sender") as sender, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.reconcile(local, TOKEN, "issue", "2" * 64, value, USER)
+                local.call.assert_not_called()
+                sender.assert_not_called()
+                api.assert_not_called()
+
     def test_reconcile_holds_invalid_thread_timestamps_before_calling_slack(self):
         stamp = "1700000001.000000"
         for bad in ("not-a-timestamp", 1700000000, stamp):
