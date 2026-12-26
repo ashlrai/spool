@@ -531,7 +531,13 @@ fn prepare(
     fs::create_dir_all(folder(dir))
         .ok()
         .context("cannot create the parent directory. Choose another path for the challenge.")?;
-    fs::create_dir(dir).context("choose a new directory for this challenge")?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).context("choose a new directory for this challenge")?;
     let root = dir.canonicalize()?;
     let pool_path = if offline {
         let path = root.join("pool.json");

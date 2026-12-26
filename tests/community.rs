@@ -754,6 +754,23 @@ fn unknown_challenge_points_to_the_list_of_ids() {
     assert!(!root.join("work").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_keeps_the_mission_directory_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new("sh")
+        .current_dir(root)
+        .args(["-c", "umask 022; exec \"$@\"", "sh", env!("CARGO_BIN_EXE_spool")])
+        .args(["community", "prepare", "alias-1", "work", "--practice"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let mode = fs::metadata(root.join("work")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
 #[test]
 fn prepare_below_a_regular_file_explains_the_parent_directory() {
     let tmp = tempfile::tempdir().unwrap();
