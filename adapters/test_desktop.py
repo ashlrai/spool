@@ -1328,6 +1328,22 @@ class IncludedTests(unittest.TestCase):
             "Run again with it open and readable.\n",
         )
 
+    def test_stdin_reader_start_failure_is_named(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(b"{}"))),
+            patch("threading.Thread.start", side_effect=RuntimeError(PRIVATE)),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            err.getvalue(),
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n",
+        )
+
     def test_unreadable_stdin_is_named(self):
         class BrokenInput:
             def read(self, _limit=-1):

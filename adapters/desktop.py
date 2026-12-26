@@ -363,7 +363,7 @@ def main(argv):
                     timed_out = reader.is_alive()
                     if not timed_out and error[0] is not None:
                         raise OSError("Standard input could not be read") from None
-                except (AttributeError, OSError, ValueError):
+                except (AttributeError, OSError, ValueError, RuntimeError):
                     raise Failure(
                         "No reading. Standard input could not be read. "
                         "Run again with it open and readable."
