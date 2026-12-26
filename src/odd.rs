@@ -233,25 +233,26 @@ pub(crate) fn each_within<S: AsRef<[u8]> + Send + 'static>(
             let (bytes, ranges, runs) = pack(valid);
             packed_runs.store(runs, Ordering::Release);
             let valid: Vec<&[u8]> = ranges.into_iter().map(|range| &bytes[range]).collect();
-            let mut known = HashMap::with_capacity(runs.saturating_add(MANY));
-            let mut give = |text: &[u8]| {
+            let mut known = HashMap::with_capacity(runs);
+            let mut give = |known: &mut HashMap<[u64; 2], ()>, text: &[u8]| {
                 let input = known.len() + 1;
-                unseen(&mut known, fingerprint(text), |_| {
+                unseen(known, fingerprint(text), |_| {
                     *now.lock().unwrap() = (input, text.len(), false);
                     read(text)
                 })
             };
             for (i, &text) in valid.iter().enumerate() {
-                if stopped.load(Ordering::Acquire) || give(text) == Some(false) {
+                if stopped.load(Ordering::Acquire) || give(&mut known, text) == Some(false) {
                     return Err(i + 1);
                 }
             }
+            known.reserve(MANY);
             let mut odd = Odd::new(5);
             let mut text = Vec::new();
             Ok(std::iter::from_fn(|| {
                 (!stopped.load(Ordering::Acquire)).then(|| {
                     odd.fill(&valid, &mut text);
-                    give(&text)
+                    give(&mut known, &text)
                 })
             })
             .flatten()
