@@ -1964,6 +1964,24 @@ print(json.dumps(%r))
         })
         self.assertLess(sum(decoded), 4096)
 
+    def test_agy_models_rejects_expiry_even_when_the_cli_exits_zero(self):
+        child = Mock(
+            stdout=Mock(read=Mock(return_value=b"gemini-neon\tLabel\n")),
+            wait=Mock(return_value=0),
+        )
+
+        def timer(seconds, expire):
+            return Mock(start=Mock(side_effect=expire))
+
+        with _DIRECT, patch.multiple(
+            usage, WINDOWS=True, spawn=Mock(return_value=child),
+            stop=Mock(), Timer=timer
+        ):
+            with self.assertRaises(ValueError):
+                usage.agy_models("agy", ".", {})
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+
     def test_agy_models_joins_timer_before_reaping_child(self):
         events = []
         child = Mock(

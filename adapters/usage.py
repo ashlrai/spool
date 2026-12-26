@@ -520,8 +520,10 @@ def agy_models(binary, cwd, env, timeout=10):
     """The models in the group that Spool reads the limits of. Others of Antigravity
     draw from a group of their own. The effort is a part of each name."""
     child = spawn([binary, "models"], cwd, env)
+    expired = []
 
     def expire():
+        expired.append(1)
         # A read has no timeout of its own, so after ten seconds end the CLI instead.
         with suppress(OSError):
             if WINDOWS:
@@ -538,6 +540,7 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.cancel()
         timer.join()
         stop(child)
+    require(not expired)
     models = {}
     start = 0
     while True:
