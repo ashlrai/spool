@@ -385,7 +385,10 @@ def _read(browser, script, url, limit, *extra):
             try:
                 status = process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                process.kill()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
                 raise
             reader.join(max(0, deadline - time.monotonic()))
             if reader.is_alive():

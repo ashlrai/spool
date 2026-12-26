@@ -1473,6 +1473,12 @@ class VisibleTests(unittest.TestCase):
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
 
+    def test_timeout_after_process_exit_still_reports_timeout(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        self.child.kill.side_effect = ProcessLookupError
+        self.observe(error=TIMED_OUT)
+        self.child.kill.assert_called_once()
+
     def test_backward_clock_during_a_read_says_to_check_the_clock(self):
         self.clock.side_effect = [NOW, NOW - 1]
         self.observe(error=("The system clock moved backward during the browser read. "
