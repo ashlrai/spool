@@ -1855,7 +1855,9 @@ fn relative_external_verifier_executable_runs_and_matches_its_absolute_path() {
     let refused = preview("../run-python.sh", 2);
     let error = refused["error"].as_str().unwrap();
     assert!(
-        error.contains("run-python.sh") && error.contains("execute permission"),
+        error.contains("run-python.sh")
+            && error.contains("execute permission")
+            && error.contains("chmod u+x"),
         "{error}"
     );
     assert!(!r.root().join("count").exists());

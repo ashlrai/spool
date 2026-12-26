@@ -398,7 +398,7 @@ impl Options {
                 use std::os::unix::fs::PermissionsExt;
                 ensure!(
                     exe.metadata()?.permissions().mode() & 0o111 != 0,
-                    "repair verifier executable {:?} lacks execute permission",
+                    "repair verifier executable {:?} lacks execute permission; grant it with chmod u+x before retrying",
                     self.verify[0]
                 );
             }
