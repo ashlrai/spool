@@ -857,7 +857,7 @@ def main(argv=()):
         elif getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
             reason = "permission to write the output was denied. Choose a writable output destination and try again"
         else:
-            reason = "the output is not writable"
+            reason = "the output is not writable. Choose a writable output destination and try again"
         optional(lambda: print(f"Compute sampling could not write its report because {reason}.",
                                file=sys.stderr))
         optional(lambda: sys.stdout.close())
