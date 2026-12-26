@@ -1,13 +1,16 @@
 """Synthetic Grok Build command and model list. No live requests."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import concurrent.futures
 import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -137,6 +140,45 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_cli_temporary_files_stay_in_the_private_directory(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        env = run.call_args.args[3]
+        self.assertEqual(result["cli"], "ok")
+        self.assertEqual(env["TMPDIR"], run.call_args.args[2])
+        if grok.WINDOWS:
+            self.assertEqual(
+                (env["TEMP"], env["TMP"]), (env["TMPDIR"], env["TMPDIR"])
+            )
+
+    def test_unnormalized_path_entries_are_not_searched_or_inherited(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        unsafe = os.path.join(str(self.root), "..", "other")
+        os.environ["PATH"] = os.pathsep.join([unsafe, str(self.root)])
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)) as which,
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+        which.assert_called_once_with(str(self.root / name))
+        self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
+    def test_duplicate_path_entries_are_searched_once(self):
+        os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])
+        with patch("grok.shutil.which", return_value=None) as which:
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, 1)
+
     def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         exe = self.root / name
@@ -180,6 +222,9 @@ print(commands[tuple(sys.argv[2:])])
                 self.lengths.append(len(chunk))
                 return chunk
 
+            def read1(self, size=-1):
+                return self.read(size)
+
         padding = b"x" * (48 * 1024) + b"\n"
         payloads = {
             ("--version",): b"grok 1.0.0",
@@ -220,6 +265,15 @@ print(commands[tuple(sys.argv[2:])])
         client = self.reply(200, [{}])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.request.assert_called_once()
+
+    def test_known_cloud_response_length_bounds_the_read(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.length = len(response.read.return_value)
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+        response.read.assert_called_once_with(response.length + 1)
+        self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
 
     def test_multiple_content_types_are_rejected_as_invalid_response(self):
         client = self.reply(200, [{"id": MODEL}])
@@ -326,6 +380,16 @@ print(commands[tuple(sys.argv[2:])])
                 self.data = data
                 self.steps = 0
 
+            def __len__(self):
+                return len(self.data)
+
+            def find(self, needle, at=0):
+                return self.data.find(needle, at)
+
+            def __getitem__(self, at):
+                self.steps += 1
+                return self.data[at]
+
             def __iter__(self):
                 for byte in self.data:
                     self.steps += 1
@@ -350,6 +414,145 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(json_head.steps, 32)
         self.assertEqual(json_tail.steps, 0)
 
+    def test_rejected_help_lines_are_jumped_not_walked(self):
+        class Counted:
+            # Counts each byte the scanner touches, by index or by iteration.
+            def __init__(self, data):
+                self.data = data
+                self.steps = 0
+
+            def __len__(self):
+                return len(self.data)
+
+            def find(self, needle, at=0):
+                return self.data.find(needle, at)
+
+            def __getitem__(self, at):
+                self.steps += 1
+                return self.data[at]
+
+            def __iter__(self):
+                for byte in self.data:
+                    self.steps += 1
+                    yield byte
+
+        # A deep help: noise lines, then the plan line at the very end.
+        line = b"  --verbose    Log every tool call with its input and output\n"
+        noise = line * 2048
+        walked = Counted(noise + b"  usage    Show the plan\n")
+        scan = grok.UsageScan()
+        scan.feed(walked)
+        self.assertTrue(scan.done())
+        self.assertLess(walked.steps * 10, len(noise))
+
+    def test_long_help_words_are_jumped_not_walked(self):
+        description = (b"x" * 31 + b" ") * 64 + b"plan"
+        line = b"  usage    " + description + b"\n"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(line[:24])
+            scan.feed(line[24:])
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+
+    def test_help_punctuation_gaps_are_jumped_not_walked(self):
+        description = b"." * 2048 + b"plan"
+        line = b"  usage    " + description + b"\n"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(line[:24])
+            scan.feed(line[24:])
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+
+    def test_help_wide_column_gaps_are_jumped_not_walked(self):
+        steps = [0]
+
+        class Counted(bytes):
+            def __getitem__(self, at):
+                steps[0] += 1
+                return super().__getitem__(at)
+
+        padding = b" " * 4096
+        line = Counted(b"  usage" + padding + b"plan\n")
+        scan = grok.UsageScan()
+        scan.feed(line)
+        self.assertTrue(scan.end())
+        self.assertLess(steps[0] * 10, len(padding))
+
+    def test_help_wide_indentation_is_jumped_not_walked(self):
+        steps = [0]
+
+        class Counted(bytes):
+            def __getitem__(self, at):
+                steps[0] += 1
+                return super().__getitem__(at)
+
+        padding = b" " * 4096
+        scan = grok.UsageScan()
+        scan.feed(Counted(padding))
+        scan.feed(Counted(b"usage    Show the plan\n"))
+        self.assertTrue(scan.end())
+        self.assertLess(steps[0] * 10, len(padding))
+
+    def test_help_non_matching_lines_are_skipped_in_one_scan(self):
+        steps = [0]
+
+        class Counted(bytes):
+            def __getitem__(self, at):
+                steps[0] += 1
+                return super().__getitem__(at)
+
+        noise = b"  --verbose    Log every tool call\n" * 2048
+        scan = grok.UsageScan()
+        scan.feed(Counted(noise + b"  usage    Show the plan\n"))
+        self.assertTrue(scan.done())
+        self.assertLess(steps[0] * 10, 2048)
+
+        steps[0] = 0
+        split = grok.JsonScan()
+        split.feed(Counted(noise + b"  --js"))
+        split.feed(Counted(b"on   Print plan JSON\n"))
+        self.assertTrue(split.done())
+        self.assertLess(steps[0] * 10, 2048)
+
+    def test_help_short_words_are_matched_without_walking_each_byte(self):
+        description = (b"p " * 1024) + b"plan"
+        line = b"  usage    " + description + b"\n"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(line)
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+
+    def test_help_short_words_without_newline_are_not_walked_byte_by_byte(self):
+        description = (b"p " * 1024) + b"plan"
+        scan = grok.UsageScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(b"  usage    " + description)
+        self.assertFalse(scan.done())
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count * 10, len(description))
+        split = grok.UsageScan()
+        split.feed(b"  usage    " + (b"p " * 1024) + b"pla")
+        split.feed(b"n\n")
+        self.assertTrue(split.done())
+
+    def test_embedded_plan_at_the_chunk_tail_is_not_a_word(self):
+        scan = grok.UsageScan()
+        scan.feed(b"  usage    " + b"x" * 64 + b"plan ")
+        self.assertFalse(scan.end())
+
+    def test_help_fast_path_resets_at_newline_without_extra_token_scan(self):
+        scan = grok.UsageScan()
+        with patch("grok.TOKEN_START", wraps=grok.TOKEN_START) as start:
+            scan.feed(b"  usage    p.\n  other    plan\n")
+        self.assertFalse(scan.end())
+        start.assert_not_called()
+        multi = grok.UsageScan()
+        multi.feed(b"  usage    p..\n  other    plan\n")
+        self.assertFalse(multi.end())
+
     def test_help_probes_stop_reading_at_the_flag_line(self):
         class Pipe(io.BytesIO):
             def __init__(self, raw):
@@ -359,6 +562,9 @@ print(commands[tuple(sys.argv[2:])])
             def read(self, size=-1):
                 self.reads += 1
                 return super().read(size)
+
+            def read1(self, size=-1):
+                return self.read(size)
 
         # The flag line comes first, so one chunk holds all the evidence.
         payloads = {
@@ -386,6 +592,36 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(len(children), 4)
         self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
 
+    def test_help_scans_do_not_wait_for_a_full_chunk(self):
+        class Pipe(io.BytesIO):
+            def read(self, size=-1):
+                time.sleep(1)
+                return super().read(size)
+
+            def read1(self, size=-1):
+                return super().read(size)
+
+        child = Mock()
+        child.stdout = Pipe(b"  usage    Show the plan\n")
+        child.wait.return_value = 0
+        deadline = time.monotonic() + 0.5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            scan = grok.UsageScan()
+            self.assertTrue(
+                grok.local_scan("grok", (), str(self.root), {}, deadline, scan)
+            )
+
+    def test_json_help_plan_scan_starts_at_the_flag_line(self):
+        noise = b"  --verbose  Make noise\n" * 128
+        scan = grok.JsonScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(noise + b"  --json   Print plan JSON\n")
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count, 32)
+
     def test_capitalized_plan_in_help_output_is_recognized(self):
         usage = grok.UsageScan()
         usage.feed(b"  usage    Plan usage\n")
@@ -396,6 +632,21 @@ print(commands[tuple(sys.argv[2:])])
         json_scan = grok.JsonScan()
         json_scan.feed(b"  --json   Print Plan JSON\n")
         self.assertTrue(json_scan.end())
+
+    def test_oversized_help_scan_is_named_oversized(self):
+        child = Mock()
+        child.stdout = io.BytesIO(b"x" * (128 * 1024 + 1))
+        child.wait.return_value = 0
+        deadline = time.monotonic() + 5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            with self.assertRaises(grok.Problem) as caught:
+                grok.local_scan(
+                    "grok", (), str(self.root), {}, deadline, grok.UsageScan()
+                )
+        self.assertEqual(str(caught.exception), "oversized")
 
     def test_oversized_help_output_is_rejected_even_at_match_boundary(self):
         line = b"  usage    Show the plan\n"
@@ -420,8 +671,300 @@ print(commands[tuple(sys.argv[2:])])
             with patch("grok.subprocess.Popen", side_effect=spawn):
                 with patch("grok.stop_child"):
                     result = self.invoke(["inventory", "--usage"])
-        self.assertEqual((result["cli"], result["usage"]), ("ok", "failed"))
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
         self.assertEqual(seen, [("--version",), ("--help",)])
+
+    def test_failed_usage_probe_is_reported_as_invalid_response(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+            patch("grok.local_scan", side_effect=grok.Problem("invalid_response")),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
+
+    def test_malformed_usage_json_is_reported_as_invalid_response(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{broken"]),
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
+
+    def test_oversized_version_output_is_reported_as_unsupported(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = io.BytesIO(b"x" * (128 * 1024 + 1))
+            child.wait.return_value = 0
+            return child
+
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            dry = self.invoke(["inventory"])
+            full = self.invoke(["inventory", "--usage"])
+        self.assertEqual((dry["cli"], dry["usage"]), ("unsupported", "offline"))
+        self.assertEqual((full["cli"], full["usage"]), ("unsupported", "unsupported"))
+
+    def test_oversized_usage_json_is_reported_as_invalid_response(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        outputs = [b"grok 1.0.0", b" " * (128 * 1024) + b"{}"]
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = io.BytesIO(outputs.pop(0))
+            child.wait.return_value = 0
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.local_scan", return_value=True),
+            patch("grok.stop_child"),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "invalid_response"))
+
+    def test_usage_probe_rejects_a_home_that_is_not_a_directory(self):
+        file_home = self.root / "file-home"
+        file_home.write_text("")
+        os.environ["HOME"] = str(file_home)
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "missing_home"))
+        run.assert_called_once()
+
+    def test_usage_probe_reports_a_missing_home(self):
+        os.environ.pop("HOME")
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "missing_home"))
+        run.assert_called_once()
+
+    def test_userprofile_outranks_home_on_windows(self):
+        shadow = self.root / "shadow"
+        shadow.mkdir()
+        os.environ["HOME"] = str(shadow)
+        os.environ["USERPROFILE"] = str(self.root)
+        os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{}"]) as run,
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual(result["usage"], "unrecognized")
+        env = run.call_args.args[3]
+        self.assertEqual(
+            (env["HOME"], env["USERPROFILE"]), (str(self.root), str(self.root))
+        )
+
+    def test_relative_home_on_windows_falls_back_to_userprofile(self):
+        os.environ["HOME"] = "relative"
+        os.environ["USERPROFILE"] = str(self.root)
+        os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"{}"]) as run,
+            patch("grok.local_scan", return_value=True),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual(result["usage"], "unrecognized")
+        env = run.call_args.args[3]
+        self.assertEqual((env["HOME"], env["USERPROFILE"]), (str(self.root), str(self.root)))
+
+    def test_relative_systemroot_on_windows_is_rejected(self):
+        os.environ["SYSTEMROOT"] = "relative"
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "failed")
+        run.assert_not_called()
+
+    def test_non_directory_systemroot_on_windows_is_rejected(self):
+        file_root = self.root / "systemroot-file"
+        file_root.write_text("")
+        os.environ["SYSTEMROOT"] = str(file_root)
+        with (
+            patch.object(grok, "WINDOWS", True),
+            patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "failed")
+        run.assert_not_called()
+
+    def test_prose_that_starts_with_usage_is_not_the_usage_command(self):
+        prose = grok.UsageScan()
+        prose.feed(b"      usage of your plan counts against the weekly limit\n")
+        self.assertFalse(prose.end())
+        tabbed = grok.UsageScan()
+        tabbed.feed(b"  usage\tShow the plan\n")
+        self.assertTrue(tabbed.end())
+
+    def test_a_cli_that_cannot_be_launched_is_missing(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+
+    def test_a_cli_without_execute_permission_is_missing(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=PermissionError()),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+
+    def test_a_cli_that_disappears_during_usage_clears_cli_version(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+            patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual(
+            (result["cli"], result["cli_version"], result["usage"]),
+            ("missing", None, "missing"),
+        )
+
+    def test_a_stalled_local_cli_is_reported_as_timeout(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        child = Mock()
+        child.stdout = io.BytesIO(b"")
+        future = Mock()
+        future.result.side_effect = concurrent.futures.TimeoutError()
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.background", return_value=future),
+            patch("grok.stop_child"),
+        ):
+            dry = self.invoke(["inventory"])
+            self.assertEqual((dry["cli"], dry["usage"]), ("timeout", "offline"))
+            full = self.invoke(["inventory", "--usage"])
+            self.assertEqual((full["cli"], full["usage"]), ("timeout", "timeout"))
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", return_value=child),
+            patch(
+                "grok.background",
+                side_effect=[Mock(result=Mock(return_value=b"grok 1.0.0")), future],
+            ),
+            patch("grok.local_scan", return_value=True),
+            patch("grok.stop_child"),
+        ):
+            usage = self.invoke(["inventory", "--usage"])
+            self.assertEqual((usage["cli"], usage["usage"]), ("ok", "timeout"))
+
+    def test_cloud_decoder_value_errors_are_invalid_responses(self):
+        client = self.reply(200, [{"id": MODEL}])
+        with patch("grok.decode", side_effect=ValueError("bad input")):
+            self.assertEqual(
+                self.invoke(["cloud"])["state"], "invalid_response"
+            )
+        client.request.assert_called_once()
+
+    def test_duplicate_cloud_models_are_matched_once(self):
+        client = self.reply(200, [{"id": MODEL}] * 100)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+        self.assertLess(match.call_count, 10)
+        client.request.assert_called_once()
+
+    def test_duplicate_unmatched_cloud_models_are_scanned_once(self):
+        client = self.reply(200, [{"id": "claude-4.6-sonnet-thinking"}] * 100)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", []))
+        self.assertLess(match.call_count, 10)
+        client.request.assert_called_once()
+
+    def test_excess_cloud_models_stop_scanning_at_the_limit(self):
+        items = [{"id": f"grok-{index}"} for index in range(1, 513)]
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("invalid_response", []))
+        self.assertLess(match.call_count, 200)
+        client.request.assert_called_once()
+
+    def test_a_stalled_cloud_connection_is_reported_as_timeout(self):
+        for error in (TimeoutError(), concurrent.futures.TimeoutError()):
+            future = Mock()
+            future.result.side_effect = error
+            with patch("grok.background", return_value=future):
+                self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
+
+    def test_a_socket_timeout_is_reported_as_timeout(self):
+        class LegacySocketTimeout(OSError):
+            pass
+
+        for timeout_type in (socket.timeout, LegacySocketTimeout):
+            client = self.reply(200, [{"id": MODEL}])
+            client.request.side_effect = timeout_type("timed out")
+            with patch.object(grok.socket, "timeout", timeout_type):
+                self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
+
+    def test_a_closed_cloud_connection_is_reported_as_offline(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.request.side_effect = OSError("unreachable")
+        self.assertEqual(self.invoke(["cloud"])["state"], "offline")
+
+    def test_truncated_cloud_http_response_is_reported_as_invalid_response(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.getresponse.return_value.read.side_effect = (
+            grok.http.client.IncompleteRead(b"{")
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
 
 
 if __name__ == "__main__":

@@ -87,7 +87,10 @@ number, set for example `"backlog": 6`.
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
 `spool improve status`. It shows what is open and the last 20 changes that ended.
-`--all` shows every one, and how far each area is.
+`--all` shows every one, and how far each area is. `nothing_because` counts the changes that
+came to nothing by their reason, the most frequent first: which of their own tests failed, or
+that no agent answered, the calls broke off or somebody cancelled the job. The next request
+gets that reason too, but only where it says something about the change.
 
 Some parts need a worker that can try things out, such as a page in an app. Give
 the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)
@@ -114,7 +117,7 @@ spool improve continue
 
 `continue` does not start the loop.
 
-On a Mac, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
+On macOS and Linux, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
 Set the area's `test` to the check's install and test commands joined by `&&`,
 for example `["sh", "-c", "npm ci && npm test"]`. Both runs get their own copy
 when the check has matching cached packages. Otherwise the original command
@@ -281,7 +284,10 @@ runs out of time, is left to GitHub.
    test, or a line that a change wrote, as a compiler does, that change is left out. The rest runs again and ships, so several faults cost
    one more run. What was left out goes into the next pull request, and is given up if a
    log points at it once more. If nothing else is left, Spool closes the pull request
-   and says why there.
+   and says why there. A log can also name what is innocent. So before the rest goes out,
+   what failed runs here on it. If it fails as before, what the log pointed at comes back,
+   and Spool tries the changes in halves until it has the one with which that check begins
+   to fail. Among a thousand changes that takes about eleven runs of that one check.
 6. If no log points at a change, what failed runs once more. Meanwhile Spool looks for
    the cause. If the log comes from `spool check`, Spool runs the checks that
    failed on this computer, with only some of the changes each time. What fails only on
@@ -431,8 +437,13 @@ changes in a row did not make it a tenth shorter, the loop goes on with the next
 and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
 a bigger goal. After a month the part gets another chance.
 
-`spool analytics` says after its first sentence what is done about the longest part.
-If no area owns it, it says that.
+Sometimes no code can help: jobs wait for an agent because all of them are at work, the plans
+are used up, or a disk is full. Then the loop orders none for that part and takes the next one.
+It goes on with what your pool allows, and one entry in the inbox says why jobs wait and what
+would help. Only you decide about anything that costs money, needs an account or raises a limit.
+
+`spool analytics` says after its first sentence what is done about the longest part, or why
+nothing can be. If no area owns it, it says that.
 
 ## Checks
 

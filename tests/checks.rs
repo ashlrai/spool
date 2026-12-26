@@ -700,10 +700,11 @@ fn installs(repo: &Repo) -> usize {
     lines
 }
 
-/// A copy of what is installed takes one step on a Mac. Elsewhere each group
-/// installs it for itself, once.
+/// Folders share what is installed, but not on Windows.
+const SHARED: bool = !cfg!(windows);
+
 fn folders(groups: usize) -> usize {
-    if cfg!(target_os = "macos") { 1 } else { groups }
+    if SHARED { 1 } else { groups }
 }
 
 #[test]
@@ -742,10 +743,7 @@ fn packages_are_installed_once_and_again_when_their_files_change() {
     assert_eq!(run(&[]), (true, 3, folders(3)));
     // An older list of packages is no other one.
     repo.write("lock", "1\n");
-    assert_eq!(
-        run(&["--all"]),
-        (true, 3, if cfg!(target_os = "macos") { 0 } else { 3 })
-    );
+    assert_eq!(run(&["--all"]), (true, 3, if SHARED { 0 } else { 3 }));
 
     // What fails can fail because of its packages, so they come anew.
     repo.write("a.sh", "exit 1\n");
@@ -954,7 +952,7 @@ fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
         assert_eq!(said["status"], "proven", "{said}");
     };
     prove(false);
-    if cfg!(target_os = "macos") {
+    if SHARED {
         assert_eq!(installs(&repo), 0);
         let places = fs::read_to_string(&places).unwrap();
         let runs: Vec<_> = places.lines().collect();
@@ -1800,6 +1798,57 @@ fn a_first_plan_prepares_node_packages_for_direct_js_tools() {
     assert_eq!(ids(&said), ["eslint", "vitest-run", "pytest"]);
     assert_eq!(said["checks"][0]["first"], "npm ci");
     assert_eq!(said["checks"][1]["first"], "npm ci");
+}
+
+#[test]
+fn a_first_plan_keeps_workflow_checks_that_pass_no_install() {
+    let repo = Repo::plain(&[(
+        ".github/workflows/ci.yml",
+        "steps:\n  - run: |\n      npx --no-install prettier --check .\n      \
+             pytest tests/test_install.py\n      pip install pytest\n",
+    )]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(ids(&said), ["prettier", "pytest"]);
+    assert_eq!(
+        said["checks"][0]["runs"],
+        "npx --no-install prettier --check ."
+    );
+    assert_eq!(
+        said["checks"][1]["runs"],
+        "python3 -m pytest tests/test_install.py"
+    );
+    assert_eq!(said["left_out"], json!([]));
+}
+
+#[test]
+fn a_first_plan_skips_install_commands_written_as_shell_words() {
+    let repo = Repo::plain(&[(
+        ".github/workflows/ci.yml",
+        "steps:\n  - run: |\n      pip\tinstall\tpytest\n      pip\t\"install\"\tpytest\n",
+    )]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["checks"], json!([]));
+    assert_eq!(said["left_out"], json!([]));
+}
+
+#[test]
+fn a_first_plan_joins_crlf_line_continuations_in_makefiles_and_scripts() {
+    let package = json!({"scripts":{"test":"sh run.sh"}});
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test: \\\r\n  setup\r\n\tcat a\r\nsetup:\r\n\tpsql\r\n",
+        ),
+        ("package.json", &package.to_string()),
+        ("run.sh", "jest \\\r\n  -u\r\n"),
+        ("a", "\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && said["status"] == "nothing found", "{said}");
+    assert!(left(&said, "make test").contains("more than check: psql"));
+    assert_eq!(left(&said, "npm run test"), "It can change files");
 }
 
 fn holding(repo: &Repo) {

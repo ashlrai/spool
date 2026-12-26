@@ -128,6 +128,7 @@ impl Job {
             verifier: mission.verifier(&tree.dir)?,
             mission: &mission,
             files: Map::new(),
+            plans: Default::default(),
         };
         engine.check(&files)
     }

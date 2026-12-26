@@ -78,6 +78,7 @@ impl Rule {
     }
 
     /// Every input in the range, until one is what `stop` looks for.
+    #[cfg(test)]
     fn inputs(self, mut stop: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
         let [a, b, c, d] = self.range();
         for a in 1..=a {
@@ -111,7 +112,7 @@ pub(super) fn challenges() -> impl Iterator<Item = Challenge> {
 
 /// Three sizes of each kind to begin with. Once all of these are solved the
 /// next one follows, so there is something to solve until a kind ends.
-pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
+pub(super) fn offered(mut solved: impl FnMut(Challenge) -> bool) -> Vec<Challenge> {
     let mut found = Vec::new();
     for rule in RULES {
         let (first, last) = rule.sizes();
@@ -119,7 +120,9 @@ pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
         for n in first..=last {
             let c = Challenge { rule, n };
             found.push(c);
-            all &= solved(c);
+            if all {
+                all = solved(c);
+            }
             if n >= first + 2 && !all {
                 break;
             }
@@ -132,7 +135,7 @@ pub(super) fn offered(solved: impl Fn(Challenge) -> bool) -> Vec<Challenge> {
 #[serde(deny_unknown_fields, remote = "Self")]
 pub(super) struct Evidence {
     change: String,
-    /// What the two numbers count, where they are not calls of A and B.
+    /// What the two numbers count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "given")]
     counts: Option<[String; 2]>,
@@ -229,14 +232,14 @@ impl Challenge {
         TEXT[self.rule as usize]
     }
 
-    fn counts(self) -> Option<[String; 2]> {
+    fn counts(self) -> [String; 2] {
         let names = match self.rule {
             Checks => ["Checks that run", "Checks that do not"],
             Pause => ["Minute A can start", "Minute B can start"],
             Turn => ["Jobs for A", "Jobs for B"],
-            _ => return None,
+            _ => ["Calls of A", "Calls of B"],
         };
-        Some(names.map(Into::into))
+        names.map(Into::into)
     }
 
     fn letters(self) -> [&'static str; 4] {
@@ -274,17 +277,17 @@ impl Challenge {
                  goes first. B must lose exactly {n} {calls} in the second scenario."
             ),
             Weekly => format!(
-                "A costs more than B. Choose an even s. Access ends in two hours, so the hourly \
+                "A costs more than B (a > b). Choose an even s. Access ends in two hours, so the hourly \
                  budget is half of s rounded up, but at least b. A goes first and spends as many of its c \
                  units as possible within this budget. B gets exactly {n} {calls} from what is left. \
                  Adding one unit to s must enable exactly one more B call while leaving A unchanged."
             ),
             Checks => {
                 return format!(
-                    "A project has files 1 to a (a <= 150). File k imports file k+b, if there is \
-                     one (b is 1..4). Each file has one check. It runs when that file changed or \
+                    "A project has files 1 to a (a is 1 to 150). File k imports file k+b, if there is \
+                     one (b is 1 to 4). Each file has one check. It runs when that file changed or \
                      any file that it leads to, over any number of imports. Files c and d are two \
-                     different ones (each 1..a). Changing only file c must run exactly {n} checks, \
+                     different ones (each 1 to a). Changing only file c must run exactly {n} checks, \
                      and changing file d as well must run exactly {n} more and leave exactly {n} \
                      that do not run."
                 );
@@ -292,10 +295,10 @@ impl Challenge {
             Pause => {
                 return format!(
                     "Workers A and B share an account that can spend s units in any five hours (s \
-                     is 1..32). A call spends its units when it starts, and they come back exactly \
-                     five hours later. A call of A costs a units (1..32) and a call of B costs b \
-                     units (2..8), with b < a <= s. B starts a call at minute 0 and another every \
-                     c minutes (1..149). These calls use up all s units, so s is a multiple of b. \
+                     is 1 to 32). A call spends its units when it starts, and they come back exactly \
+                     five hours later. A call of A costs a units (1 to 32) and a call of B costs b \
+                     units (2 to 8), with b < a <= s. B starts a call at minute 0 and another every \
+                     c minutes (1 to 149). These calls use up all s units, so s is a multiple of b. \
                      The next call of B, at minute c*s/b, comes before minute 300 and is refused. \
                      B then stops, and A waits for enough units for one call. A must be able to \
                      start exactly {n} {minutes} after the first units come back, and one more unit \
@@ -306,7 +309,7 @@ impl Challenge {
                 return format!(
                     "Workers A and B are both free, and A's plan ends first. A passed its last c \
                      tries at this kind of job in a minutes each, and B its last d tries in b \
-                     minutes each (a and b are 1..250, c and d are 1..8). Let m be the mean of all \
+                     minutes each (a and b are 1 to 250, c and d are 1 to 8). Let m be the mean of all \
                      these tries, (a*c + b*d)/(c + d). Spool counts one more try of m minutes for \
                      each worker, so that A needs (m + a*c)/(c + 1) minutes for a job and B needs \
                      (m + b*d)/(d + 1). A gets the job, to use up its plan, unless it needs more \
@@ -318,8 +321,8 @@ impl Challenge {
             }
         };
         format!(
-            "Writers A and B cost a and b units per whole call (each 1..8). A can spend up to c \
-             units (a..32). Both draw from the same balance s (c < s <= 64 and s >= b). {rule}"
+            "Writers A and B cost a and b units per whole call (each 1 to 8). A can spend up to c \
+             units (a to 32). Both draw from the same balance s (c < s <= 64 and s >= b). {rule}"
         )
     }
 
@@ -455,13 +458,16 @@ impl Rule {
     /// Run both sides through the engine. Returns the shared units it plans.
     fn confirm(self, values: Numbers, results: [[u64; 2]; 2]) -> Result<Option<[u64; 2]>> {
         let [a, b, ..] = wide(values);
+        let checks = (self == Checks).then(|| runs(values));
+        let pauses = (self == Pause).then(|| starts(values)).transpose()?;
+        let turns = (self == Turn).then(|| job(values)).transpose()?;
         let mut units = [None; 2];
         for (i, expected) in results.into_iter().enumerate() {
             let changed = i == 1;
             let (actual, planned) = match self {
-                Checks => (runs(values, changed), None),
-                Pause => (starts(values, changed)?, None),
-                Turn => (job(values, changed)?, None),
+                Checks => (checks.unwrap()[i], None),
+                Pause => (pauses.unwrap()[i], None),
+                Turn => (turns.unwrap()[i], None),
                 _ => mix(self, values, changed)?,
             };
             let spent = planned.map(|_| a * expected[0] + b * expected[1]);
@@ -477,12 +483,67 @@ impl Rule {
 }
 
 impl Challenge {
+    /// The one example that some kinds can build without a search.
+    fn direct(self) -> Option<Numbers> {
+        let n = u8::try_from(self.n).ok()?;
+        match self.rule {
+            Alias => Some([1, 2, n, n.checked_add(3)?]),
+            Busy => {
+                let a = n.checked_add(2)?;
+                Some([a, 2, a.checked_mul(2)?, a.checked_mul(4)?])
+            }
+            Checks => {
+                let d = n.checked_mul(2)?;
+                Some([n.checked_mul(3)?, 2, d.checked_sub(1)?, d])
+            }
+            Grant => {
+                let four = n.checked_mul(4)?;
+                let (c, s) = (four.checked_sub(1)?, four.checked_add(2)?);
+                Some([n.checked_mul(2)?, 2, c, s])
+            }
+            Pause if n.is_multiple_of(2) => Some([5, 2, n / 2, 6]),
+            Pause => Some([3, 2, n, 4]),
+            Tie => Some([1, 2, n.checked_mul(2)?, n.checked_mul(4)?]),
+            Weekly => Some([2, 1, 2, n.checked_mul(2)?.checked_add(4)?]),
+            Turn => None,
+        }
+    }
+
+    fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
+        if let Some(values) = self.direct() {
+            return (self.rule.covers(values) && check(values)).then_some(values);
+        }
+        if self.rule == Turn {
+            for c in 1..=8_u8 {
+                for d in 1..=8_u8 {
+                    let [cu, du] = [c, d].map(u64::from);
+                    let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
+                    let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
+                    let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
+                        continue;
+                    };
+                    let b = (p * self.n) / diff + 1;
+                    if diff * b < p * (self.n + 1)
+                        && let Some(a) = b.checked_add(self.n)
+                        && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
+                    {
+                        let values = [a, b, c, d];
+                        if self.rule.covers(values) && check(values) {
+                            return Some(values);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     // The bundled offline worker searches the public input space. It never
     // runs the engine, reads the answer file or supplies expected results.
     pub(super) fn example(self) -> Result<Numbers> {
         let fits = |v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n);
-        let found = self.rule.inputs(fits);
-        found.context("no example for this challenge")
+        self.search(fits)
+            .with_context(|| format!("no example for {}", self.id()))
     }
 
     pub(super) fn replay(self, values: Numbers) -> Result<Option<Evidence>> {
@@ -494,7 +555,7 @@ impl Challenge {
             let [before, after] = results;
             return Ok(Some(Evidence {
                 change: self.change().into(),
-                counts: self.counts(),
+                counts: Some(self.counts()),
                 before,
                 after,
                 shared_units,
@@ -504,31 +565,29 @@ impl Challenge {
     }
 }
 
-/// How many checks of a chain of files run after a change, and how many not.
-fn runs([a, b, c, d]: Numbers, changed: bool) -> [u64; 2] {
+/// How many checks of a chain of files run after one or two changes, and how many not.
+fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let [a, b] = [a, b].map(usize::from);
     let name = |k: usize| format!("file{k}.py");
     let files: checks::Files = (1..=a)
         .map(|k| (name(k), (name(k), String::new())))
         .collect();
     let text = (1..=a)
-        .map(|k| (name(k), format!("import file{}\n", k + b).into_bytes()))
-        .collect();
-    let edited = [Some(c), changed.then_some(d)];
-    let edited: Vec<_> = edited
-        .into_iter()
-        .flatten()
-        .map(|k| name(k.into()))
-        .collect();
-    let links = checks::links(&files, &text);
-    let run = files
-        .keys()
-        .filter(|file| {
-            let uses = checks::follow(file, &links);
-            edited.iter().any(|k| uses.contains(k.as_str()))
+        .map(|k| {
+            let import = (k + b <= a).then(|| format!("import file{}\n", k + b));
+            (name(k), import.unwrap_or_default().into_bytes())
         })
-        .count();
-    [run, a - run].map(|n| n as u64)
+        .collect();
+    let edited = [name(c.into()), name(d.into())];
+    let links = checks::links(&files, &text);
+    let (mut before, mut after) = (0, 0);
+    for file in files.keys() {
+        let uses = checks::follow(file, &links);
+        let first = uses.contains(edited[0].as_str());
+        before += usize::from(first);
+        after += usize::from(first || uses.contains(edited[1].as_str()));
+    }
+    [[before, a - before], [after, a - after]].map(|pair| pair.map(|n| n as u64))
 }
 
 fn worker(group: &str, units: u64) -> Value {
@@ -544,58 +603,74 @@ fn pool(mut config: Value) -> Result<Pool> {
     Ok(pool)
 }
 
-/// The minutes at which the ledger lets A and B start again after a pause.
-fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
+/// The minutes at which the ledger lets A and B start again after a pause,
+/// before and after adding one shared unit.
+fn starts([a, b, c, s]: Numbers) -> Result<[[u64; 2]; 2]> {
     const WINDOW: u64 = 5 * 3600;
-    let limit = u64::from(s) + u64::from(changed);
-    let pool = pool(json!({
-        "default":"a",
-        "groups":{"both":{"billing":"subscription","limit":1000,"slots":1,"windows":["hours"]}},
-        "windows":{"hours":{"kind":"rolling","seconds":WINDOW,"limit":limit}},
-        "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
-    }))?;
-    let mut ledger = Ledger::default();
-    let accepts = |ledger: &Ledger, id: &str, at| {
-        let mut next = ledger.clone();
-        next.stage_at(&pool, &[id.to_owned()], at)
-            .ok()
-            .map(|_| next)
+    let setup = |limit| {
+        pool(json!({
+            "default":"a",
+            "groups":{"both":{"billing":"subscription","limit":1000,"slots":1,"windows":["hours"]}},
+            "windows":{"hours":{"kind":"rolling","seconds":WINDOW,"limit":limit}},
+            "resources":{"a":worker("both", a.into()),"b":worker("both", b.into())}
+        }))
     };
+    let accepts = |pool: &Pool, ledger: &Ledger, id: &str, at| {
+        let mut next = ledger.clone();
+        next.stage_at(pool, &[id.to_owned()], at).ok().map(|_| next)
+    };
+    let before = setup(u64::from(s))?;
+    let after = setup(u64::from(s) + 1)?;
+    let mut base = Ledger::default();
     let every = u64::from(c) * 60;
     let mut calls = 0;
-    while let Some(next) = accepts(&ledger, "b", calls * every) {
-        ledger = next;
+    while let Some(next) = accepts(&before, &base, "b", calls * every) {
+        base = next;
         calls += 1;
-        ensure!(calls <= limit, "the account never runs out");
+        ensure!(calls <= u64::from(s), "the account never runs out");
     }
-    let stop = calls * every;
-    ledger.pause_group(&pool, "b", None, stop);
-    ensure!(
-        ledger.paused_until("both", stop).is_some(),
-        "the account is not paused"
-    );
     // Units come back only with these calls. A second earlier is too early.
     let back = (0..calls).map(|k| k * every + WINDOW);
-    let times: Vec<_> = [stop]
+    let mut times: Vec<_> = [calls * every]
         .into_iter()
         .chain(back.flat_map(|t| [t - 1, t]))
         .collect();
-    let start = |id| {
-        let mut times = times
-            .iter()
-            .filter(|&&at| accepts(&ledger, id, at).is_some());
-        let at = *times.next().context("the account never starts again")?;
+    let mut both = [[0; 2]; 2];
+    for (changed, (pool, slot)) in [&before, &after].into_iter().zip(&mut both).enumerate() {
+        let mut ledger = base.clone();
+        if changed == 1 {
+            let limit = u64::from(s) + 1;
+            while let Some(next) = accepts(pool, &ledger, "b", calls * every) {
+                let t = calls * every + WINDOW;
+                times.extend([t - 1, t]);
+                ledger = next;
+                calls += 1;
+                ensure!(calls <= limit, "the account never runs out");
+            }
+        }
+        let stop = calls * every;
+        times[0] = stop;
+        ledger.pause_group(pool, "b", None, stop);
         ensure!(
-            at.is_multiple_of(60),
-            "{id} starts before its units are back"
+            ledger.paused_until("both", stop).is_some(),
+            "the account is not paused"
         );
-        Ok(at / 60)
-    };
-    Ok([start("a")?, start("b")?])
+        let start = |id| {
+            let at = times.partition_point(|&at| accepts(pool, &ledger, id, at).is_none());
+            let at = *times.get(at).context("the account never starts again")?;
+            ensure!(
+                at.is_multiple_of(60),
+                "{id} starts before its units are back"
+            );
+            Ok(at / 60)
+        };
+        *slot = [start("a")?, start("b")?];
+    }
+    Ok(both)
 }
 
-/// Who gets the next job of a kind that both did before, as one job for A or B.
-fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
+/// Who gets the next job of a kind that both did before, before and after the change.
+fn job([a, b, c, d]: Numbers) -> Result<[[u64; 2]; 2]> {
     let account = |end| json!({"billing":"subscription","limit":1,"slots":1,"expires_at":end});
     let pool = pool(json!({
         "default":"b",
@@ -603,8 +678,8 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         "resources":{"a":worker("a", 1),"b":worker("b", 1)}
     }))?;
     let mission = serde_json::from_value(json!({
-        "version":1,"family":"job","goal":"unused","root":".","files":["file"],
-        "writable":["file"],"verify":["unused"],"budget":1,"timeout_ms":1000
+        "version":1,"family":"job","goal":"unused","root":".","files":[],
+        "writable":[],"verify":[],"budget":1,"timeout_ms":1000
     }))?;
     let engine = Engine {
         pool: &pool,
@@ -616,27 +691,32 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         mission: &mission,
         files: Map::new(),
         verifier: Map::new(),
+        plans: Default::default(),
     };
     let minutes = |m: u64| m * 60_000;
-    let tries = [
-        ("a", minutes(u64::from(a) + u64::from(changed)), c),
-        ("b", minutes(b.into()), d),
-    ];
     let ledger = Ledger::default();
     let ways = outcomes::ways(&pool, &ledger);
-    let history = History::passed(&ways, "job", 0, tries);
-    let costs = history.costs(&ways, "job", 0).context("no recent try")?;
-    let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
-    ensure!(
-        choice.action == "a",
-        "the plan that ends first is not used first"
-    );
-    engine.rank_queue_choice(&mut choice, &costs, false, &ledger, 0)?;
-    match choice.action.as_str() {
-        "a" => Ok([1, 0]),
-        "b" => Ok([0, 1]),
-        other => bail!("unknown worker {other}"),
+    let mut both = [[0; 2]; 2];
+    for (changed, slot) in both.iter_mut().enumerate() {
+        let tries = [
+            ("a", minutes(u64::from(a) + changed as u64), c),
+            ("b", minutes(b.into()), d),
+        ];
+        let history = History::passed(&ways, "job", 0, tries);
+        let costs = history.costs(&ways, "job", 0).context("no recent try")?;
+        let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
+        ensure!(
+            choice.action == "a",
+            "the plan that ends first is not used first"
+        );
+        engine.rank_queue_choice(&mut choice, &costs, false, &ledger, 0)?;
+        *slot = match choice.action.as_str() {
+            "a" => [1, 0],
+            "b" => [0, 1],
+            other => bail!("unknown worker {other}"),
+        };
     }
+    Ok(both)
 }
 
 /// Calls of A and B in the next hour, and the shared units they spend.
@@ -689,13 +769,15 @@ fn mix(rule: Rule, values: Numbers, changed: bool) -> Result<([u64; 2], Option<u
     let mix = &data["pace"]["mix"];
     let calls = |id| mix["calls"][id].as_u64();
     // A worker whose only slot is taken is not in the mix at all.
-    ensure!(calls("b").is_none() == busy, "a busy worker gets calls");
+    let b_calls = if busy {
+        ensure!(calls("b").is_none(), "a busy worker gets calls");
+        0
+    } else {
+        calls("b").context("no calls for B")?
+    };
     let planned = mix["windows"]["shared"]["planned"].as_u64();
     Ok((
-        [
-            calls("a").context("no calls for A")?,
-            calls("b").unwrap_or(0),
-        ],
+        [calls("a").context("no calls for A")?, b_calls],
         Some(planned.context("no shared units")?),
     ))
 }
@@ -764,6 +846,17 @@ mod tests {
         the_engine_agrees_on_every_deadline_tie: Tie,
         the_engine_agrees_on_every_slower_worker: Turn,
         the_engine_agrees_on_every_weekly_plan: Weekly,
+    }
+
+    #[test]
+    fn offered_checks_only_through_the_first_open_size() {
+        let mut calls = BTreeMap::new();
+        let found = offered(|c| {
+            *calls.entry(c.rule).or_insert(0) += 1;
+            false
+        });
+        assert_eq!(found.len(), RULES.len() * 3);
+        assert!(RULES.into_iter().all(|rule| calls[&rule] == 1));
     }
 
     #[test]
@@ -881,5 +974,36 @@ mod tests {
         assert_eq!(conflicts, 0);
         let merged = parse(&text).unwrap();
         assert_eq!([merged[&one], merged[&other]], [Some(first), Some([1; 4])]);
+    }
+
+    #[test]
+    fn every_example_is_constructed_without_scanning_the_input_space() {
+        for c in challenges() {
+            let mut checks = 0_usize;
+            let found = c.search(|v| {
+                checks += 1;
+                c.rule.expected(v).is_some_and(|(size, _)| size == c.n)
+            });
+            assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
+            assert_eq!(found, Some(c.example().unwrap()));
+        }
+    }
+
+    #[test]
+    fn turn_search_keeps_scanning_when_the_first_candidate_is_rejected() {
+        let c = Challenge { rule: Turn, n: 4 };
+        let first = c.example().unwrap();
+        let later = c
+            .search(|v| v != first && c.rule.expected(v).is_some_and(|(size, _)| size == c.n))
+            .expect("expected a later Turn candidate");
+        assert_ne!(later, first);
+        assert!(c.rule.covers(later));
+        assert_eq!(c.rule.expected(later).map(|(size, _)| size), Some(c.n));
+    }
+
+    #[test]
+    fn paused_account_after_side_stages_extra_b_calls_until_it_pauses() {
+        assert_eq!(starts([2, 1, 1, 2]).unwrap(), [[301, 300], [301, 300]]);
+        assert_eq!(starts([3, 2, 1, 3]).unwrap(), [[300, 300], [301, 300]]);
     }
 }

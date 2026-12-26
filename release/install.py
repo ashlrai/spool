@@ -224,8 +224,21 @@ def published(kind, target, tag=None, source=False):
     """The newest release, or the one with this tag. None if it is not public."""
     if PARCEL:
         key = f"{kind} {tag or 'latest'}"
-        require(key in PARCEL["rows"], "not_sent")
-        return PARCEL["rows"][key]
+        rows = PARCEL.get("rows")
+        require(isinstance(rows, dict), "invalid_metadata")
+        require(key in rows, "not_sent")
+        row = rows[key]
+        require(row is None or isinstance(row, dict), "invalid_metadata")
+        if row is not None:
+            require(row.keys() == {"tag", "sha", "source", "asset", "asset_size", "bundle", "bundle_size"}
+                    and row["source"] is False and is_hex(row["sha"], 40) and is_hex(row["asset"])
+                    and is_hex(row["bundle"])
+                    and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
+                    and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB,
+                    "invalid_metadata")
+            tag_version(row["tag"])
+            require(tag is None or row["tag"] == tag, "tag_mismatch")
+        return row
     wanted = tag
     try:
         repository = api("")
@@ -739,7 +752,6 @@ class Installer:
         self.current = current
         local = self.home / ".local/share/spool"
         self.base = local / "updates" / kind
-        self.record = self.base / "state.json"
         self.destination = None
         if kind == "cli":
             self.destination = local / "bin" / ("spool.exe" if target in WIN_CPU else "spool")
@@ -750,9 +762,8 @@ class Installer:
             self.destination = destination
             name = hashlib.sha256(os.fsencode(destination)).hexdigest()[:16]
             self.base = self.base.with_name(f"{kind}-{name}")
-            self.record = self.base / "state.json"
-        self.state = {"version": 1, "target": target, "kind": kind, "pending": None,
-                      "installed": None, "previous": None, "staged": None}
+        self.record = self.base / "state.json"
+        self.state = {"version": 1, "target": target, "kind": kind, "pending": None, **dict.fromkeys(SLOTS)}
         self.managed = False
         self.newest = None
         self.signature = None
@@ -1347,6 +1358,73 @@ def because(error):
             else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
 
 
+def registry_identity(info):
+    # Windows lstat and fstat may report different ctime meanings. Compare
+    # handle ctime only to another handle reading, and path ctime to path ctime.
+    require(info.st_ino != 0, "unsafe_file")
+    return info.st_dev, info.st_ino
+
+
+def registry_stamp(info):
+    return (*registry_identity(info), info.st_mode, reparse(info), info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def factory_states(registry):
+    """Discover leases without confusing an unknown registration with idle work."""
+    try:
+        # An absent registry is normal. Both directory aliases and unreadable
+        # directories are unknown; glob can silently omit the latter.
+        parent = registry.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and not reparse(parent), "unsafe_directory")
+        before = registry.lstat()
+    except FileNotFoundError:
+        return set()
+    require(stat.S_ISDIR(before.st_mode) and not reparse(before), "unsafe_directory")
+    states = set()
+    with contextlib.ExitStack() as stack:
+        folder = None
+        if os.name == "posix":
+            folder = os.open(registry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, folder)
+            require(registry_identity(os.fstat(folder)) == registry_identity(before), "unsafe_directory")
+        def names():
+            return sorted(os.listdir(folder if folder is not None else registry))
+        initial = names()
+        for name in initial:
+            if not name.endswith(".json"):
+                continue
+            path = registry / name
+            info = regular(path)
+            require(info.st_nlink == 1 and info.st_size <= MIB, "unsafe_file")
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            if folder is not None:
+                flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(name if folder is not None else path, flags, dir_fd=folder)
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                require(stat.S_ISREG(opened.st_mode) and not reparse(opened)
+                        and opened.st_nlink == 1
+                        and registry_identity(opened) == registry_identity(info)
+                        and opened.st_size == info.st_size
+                        and opened.st_mtime_ns == info.st_mtime_ns, "unsafe_file")
+                raw = stream.read(MIB + 1)
+                require(len(raw) == opened.st_size
+                        and registry_stamp(os.fstat(stream.fileno())) == registry_stamp(opened)
+                        and registry_stamp(regular(path)) == registry_stamp(info), "unsafe_file")
+            pool = parse(raw)["pool"]
+            require(isinstance(pool, str) and "\0" not in pool, "invalid_metadata")
+            pool = Path(pool)
+            require(pool.is_absolute() and ".." not in pool.parts, "invalid_metadata")
+            states.add(pool.with_name(".spool"))
+        require(names() == initial and registry_stamp(registry.lstat()) == registry_stamp(before),
+                "unsafe_directory")
+        final_parent = registry.parent.lstat()
+        require(stat.S_ISDIR(final_parent.st_mode) and not reparse(final_parent)
+                and registry_identity(final_parent) == registry_identity(parent), "unsafe_directory")
+    return states
+
+
 class Keeper:
     """Keeps what a person installed at the newest release, without being asked.
 
@@ -1452,7 +1530,8 @@ class Keeper:
             found = here(kind, path, self.target)
             if found is None:
                 continue
-            app = Installer(self.home, kind, self.target, found, path)
+            packaged = kind == "desktop" and self.target not in MAC_CPU
+            app = Installer(self.home, kind, self.target, found, None if packaged else path)
             with contextlib.suppress(Stop):
                 app.load()
             old = self.data["places"].get(str(path), {})
@@ -1483,22 +1562,28 @@ class Keeper:
         states = {self.state} if self.state else set()
         settings = Path(os.environ.get("XDG_CONFIG_HOME") or (
             os.environ["APPDATA"] if os.name == "nt" else self.home / ".config"))
-        for file in settings.glob("spool/factories/*.json"):
-            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-                states.add(Path(json.loads(file.read_bytes())["pool"]).with_name(".spool"))
+        try:
+            states.update(factory_states(settings / "spool/factories"))
+        except (Stop, OSError, ValueError, KeyError, TypeError) as error:
+            raise Stop("factory_registry_unreadable") from error
         with contextlib.ExitStack() as held:
             try:
                 for state in states:
-                    # Where this person may not even open a lock, nobody works for them.
-                    with contextlib.suppress(OSError):
-                        if exists(state / "software.lock"):
-                            held.enter_context(exclusive(state / "software.lock", wait))
-                        if exists(state / "queue/worker.lock"):
-                            with exclusive(state / "queue/worker.lock", wait):
+                    # An absent lock can belong to an old registration, but an
+                    # unreadable lock cannot prove that its owner stopped working.
+                    for path in (state / "software.lock", state / "queue/worker.lock"):
+                        try:
+                            path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if path.name == "software.lock":
+                            held.enter_context(exclusive(path, wait))
+                        else:
+                            with exclusive(path, wait):
                                 pass
                 # An agent of the computer that sent this can have come since.
                 require(not (PARCEL and worker_active()), "at_work")
-            except Stop as error:
+            except (Stop, OSError) as error:
                 raise Stop("at_work") from error
             yield
 
@@ -1557,7 +1642,7 @@ class Keeper:
                 # Such as no network. What was known still holds.
                 reason, self.seen = str(error), places
             told = {reason} | {row.get("reason") for row in self.seen.values()}
-            wait = (300 if told & {"in_use", "at_work", "with_app"}
+            wait = (300 if told & {"in_use", "at_work", "with_app", "factory_registry_unreadable"}
                     else 900 if told & {"network_error", "rate_limited", "update_busy"} else self.EVERY)
             self.save(places=self.seen, reason=reason, next_at=now + wait)
             self.tidy()
@@ -1709,7 +1794,7 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason == "at_work":
+            if reason in ("at_work", "factory_registry_unreadable"):
                 return {**ready, "reason": reason}
             return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": reason}
         self.save(updated={"from": row["version"], "to": number, "at": now})
@@ -1758,13 +1843,12 @@ def changes(tag):
 def worker_active():
     """Whether an agent works on this computer for some other one. A small Linux has no ps."""
     if sys.platform == "linux":
-        found = []
         for entry in Path("/proc").glob("[0-9]*/cmdline"):
             with contextlib.suppress(OSError):
-                found.append(entry.read_bytes().replace(b"\0", b" "))
-        called = b"\n".join(found)
-    else:
-        called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
+                if b"spool-home/worker.py" in entry.read_bytes().replace(b"\0", b" "):
+                    return True
+        return False
+    called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
     return b"spool-home/worker.py" in called
 
 
@@ -1777,10 +1861,15 @@ def pack(home, target, needs, number):
     # It can have been withdrawn since this computer took it.
     require((rows["cli latest"] or {}).get("tag") == "v" + number, "tag_mismatch")
     paths = []
+    packed = {}
     for need in needs:
         kind, _, old = need.partition("@")
         tag = "v" + (old or number)
+        if (kind, tag) in packed:
+            rows[f"{kind} {tag if old else 'latest'}"] = packed[(kind, tag)]
+            continue
         row = published(kind, target, tag)
+        packed[(kind, tag)] = row
         rows[f"{kind} {tag if old else 'latest'}"] = row
         if row is None:
             continue  # Nobody published that one, so over there it is a build of one's own.
@@ -1799,14 +1888,19 @@ def pack(home, target, needs, number):
 def receive(folder):
     """The other end of `pack`: one line of JSON, then each of the files."""
     global PARCEL
-    parcel = parse(sys.stdin.buffer.readline())
+    header = sys.stdin.buffer.readline(MIB + 1)
+    require(len(header) <= MIB, "invalid_metadata")
+    parcel = parse(header)
     files = parcel.get("files") if isinstance(parcel, dict) else None
     require(isinstance(files, list) and len(files) <= 32, "invalid_metadata")
+    seen = set()
     for item in files:
         require(isinstance(item, list) and len(item) == 2
                 and isinstance(item[0], str) and item[0] not in (".", "..")
                 and re.fullmatch("[A-Za-z0-9._-]+", item[0])
+                and item[0].casefold() not in seen
                 and type(item[1]) is int and 0 < item[1] <= 192 * MIB, "invalid_metadata")
+        seen.add(item[0].casefold())
     require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in files) + 256 * MIB, "disk_full")
     for name, size in files:
         with (folder / name).open("xb") as file:

@@ -11,7 +11,7 @@ report. It installs nothing and opens no account.
 
 To set up Spool for a project, give it this:
 
-> Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt
+> Set up Spool for this project. Follow https://spoolsf.com/llms.txt
 
 ## Let it find the skill by itself
 

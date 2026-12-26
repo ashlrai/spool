@@ -2,6 +2,7 @@
 // It needs desktop/node_modules. Run node --test site/page.test.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -9,16 +10,23 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { persistentReceipts } from './persistent-receipts.mjs'
+import './pace.test.mjs'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
 const out = mkdtempSync(join(tmpdir(), 'spool-site-'))
 // Numbers as large as they may get, one moment for each week of two years.
 const rows = Array.from({ length: 105 }, (_, week) => [new Date(Date.UTC(2026, 0, 5) + week * 7 * 864e5).toISOString(), week * 900, week * 850, week * 90])
+const latest = Date.parse(rows.at(-1)[0]) / 1000
+const pace = { bucket_seconds: 900, rows: [
+  ...rows.slice(1, -1).map(([at]) => [Date.parse(at) / 1000, 900, 850]),
+  [latest - 3600, 300, 283], [latest - 1800, 300, 284], [latest, 300, 283],
+]}
 writeFileSync(join(out, 'counted.json'), JSON.stringify({
   repository: 'ashlrai/spool', commit: 'c'.repeat(40), started_at: rows[0][0], read_at: rows.at(-1)[0], changes: 93600, verified: 88400, verified_since: rows[1][0],
   written_by_loop: 70000, last_7_days: { changes: 900, verified: 850 }, minutes_to_land: 38, releases: 120, stars: 9360, projects_with_topic: 3, people: ['somebody'], people_without_account: 0,
-  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows },
+  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows }, pace,
 }))
 execFileSync('node', [at('build.mjs'), out, join(out, 'counted.json')])
 // Every system has a text face of its own, and a wide one leaves less room. The
@@ -29,6 +37,16 @@ for (const name of readdirSync(out).filter(name => name.endsWith('.css'))) {
   const css = readFileSync(join(out, name), 'utf8').replaceAll('system-ui', 'Text')
   writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
 }
+test('The persistent-agent guide supplies only exact contribution receipts', () => {
+  const repo = 'https://github.com/ashlrai/spool'
+  const header = '| Agent | What it needs once | A change of it that is part of Spool |\n| --- | --- | --- |\n'
+  const rows = '| Alice | [incidental](' + repo + '/pull/2) | |\n| Bob | setup | [change](' + repo + '/pull/1) |\n'
+  assert.deepEqual([...persistentReceipts(header + rows, ['Alice', 'Bob'], repo)], ['Bob'])
+  for (const bad of [header.replace('Agent', 'Name') + rows, header + rows + rows, header + rows.replace('Alice', 'Other'), header + rows.replace(/\| Alice.*?\n/, ''), header + rows.replace('/pull/1', '/issues/1'), header + rows.replace('[change]', 'uncited [change]')]) {
+    assert.throws(() => persistentReceipts(bad, ['Alice', 'Bob'], repo))
+  }
+})
+
 const { apps } = JSON.parse(readFileSync(at('release.json')))
 const policy = JSON.parse(readFileSync(at('vercel.json'))).headers[0].headers[0]
 // Safari's engine on a Mac and Chrome's elsewhere, as in the tests of the app.
@@ -40,13 +58,14 @@ after(async () => {
 })
 
 /** Open the first page from disk, with the server's security policy. */
-async function withPage({ missing, ...options }, fn, first = '') {
+async function withPage({ missing, requests, ...options }, fn, first = '') {
   const context = await browser.newContext({ baseURL: 'https://spool.ashlr.ai', ...options })
   const wrong = []
   try {
     await context.addInitScript(first)
     await context.route('**', route => {
       const { pathname } = new URL(route.request().url())
+      requests?.push(pathname)
       if (missing?.test(pathname)) return route.abort()
       const name = pathname === '/' ? 'index.html' : pathname.includes('.') ? pathname : `${pathname}.html`
       return route.fulfill({ path: join(out, name), headers: { [policy.key]: policy.value } })
@@ -137,6 +156,99 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  test('The story raster is pinned to the original SVG and shares its mark order', () => {
+    const sheet = readFileSync(at('logos.svg')), raster = readFileSync(at('story-logos.67746f1c.webp'))
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+    // Regenerate from logos.svg with Inkscape at 512×512, quantize the RGBA sheet
+    // to 256 colors without dithering, then encode the result as lossless WebP.
+    // Keep the exact source and asset hashes and the content-addressed URL in sync.
+    assert.equal(digest(sheet), 'e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707')
+    assert.equal(digest(raster), '67746f1c891b52fcbb2241b2107a569ba2118c11118685da964f8b8bcbcb6d5d')
+    assert.ok(raster.length < 40000, 'keep the full-resolution sheet small on first load')
+    assert.deepEqual([...sheet.toString().matchAll(/<view id="([\w-]+)"/g)].map(m => m[1]),
+      [...readFileSync(at('index.html'), 'utf8').matchAll(/data-mark="([\w-]+)"/g)].map(m => m[1]))
+  })
+
+  test('Provider beads load only the raster sheet, even without the shared SVG, and rebuild on history restore', () => withPage({ ...phone, reducedMotion: 'reduce', missing: /^\/logos\.svg$/ }, async page => {
+    const ready = async () => {
+      await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(0)
+      assert.equal(await page.evaluate(() => window.beadTrace.vectors), 0, 'do not draw the shared vector resource into any canvas')
+      assert.ok(await page.evaluate(() => window.beadTrace.crops >= document.querySelectorAll('[data-mark]').length))
+      assert.ok(await page.evaluate(() => {
+        const atlas = window.beadTrace.atlas, c = atlas.getContext('2d')
+        return [...document.querySelectorAll('[data-mark]')].every((_, i) => {
+          const x = i % 8 * 128, y = Math.floor(i / 8) * 128
+          const background = c.getImageData(x + 64, y + 16, 1, 1).data
+          const ink = c.getImageData(x + 30, y + 30, 68, 68).data
+          return ink.some((v, j) => v !== background[j % 4])
+        })
+      }), 'each bead has distinct mark pixels')
+    }
+    await ready()
+    // A synthetic damaged detached atlas: retain the bead circles but erase their marks.
+    const damageAndRestore = async event => {
+      const before = await page.evaluate(async event => {
+        const trace = window.beadTrace, atlas = trace.atlas, context = atlas.getContext('2d')
+        trace.before = atlas.toDataURL()
+        context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bead')
+        for (let y = 0; y < atlas.height; y += 128) for (let x = 0; x < atlas.width; x += 128) context.fillRect(x + 26, y + 26, 76, 76)
+        if (trace.before === atlas.toDataURL()) throw new Error('test did not damage the marks')
+        const previous = trace.last
+        if (event === 'pageshow') {
+          const restored = new Event('pageshow')
+          Object.defineProperty(restored, 'persisted', { value: true })
+          dispatchEvent(restored)
+        } else if (event === 'visibilitychange') {
+          // Model a hidden document whose backing atlas was lost. A hidden page
+          // must not enqueue a rebuild, and showing it must restore exact pixels.
+          Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+          const crops = trace.crops
+          try {
+            document.dispatchEvent(new Event(event))
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+            if (trace.crops !== crops) throw new Error('hidden rebuild')
+          } finally {
+            delete document.hidden
+          }
+          document.dispatchEvent(new Event(event))
+        } else {
+          const target = event === 'film-contextrestored' ? document.querySelector('.map canvas') : atlas
+          target.dispatchEvent(new Event('contextrestored'))
+        }
+        return previous
+      }, event)
+      await expect.poll(() => page.evaluate(() => window.beadTrace.last)).toBeGreaterThan(before)
+      await expect.poll(() => page.evaluate(() => window.beadTrace.atlas.toDataURL() === window.beadTrace.before)).toBe(true)
+    }
+    for (const event of ['pageshow', 'visibilitychange', 'contextrestored', 'film-contextrestored']) await damageAndRestore(event)
+    // A moving film keeps requesting frames while the next sheet is being painted.
+    await page.getByRole('button', { name: 'Show it moving' }).click()
+    await damageAndRestore('pageshow')
+    assert.equal(await page.evaluate(() => window.beadTrace.partial), false, 'never draw a partly painted sheet')
+    await page.goto('/docs')
+    await page.goBack()
+    await ready()
+    await page.reload()
+    await ready()
+  }, `const draw = CanvasRenderingContext2D.prototype.drawImage
+    window.beadTrace = { vectors: 0, crops: 0, last: 0, partial: false }
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      const trace = window.beadTrace
+      if (source instanceof HTMLImageElement) {
+        const path = new URL(source.src).pathname
+        if (path === '/logos.svg') trace.vectors++
+        if (path === '/story-logos.67746f1c.webp' && args.length === 8) trace.crops++
+      }
+      if (source instanceof HTMLCanvasElement && source.width === 128 && source.height === 128 && this.canvas.width === 1024 && args.length === 2) {
+        trace.atlas = this.canvas
+        const last = document.querySelectorAll('[data-mark]').length - 1
+        trace.painting = args[0] !== last % 8 * 128 || args[1] !== Math.floor(last / 8) * 128
+        if (!trace.painting) trace.last++
+      }
+      if (source === trace.atlas && trace.painting) trace.partial = true
+      return draw.call(this, source, ...args)
+    }`))
+
   test('With very large letters the name keeps clear of the button', () => withPage({ viewport: { width: 250, height: 440 } }, async page => {
     const name = await page.locator('.top .name').evaluate(el => {
       const words = document.createRange()
@@ -180,6 +292,40 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.deepEqual(await moving(page), [true, true, true, true])
   }, first))
 
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents share one neutral group at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const section = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Persistent agents', exact: true }) })
+    await section.scrollIntoViewIfNeeded()
+    await expect(section.locator('p')).toHaveText('One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.')
+    assert.deepEqual(await section.locator('a').evaluateAll(links => links.map(a => [...a.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim())), [
+      'Claude Duet', 'OpenAI Dot', 'Instinct', 'Grok Bot', 'Devin Bot', 'Meta Muse',
+    ])
+    await expect(section.locator('.work-label, small')).toHaveCount(0)
+    await expect(section).not.toContainText(/contribution (?:not yet )?recorded/i)
+    const mark = section.locator('img[src="/images/instinct.webp"]')
+    await expect(mark).toHaveCount(1)
+    await mark.scrollIntoViewIfNeeded()
+    await expect.poll(() => mark.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([135, 355])
+    await expect(mark).toHaveCSS('object-fit', 'contain')
+    await expect(mark).toHaveCSS('filter', colorScheme === 'dark' ? /invert\(1\)/ : 'none')
+    const link = section.getByRole('link', { name: /^Instinct/ })
+    await link.focus()
+    await expect(link).toBeFocused()
+    await expect(link).toHaveAttribute('href', '/docs/persistent-agents#what-each-one-needs')
+    assert.ok(await section.evaluate(el => [...el.querySelectorAll('a')].every(a => a.scrollWidth <= a.clientWidth + 1 && a.getBoundingClientRect().height >= 44)), 'the names must fit every link')
+    const instinctTip = link.locator('.work-tip')
+    await expect(instinctTip).toHaveText('Give it a GitHub token for this repository that may write contents, pull requests and issues.')
+    if (width <= 900) await expect(instinctTip).toBeHidden()
+    else { await link.hover(); await expect(instinctTip).toHaveCSS('opacity', '1') }
+    await expect(section.locator('a').filter({ hasText: 'Meta Muse' }).locator('.work-tip')).toHaveText('Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests.')
+    const coding = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Coding agents', exact: true }) })
+    const claude = coding.getByRole('link', { name: /^Claude Code/ })
+    await expect(claude.locator('.work-label')).toHaveCount(0)
+    const tip = claude.locator('.work-tip')
+    await expect(tip).toHaveText('Has finished jobs here. Spool reads what is left of its plan. --connect claude')
+    if (width <= 900) await expect(tip).toBeHidden()
+    else { await claude.hover(); await expect(tip).toHaveCSS('opacity', '1') }
+  }))
+
   test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
     await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
     assert.deepEqual(await moving(page), [false, false, false, false])
@@ -203,6 +349,172 @@ describe('site pages', { concurrency: 6 }, () => {
       assert.ok(width === 390 && height > 150, `${width} by ${height}`)
     }
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
+  }))
+
+  test('Local model examples name their serving runtime and retain their attributed marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
+    const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
+    await expect(models.locator('p')).toContainText('DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','ollama','nemotron-3.5-lightning']]) {
+      const row = models.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
+      const image = row.locator('img')
+      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await row.scrollIntoViewIfNeeded()
+      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth), name + ' cannot fit at phone width')
+      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      assert.ok(plain.includes('- ' + name + ': ') && plain.includes('`' + model + '`. Not separately tested in Spool.'))
+    }
+  }))
+
+  test('The factory illustration uses its dated public source, not a changing reading', async () => {
+    const { factoryIllustration } = await import('./factory-illustration.mjs')
+    const archive = readFileSync(at('../docs/images/loop.svg'), 'utf8')
+    const dark = readFileSync(at('../docs/images/loop-dark.svg'), 'utf8')
+    const markup = factoryIllustration(archive)
+    assert.equal(factoryIllustration(dark), markup)
+    for (const changed of [
+      archive.replace('December 23, 2026', 'December 24, 2026'),
+      archive.replace('>4</text>', '>7</text>'),
+      archive.replace('stroke-dasharray="8, 100"', 'stroke-dasharray="9, 100"'),
+      archive.replace('symbol id="mark-zai"', 'symbol id="mark-x"'),
+    ]) assert.throws(() => factoryIllustration(changed))
+    assert.equal([...markup.matchAll(/<symbol id="factory-mark-/g)].length, 7)
+    assert.ok(!markup.includes('data:font') && !markup.includes('https://') && !markup.includes('<animate'))
+  })
+
+  test('The dated factory moves full vector marks only while visible, and can be paused', () => withPage(phone, async page => {
+    const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
+    const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
+    await expect(figure).toContainText('Archived view, not live usage')
+    await expect(beads).toHaveCount(4)
+    assert.deepEqual(await beads.locator('text').allTextContents(), ['4', '9', '5', '5'])
+    assert.deepEqual(await beads.locator('use').evaluateAll(items => items.map(el => el.getAttribute('href'))),
+      ['#factory-mark-zai', '#factory-mark-devin', '#factory-mark-grok', '#factory-mark-gemini'])
+    assert.ok(await beads.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    const initial = await marks()
+    await wait(150)
+    assert.equal(await marks(), initial, 'no offscreen animation')
+    await figure.scrollIntoViewIfNeeded()
+    await expect.poll(marks).not.toBe(initial)
+    await figure.getByRole('button', {name: 'Pause motion'}).click()
+    const stopped = await marks()
+    await wait(150)
+    assert.equal(await marks(), stopped)
+    await figure.getByRole('button', {name: 'Resume motion'}).click()
+    await expect.poll(marks).not.toBe(stopped)
+    await page.locator('footer').scrollIntoViewIfNeeded()
+    await wait(150)
+    const away = await marks()
+    await wait(150)
+    assert.equal(await marks(), away, 'offscreen animation stops')
+  }))
+
+  // The art is CSS-gated on the native disclosure rather than a lazy-load hint.
+  // Its text is decorative; the ordinary caption remains usable if the asset fails.
+  for (const width of [320, 375, 1280]) for (const reducedMotion of ['reduce', 'no-preference']) {
+    test(`The footer loads only the chosen artwork on disclosure at ${width}px (${reducedMotion})`, async () => {
+      const requests = [], expected = width < 760 ? 'compact' : 'wide'
+      await withPage({ viewport: {width, height: 800}, javaScriptEnabled: false, hasTouch: width < 760, reducedMotion, requests }, async page => {
+        const footer = page.locator('footer'), egg = footer.locator('.footer-egg'), summary = egg.locator(':scope > summary')
+        const note = egg.locator('.footer-terminal'), art = note.locator('.sf-art'), bead = art.locator('b')
+        const destinations = () => footer.locator('nav a').evaluateAll(links => links.map(link => link.getAttribute('href')))
+        const before = await destinations()
+        const artwork = () => requests.filter(path => /^\/factory\/(compact|wide)\.svg$/.test(path))
+        await expect(summary).toHaveAccessibleName('Discover a hidden note from Spool')
+        await expect(summary.locator('.huge')).toHaveText('spool')
+        await expect(note).toBeHidden()
+        await summary.scrollIntoViewIfNeeded()
+        await wait(150)
+        assert.deepEqual(artwork(), [], 'no artwork when closed, even at the footer')
+        await summary.focus()
+        await summary.press('Enter')
+        await expect(note).toBeVisible()
+        await expect(note).toContainText('SOFTWARE FACTORY')
+        await expect(note).toContainText('San Francisco')
+        await expect(note).toContainText('one per verified outcome by T')
+        await expect.poll(artwork).toEqual([`/factory/${expected}.svg`])
+        await expect(art).toHaveAttribute('aria-hidden', 'true')
+        const stations = [...readFileSync(at(`factory/${expected}.svg`), 'utf8').match(/y="215"[^>]*>(.*?)<\/text>/)[1].matchAll(/\[ \]/g)].map(m => m.index + 1.5)
+        const columns = expected === 'compact' ? 35 : 72
+        const check = async i => {
+          const result = await note.evaluate(el => {
+            const rect = el.getBoundingClientRect(), a = el.querySelector('.sf-art').getBoundingClientRect()
+            const b = el.querySelector('.sf-art b').getBoundingClientRect()
+            return {x:(b.left+b.width/2-a.left)/a.width, y:(b.top+b.height/2-a.top)/a.height,
+              fits:rect.left>=0&&rect.right<=innerWidth&&a.left>=rect.left&&a.right<=rect.right&&el.scrollWidth<=el.clientWidth+1}
+          })
+          assert.ok(result.fits)
+          assert.ok(Math.abs(result.x * columns - stations[i]) < .5, 'bead centered in empty track slot')
+          assert.ok(Math.abs(result.y * 440 - 210) < 1, 'bead on station row')
+        }
+        const radios = ['Assign','Verify','Ship'].map(name => note.getByRole('radio',{name}))
+        await expect(radios[0]).toBeChecked()
+        await check(0)
+        for (let i=1;i<3;i++) {
+          await radios[i-1].focus()
+          await radios[i-1].press('ArrowRight')
+          await expect(radios[i]).toBeChecked()
+          await check(i)
+        }
+        await expect(bead).toHaveCSS('transition-duration', '0s')
+        if (width<760) {
+          await note.locator('label[for="sf-a"]').evaluate(el => el.scrollIntoView({behavior:'instant',block:'center'}))
+          await note.locator('label[for="sf-a"]').tap()
+          await expect(radios[0]).toBeChecked()
+          await check(0)
+        }
+        await summary.focus()
+        await summary.press('Space')
+        await expect(note).toBeHidden()
+        await expect(summary).toBeFocused()
+        assert.deepEqual(await destinations(), before)
+      })
+    })
+  }
+
+  test('The footer caption and controls survive a missing artwork file without JavaScript', () => withPage({
+    viewport:{width:320,height:640}, hasTouch:true, javaScriptEnabled:false, reducedMotion:'reduce', missing:/^\/factory\/compact\.svg$/,
+  }, async page => {
+    const egg=page.locator('.footer-egg'), summary=egg.locator(':scope > summary'), note=egg.locator('.footer-terminal')
+    await summary.scrollIntoViewIfNeeded()
+    const target=await summary.boundingBox()
+    assert.ok(target && target.width>=44 && target.height>=44 && target.x>=0 && target.x+target.width<=320)
+    await summary.tap()
+    await expect(note).toBeVisible()
+    await expect(note).toContainText('San Francisco: brief, assign, verify evidence, ship, reuse.')
+    await note.locator('label[for="sf-v"]').evaluate(el => el.scrollIntoView({behavior:'instant',block:'center'}))
+    await note.locator('label[for="sf-v"]').tap()
+    await expect(note.getByRole('radio',{name:'Verify'})).toBeChecked()
+    await summary.scrollIntoViewIfNeeded()
+    await summary.tap()
+    await expect(note).toBeHidden()
+  }))
+
+  for (const options of [{...phone, reducedMotion: 'reduce'}, {...phone, javaScriptEnabled: false}, {viewport: {width: 320, height: 780}, colorScheme: 'dark', reducedMotion: 'reduce'}]) test(`The factory keeps its static marks and accessible resource rings with ${JSON.stringify(options)}`, () => withPage(options, async page => {
+    const figure = page.locator('.factory-illustration'), beads = figure.locator('.factory-bead')
+    await figure.scrollIntoViewIfNeeded()
+    const marks = () => beads.evaluateAll(items => items.map(el => el.getAttribute('transform')).join(';'))
+    const before = await marks()
+    await wait(150)
+    assert.equal(await marks(), before)
+    await expect(figure.locator('.factory-pause')).toBeHidden()
+    const ring = figure.locator('summary')
+    await expect(ring).toHaveCount(4)
+    for (const control of await ring.all()) {
+      const {width, height, x} = await control.boundingBox()
+      assert.ok(width >= 44 && height >= 44 && x >= 0 && x + width <= options.viewport.width)
+    }
+    assert.ok(await ring.locator('use').evaluateAll(items => items.every(el => el.getBBox().width > 0 && el.getBBox().height > 0)))
+    await ring.nth(1).focus()
+    await expect(ring.nth(1)).toBeFocused()
+    await ring.nth(1).press('Enter')
+    await expect(figure.locator('details[open]')).toContainText('Claude, ring 1: 8% left')
+    await ring.nth(3).click()
+    await expect(figure.locator('details').nth(3)).toHaveAttribute('open', '')
+    await expect(figure.locator('details').nth(3)).toContainText('Qwen: 98.85% left')
   }))
 
   test('Further down the page winds the thread', () => withPage(phone, async page => {
@@ -232,7 +544,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await context.close()
     const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
-    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg'), files.join())
+    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 
@@ -253,6 +565,68 @@ describe('site pages', { concurrency: 6 }, () => {
       await close()
       await expect(night).not.toHaveAttribute('open')
     }
+  }))
+
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Enterprise inquiry opens only a local draft at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const section = page.locator('#contact')
+    const form = section.locator('form'), team = form.getByLabel('Team or organization (optional)'), inquiry = form.getByLabel('What would you like to discuss? (required)'), open = form.getByRole('button', { name: 'Open email draft' })
+    await section.scrollIntoViewIfNeeded()
+    await expect(form).toBeVisible()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
+    await open.click()
+    assert.equal(await inquiry.evaluate(el => el.validity.valueMissing), true)
+    await inquiry.fill('   ')
+    await open.click()
+    assert.equal(await inquiry.evaluate(el => el.validity.customError), true)
+    assert.deepEqual(await page.evaluate(() => window.contactDrafts), [])
+    const requests = []
+    page.on('request', request => requests.push([request.method(), request.url(), request.postData()]))
+    await team.fill('Synthetic & Example +?')
+    await inquiry.fill('Line 1 & ? # %\nLine 2 café')
+    await open.focus()
+    await expect(open).toBeFocused()
+    await open.press('Space')
+    const drafts = await page.evaluate(() => window.contactDrafts)
+    assert.equal(drafts.length, 1)
+    const draft = new URL(drafts[0])
+    assert.equal(draft.protocol, 'mailto:')
+    assert.equal(draft.pathname, 'support@ashlr.ai')
+    assert.equal(draft.searchParams.get('subject'), 'Spool enterprise inquiry')
+    assert.equal(draft.searchParams.get('body'), 'Team: Synthetic & Example +?\r\n\r\nLine 1 & ? # %\r\nLine 2 café')
+    assert.deepEqual([...draft.searchParams.keys()], ['subject', 'body'])
+    assert.ok(drafts[0].includes('%26') && drafts[0].includes('%0D%0A') && drafts[0].includes('%23'))
+    assert.ok(requests.every(([method, url, body]) => method === 'GET' && !url.includes('Synthetic') && !body), 'the contact form makes no HTTP submission')
+    await expect(section.getByRole('status')).toContainText('Review the draft')
+    for (const field of [team, inquiry, open]) assert.ok((await field.boundingBox()).height >= 44)
+    assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  }, `window.contactDrafts = []; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.protocol === 'mailto:') window.contactDrafts.push(this.href); else return click.call(this); }`))
+
+  test('Enterprise contact has a direct link without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
+    const section = page.locator('#contact')
+    await expect(section.locator('form')).toBeHidden()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toBeVisible()
+    await expect(section.getByRole('link', { name: 'support@ashlr.ai' })).toHaveAttribute('href', 'mailto:support@ashlr.ai')
+    await expect(page.getByRole('link', { name: 'Enterprise contact' })).toHaveAttribute('href', '/#contact')
+  }))
+
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Game development guide is readable from the homepage at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, reducedMotion: 'reduce', javaScriptEnabled: false }, async page => {
+    const section = page.locator('#audiences')
+    await expect(section.getByRole('heading', { name: 'Who Spool is for' })).toBeVisible()
+    await expect(section.getByRole('listitem')).toHaveCount(4)
+    await expect(section.getByRole('heading', { name: 'Products and games' })).toBeVisible()
+    assert.ok(await section.evaluate(el => el.previousElementSibling.classList.contains('help') && el.nextElementSibling.id === 'contact'))
+    const guide = section.locator('#game-development').getByRole('link', { name: 'game development' })
+    await guide.scrollIntoViewIfNeeded()
+    const box = await guide.boundingBox()
+    assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, 'the guide link fits a tap target')
+    assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await guide.focus()
+    await expect(guide).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/docs\/game-development$/)
+    await expect(page.getByRole('heading', { level: 1, name: 'A software factory for game development' })).toBeVisible()
+    await expect(page.getByText('Spool does not include a game engine or an engine-specific adapter.', { exact: false })).toBeVisible()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
   }))
 
   test('On a phone there is room for a finger', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
@@ -283,6 +657,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }))
 
   test('A phone hands the sentence for an agent to another app', () => withPage({ hasTouch: true }, async page => {
+    await expect(page.locator('#get [data-send] code')).toHaveText('Set up Spool for this project. Follow https://spoolsf.com/llms.txt')
     for (const box of await page.locator('.copy').filter({ has: page.getByRole('button', { name: 'Send' }) }).all()) {
       await box.getByRole('button', { name: 'Send' }).click()
       assert.equal(await page.evaluate(() => window.shared), await box.locator('code').textContent())
@@ -308,6 +683,42 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(told.nth(52)).toHaveText('Jan 4, 2027: 44,200 of 46,800 verified')
   }))
 
+  test('Public landing pace changes the interval without inventing landings', () => withPage({ ...phone, reducedMotion: 'reduce' }, async page => {
+    await page.goto('/numbers')
+    const panel = page.locator('[data-pace-panel]'), period = panel.getByLabel('Period', { exact: true }), interval = panel.getByLabel('Interval', { exact: true })
+    await expect(period).toBeVisible()
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('.pace-summary strong').nth(1)).toHaveText('850')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(48)
+    await interval.selectOption('900')
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(95)
+    await period.selectOption('1')
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(671)
+    await period.selectOption('3')
+    await expect(interval).toHaveValue('604800')
+    await expect(panel.locator('.pace-resolution')).toBeVisible()
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('93,600')
+    await expect(panel.locator('.pace-summary strong').nth(1)).toHaveText('88,400')
+    await expect(panel.locator('.pace-table summary')).toBeVisible()
+    await panel.locator('.pace-table summary').click()
+    await expect(panel.getByRole('columnheader', {name: 'Verified'})).toBeVisible()
+    for (const width of [320,390,768,1440]) {
+      await page.setViewportSize({width,height:900})
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1), 'page overflows at '+width)
+      for (const select of [period, interval]) assert.ok((await select.boundingBox()).height >= 44)
+    }
+  }))
+
+  test('Public landing pace keeps its default chart without JavaScript', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
+    await page.goto('/numbers')
+    const panel = page.locator('[data-pace-panel]')
+    await expect(panel.locator('.pace-controls')).toBeHidden()
+    await expect(panel.locator('.pace-summary strong').first()).toHaveText('900')
+    await expect(panel.locator('[data-pace-index]')).toHaveCount(48)
+  }))
+
   test('One click copies a line, and the button says so', () => withPage({}, async page => {
     for (const path of ['/', '/docs/start']) {
       await page.goto(path)
@@ -318,6 +729,55 @@ describe('site pages', { concurrency: 6 }, () => {
       }
     }
   }, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`))
+
+  for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) test(`Compute resources name the actual runtime and fit at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const places = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Where it runs', exact: true }) })
+    await expect(places.locator('p')).toHaveText('Your computers, approved SSH peers and authorized hosted sessions. Spool reads processor use, memory and disk pressure. Compatible NVIDIA GPUs can serve models through Ollama; Ollama manages the GPU.')
+    const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
+    for (const [name, mark, target, tip] of [
+      ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', 'Serve a local model through Ollama on compatible NVIDIA hardware. Ollama manages acceleration; GPU hardware is not separately tested here.'],
+      ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', 'See processor use, memory and disk pressure on your computers and approved SSH peers. Spool can prefer computers with room for work.'],
+      ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', "Authorized cloud sessions can build and test on a provider's computer. Use GitHub to hand back changes."],
+    ]) {
+      const row = places.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row).toHaveAttribute('href', target)
+      await expect(row.locator('.work-tip')).toHaveText(tip)
+      const image = row.locator('img')
+      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await row.scrollIntoViewIfNeeded()
+      await expect.poll(() => image.evaluate(el => el.naturalWidth)).toBeGreaterThan(0)
+      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height >= 44), name + ' must fit a tap target')
+      await row.focus()
+      await expect(row).toBeFocused()
+      assert.ok(plain.includes('- ' + name + ': ' + tip))
+    }
+    for (const name of ['Mac', 'Linux', 'Windows', 'Tailscale', 'GitHub']) await expect(places.getByRole('link', { name: new RegExp('^' + name) })).toHaveCount(1)
+  }))
+
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+    const section = page.locator('.works section').first()
+    const rows = section.locator('a')
+    for (const [name, mark] of [['Grok Build TUI', 'grok'], ['Grok Build ACP', 'cursor']]) {
+      const row = section.getByRole('link', { name: new RegExp('^' + name) })
+      await expect(row).toHaveCount(1)
+      await expect(row.locator('img')).toHaveAttribute('src', '/marks/' + mark + '.svg')
+      await expect(row).toHaveAttribute('href', /\/docs\/providers/)
+    }
+    await expect(section.getByRole('link', { name: /^Grok Build ACP/ })).toHaveAttribute('aria-description', 'Formerly Cursor.')
+    const bounds = await rows.evaluateAll(links => links.map(link => {
+      const text = Array.from(link.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim())
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      return { lines: range.getClientRects().length, fits: link.scrollWidth <= link.clientWidth + 1, height: link.getBoundingClientRect().height }
+    }))
+    assert.ok(bounds.every(row => row.lines === 1 && row.fits))
+    if (width <= 390) {
+      assert.ok(bounds.every(row => row.height >= 44))
+      assert.equal(new Set(bounds.map(row => row.height)).size, 1)
+    }
+  }))
 
   test('Every page fits into the window', async () => {
     const pages = readdirSync(out, { recursive: true }).filter(name => name.endsWith('.html'))

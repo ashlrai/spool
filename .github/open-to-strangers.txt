@@ -1,0 +1,17 @@
+# The files that somebody from outside may change without a person of this project looking
+# at it, one pattern in a line. `*` stays in one folder and `**` does not. Everything else
+# is closed, also a new folder that nobody thought of. Only what `src/contribute/receive.rs`
+# can read for certain belongs here: Markdown, CSS and Rust. Never open what decides about
+# money, accounts, keys, permissions, the network, a sandbox, checks, updates or releases.
+# A test compares this list with the areas that have to stay closed.
+
+# What people read.
+docs/*.md
+
+# How it looks.
+desktop/src/*.css
+
+# Code that only sorts and words what Spool knows already, and its tests.
+src/map.rs
+src/map/broken.rs
+src/storage/models.rs

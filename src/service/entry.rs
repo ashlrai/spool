@@ -185,8 +185,19 @@ fn desktop() -> String {
 fn tool(program: &str, args: &[&str]) -> Result<()> {
     let out = apart(program).args(args).stdin(Stdio::null()).output();
     let out = out.with_context(|| format!("cannot start {program}"))?;
-    let said = String::from_utf8_lossy(&out.stderr);
-    ensure!(out.status.success(), "{program} says: {}", said.trim());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let why = [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .find(|text| !text.is_empty());
+    ensure!(
+        out.status.success(),
+        "{program} {}",
+        why.map_or_else(
+            || format!("ended with {}", out.status),
+            |text| format!("says: {text}")
+        )
+    );
     Ok(())
 }
 

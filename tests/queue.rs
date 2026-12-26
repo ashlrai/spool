@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -14,9 +14,9 @@ import json, sys, time
 from pathlib import Path
 root = Path(__file__).parent
 name = sys.argv[1]
-def wait_for_release():
+def wait_for_release(*markers):
     deadline = time.monotonic() + 15
-    while not (root / "release").exists():
+    while not any((root / name).exists() for name in ("release", *markers)):
         if time.monotonic() > deadline:
             sys.exit(3)
         time.sleep(0.02)
@@ -53,7 +53,7 @@ lost_backup = job == "study-loss" and name == "b"
 if lost_backup:
     (root / "backup.started").touch()
 if job in ("hold", "interrupted") or lost_backup or (root / "gate-worker").exists():
-    wait_for_release()
+    wait_for_release("release-" + job)
 if lost_backup:
     print('{"version":1,"status":"uncertain","stage":"terminal"}')
     sys.exit(70)
@@ -1095,6 +1095,27 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
 }
 
 #[test]
+fn a_job_that_waits_can_be_put_before_all_others_and_back() {
+    let q = Queue::new();
+    q.add("urgent", &["a"], 255);
+    q.add("old", &["a"], 0);
+    q.add("new", &["a"], 0);
+    q.add("newest", &["a"], 0);
+    q.invoke(&["first", "new", "--back"], 2);
+    q.invoke(&["first", "newest"], 0);
+    q.invoke(&["first", "new"], 0);
+    // It is the same submission as before.
+    let same = ["add", "new/m.json", "--id", "new", "--priority", "0"];
+    q.invoke(&same, 0);
+    q.invoke(&["first", "newest", "--back"], 0);
+    q.json(&["work", "--jobs", "1"]);
+    assert_eq!(q.calls(), "new a\nurgent a\nold a\nnewest a\n");
+    let refused = q.command(&["first", "new"]).output().unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("only a job that waits"), "{said}");
+}
+
+#[test]
 fn unrelated_completions_do_not_repeat_offline_probes() {
     let q = Queue::new();
     fs::write(q.root().join("b.offline"), "").unwrap();
@@ -1247,14 +1268,22 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
     assert_eq!(q.calls(), "hold a\nlate b\n");
 
     // Somebody who stops it is not told to wait.
-    thread::scope(|scope| {
-        let running = scope.spawn(|| q.command(&shift).output().unwrap());
-        q.wait(".spool/queue/worker.json");
-        fs::write(&path, "{").unwrap();
-        thread::sleep(Duration::from_secs(1));
-        q.json(&["stop"]);
-        assert_eq!(running.join().unwrap().status.code(), Some(2));
-    });
+    let mut shift = q.command(&shift);
+    let mut running = shift
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    q.wait(".spool/queue/worker.json");
+    fs::write(&path, "{").unwrap();
+    // A busy computer can take long until the shift looks at its ledger.
+    let mut said = BufReader::new(running.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(line.contains("Everything waits here"), "{line}");
+    q.json(&["stop"]);
+    said.read_to_string(&mut line).unwrap();
+    assert_eq!(running.wait().unwrap().code(), Some(2), "{line}");
 }
 
 #[test]
@@ -1759,6 +1788,11 @@ fn terminal_and_uncertain_outcomes_are_never_dispatched_again() {
         q.status("bad", "failed", 1);
         q.status("clean", "already_passing", 0);
     }
+    let more = |id: &str| q.json(&["status", id])["more"].clone();
+    assert_eq!(
+        (more("bad"), more("clean")),
+        (json!("spool trace q-bad"), Value::Null)
+    );
     q.invoke(&["retry", "lost"], 2);
     q.invoke(&["cancel", "lost"], 2);
     // This agent stopped before the first shift ended.
@@ -2166,6 +2200,261 @@ fn a_job_on_hold_keeps_the_cost_of_its_broken_off_call() {
     q.status("interrupted", "held", 1);
     let reason = &q.json(&["status", "interrupted"])["reason"];
     assert_eq!(reason, "input_changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cross_host_rehearsal_counts_effects_and_reconciles_missing_receipts() {
+    let run = |extra: &[&str]| {
+        let output = Command::new("python3")
+            .args([
+                "-B",
+                "bench/cross_host_standby.py",
+                "--spool",
+                env!("CARGO_BIN_EXE_spool"),
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let control = run(&["--control"]);
+    assert_eq!(control["duplicate_effects"], 2);
+    assert_eq!(control["effects"]["done"], 2);
+    assert_eq!(control["effects"]["interrupted"], 2);
+    let fenced = run(&[]);
+    assert_eq!(fenced["duplicate_effects"], 0);
+    assert_eq!(
+        fenced["effects"],
+        json!({"done":1,"interrupted":1,"standby":1,"returned":1})
+    );
+    assert_eq!(
+        fenced["receipts"],
+        json!({
+            "done":{"epoch":1,"status":"verified"},
+            "interrupted":{"epoch":1,"status":"uncertain"},
+            "standby":{"epoch":2,"status":"verified"},
+            "returned":{"epoch":3,"status":"verified"}
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() {
+    let report = Command::new("python3")
+        .args([
+            "-B",
+            "bench/standby.py",
+            "--spool",
+            env!("CARGO_BIN_EXE_spool"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["target_seconds"], 30);
+    assert_eq!(report["mode"], "local_rehearsal");
+    assert_eq!(report["missing_jobs"], json!([]));
+    assert_eq!(report["duplicate_dispatches"], 0);
+    assert_eq!(report["unfinished_jobs"], json!(["interrupted"]));
+    assert_eq!(report["completed_local_rehearsal"], false);
+    assert_eq!(
+        report["jobs"]["interrupted"],
+        json!({"status":"uncertain","dispatches":1,"writers":["primary"],"pending":true})
+    );
+    for (job, writer) in [("standby", "reserve"), ("returned", "primary")] {
+        assert_eq!(
+            report["jobs"][job],
+            json!({"status":"verified","dispatches":1,"writers":[writer],"pending":false})
+        );
+    }
+    for phase in ["failover_seconds", "handback_seconds"] {
+        assert!(report[phase].as_f64().is_some_and(|time| time >= 0.0));
+    }
+}
+
+#[test]
+fn standby_review_incompatible_primary_leaves_the_standby_in_charge() {
+    let q = Queue::new();
+    q.add_retry();
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    let mut standby = q
+        .command(&["work", "--coordinator", "standby", "--for-seconds", "20"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    q.wait("checkpoint-retry.started");
+    let log = q.root().join("waiting");
+    let mut primary = q
+        .command(&["work", "--coordinator", "primary", "--learn"])
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !fs::read_to_string(&log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(q.root().join("release"), "").unwrap();
+    q.wait("checkpoint-retry.finished");
+    assert!(standby.try_wait().unwrap().is_none());
+    assert!(primary.try_wait().unwrap().is_none());
+    q.json(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    assert!(primary.wait().unwrap().success());
+    q.status("checkpoint-retry", "verified", 2);
+}
+
+#[test]
+fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
+    let q = Queue::new();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(2));
+    q.add("interrupted", &["a"], 9);
+    q.add("hold", &["b"], 1);
+    let start = |role: &str, seconds: &str| {
+        let log = q.root().join(format!("{role}.stderr"));
+        let process = q
+            .command(&[
+                "work",
+                "--jobs",
+                "1",
+                "--coordinator",
+                role,
+                "--for-seconds",
+                seconds,
+            ])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        (process, log)
+    };
+    let busy = || {
+        let out = q.command(&["work"]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("another coordinator holds the lock")
+        );
+        assert_eq!(q.json(&["status"])["consumer_active"], true);
+    };
+
+    let (mut primary, _) = start("primary", "0");
+    q.wait("interrupted.started");
+    let (mut standby, standby_log) = start("standby", "30");
+    let began = Instant::now();
+    while !fs::read_to_string(&standby_log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(standby.try_wait().unwrap().is_none());
+        assert!(began.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    busy();
+    assert_eq!(q.calls(), "interrupted a\n");
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+
+    q.wait("hold.started");
+    q.add("returned", &["a"], 1);
+    let (mut returned, _) = start("primary", "0");
+    q.wait(".spool/queue/stop");
+    let stop: Value =
+        serde_json::from_slice(&fs::read(q.root().join(".spool/queue/stop")).unwrap()).unwrap();
+    assert_eq!(stop["checkpoint"], true);
+    busy();
+    assert!(standby.try_wait().unwrap().is_none());
+    assert!(returned.try_wait().unwrap().is_none());
+    assert_eq!(q.calls(), "interrupted a\nhold b\n");
+
+    fs::write(q.root().join("release-hold"), "").unwrap();
+    assert!(standby.wait().unwrap().success());
+    assert!(returned.wait().unwrap().success());
+    assert_eq!(q.json(&["status"])["consumer_active"], false);
+    assert_eq!(q.calls(), "interrupted a\nhold b\nreturned a\n");
+    assert!(q.root().join("hold.finished").exists());
+    assert_eq!(q.json(&["status", "interrupted"])["pending"], true);
+    fs::write(q.root().join("release"), "").unwrap();
+    for (job, worker) in [("interrupted", "a"), ("hold", "b"), ("returned", "a")] {
+        let events = q.events(job);
+        let dispatches: Vec<_> = events.iter().filter(|e| e["event"] == "dispatch").collect();
+        assert_eq!(dispatches.len(), 1, "{job}");
+        assert_eq!(dispatches[0]["detail"]["workers"], json!([worker]));
+    }
+}
+
+#[test]
+fn a_resuming_coordinator_reports_finished_jobs_when_stopped_during_an_update() {
+    let q = Queue::new();
+    q.add("before", &["a"], 1);
+    let before = q.json(&["work", "--coordinator", "standby"]);
+    assert_eq!(before["finished"], 1);
+    let finished = before["finished"].to_string();
+    q.add("after", &["a"], 1);
+    let stop = q.json(&["stop"]);
+    assert_eq!(stop["discovery_generation"], 1);
+    let resumed = q.json(&[
+        "work",
+        "--coordinator",
+        "standby",
+        "--stops-before",
+        "0",
+        "--finished-before",
+        &finished,
+    ]);
+    assert_eq!(resumed["status"], "stopped");
+    assert_eq!(resumed["finished"], before["finished"]);
+    q.status("after", "queued", 0);
+}
+
+#[test]
+fn standby_review_dead_primary_does_not_stop_the_standby() {
+    let q = Queue::new();
+    q.add_retry();
+    q.add("hold", &["b"], 1);
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    let mut standby = q
+        .command(&["work", "--coordinator", "standby", "--for-seconds", "20"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    q.wait("hold.started");
+    q.wait("checkpoint-retry.started");
+    let mut primary = q
+        .command(&["work", "--coordinator", "primary"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    q.wait(".spool/queue/stop");
+    fs::write(q.root().join("release-checkpoint-retry"), "").unwrap();
+    let start = Instant::now();
+    while q.json(&["status", "checkpoint-retry"])["status"] != "paused" {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    fs::write(q.root().join("release-hold"), "").unwrap();
+    q.wait("checkpoint-retry.finished");
+    assert!(standby.try_wait().unwrap().is_none());
+    q.json(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    q.status("checkpoint-retry", "verified", 2);
+    assert_eq!(q.calls().matches("checkpoint-retry a\n").count(), 2);
 }
 
 #[test]

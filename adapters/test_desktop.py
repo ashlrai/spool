@@ -93,12 +93,13 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.mock("desktop.sys.platform", "darwin")
         self.mock("desktop.time.time", return_value=NOW)
-        self.tools = self.mock("desktop.subprocess.run")
-        self.launch = self.mock("desktop.subprocess.Popen")
+        self.tools = self.mock("subprocess.run")
+        self.launch = self.mock("subprocess.Popen")
         self.child = self.launch.return_value.__enter__.return_value
         self.child.wait.return_value = 0
         self.read = self.mock("desktop.os.read")
         self.killpg = self.mock("desktop.os.killpg")
+        self.mock("desktop.TOOLS_READY", False)
 
     def mock(self, key, *args, **kwargs):
         ctx = patch(key, *args, **kwargs)
@@ -106,7 +107,8 @@ class DesktopTests(unittest.TestCase):
         return ctx.start()
 
     def display(self, rows, expected=None, argv=None):
-        self.read.return_value = rows if isinstance(rows, bytes) else json.dumps(rows).encode()
+        payload = rows if isinstance(rows, bytes) else json.dumps(rows).encode()
+        self.read.side_effect = [payload, b""]
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             result = desktop.main(["devin"] if argv is None else argv)
@@ -135,21 +137,39 @@ class DesktopTests(unittest.TestCase):
         self.display([WEEK], {"weekly": weekly})
         self.display([DAY, WEEK], {"daily": daily, "weekly": weekly})
         self.display(
-            [["Daily quota", "100% used", "Resets in 10 minutes"]],
-            {"daily": {"remaining_bps": 0, "reset_hint": "Resets in 10 minutes"}},
+            [["Daily quota", "100% used", "Resets in 10 minutes"], WEEK],
+            {
+                "daily": {"remaining_bps": 0, "reset_hint": "Resets in 10 minutes"},
+                "weekly": weekly,
+            },
         )
         self.display(
             [["Weekly quota", "0% used", "Resets in 1 day"]],
             {"weekly": {"remaining_bps": 10000, "reset_hint": "Resets in 1 day"}},
         )
-        self.assertEqual(self.tools.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
+        self.tools.assert_not_called()
         self.assertEqual(self.launch.call_args.args[0], ["/usr/bin/swift", str(desktop.HELPER)])
-        for call in (self.tools.call_args, self.launch.call_args):
+        for call in (self.launch.call_args,):
             self.assertEqual(call.kwargs["env"], {"PATH": "/usr/bin:/bin"})
             self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
             self.assertEqual(call.kwargs["cwd"], "/")
         self.child.wait.assert_called_with(timeout=15)
+
+    def test_repeated_panel_reads_check_developer_tools_once(self):
+        self.child.wait.return_value = 1
+        self.display([WEEK])
+        self.display([WEEK])
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(self.tools.call_count, 1)
+
+    def test_cold_successful_panel_reads_never_check_developer_tools(self):
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        for _ in range(10):
+            with patch("desktop.TOOLS_READY", False):
+                self.display([WEEK], {"weekly": weekly})
+        self.assertEqual(self.launch.call_count, 10)
+        self.tools.assert_not_called()
 
     def test_unsupported_inputs_never_launch(self):
         for args in (
@@ -178,13 +198,26 @@ class DesktopTests(unittest.TestCase):
         self.display([DAY], argv=pro)
         self.display([DAY, WEEK], argv=max_plan)
 
+    def test_daily_rows_alone_are_rejected(self):
+        self.display([DAY])
+
     def test_plan_mismatch_in_display_is_named(self):
         expected = (
             "No display reading. The visible quota rows do not match the selected --plan. "
             "Check --plan or run without it.\n"
         )
         for rows, plan in (([WEEK], "pro"), ([DAY, WEEK], "max")):
-            self.read.return_value = json.dumps(rows).encode()
+            self.read.side_effect = [json.dumps(rows).encode(), b""]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
+    def test_missing_weekly_row_with_plan_is_not_plan_mismatch(self):
+        expected = "No display reading. Check Devin's focused Usage & limits panel and --help.\n"
+        for plan in ("pro", "max"):
+            self.read.side_effect = [json.dumps([DAY]).encode(), b""]
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
@@ -223,7 +256,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_malformed_helper_output_is_named(self):
         for payload in (b"\xff", b"{"):
-            self.read.return_value = payload
+            self.read.side_effect = [payload, b""]
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin"]), 1)
@@ -244,6 +277,17 @@ class DesktopTests(unittest.TestCase):
             "No display reading. desktop.swift printed more than 512 bytes.\n",
         )
 
+    def test_fragmented_helper_output_is_read_to_end(self):
+        payload = json.dumps([WEEK]).encode()
+        self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(json.loads(out.getvalue())["windows"], {"weekly": weekly})
+        self.assertEqual(self.read.call_count, 4)
+
     def test_displayed_reset_fits_its_quota_period(self):
         for label, key, good, bad in (
             ("Daily quota", "daily", ("1 day", "25 hours"), ("4 days", "26 hours")),
@@ -251,12 +295,15 @@ class DesktopTests(unittest.TestCase):
         ):
             for length in good:
                 hint = "Resets in " + length
-                self.display(
-                    [[label, "37% used", hint]],
-                    {key: {"remaining_bps": 6300, "reset_hint": hint}},
-                )
+                row = [label, "37% used", hint]
+                rows = [row, WEEK] if key == "daily" else [row]
+                expected = {key: {"remaining_bps": 6300, "reset_hint": hint}}
+                if key == "daily":
+                    expected["weekly"] = {"remaining_bps": 6300, "reset_hint": WEEK[2]}
+                self.display(rows, expected)
             for length in bad:
-                self.display([[label, "37% used", "Resets in " + length]])
+                row = [label, "37% used", "Resets in " + length]
+                self.display([row, WEEK] if key == "daily" else [row])
 
     def test_missing_developer_tools_are_named(self):
         def failure():
@@ -267,16 +314,17 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn(PRIVATE, err.getvalue())
             return err.getvalue()
 
+        self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.CalledProcessError(2, PRIVATE)
         message = failure()
         self.assertIn("xcode-select --install", message)
         self.assertNotIn("panel", message)
-        self.launch.assert_not_called()
+        self.launch.assert_called_once()
         self.tools.side_effect = None
-        self.child.wait.return_value = 1
         self.assertIn("panel", failure())
 
     def test_missing_developer_tool_binaries_are_named(self):
+        self.child.wait.return_value = 1
         for step in (self.tools, self.launch):
             step.side_effect = FileNotFoundError(PRIVATE)
             out, err = io.StringIO(), io.StringIO()
@@ -289,6 +337,7 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn(PRIVATE, err.getvalue())
 
     def test_reader_timeout_is_named(self):
+        self.child.wait.return_value = 1
         for step in (self.tools, self.child.wait):
             step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
             out, err = io.StringIO(), io.StringIO()
@@ -329,16 +378,29 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.read.assert_not_called()
 
+    def test_timed_out_reader_killpg_permission_error_still_reports_timeout(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+        self.killpg.side_effect = PermissionError()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("timed out", err.getvalue())
+        self.assertNotIn("panel", err.getvalue())
+        self.assertNotIn(PRIVATE, err.getvalue())
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
+
     def test_unsupported_computer_is_named(self):
-        for key, value in (
-            ("desktop.sys.platform", "linux"),
-            ("desktop.HELPER", Path("/nonexistent/desktop.swift")),
+        for key, value, expected in (
+            ("desktop.sys.platform", "linux", "This computer is not macOS"),
+            ("desktop.HELPER", Path("/nonexistent/desktop.swift"), "desktop.swift is missing"),
         ):
             out, err = io.StringIO(), io.StringIO()
             with patch(key, value), redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(desktop.main(["devin"]), 1)
             self.assertEqual(out.getvalue(), "")
-            self.assertIn("needs macOS and desktop.swift", err.getvalue())
+            self.assertIn(expected, err.getvalue())
             self.assertNotIn("panel", err.getvalue())
         self.tools.assert_not_called()
         self.launch.assert_not_called()
@@ -361,6 +423,150 @@ class DesktopTests(unittest.TestCase):
             helper.chmod(0o666)
             with patch("desktop.HELPER", helper):
                 self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_group_writable_helper_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o660)
+            with patch("desktop.HELPER", helper):
+                self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_writable_helper_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            folder.chmod(0o777)
+            try:
+                with patch("desktop.HELPER", helper):
+                    self.display([WEEK])
+            finally:
+                folder.chmod(0o700)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_writable_helper_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            folder = shared / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            folder.chmod(0o700)
+            shared.chmod(0o777)
+            try:
+                out, err = io.StringIO(), io.StringIO()
+                with patch("desktop.HELPER", helper), redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("ancestor directory", err.getvalue())
+                self.assertNotIn(str(shared), err.getvalue())
+            finally:
+                shared.chmod(0o700)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_other_user_helper_or_folder_is_refused(self):
+        real_lstat = Path.lstat
+        other_uid = os.geteuid() + 1
+
+        class Stat:
+            def __init__(self, mode, uid):
+                self.st_mode = mode
+                self.st_uid = uid
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "folder"
+            folder.mkdir()
+            helper = folder / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o600)
+            for target in (helper, folder):
+                def fake_lstat(path, *args, target=target, **kwargs):
+                    st = real_lstat(path, *args, **kwargs)
+                    uid = other_uid if os.fspath(path) == os.fspath(target) else st.st_uid
+                    return Stat(st.st_mode, uid)
+
+                with patch("desktop.HELPER", helper), patch.object(Path, "lstat", fake_lstat):
+                    self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_unreadable_helper_is_refused_and_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            helper.write_text('print("[]")\n')
+            helper.chmod(0o000)
+            self.read.return_value = json.dumps([WEEK]).encode()
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("desktop.HELPER", helper),
+                patch("desktop.os.access", return_value=False),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("is not readable", err.getvalue())
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_refused_helper_file_is_named(self):
+        def failure(path):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("desktop.HELPER", path), redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            return err.getvalue()
+
+        refused = (
+            "No display reading. desktop.swift beside this adapter is a link, is not "
+            "readable, or the helper, its folder or an ancestor directory is not trusted. "
+            "Restore the original helper in a trusted private location, or use an offline mode listed in --help.\n"
+        )
+        missing = (
+            "No display reading. desktop.swift is missing beside this adapter. "
+            "Restore the original file there or use an offline mode listed in --help.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "desktop.swift"
+            link = Path(tmp) / "other.swift"
+            self.assertEqual(failure(helper), missing)
+            helper.write_text('print("[]")\n')
+            link.symlink_to(helper)
+            self.assertEqual(failure(link), refused)
+            helper.chmod(0o666)
+            self.assertEqual(failure(helper), refused)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_inaccessible_helper_status_is_refused_not_missing(self):
+        real_lstat = Path.lstat
+
+        def deny(path, *args, **kwargs):
+            if os.fspath(path) == os.fspath(desktop.HELPER):
+                raise PermissionError("denied")
+            return real_lstat(path, *args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.object(Path, "lstat", deny),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("is not readable", err.getvalue())
+        self.assertNotIn("missing", err.getvalue())
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
@@ -388,6 +594,35 @@ class DesktopTests(unittest.TestCase):
             self.display([WEEK], {"weekly": weekly})
         self.assertEqual(reads, ["lstat", "lstat"])
 
+    def test_missing_or_refused_helper_reads_status_once(self):
+        reads = []
+        real_lstat = Path.lstat
+        real_lexists = os.path.lexists
+
+        def note_lstat(path, *args, **kwargs):
+            if os.fspath(path) == os.fspath(desktop.HELPER):
+                reads.append("lstat")
+            return real_lstat(path, *args, **kwargs)
+
+        def note_lexists(path):
+            if os.fspath(path) == os.fspath(desktop.HELPER):
+                reads.append("lexists")
+            return real_lexists(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "desktop.swift"
+            writable = Path(tmp) / "writable.swift"
+            writable.write_text('print("[]")\n')
+            writable.chmod(0o666)
+            with (
+                patch.object(Path, "lstat", note_lstat),
+                patch("desktop.os.path.lexists", side_effect=note_lexists),
+            ):
+                for helper in (missing, writable):
+                    with patch("desktop.HELPER", helper):
+                        self.display([WEEK])
+        self.assertEqual(reads, ["lstat", "lstat"])
+
     def test_report_reuses_compiled_patterns(self):
         calls = []
         real_fullmatch = desktop.re.fullmatch
@@ -410,6 +645,20 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(err.getvalue(), "")
         self.tools.assert_not_called()
         self.launch.assert_not_called()
+
+    def test_unwritable_stdout_on_help_is_named(self):
+        class BlockedOutput:
+            def write(self, _text):
+                raise BrokenPipeError()
+
+        err = io.StringIO()
+        with patch("desktop.sys.stdout", BlockedOutput()), redirect_stderr(err):
+            self.assertEqual(desktop.main(["--help"]), 1)
+        self.assertEqual(
+            err.getvalue(),
+            "No output. The report could not be written to standard output. "
+            "Run again with it open and writable.\n",
+        )
 
     def test_unlisted_command_is_named(self):
         def failure(argv):
@@ -437,11 +686,10 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("panel", failure(["devin"]))
 
     def test_no_tools_permission_or_stale_child_output(self):
+        self.child.wait.return_value = 1
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])
-        self.launch.assert_not_called()
         self.tools.side_effect = None
-        self.child.wait.return_value = 1
         self.display([WEEK])
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.display([WEEK])
@@ -479,6 +727,56 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_unwritable_stdout_is_named(self):
+        class BlockedOutput:
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                raise BrokenPipeError()
+
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        raw = json.dumps(obj).encode()
+        err = io.StringIO()
+        with (
+            patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
+            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.sys.stdout", BlockedOutput()),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+        self.assertEqual(
+            err.getvalue(),
+            "No output. The report could not be written to standard output. "
+            "Run again with it open and writable.\n",
+        )
+
+    def test_unreadable_stdin_is_named(self):
+        class BrokenInput:
+            def read(self, _limit=-1):
+                raise OSError("io error")
+
+        class StdinWithBrokenBuffer:
+            buffer = BrokenInput()
+
+        closed = io.TextIOWrapper(io.BytesIO(b""))
+        closed.close()
+        expected = (
+            "No reading. Standard input could not be read. "
+            "Run again with it open and readable.\n"
+        )
+        for stream in (closed, StdinWithBrokenBuffer()):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("desktop.sys.stdin", stream),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(desktop.main(["devin", "--plan", "max", "--stdin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_unique_stops_at_first_duplicate_key(self):
         seen = 0
 
@@ -491,6 +789,73 @@ class IncludedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
+
+    def test_duplicate_input_key_is_named(self):
+        message = (
+            "No reading. The input contains a duplicate key. "
+            "Remove it and send the included balance shown in --demo."
+        )
+        week = dict(remaining_bps=6300, reset_at=NOW + 86400)
+        obj = dict(version=1, plan="max", observed_at=NOW, included=dict(weekly=week))
+        repeated = json.dumps(obj).replace('"version":', '"version":1,"version":', 1)
+        self.read(repeated.encode(), "max", error=message)
+
+    def test_plan_mismatch_in_stdin_is_named(self):
+        for input_plan, cli_plan in (("pro", "max"), ("max", "pro")):
+            example = desktop.demo(input_plan)["input"]
+            included = {
+                period: dict(remaining_bps=6300, reset_at=NOW + 3600)
+                for period in desktop.PLANS[input_plan]
+            }
+            reading = dict(example, observed_at=NOW, included=included)
+            self.read(
+                reading,
+                cli_plan,
+                error=(
+                    f"No reading. The input plan does not match --plan {cli_plan}. "
+                    "Pass the matching --plan or send a balance for that plan."
+                ),
+            )
+
+    def test_demo_reuses_normalized_example(self):
+        calls = []
+        real_normalize = desktop.normalize
+
+        def note(*args, **kwargs):
+            calls.append(args[1])
+            return real_normalize(*args, **kwargs)
+
+        with patch.dict(desktop.DEMOS, {}, clear=True), patch("desktop.normalize", side_effect=note):
+            first = desktop.demo("pro")
+            second = desktop.demo("pro")
+            desktop.demo("max")
+            desktop.demo("max")
+        self.assertEqual(first, second)
+        self.assertEqual(calls, ["pro", "max"])
+
+    def test_demo_cli_reuses_serialized_json(self):
+        calls = []
+        real_dumps = desktop.json.dumps
+
+        def note(*args, **kwargs):
+            calls.append(args[0])
+            return real_dumps(*args, **kwargs)
+
+        with (
+            patch.dict(desktop.DEMOS, {}, clear=True),
+            patch.dict(desktop.DEMO_JSON, {}, clear=True),
+            patch("desktop.json.dumps", side_effect=note),
+        ):
+            outputs = []
+            for _ in range(10):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(desktop.main(["devin", "--plan", "pro", "--demo"]), 0)
+                self.assertEqual(err.getvalue(), "")
+                outputs.append(out.getvalue())
+        self.assertEqual(len(set(outputs)), 1)
+        self.assertEqual(json.loads(outputs[0]), desktop.demo("pro"))
+        self.assertEqual(len(calls), 1)
 
     def test_oversized_stdin_is_named(self):
         message = (
@@ -521,6 +886,9 @@ class IncludedTests(unittest.TestCase):
             self.read(reading, plan, now=NOW + 0.9, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
+        pro = desktop.demo("pro")["input"]
+        for bad_included in (None, {}, {"weekly": pro["included"]["weekly"]}):
+            self.read(dict(pro, included=bad_included), "pro", error=general)
 
     def test_reset_since_reading_is_named(self):
         message = "No reading. A limit reset after it was read. Read the balance again."
@@ -551,7 +919,7 @@ class IncludedTests(unittest.TestCase):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
             "code = desktop.main(sys.argv[2:]); "
-            "print(*({'fractions', 'decimal'} & set(sys.modules)), file=sys.stderr); "
+            "print(len({'fractions', 'decimal', 'subprocess'} & set(sys.modules)), file=sys.stderr); "
             "sys.exit(code)"
         )
         now = int(time.time())
@@ -567,13 +935,13 @@ class IncludedTests(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr.split(), [])
+                self.assertEqual(result.stderr, b"0\n")
 
     def test_panel_report_loads_no_extra_modules(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
             "before = set(sys.modules); "
-            "desktop.report([['Daily quota', '12.345% used', 'Resets in 1 hour']], 1798700000); "
+            "desktop.report([['Weekly quota', '12.345% used', 'Resets in 1 hour']], 1798700000); "
             "print(*sorted(set(sys.modules) - before), file=sys.stderr)"
         )
         result = subprocess.run(

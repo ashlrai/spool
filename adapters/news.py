@@ -5,6 +5,7 @@
   python3 -I -S news.py --advisories package-lock.json
   python3 -I -S news.py --offers < pages.json
   python3 -I -S news.py --offer-page https://maker.example/offer
+  python3 -I -S news.py --wiki < question.json
 
 Fixed official pages over HTTPS. No redirects, cookies, proxy settings or
 accounts. Every title and text returned is data written by somebody else. It
@@ -135,6 +136,11 @@ SOURCES = {
 }
 # Where each site's own feed may link, besides the site itself.
 ALSO = {"codex": "developers.openai.com"}
+# DeepWiki, which the makers of Devin run for everybody. It takes no key.
+WIKI, WIKI_TEXT = "mcp.deepwiki.com", 12_000
+# It was renamed once, so its own list decides.
+WIKI_TOOLS = ("ask_wiki_question", "ask_question")
+REPOSITORY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,100}")
 MONTHS = "January February March April May June July August September October November December".split()
 # "Dec 21, 2026", "December 21st, 2026" or "2026-12-21", which can carry a time.
 DATE = (
@@ -172,6 +178,83 @@ def fetch(url):
         return response.read(LIMIT).decode("utf-8", "replace")
     finally:
         connection.close()
+
+
+def wiki_reply(raw, kind, number):
+    """The answer to one message. The server sends it alone, or as the last of some events."""
+    text = raw.decode("utf-8", "replace")
+    if kind.startswith("text/event-stream"):
+        events = re.split(r"\r?\n\r?\n", text)
+        lines = ([re.sub(r"^data: ?", "", line) for line in event.splitlines() if line.startswith("data:")]
+                 for event in events)
+        texts = ["\n".join(line) for line in lines if line]
+    else:
+        texts = [text]
+    for text in texts:
+        try:
+            row = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict) and row.get("id") == number and isinstance(row.get("result"), dict):
+            return row["result"]
+    raise ValueError("DeepWiki sent no answer that Spool can read")
+
+
+def wiki(repository, question):
+    """Ask DeepWiki about one public repository on GitHub."""
+    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository):
+        raise ValueError("name a repository on GitHub as OWNER/REPO")
+    if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+        raise ValueError("ask a question of at most 2000 characters")
+    more = {}
+
+    def call(method, params=None, number=None):
+        body = {"jsonrpc": "2.0", "method": method, **({} if number is None else {"id": number}),
+                **({} if params is None else {"params": params})}
+        # An answer about a big repository can take a minute.
+        connection = http.client.HTTPSConnection(WIKI, timeout=80, context=trust())
+        try:
+            connection.request("POST", "/mcp", json.dumps(body), headers={
+                "Accept": "application/json, text/event-stream", "Accept-Encoding": "identity",
+                "Content-Type": "application/json", "User-Agent": "spool", **more})
+            response = connection.getresponse()
+            if response.status not in (200, 202):
+                raise ValueError(f"DeepWiki answered HTTP {response.status}")
+            if number is None:
+                return None
+            session = response.getheader("Mcp-Session-Id")
+            if session and re.fullmatch(r"[!-~]{1,1024}", session):
+                more["Mcp-Session-Id"] = session
+            raw = response.read(LIMIT + 1)
+            if len(raw) > LIMIT:
+                raise ValueError("the answer of DeepWiki is too large")
+            return wiki_reply(raw, response.getheader("Content-Type", ""), number)
+        finally:
+            connection.close()
+
+    hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "spool", "version": "1"}}
+    version = call("initialize", hello, 1).get("protocolVersion")
+    if isinstance(version, str) and re.fullmatch(r"[0-9-]{1,20}", version):
+        more["MCP-Protocol-Version"] = version
+    call("notifications/initialized")
+    listed = call("tools/list", number=2).get("tools")
+    tools = {tool.get("name"): tool for tool in listed or [] if isinstance(tool, dict)} if isinstance(listed, list) else {}
+    name = next((name for name in WIKI_TOOLS if name in tools), None)
+    if not name:
+        raise ValueError("DeepWiki takes no questions now")
+    schema = tools[name].get("inputSchema")
+    fields = schema.get("properties") if isinstance(schema, dict) else None
+    # What it calls the repository can change like the name of the tool.
+    field = next((key for key in fields or {} if key.lower().startswith("repo")), "repoName")
+    answer = call("tools/call", {"name": name, "arguments": {field: repository, "question": question}}, 3)
+    parts = answer.get("content")
+    texts = [part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)] \
+        if isinstance(parts, list) else []
+    # Code stays as it is, and only what nobody could see goes.
+    text = "".join(c for c in "\n".join(texts) if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+    if answer.get("isError") or not text:
+        raise ValueError(f"DeepWiki has no answer about {repository}. It knows only public repositories")
+    return text if len(text) <= WIKI_TEXT else text[: WIKI_TEXT - 1].rstrip() + "…"
 
 
 def osv_json(method, path, body=None):
@@ -2148,14 +2231,19 @@ def sections(url, text):
             yield title, at, text[start:end], None
 
 
-def read(source):
-    url = SOURCES[source]
-    parser = sections if ".md" in url else releases if "/repos/" in url else feed
-    # The page for a person to read.
+def shown_at(url):
+    """The page for a person to read."""
     page = url.replace("api.github.com/repos/", "github.com/")
     page = re.sub(r"raw\.githubusercontent\.com/([^/]+/[^/]+)/", r"github.com/\1/blob/", page)
     if "/blob/" not in page:
         page = re.sub(r"(?:(?:/index|/rss)?\.(?:atom|xml)|\.md)(?=\?|$)", "", page)
+    return page
+
+
+def read(source):
+    url = SOURCES[source]
+    parser = sections if ".md" in url else releases if "/repos/" in url else feed
+    page = shown_at(url)
     rows, found = {}, False
     for title, at, body, link in parser(url, fetch(url)):
         found = True
@@ -2232,6 +2320,16 @@ def main(names):
             page = {}
         print(json.dumps(page))
         return 0
+    if names == ["--wiki"]:
+        try:
+            asked = json.load(sys.stdin)
+            report = {"version": 1, "answer": wiki(asked.get("repository"), asked.get("question"))}
+        except ValueError as error:
+            report = {"error": str(error)}
+        except (OSError, http.client.HTTPException):
+            report = {"error": "cannot connect to DeepWiki"}
+        print(json.dumps(report))
+        return 0
     if names == ["--offers"]:
         print(json.dumps(offers(json.load(sys.stdin))))
         return 0
@@ -2243,15 +2341,17 @@ def main(names):
         return 2
     jobs = {name: start(name) for name in names}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
+    failed = {}
     for name, job in jobs.items():
         error = job.exception() if job in done else ValueError(f"no reply within {TIMEOUT} s")
         if error:
             # Only our own words are shown. Any other error can hold private detail.
-            reason = error if type(error) is ValueError else type(error).__name__
+            reason = str(error) if type(error) is ValueError else type(error).__name__
             print(f"Could not read {name}: {reason}. Open {SOURCES[name]} to check it. If the page moved, "
                   "update SOURCES in adapters/news.py. Otherwise try again later.", file=sys.stderr)
-    found = {name: job.result() if job in done and not job.exception() else {"ok": False, "entries": []}
-             for name, job in jobs.items()}
+            why = "no connection" if isinstance(error, OSError) else reason
+            failed[name] = {"ok": False, "url": shown_at(SOURCES[name]), "why": why, "entries": []}
+    found = {name: failed[name] if name in failed else job.result() for name, job in jobs.items()}
     print(json.dumps({"version": 1, "observed_at": int(time.time()), "sources": found}, separators=(",", ":")))
     return 0
 

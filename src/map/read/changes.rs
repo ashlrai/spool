@@ -9,10 +9,12 @@ pub(in crate::map) fn decision_id(id: &str) -> Option<usize> {
 }
 
 impl World<'_> {
-    pub fn changes(&mut self) -> Result<()> {
-        if self.changes_read {
+    /// What the log of each loop has. With `past` also what only the history has.
+    pub fn changes(&mut self, past: bool) -> Result<()> {
+        if self.changes_read && (self.past_read || !past) {
             return Ok(());
         }
+        self.things.retain(|t| t.kind() != "change");
         let mut rows = BTreeMap::new();
         for (job, mut facts, repairs, undo) in improve::map_changes(self.state) {
             facts["from"] = json!("improvement loop's progress log");
@@ -21,6 +23,25 @@ impl World<'_> {
             let old = rows.entry(job).or_insert_with(|| row.clone());
             if old.0.facts.get("at").and_then(Value::as_u64) <= at {
                 *old = row;
+            }
+        }
+        if past {
+            let (landed, back_to) = improve::map_past(self.state);
+            self.back_to = back_to;
+            self.past_read = true;
+            // A repair names the commit, and the log names the job.
+            let mut jobs: BTreeMap<_, _> = landed
+                .iter()
+                .filter_map(|l| Some((l.facts["commit"].as_str()?.to_owned(), l.name.clone())))
+                .collect();
+            for (job, (thing, ..)) in &rows {
+                jobs.insert(thing.says("commit").into(), job.clone());
+            }
+            // The newest comes first, and it is the one that counts. The log knows more.
+            for of in landed {
+                let target = of.repairs.and_then(|commit| jobs.get(&commit).cloned());
+                let row = || (Thing::new("change", &of.name, of.facts), target, of.undo);
+                rows.entry(of.name.clone()).or_insert_with(row);
             }
         }
         if !rows.is_empty() {

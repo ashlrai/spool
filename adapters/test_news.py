@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -1327,6 +1328,83 @@ class NpmRepairTests(unittest.TestCase):
         self.assertIn('"funding"', result["patch"])
 
 
+class DeepWikiTests(unittest.TestCase):
+    """The answers of a server that speaks like DeepWiki. Nothing here connects to it."""
+
+    def ask(self, repository="acme/app", question="How does it start?", *, tools=None, answer=None, events=False, status=200):
+        self.sent = []
+        tools = tools or [{"name": "ask_wiki_question", "inputSchema": {"properties": {"repoName": {}, "question": {}}}}]
+        answer = answer or {"content": [{"type": "text", "text": "It reads `Vec<String>`.\u202e"}]}
+        results = {"initialize": {"protocolVersion": "2025-06-18"}, "tools/list": {"tools": tools}, "tools/call": answer}
+        test = self
+
+        class Server:
+            def __init__(self, host, timeout, context):
+                test.assertEqual((host, context), ("mcp.deepwiki.com", "trusted"))
+
+            def request(self, method, path, body, headers):
+                self.body = json.loads(body)
+                test.assertEqual((method, path), ("POST", "/mcp"))
+                test.sent.append((self.body, headers))
+
+            def getresponse(self):
+                number, row = self.body.get("id"), {"jsonrpc": "2.0", "id": self.body.get("id")}
+                row["result"] = results.get(self.body["method"])
+                raw = json.dumps(row)
+                if events:
+                    note = json.dumps({"jsonrpc": "2.0", "method": "notifications/progress"})
+                    raw = f": hello\r\n\r\nevent: message\r\ndata: {note}\r\n\r\nevent: message\r\ndata: {raw}\r\n\r\n"
+                kind = {"Content-Type": "text/event-stream" if events else "application/json", "Mcp-Session-Id": "s1"}
+                return SimpleNamespace(status=status if number else 202, read=lambda limit: raw.encode(),
+                                       getheader=lambda name, default=None: kind.get(name, default))
+
+            def close(self):
+                pass
+
+        with patch.object(news.http.client, "HTTPSConnection", Server), patch.object(news, "trust", return_value="trusted"):
+            return news.wiki(repository, question)
+
+    def test_a_question_goes_to_the_tool_that_deepwiki_lists_now(self):
+        for events in (False, True):
+            # Code stays, and what nobody could see does not.
+            self.assertEqual(self.ask(events=events), "It reads `Vec<String>`.")
+            self.assertEqual([body["method"] for body, _ in self.sent],
+                             ["initialize", "notifications/initialized", "tools/list", "tools/call"])
+            body, headers = self.sent[-1]
+            self.assertEqual(body["params"], {
+                "name": "ask_wiki_question", "arguments": {"repoName": "acme/app", "question": "How does it start?"}})
+            self.assertEqual((headers["Mcp-Session-Id"], headers["MCP-Protocol-Version"]), ("s1", "2025-06-18"))
+            self.assertNotIn("Authorization", headers)
+        # Its earlier name, and another one for the repository.
+        self.ask(tools=[{"name": "ask_question", "inputSchema": {"properties": {"question": {}, "repository": {}}}}])
+        self.assertEqual(self.sent[-1][0]["params"], {
+            "name": "ask_question", "arguments": {"repository": "acme/app", "question": "How does it start?"}})
+
+    def test_what_is_no_public_repository_never_leaves_the_computer(self):
+        for repository in ("app", "acme/app/x", "acme/..", "https://github.com/acme/app", "acme/a b", "", None):
+            with self.subTest(repository=repository), self.assertRaisesRegex(ValueError, "OWNER/REPO"):
+                self.ask(repository)
+            self.assertEqual(self.sent, [])
+        for question in ("", " ", "x" * 2001, None):
+            with self.assertRaisesRegex(ValueError, "question"):
+                self.ask(question=question)
+            self.assertEqual(self.sent, [])
+
+    def test_a_failure_says_what_happened_and_repeats_no_words_of_the_server(self):
+        failed = {"isError": True, "content": [{"type": "text", "text": "PRIVATE"}]}
+        for options, why in (
+            (dict(answer=failed), "DeepWiki has no answer about acme/app. It knows only public repositories"),
+            (dict(answer={"content": "PRIVATE"}), "DeepWiki has no answer about acme/app. It knows only public repositories"),
+            (dict(tools=[{"name": "PRIVATE"}]), "DeepWiki takes no questions now"),
+            (dict(status=503), "DeepWiki answered HTTP 503"),
+        ):
+            with self.subTest(why=why), self.assertRaises(ValueError) as end:
+                self.ask(**options)
+            self.assertEqual(str(end.exception), why)
+        long = {"content": [{"type": "text", "text": "x" * 20_000}]}
+        self.assertEqual(len(self.ask(answer=long)), news.WIKI_TEXT)
+
+
 class AdvisoryTests(unittest.TestCase):
     def test_checks_exact_pypi_pins_and_uses_normalized_fix_evidence(self):
         pypi = {"name": "public", "url": "https://pypi.org/simple", "verify_ssl": True}
@@ -1945,7 +2023,8 @@ class NewsTests(unittest.TestCase):
         with patch.object(news, "fetch", fetch), patch("builtins.print") as shown:
             self.assertEqual(news.main(["codex", "mlx"]), 0)
         said = shown.call_args[0][0]
-        self.assertIn('"codex":{"ok":false', said)
+        self.assertIn('"codex":{"ok":false,"url":"https://learn.chatgpt.com/docs/changelog"', said)
+        self.assertIn('"why":"no connection"', said)
         self.assertIn("v1 & more", said)
         self.assertNotIn("private", said)
 
@@ -1956,7 +2035,8 @@ class NewsTests(unittest.TestCase):
             raise OSError("private detail")
         with patch.object(news, "fetch", fetch), patch("builtins.print") as shown:
             self.assertEqual(news.main(["glm", "codex"]), 0)
-        moved, failed, _ = [call[0][0] for call in shown.call_args_list]
+        moved, failed, said = [call[0][0] for call in shown.call_args_list]
+        self.assertIn('"why":"the page has no entries"', said)
         self.assertIn("Could not read glm: the page has no entries. Open " + news.SOURCES["glm"], moved)
         self.assertIn("update SOURCES in adapters/news.py. Otherwise try again later.", moved)
         self.assertIn("Could not read codex: OSError. Open " + news.SOURCES["codex"], failed)

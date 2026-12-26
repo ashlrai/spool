@@ -1,5 +1,6 @@
 //! Read-only summaries of dispatches. The private reply map, source trees,
 //! mission text, command arguments and conversation history are never decoded.
+mod enrollment;
 mod spend;
 
 use crate::{
@@ -22,6 +23,8 @@ const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 65_536;
 const RECORD_LIMIT: usize = 10_000;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
+// Smallest valid JSON receipt has id, pool_sha256, status, units, and a plan event.
+const MIN_BODY: u64 = 262;
 const MAX_CALLS: u64 = 100_000;
 const MAX_SERIES: usize = 1024;
 
@@ -33,6 +36,9 @@ pub struct Options {
     /// Include a row for each day.
     #[arg(long)]
     all: bool,
+    /// Validate a proposed local run-enrollment draft. Never enroll or collect.
+    #[arg(long, conflicts_with_all = ["days", "all"])]
+    pub(crate) check_run_enrollment: bool,
 }
 
 // Projection of record.json. Unknown fields, including replies, are skipped by
@@ -194,7 +200,7 @@ impl Receipt {
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
-    fn calls(&self, id: &str, pool: Option<&Pool>) -> Result<Vec<Call>> {
+    fn calls(&self, id: &str, pool: &Pool, revision: &str) -> Result<Vec<Call>> {
         ensure!(self.id == id && digest(&self.pool_sha256));
         ensure!(matches!(
             self.status.as_str(),
@@ -227,7 +233,7 @@ impl Receipt {
                         .filter(|s| digest(s))
                         .context("pool")?;
                     pool_was = Some(sha);
-                    active = (*sha == self.pool_sha256).then_some(()).and(pool);
+                    active = (sha == revision).then_some(pool);
                 }
                 "handoff" => {
                     ensure!(batch.is_none() && writer.is_none() && transfer.is_none());
@@ -328,9 +334,9 @@ impl Receipt {
                     let one = calls.len() == start + 1;
                     for call in &mut calls[start..] {
                         ensure!(call.outcome.is_some());
-                        if call.outcome == Some(Outcome::Reply) && one {
+                        if one && matches!(call.outcome, Some(Outcome::Reply | Outcome::Unknown)) {
                             call.elapsed = call.elapsed.or(d.elapsed_ms);
-                            if call.writer {
+                            if call.outcome == Some(Outcome::Reply) && call.writer {
                                 writer = Some((start, d.step));
                             }
                         }
@@ -526,12 +532,7 @@ impl Report {
         }
     }
 
-    fn include(&mut self, calls: Vec<Call>, lead: bool) -> bool {
-        let total = self.workload.calls + self.lead.calls;
-        if total + calls.len() as u64 > MAX_CALLS {
-            self.coverage.truncated = true;
-            return false;
-        }
+    fn include(&mut self, calls: Vec<Call>, lead: bool) {
         self.coverage.records += 1;
         let serial = self.coverage.records;
         self.spend.add(&calls, &mut self.coverage.truncated);
@@ -557,7 +558,6 @@ impl Report {
                 self.rows(source, |s| s.handoffs_out += 1);
             }
         }
-        true
     }
 
     fn finalize(mut self) -> Result<Value> {
@@ -632,7 +632,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             return Ok(None);
         }
         ensure!(meta.len() <= MAX_BODY);
-        Ok(Some((std::cmp::Reverse(saved), id)))
+        let min = MIN_BODY + 2 * id.len() as u64;
+        let intact = meta.len() >= min;
+        #[cfg(unix)]
+        let intact = intact && std::os::unix::fs::MetadataExt::nlink(&meta) == 1;
+        Ok(Some((std::cmp::Reverse(saved), id, intact)))
     });
     let mut records = Vec::new();
     for row in found {
@@ -649,18 +653,21 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
     // Open in priority order. The receipt that crosses the call cap is opened,
     // and every later receipt stays closed.
-    for (_, id) in &records {
+    for (_, id, intact) in &records {
         if report.workload.calls + report.lead.calls >= MAX_CALLS {
             report.coverage.truncated = true;
             break;
+        }
+        if !*intact {
+            report.coverage.unreadable += 1;
+            continue;
         }
         report.coverage.reads += 1;
         let row = (|| -> Result<_> {
             let dir = runs.join(id);
             ensure!(dir.symlink_metadata()?.is_dir());
             let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
-            let current = (receipt.pool_sha256 == revision).then_some(pool);
-            let mut calls = receipt.calls(id, current)?;
+            let mut calls = receipt.calls(id, pool, &revision)?;
             calls.retain(|c| (since..=as_of).contains(&c.at));
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);
@@ -677,11 +684,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             Ok(Some((calls, lead)))
         })();
         match row {
-            Ok(Some((calls, lead))) => {
-                if !report.include(calls, lead) {
-                    break;
-                }
-            }
+            Ok(Some((calls, lead))) => report.include(calls, lead),
             Ok(None) => {
                 report.coverage.truncated = true;
                 break;
@@ -701,6 +704,10 @@ pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
     Ok(report.spend.summary())
 }
 
+pub(crate) fn check_run_enrollment(pool: &Path) -> Value {
+    enrollment::check(pool)
+}
+
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
@@ -716,14 +723,20 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
         way["does"] = does.into();
     }
-    let note = truncated.then_some("Report was truncated; narrow --days for complete counts.");
+    let note = truncated.then_some(if opts.days > 1 {
+        "Report was truncated; narrow --days for complete counts."
+    } else {
+        "Report was truncated even at --days 1; counts are partial."
+    });
     let skipped = (unreadable > 0).then(|| {
         let word = if unreadable == 1 {
             "receipt was"
         } else {
             "receipts were"
         };
-        format!("{unreadable} unreadable {word} skipped.")
+        format!(
+            "{unreadable} unreadable {word} skipped. Repair each one or move it out of the runs directory, then retry."
+        )
     });
     let says = [
         way["says"].as_str(),

@@ -49,6 +49,7 @@ const VISIBLE_MS: u64 = 20_000;
 const CHECK_MS: u64 = 1_800_000;
 const DAY: u64 = 86_400;
 
+pub(crate) mod receive;
 mod weekly;
 pub(crate) use weekly::told;
 
@@ -342,6 +343,8 @@ impl Author {
 struct Project {
     clone_url: String,
     owner: Author,
+    #[serde(default)]
+    default_branch: String,
     #[serde(default)]
     permissions: Rights,
 }

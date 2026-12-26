@@ -1,9 +1,11 @@
 """Offline probes for version-gated, non-interactive CLI capability discovery."""
 
 from concurrent.futures import TimeoutError as FutureTimeout
+import errno
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,7 @@ class InventoryTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         (self.root / ".claude").mkdir()
         self.calls = []
+        cloud.present.cache_clear()
         for item in (patch.object(cloud, "SEARCH", (self.root,)),
                      patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))):
             item.start()
@@ -85,6 +88,14 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(row["local"])
         self.assertFalse(row["cloud"])
 
+    def test_flagless_codex_exec_help_still_proves_local_execution(self):
+        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec <prompt>\n",
+        })
+        self.assertTrue(row["local"])
+        self.assertEqual(row["evidence"], ["codex_exec"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_legacy_cloud_requires_exact_command_and_exec_subcommand(self):
         for subcmd, available in (("list", False), ("exec", True)):
             row = self.inspect("codex", "Commands:\n  cloud    Legacy cloud", {
@@ -132,6 +143,95 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(row["active_local"])
         self.assertNotIn(ACTIVE,self.calls)
 
+    def test_missing_home_database_entry_does_not_lose_inventory(self):
+        top = "Options:\n  -p, --print\nCommands:\n  agents [options]  Agents"
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                 "  --setting-sources <list>",
+            ACTIVE: "[]",
+        }
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", side_effect=KeyError("PRIVATE_uid")), \
+                patch.object(Path, "is_file", return_value=False):
+            row = self.inspect("claude", top, additional)
+            report = cloud.report()
+        self.assertNotIn("PRIVATE", json.dumps((row, report)))
+        self.assertEqual(row["state"], "ok")
+        self.assertTrue(row["local"])
+        self.assertIsNone(row["active_local"])
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertEqual(report["computer_use"],
+                         {"freefall": False, "noca": False, "chatgpt_desktop": False})
+
+    def test_claude_active_count_ignores_relative_home(self):
+        real = Path.is_dir
+
+        def is_dir(path):
+            return path == Path("relative") / ".claude" or real(path)
+
+        with patch.object(Path, "home", return_value=Path("relative")), \
+                patch.object(Path, "is_symlink", return_value=False), \
+                patch.object(Path, "is_dir", is_dir):
+            row = self.inspect("claude", "Commands:\n  agents [options]", {
+                ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+                ACTIVE: "[]",
+            })
+        self.assertIsNone(row["active_local"])
+        self.assertNotIn(ACTIVE, self.calls)
+
+    def test_claude_active_count_ignores_network_home(self):
+        home = Path("//evil/share")
+        touched = []
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+            ACTIVE: "[]",
+        }
+
+        def lstat(path):
+            touched.append(path)
+            raise OSError()
+
+        for windows in (True, False):
+            touched.clear()
+            with patch.object(Path, "home", return_value=home), \
+                    patch.object(Path, "lstat", lstat), \
+                    patch.object(cloud, "WINDOWS", windows):
+                row = self.inspect("claude", "Commands:\n  agents [options]",
+                                   additional)
+            self.assertIsNone(row["active_local"])
+            self.assertNotIn(ACTIVE, self.calls)
+            self.assertNotIn(home / ".claude", touched)
+
+    def test_each_claude_scan_reads_the_profile_once(self):
+        reads = []
+        profile = self.root / ".claude"
+        real_stat = Path.stat
+        real_lstat = Path.lstat
+
+        def stat_call(path, **how):
+            # Newer Pythons make `lstat` out of this.
+            if path == profile and how.get("follow_symlinks", True):
+                reads.append("stat")
+            return real_stat(path, **how)
+
+        def lstat_call(path):
+            if path == profile:
+                reads.append("lstat")
+            return real_lstat(path)
+
+        additional = {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n"
+                                 "  --setting-sources <list>",
+            ACTIVE: "[]",
+        }
+        with patch.object(Path, "stat", stat_call), patch.object(Path, "lstat", lstat_call):
+            for _ in range(4):
+                row = self.inspect("claude", "Commands:\n  agents [options]",
+                                   additional)
+        self.assertEqual(row["active_local"], 0)
+        self.assertEqual(reads, ["lstat"] * 4)
+
     def test_devin_checks_help_hierarchy_without_listing_any_blueprints(self):
         top = "Sessions:\n  cloud    Cloud VM\nOptions:\n      --cloud\n  -p, --print [prompt]"
         row = self.inspect("devin", top, {
@@ -174,6 +274,53 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(set(report["providers"]),set(VERSION))
         self.assertTrue(all(row==cloud.empty("missing") for row in report["providers"].values()))
 
+    def test_unstarted_probe_does_not_lose_the_report(self):
+        def backgrounded(function, tool, deadline):
+            if tool == "codex":
+                raise RuntimeError("PRIVATE_threads")
+            task = Mock()
+            task.result.return_value = cloud.empty("missing")
+            return task
+
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "background", backgrounded):
+            report = cloud.report()
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        self.assertEqual(set(report["providers"]), set(VERSION))
+        self.assertEqual(report["providers"]["codex"], cloud.empty("failed"))
+        self.assertEqual(report["providers"]["claude"], cloud.empty("missing"))
+
+    def test_repeated_mac_computer_use_checks_each_app_bundle_once(self):
+        checked = []
+
+        def is_file(file):
+            if ".app" in str(file):
+                checked.append(file)
+            return False
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file):
+            for _ in range(16):
+                self.assertEqual(cloud.computer_use(),
+                                 {"freefall": False, "noca": False, "chatgpt_desktop": False})
+        self.assertEqual(len(checked), 4)
+        self.assertEqual(len(set(checked)), 4)
+
+    def test_repeated_mac_computer_use_resolves_home_once(self):
+        reads = []
+
+        def home():
+            reads.append(1)
+            return self.root
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", home), \
+                patch.object(Path, "is_file", return_value=False):
+            for _ in range(16):
+                self.assertEqual(cloud.computer_use(),
+                                 {"freefall": False, "noca": False, "chatgpt_desktop": False})
+        self.assertEqual(len(reads), 1)
+
     def test_computer_use_detection_never_starts_clients(self):
         for name in ("freefall","noca"):
             path = self.root / name
@@ -196,6 +343,12 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_run_rejects_relative_and_network_profiles(self):
+        for bad in (Path("relative") / ".claude", Path("//evil/share/.claude"), Path(r"\\evil\share\.claude")):
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+                with self.assertRaises(cloud.Invalid):
+                    cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=bad)
+
     def test_environment_resolves_the_home_folder_once(self):
         reads = []
         home = self.root / "home"
@@ -206,6 +359,22 @@ class InventoryTests(unittest.TestCase):
                 return str(home)
 
         env = cloud.environment(Folder())
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
+
+    def test_repeated_child_environments_build_the_home_once(self):
+        reads = []
+        home = self.root / "home"
+
+        class Folder:
+            def __str__(self):
+                reads.append(1)
+                return str(home)
+
+        folder = Folder()
+        for _ in range(16):
+            env = cloud.environment(folder)
         self.assertEqual(len(reads), 1)
         self.assertEqual(env["HOME"], str(home))
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
@@ -363,7 +532,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
     def test_slow_first_start_does_not_fail_the_cli(self):
-        needs = iter(((6, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
+        needs = iter(((9, b"codex-cli 0.179.0"), (1, b"Usage: codex [OPTIONS]")))
         child = Mock(returncode=0)
         child.wait.return_value = 0
 
@@ -384,6 +553,62 @@ class InventoryTests(unittest.TestCase):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
 
+    def test_closed_stdout_pipe_reports_the_interrupted_write(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            r = subprocess.run([sys.executable, "-I", "-S", cloud.__file__], cwd=self.root,
+                               env=cloud.environment(self.root), stdout=write_end,
+                               stderr=subprocess.PIPE, timeout=30, check=False)
+        finally:
+            os.close(write_end)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"open stdout", r.stderr)
+        self.assertNotIn(b"PRIVATE", r.stderr)
+
+    def test_invalid_stdout_write_on_windows_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", True), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_devnull_opened_as_stdout_is_not_closed_again(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=1), patch.object(os, "dup2"), \
+                patch.object(os, "close") as close:
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+        close.assert_not_called()
+
+    def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
+        for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
+            with self.subTest(windows=windows, code=code):
+                stdout = Mock()
+                stdout.flush.side_effect = OSError(code, "Write failed")
+                with patch.object(cloud, "WINDOWS", windows), patch.object(sys, "stdout", stdout):
+                    with self.assertRaises(OSError) as error:
+                        cloud.write_report({})
+                self.assertEqual(error.exception.errno, code)
+
     def test_argument_refusal_says_how_to_run_again(self):
         r = subprocess.run([sys.executable, "-I", "-S", cloud.__file__, "PRIVATE_prompt"], cwd=self.root,
                            env=cloud.environment(self.root), capture_output=True, timeout=30, check=False)
@@ -398,6 +623,22 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
+
+    def test_plain_help_output_skips_ansi_stripping(self):
+        calls = []
+        real_sub = cloud.re.sub
+
+        def sub(pattern, repl, text, *args, **kw):
+            calls.append(pattern)
+            return real_sub(pattern, repl, text, *args, **kw)
+
+        text = "Usage: codex [OPTIONS]\nCommands:\n  exec   Run\nOptions:\n  --json\n"
+        with patch.object(cloud.re, "sub", sub):
+            for _ in range(16):
+                flags, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(flags, {"json"})
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(calls, [])
 
     def test_macos_sandbox_resolves_symlinked_profile_path(self):
         real_home = self.root / "real"
@@ -439,6 +680,7 @@ class InventoryTests(unittest.TestCase):
         resolved = str(real_home / ".claude")
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
+        self.assertEqual(cloud.environment(self.root)["CLAUDE_CONFIG_DIR"], str(self.root))
 
     def test_missing_home_directory_does_not_lose_mac_report(self):
         app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
@@ -491,6 +733,7 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn("SystemRoot", cloud.environment(self.root))
 
     def test_unreadable_windows_exe_does_not_hide_cmd_shim_in_same_folder(self):
+        (self.root / "codex.exe").write_bytes(b"never execute")
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")
         shim.chmod(0o700)
@@ -562,11 +805,45 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(commands, {"exec", "cloud"})
 
+    def test_blank_line_ends_a_command_table(self):
+        top = ("Commands:\n  sessions  List sessions\n\n"
+               "  cloud  mentioned outside the table\nOptions:\n  -p, --single [prompt]\n")
+        _, commands = cloud.help_fields("Usage: grok [OPTIONS]\n" + top, "grok")
+        self.assertEqual(commands, {"sessions"})
+        row = self.inspect("grok", top, version="grok 2.0.0")
+        self.assertTrue(row["local"])
+        self.assertFalse(row["cloud"])
+        self.assertEqual(self.calls, [("--version",), ("--help",)])
+
+    def test_long_flags_with_trailing_short_aliases_are_parsed(self):
+        flags, _ = cloud.help_fields(
+            "Usage: claude [OPTIONS]\nOptions:\n  --print, -p  Print response\n  --cloud, -c  Cloud\n",
+            "claude",
+        )
+        self.assertEqual(flags, {"print", "cloud"})
+
     def test_command_rows_with_positional_arguments_are_commands(self):
         text = "Usage: codex\nCommands:\n  exec <prompt>   Run\n  help [command]  Help"
         _, commands = cloud.help_fields(text, "codex")
         self.assertEqual(commands, {"exec", "help"})
         row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
+    def test_command_rows_with_aliases_still_expose_the_canonical_command(self):
+        row = self.inspect("codex", "Commands:\n  e, exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
+    def test_qualified_commands_headings_are_command_tables(self):
+        for heading in ("Available Commands:", "Additional Commands:"):
+            _, commands = cloud.help_fields(f"Usage:\n  codex [command]\n\n{heading}\n  exec   Run\n", "codex")
+            self.assertEqual(commands, {"exec"})
+        row = self.inspect("codex", "Available Commands:\n  exec   Run non-interactively", {
             ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
         })
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
@@ -587,18 +864,88 @@ class InventoryTests(unittest.TestCase):
                 self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
         self.assertFalse(any("evil" in str(file) for file in checked))
 
-    def test_executable_checks_duplicate_path_entries_once(self):
-        missing = self.root / "missing"
+    def test_repeated_executable_lookups_check_the_path_once(self):
+        path = self.root / "codex"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
         checked = []
+        real = Path.is_file
+
+        def is_file(file):
+            if file == path:
+                checked.append(file)
+            return real(file)
+
+        with patch.object(cloud, "SEARCH", (self.root,)), \
+                patch.object(cloud, "WINDOWS", False), patch.object(Path, "is_file", is_file):
+            for _ in range(16):
+                self.assertEqual(cloud.executable("codex"), path)
+        self.assertEqual(checked, [path])
+
+    def test_missing_executable_lookups_read_each_path_folder_once(self):
+        folder = self.root / "bin"
+        folder.mkdir()
+        reads = []
+        stats = []
+        real_listdir = os.listdir
+        real_is_file = Path.is_file
+
+        def listdir(path):
+            if Path(path) == folder:
+                reads.append(Path(path))
+            return real_listdir(path)
+
+        def is_file(file):
+            if file.parent == folder:
+                stats.append(file)
+            return real_is_file(file)
+
+        with patch.object(cloud, "SEARCH", (folder,)), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, [folder])
+        self.assertEqual(stats, [])
+
+    def test_nonexistent_path_folder_skips_per_name_file_checks(self):
+        missing = self.root / "missing"
+        reads = []
+        stats = []
+        real_listdir = os.listdir
+        real_is_file = Path.is_file
+
+        def listdir(path):
+            if Path(path) == missing:
+                reads.append(Path(path))
+            return real_listdir(path)
+
+        def is_file(file):
+            if file.parent == missing:
+                stats.append(file)
+            return real_is_file(file)
+
+        with patch.object(cloud, "SEARCH", (missing,)), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, [missing])
+        self.assertEqual(stats, [])
+
+    def test_executable_checks_duplicate_path_entries_once(self):
+        blocked = self.root / "blocked"
+        checked = []
+
+        def listdir(path):
+            raise PermissionError(13, "Permission denied")
 
         def is_file(file):
             checked.append(file)
             return False
 
-        with patch.object(cloud, "SEARCH", (missing,) * 16), \
-                patch.object(cloud, "WINDOWS", False), patch.object(Path, "is_file", is_file):
-            self.assertIsNone(cloud.executable("codex"))
-        self.assertEqual(checked, [missing / "codex"])
+        with patch.object(cloud, "SEARCH", (blocked,) * 16), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir), patch.object(Path, "is_file", is_file):
+                self.assertIsNone(cloud.executable("codex"))
+        self.assertEqual(checked, [blocked / "codex"])
 
     def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
         seen = {}
@@ -649,6 +996,59 @@ class InventoryTests(unittest.TestCase):
                 patch.object(Path, "is_file", is_file):
             self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
         self.assertFalse(any("relative" in str(file) for file in checked))
+
+    def test_mac_computer_use_ignores_network_home(self):
+        checked = []
+
+        def is_file(file):
+            checked.append(file)
+            return False
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", return_value=Path("//evil/share")), \
+                patch.object(Path, "is_file", is_file):
+            self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
+        self.assertFalse(any("evil" in str(file) for file in checked))
+
+    def test_optional_help_runtime_error_does_not_lose_probe_result(self):
+        top = "Commands:\n  exec   Run non-interactively"
+        row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
+    def test_search_path_ignores_double_slash_entries(self):
+        with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):
+            loaded = runpy.run_path(cloud.__file__)
+        self.assertEqual(loaded["SEARCH"], (self.root,))
+
+    def test_windows_cleanup_overrun_inside_reserve_still_reports(self):
+        clock = [0.0]
+        fake_time = Mock()
+        fake_time.monotonic.side_effect = lambda: clock[0]
+        fake_time.time.return_value = 42
+        use = {"freefall": False, "noca": False, "chatgpt_desktop": False}
+
+        def backgrounded(function, tool, deadline):
+            finish = deadline + 2 + 0.3
+            task = Mock()
+
+            def result(timeout):
+                remaining = finish - clock[0]
+                if remaining > timeout:
+                    clock[0] += timeout
+                    raise FutureTimeout()
+                clock[0] = finish
+                return cloud.empty("ok")
+
+            task.result.side_effect = result
+            return task
+
+        with patch.object(cloud, "time", fake_time), \
+                patch.object(cloud, "MAC", False), \
+                patch.object(cloud, "WINDOWS", True), \
+                patch.object(cloud, "computer_use", return_value=use), \
+                patch.object(cloud, "background", backgrounded):
+            providers = cloud.report()["providers"]
+        self.assertEqual(providers, {tool: cloud.empty("ok") for tool in VERSION})
 
 
 if __name__ == "__main__":

@@ -86,6 +86,11 @@ looked up.
 It can do that when each worker you named has room for it (`context_bytes`). The 32 KB of a
 new factory hold two or three rounds. One without that room answers from what it is told.
 
+If you have an agent of Devin, the leader can also ask
+[DeepWiki](integrations.md#ask-deepwiki-about-a-public-project) how a public project on
+GitHub works. It asks at most two questions, and none once it has read
+[what others wrote](#it-acts).
+
 ## It acts
 
 Say what you want, and it happens: *stop giving Antigravity work*, *put that job back*,
@@ -97,7 +102,10 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 | `stop` | End the shift once the jobs that run are done |
 | `off`, `on` | Give an agent no new jobs, or give it some again |
 | `retry` | Put a held job back in line, or a cancelled one that had not begun |
-| `cancel` | Cancel a job that does not run |
+| `cancel` | Cancel a job. One that has begun waits for your word |
+| `first`, `not_first` | Put a job that waits before all others, or back where it was |
+| `again` | Start a shift or a loop [that ended without being told to](queue.md#keep-it-running) |
+| `loop_pause`, `loop_continue` | Let the [improvement loop](improve.md) begin nothing new, or go on |
 | `note` | Send a text to a job, which all its later calls get |
 | `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
 | `refresh` | Read all limits and check all agents again |
@@ -120,6 +128,32 @@ you decide.
 `.spool/leader/decisions.jsonl` keeps each step: who wanted it, when, why, what it should
 bring and how it went. The leader can act when it can [look things up](#it-looks-things-up).
 
+**It learns from them.** An answer that comes an hour later or more also gets up to eight
+steps whose result nobody told yet, with what the map says now about what they touched. It
+says whether that is what it expected, and one sentence on what came of it. That needs no call
+of its own. The last eight that went otherwise, or that you took back, stand in its later
+answers for four weeks. A lesson from an answer that read what others wrote says only that it
+went otherwise, without their words. `spool map decisions` lists all steps, with `as_expected`
+where that is known.
+
+## It speaks first
+
+Something [stands still](queue.md#when-everything-stands-still), and what Spool did about it
+did not end it? While a shift runs all-in, the leader then gets a turn that nobody asked for.
+It looks up why, takes the steps that help, and says all of it in one sentence. You find that
+in the app between your own questions, without a question above it. In a terminal,
+`spool lead --history --include-text` marks it with `spoke`.
+
+- It hears of each standstill once, of all new ones together, and at most three times an hour.
+- It goes to whoever has most left: plans first, own computers last, and no calls that
+  cost money. An agent that you switched off gets none of it either.
+- It leaves the place free that is kept for your questions.
+- What a check, GitHub or a program said about it is left out, as that was written by others.
+- It cannot pause the queue or end the shift by itself, because then nothing works until
+  somebody comes back. That waits in [your inbox](inbox.md).
+
+`spool inbox always still --off` turns it off, and so does its switch in the app.
+
 ## See it work
 
 You see who answers, since when, what it does right now and what it thinks, and then the
@@ -134,6 +168,27 @@ Windows from all but Antigravity, the answer comes in one piece.
 
 In a terminal, `spool trace lead-1` shows both for each call, also while it works. With
 `--json` they are its `thought` and `text`.
+
+## Dictate a message
+
+In the app, press Command+L on a Mac or Control+L on other computers to focus the
+leader's message field. On the phone, tap the field. Use your system's dictation if
+it is available, just as you would in another text field:
+
+- [Mac Dictation](https://support.apple.com/guide/mac-help/mh40584/mac): use the
+  microphone key or your configured Dictation shortcut.
+- [Windows voice typing](https://support.microsoft.com/en-us/accessibility/windows/use-voice-typing-to-talk-instead-of-type-on-your-pc): press Windows+H.
+- [iPhone Dictation](https://support.apple.com/guide/iphone/iph2c0651d2/ios): use
+  the microphone on the keyboard.
+- [Android Gboard voice typing](https://support.google.com/gboard/answer/2781851?hl=en): use
+  its microphone if Gboard is your keyboard and voice typing is available.
+
+Stop dictation, check the words in the draft and use Send when you are ready. The
+same text-entry approach applies to job notes. Spool receives text, not a recording;
+your operating system or keyboard determines how speech is processed. It can also
+[put names right](chat.md#names-you-dictate) when it receives a leader question or
+job note. Test a spelling with `spool words fix` before depending on it. On desktop,
+Enter normally sends the message; Shift+Enter starts another line.
 
 ## Keep a conversation
 
@@ -203,6 +258,10 @@ person left, with what the leader decided below it and **Undo**. Undo asks the
 person the question and tells the job that the answer no longer holds.
 
 An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen.
+
+A [persistent agent](persistent-agents.md#when-it-asks-something) that Spool keeps supplied is
+heard too. Its question has a turn of its own without anything of your jobs, and after three
+tries that bring no answer it comes to you.
 
 ## When the loop fails for one reason
 

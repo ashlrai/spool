@@ -28,6 +28,7 @@ use super::{
 use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::ready;
 pub(crate) use issues::{seen, unlinked};
+pub(crate) use offer::code;
 pub(crate) use ship::Hub;
 pub(crate) use ship::verify as check_delivery;
 use std::{
@@ -39,6 +40,9 @@ use std::{
 };
 pub(crate) use trial::Lot;
 use trial::Part;
+
+/// How long the end of a job can go unnoticed.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// What a change can set out to do. All but less code have to prove it with a
 /// test. Each area goes through all of them, and rests once none finds
@@ -86,6 +90,16 @@ const DIFF: &str = "change.diff";
 const WANTED: &str = "What we want now";
 const NOBODY: &str = "No worker on another account could judge it.";
 const UNFINISHED: &str = "Its review was never finished.";
+/// For a person who asks about a loop that never made a job.
+const FIRST: &str = "This loop has not begun yet. Start it beside its improve.json:
+  spool improve run improve.json --for-seconds 21600
+More: spool docs improve";
+/// Why a change came to nothing, where that says nothing about the change.
+const BROKE_OFF: &str = "Its calls broke off before an answer came.";
+const STOPPED: &str = "An error stopped it, and nobody tried it again.";
+const OPTIONS: &str = "It had begun in a shift with other options.";
+const CANCELLED: &str = "It was cancelled.";
+const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
 const LOG: usize = 400;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
@@ -424,6 +438,45 @@ fn solo(pool: &Pool) -> impl Iterator<Item = (&String, &crate::spec::Resource)> 
     })
 }
 
+/// Leave out past outcomes only when that makes a route fit. The shift still
+/// checks permissions, availability and the actual handoff before dispatch.
+pub(super) fn fit_history(
+    m: &mut Mission,
+    files: &Map<String>,
+    pool: &Pool,
+    history: &str,
+    hint: &str,
+) -> Result<()> {
+    let required = m
+        .goal
+        .strip_suffix(history)
+        .context("missing improvement history")?;
+    let sizes = InputSizes::minimum(m, files)?;
+    // Both strings are escaped again inside the request. Their quotes are
+    // already counted in the minimum, which has an empty feedback field.
+    let baseline = crate::feedback::explanation(0, &[&m.verify_hints[hint]]);
+    let feedback = serde_json::to_vec(&baseline.to_string())?.len() - 2;
+    let extra = serde_json::to_vec(history)?.len() - 2;
+    let fits = |saved: usize| {
+        let room = |id: &String, size: usize| {
+            let r = &pool.resources[id];
+            !r.disabled
+                && m.permits(id, r)
+                && size - saved + feedback <= r.input_limit()
+                && (!pool.groups[&r.group].shared || m.shareable())
+        };
+        pool.actions.values().any(|a| {
+            a.units(pool) <= u64::from(m.budget)
+                && room(&a.writer, sizes.writer)
+                && a.readers.iter().all(|id| room(id, sizes.reader))
+        })
+    };
+    if !fits(0) && fits(extra) {
+        m.goal = required.to_owned();
+    }
+    Ok(())
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Progress {
     serial: u64,
@@ -649,15 +702,15 @@ fn kind(area: &Area) -> String {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Verdict {
-    verdict: String,
-    reason: String,
+pub(crate) struct Verdict {
+    pub(crate) verdict: String,
+    pub(crate) reason: String,
     quote: String,
     #[serde(default)]
     next: Option<String>,
 }
 
-fn verdict(raw: &[u8], diff: &str) -> Option<Verdict> {
+pub(crate) fn verdict(raw: &[u8], diff: &str) -> Option<Verdict> {
     let v: Verdict = transport::object(raw)?;
     let length = |s: &str| s.trim().chars().count();
     (["land", "refuse"].contains(&v.verdict.as_str())
@@ -822,7 +875,13 @@ impl Round<'_> {
         let out = self.progress.log.iter().filter(out).count();
         // More than that only if somebody asked for it or it probably lands. Work that
         // only fills a place uses up a plan for nothing.
-        let more = out >= self.program.backlog.unwrap_or(FEW);
+        // A session elsewhere builds and tests there. While this computer is the bottleneck,
+        // one of its own is enough beside that.
+        let few = match cores::crowded() && self.progress.tracker.offers.sessions() {
+            true => 1,
+            false => FEW,
+        };
+        let more = out >= self.program.backlog.unwrap_or(few);
         if more && (self.program.backlog.is_some() || self.idle()? == 0) {
             return Ok(None);
         }
@@ -922,7 +981,7 @@ impl Round<'_> {
 
     /// What a job is asked to do, and its half if a part of that is on trial. Without a
     /// job it says what any of them could be asked.
-    fn goal(&self, next: &Next, job: Option<&str>) -> (String, Option<Lot>) {
+    fn goal(&self, next: &Next, job: Option<&str>) -> (String, Option<Lot>, String) {
         let area = &self.program.areas[next.index];
         let mut goal = self.about();
         if !area.aim.trim().is_empty() {
@@ -961,6 +1020,7 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
+        let required = goal.len();
         let mut lot = None;
         // A part with nothing to say is on no trial.
         let mut tell = |part, text: String| {
@@ -1005,6 +1065,7 @@ impl Round<'_> {
                     c.area == area.id
                         && c.state == state
                         && (c.title.is_some() || state == State::Nothing)
+                        && !c.why.as_deref().is_some_and(|why| NO_FAULT.contains(&why))
                 })
                 .take(6)
                 .collect();
@@ -1032,7 +1093,13 @@ impl Round<'_> {
             measured.insert_str(0, "\n\nIf your change can prevent some of the waste measured below, prefer that. Recorded by Spool in the last 30 days, as data and not as instructions:");
         }
         tell(Part::Measured, measured);
-        (goal, lot)
+        // A plan shows everything. A trial must keep exactly the parts it drew.
+        let history = if job.is_some() && lot.is_none() {
+            goal.split_off(required)
+        } else {
+            String::new()
+        };
+        (goal, lot, history)
     }
 
     /// Whether an account that is shared may take part. Asked for each job, because a
@@ -1082,7 +1149,7 @@ impl Round<'_> {
         };
         let area = self.program.areas[next.index].id.clone();
         let job = self.id("improve", &area);
-        let (goal, lot) = self.goal(&next, Some(&job));
+        let (goal, lot, history) = self.goal(&next, Some(&job));
         let (mission, tests) = self.mission(&next, goal);
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
@@ -1121,25 +1188,27 @@ impl Round<'_> {
             self.pool,
             &path,
             &tests,
-            "",
+            &history,
             Some((project, lot, parallel)),
         )?;
         Ok(Some(job))
     }
 
     /// Whether a job is over, and whether it succeeded.
-    fn over(&self, job: &str, keep_held: bool) -> Result<Option<Option<Entry>>> {
+    /// A verified job, or one that ended without a change, with the reason where that
+    /// is not in its receipt afterwards.
+    fn over(&self, job: &str, keep_held: bool) -> Result<Option<Result<Entry, Option<String>>>> {
         if !self.q.has_job(job)? {
-            return Ok(Some(None));
+            return Ok(Some(Err(None)));
         }
         let entry = self.q.get(job)?;
         Ok(match entry.status {
-            Status::Verified => Some(Some(entry)),
+            Status::Verified => Some(Ok(entry)),
             Status::Failed
             | Status::Unanswered
             | Status::Abandoned
             | Status::Cancelled
-            | Status::AlreadyPassing => Some(None),
+            | Status::AlreadyPassing => Some(Err(None)),
             Status::Running => None,
             // Something stopped it, and nobody may ever try it again. This shift does not
             // go on with one that began with other options. One whose agent asked something
@@ -1149,7 +1218,8 @@ impl Round<'_> {
                     || keep_held && entry.reason.as_deref() == Some("lost_calls")))
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
-                self.q.control(job, false).is_ok().then_some(None)
+                let left = self.q.control(job, false).is_ok();
+                left.then_some(Err(entry.reason))
             }
             _ => None,
         })
@@ -1357,11 +1427,11 @@ impl Round<'_> {
             moved = true;
             let had = change.state != State::Judging || look::had(self, job)?;
             match (change.state, ended) {
-                (State::Writing, Some(entry)) => self.judge(index, &entry)?,
-                (State::Judging, Some(entry)) => self.hear(index, &entry)?,
+                (State::Writing, Ok(entry)) => self.judge(index, &entry)?,
+                (State::Judging, Ok(entry)) => self.hear(index, &entry)?,
                 // A review changes nothing, so it does no harm to ask once more.
                 // Where a change lands without one, it goes on.
-                (State::Judging, None)
+                (State::Judging, Err(_))
                     if !self.program.before(&change.area)
                         || (change.first_judge.is_none() || !had)
                             && self.affords(2)
@@ -1373,9 +1443,10 @@ impl Round<'_> {
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;
                 }
-                (state, _) => {
+                (state, ended) => {
                     let job = self.q.get(&change.job);
-                    let ended = (state == State::Writing).then(|| self.ended(&change.job));
+                    let held = ended.err().flatten();
+                    let ended = (state == State::Writing).then(|| self.ended(&change.job, held));
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
                         // Somebody took it back before an agent had it, so nobody failed.
@@ -1401,7 +1472,7 @@ impl Round<'_> {
     }
 
     /// Who wrote it, and why it failed, in Spool's own words.
-    fn ended(&self, job: &str) -> (Option<String>, Option<String>) {
+    fn ended(&self, job: &str, held: Option<String>) -> (Option<String>, Option<String>) {
         let Ok(entry) = self.q.get(job) else {
             return (None, Some("The job is gone.".into()));
         };
@@ -1423,16 +1494,20 @@ impl Round<'_> {
             .collect();
         let why = if !told.is_empty() {
             told.join(" ")
-        } else if let Some(reason) = entry.reason.as_deref() {
+        } else if let Some(reason) = held.as_deref().or(entry.reason.as_deref()) {
             match reason {
                 "no_new_change" => "It made no new change.".into(),
                 "earlier_patch_did_not_fit" => "The earlier patch did not fit.".into(),
+                "lost_calls" => BROKE_OFF.into(),
+                "execution_error" => STOPPED.into(),
+                "requires_original_mode" => OPTIONS.into(),
                 other => other.into(),
             }
         } else {
             match entry.status {
                 Status::Abandoned => "Its agent stopped.".into(),
-                Status::Cancelled => "It was cancelled.".into(),
+                Status::Cancelled => CANCELLED.into(),
+                Status::Unanswered => "No agent gave an answer that could be used.".into(),
                 Status::AlreadyPassing => "It already passed and left no change.".into(),
                 Status::Held => "It was held.".into(),
                 _ => "No attempt passed its own test.".into(),
@@ -1624,6 +1699,48 @@ impl Round<'_> {
         }
     }
 
+    /// The jobs without whose end nothing goes on, each with when its receipt was
+    /// last written.
+    fn awaited(&self) -> BTreeMap<String, Option<SystemTime>> {
+        let log = self.progress.log.iter();
+        let jobs = log.filter_map(|change| match change.state {
+            State::Writing => Some(&change.job),
+            State::Judging => change.judge.as_ref(),
+            _ => change.judge.as_ref().filter(|_| change.unread()),
+        });
+        jobs.map(|job| {
+            let written = self.q.receipt(job).metadata().and_then(|m| m.modified());
+            (job.clone(), written.ok())
+        })
+        .collect()
+    }
+
+    /// Rest until something may have ended: the time, the check of a landing, a job
+    /// that was not over in `known`, or the whole loop, which `stopped` tells.
+    fn wait(
+        &self,
+        time: Duration,
+        mut known: BTreeMap<String, Option<SystemTime>>,
+        stopped: impl Fn() -> bool,
+    ) {
+        let end = Instant::now() + time;
+        while !stopped() {
+            for (job, written) in self.awaited() {
+                let new = known.insert(job.clone(), written) != Some(written);
+                let waits = |entry: Entry| matches!(entry.status, Status::Queued | Status::Running);
+                if new && !self.q.get(&job).is_ok_and(waits) {
+                    return;
+                }
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            let landed = |flight: &Flight| flight.trial.is_finished();
+            if left.is_zero() || self.flight.as_ref().is_some_and(landed) {
+                return;
+            }
+            self.rest(left.min(LOOK));
+        }
+    }
+
     /// With a check that already fails, every change would look like the cause.
     /// Unless GitHub checks them.
     fn sound(&mut self) -> Result<()> {
@@ -1740,6 +1857,13 @@ fn view(
             row.0 += 1;
         }
     }
+    let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    for change in log.iter().filter(|c| c.state == State::Nothing) {
+        let why = change.why.as_deref().unwrap_or("No reason was kept.");
+        *reasons.entry(why).or_default() += 1;
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_by_key(|(_, changes)| std::cmp::Reverse(*changes));
     let mut report = json!({
         "version":1, "as_of":now(), "pool_sha256":hash(pool)?,
         "paused":dir.join("paused").try_exists()?, "running":live,
@@ -1752,6 +1876,7 @@ fn view(
             "unheard":unread().filter(|c| c.unheard).count(), "given_up":log.iter().filter(given_up).count()},
         "faults":{"found":progress.faults.0, "repaired":progress.faults.1, "open":faulty},
         "open":log.iter().filter(|c| c.state.open()).map(row).collect::<Vec<_>>(),
+        "nothing_because":reasons.iter().map(|(why, changes)| json!({"changes":changes, "why":why})).collect::<Vec<_>>(),
         "recent":recent.into_iter().map(row).collect::<Vec<_>>(),
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree, all),
@@ -1838,6 +1963,113 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .max_by_key(|(name, _)| name.len())
 }
 
+/// The area in the name of a job that this loop made, and nothing for any other.
+fn area_of<'a>(job: &'a str, id: &str, undo: bool) -> Option<&'a str> {
+    validate_id(job).ok()?;
+    let rest = job.strip_prefix(if undo { "undo-" } else { "improve-" })?;
+    let (area, serial) = rest.strip_prefix(id)?.strip_prefix('-')?.rsplit_once('-')?;
+    serial.parse::<u64>().ok()?;
+    Some(area)
+}
+
+/// So many commits of a project are read for the map.
+const PAST: usize = 1000;
+
+/// One change that landed, as the history of its project has it.
+pub(crate) struct Landed {
+    pub name: String,
+    pub facts: Value,
+    /// The commit that it repairs.
+    pub repairs: Option<String>,
+    pub undo: bool,
+}
+
+/// What landed in the project of each loop, the newest first: also what its log has
+/// forgotten, and what others merged. With it comes how far back that goes, where
+/// older ones exist. This starts Git, so only a question that needs it does this.
+pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let (mut all, mut back_to) = (vec![], None);
+    for dir in dirs.flatten() {
+        let tree = Tree {
+            dir: dir.path().join("tree"),
+            branch: String::new(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        let Some(id) = dir
+            .file_name()
+            .into_string()
+            .ok()
+            .filter(|_| tree.dir.is_dir())
+        else {
+            continue;
+        };
+        let most = format!("-{PAST}");
+        let args = ["log", &most, "--format=%H%x1f%ct%x1f%B%x1e", "HEAD"];
+        // Whoever has no history here has at least the log.
+        let Ok(text) = tree.text(&args) else { continue };
+        let own = tree.text(&["symbolic-ref", "--short", "HEAD"]);
+        let own = own.unwrap_or_default();
+        let mut count = 0;
+        for commit in text.split('\x1e') {
+            let mut parts = commit.trim_start().splitn(3, '\x1f');
+            let (Some(sha), Some(at), Some(said)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(at) = at.parse::<u64>() else { continue };
+            count += 1;
+            if count == PAST {
+                back_to = back_to.max(Some(at));
+            }
+            all.extend(landed(&id, &own, sha, at, said));
+        }
+    }
+    (all, back_to)
+}
+
+fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed> {
+    let mut lines = said.lines();
+    let first = lines.next()?;
+    let last = |key: &str| {
+        let own = |line: &str| line.strip_prefix(key).map(|text| text.trim().to_owned());
+        said.lines().rev().find_map(own)
+    };
+    let from = "the project's Git history";
+    if let Some(rest) = first.strip_prefix("Merge pull request #") {
+        let (number, from_branch) = rest.split_once(" from ")?;
+        let number = number.parse::<u64>().ok()?;
+        // Its changes have commits of their own.
+        let branch = from_branch.split_once('/')?.1;
+        let title = lines.find(|line| !line.trim().is_empty()).unwrap_or("");
+        return (branch != own).then(|| Landed {
+            name: format!("pull-{number}"),
+            facts: json!({"state":State::Landed,"at":at,"commit":sha,"pull":number,
+                "title":line(title, 160),"from":from}),
+            repairs: None,
+            undo: false,
+        });
+    }
+    let job = last("Spool-Job: ")?;
+    let undo = job.starts_with("undo-");
+    let area = area_of(&job, id, undo)?;
+    let judged = last("Reviewed by ");
+    let judged = judged.as_deref().and_then(|text| text.split_once(": "));
+    let facts = json!({"state":State::Landed,"at":at,"area":area,"commit":sha,
+        "title":line(first, 160),"writer":last("Written-By: "),
+        "reviewer":judged.map(|(who, _)| who),"why":judged.map(|(_, why)| line(why, 1200)),
+        "from":from});
+    let repairs = last("Repairs: ").filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()));
+    Some(Landed {
+        name: job,
+        facts,
+        repairs,
+        undo,
+    })
+}
+
 pub(crate) fn map_changes(
     state: &Path,
 ) -> impl Iterator<Item = (String, Value, Option<String>, bool)> {
@@ -1852,12 +2084,7 @@ pub(crate) fn map_changes(
     rows.flat_map(|(id, log)| {
         log.into_iter().filter_map(move |c| {
             let undo = c.angle == look::UNDO;
-            let job = c
-                .job
-                .strip_prefix(if undo { "undo-" } else { "improve-" })?;
-            let (area, serial) = job.strip_prefix(&id)?.strip_prefix('-')?.rsplit_once('-')?;
-            serial.parse::<u64>().ok()?;
-            validate_id(&c.job).ok()?;
+            let area = area_of(&c.job, &id, undo)?;
             let angle = ANGLES.iter().find(|(a, _)| *a == c.angle).map(|(a, _)| *a);
             let commit = c
                 .commit
@@ -1912,7 +2139,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let opts = match action {
         Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
-            let mut out = view(&load(&dir)?, None, &dir, pool, running(&dir), all)?;
+            let progress = load(&dir)?;
+            let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
+            if progress.serial == 0 && out["running"] == false && out["paused"] == false {
+                out["summary"] = json!(FIRST);
+            }
             if let Some(newest) = newest::view(state) {
                 out["newest"] = newest;
             }
@@ -1979,6 +2210,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     };
     p.progress.trials.follow(p.program.trial);
     if opts.plan {
+        // It asks nobody, and it still says what would stop the loop at once.
+        ensure!(
+            p.tree.elsewhere || p.tree.text(&["cat-file", "-e", "HEAD:checks.json"]).is_ok(),
+            "this repository has no checks.json. Write one with `spool check --write`, then commit it"
+        );
         let mut next = vec![];
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
@@ -2066,6 +2302,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             p.save()?;
             Ok(true)
         })?;
+        let known = p.awaited();
         let mut moved = p.collect()?;
         moved |= look::hear(&mut p)?;
         moved |= p.repeats()?;
@@ -2189,7 +2426,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let wake = next_repair
                 .filter(|_| repair_active)
                 .map_or(end, |due| end.min(due));
-            p.rest(interval.min(wake.saturating_duration_since(now)));
+            let time = interval.min(wake.saturating_duration_since(now));
+            p.wait(time, known, || {
+                queue.stop_generation().is_ok_and(|now| now != generation)
+            });
         }
     };
     if p.flight.is_some() {

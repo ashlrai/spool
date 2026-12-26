@@ -90,6 +90,9 @@ fn advice(state: &str) -> Option<&'static str> {
         "killed" => Some(
             "Check what ended the sleep lock, or turn off automatic sleep on each such computer.",
         ),
+        "lost" => Some(
+            "Spool keeps trying. Check what ended the sleep lock, or turn off automatic sleep on this computer.",
+        ),
         "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
         _ => None,
     }
@@ -243,6 +246,7 @@ fn watch(
         // Those can clear, and so can a lock that was held and then lost. Any
         // other end is an answer.
         let state = match first {
+            Ok("held") | Err(RecvTimeoutError::Timeout) if host.is_none() => "lost",
             Ok("held") | Err(RecvTimeoutError::Timeout) => "unreachable",
             Err(_) if host.is_some() && matches!(code, None | Some(255)) => "unreachable",
             Err(_) if host.is_none() => "refused",
@@ -250,7 +254,7 @@ fn watch(
             Ok(word) => word,
         };
         report.set(host, state);
-        if state != "unreachable" {
+        if !matches!(state, "unreachable" | "lost") {
             return;
         }
         if asleep.recv_timeout(RETRY) != Err(RecvTimeoutError::Timeout) {
@@ -324,11 +328,12 @@ fn start(
         // A login banner can come first. Read a bounded amount of it, and never
         // take a line without this holder's tag for the answer.
         let own = format!("spool{tag} ");
-        let mut said = BufReader::new(stdout.take(64 * 1024 + tag.len() as u64));
+        let words = ["held", "killed", "refused", "unsupported"];
+        let max = words.into_iter().map(str::len).max().unwrap_or(0);
+        let mut said = BufReader::new(stdout.take((64 * 1024 + own.len() + max + 1) as u64));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
         let word = lines.find_map(|line| {
             let answer = line.trim_ascii().strip_prefix(own.as_bytes())?;
-            let words = ["held", "killed", "refused", "unsupported"];
             words.into_iter().find(|word| word.as_bytes() == answer)
         });
         if word.is_some_and(|word| send.send(word).is_ok()) {

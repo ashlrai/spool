@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "records": [
+    {
+      "provider": "example",
+      "instance": "tenant-a:instance-1",
+      "surface": "mcp",
+      "kind": "connector",
+      "label": "Example",
+      "declarations": [
+        "metadata_read",
+        "write"
+      ],
+      "observation": {
+        "state": "verified_metadata",
+        "coverage": "partial",
+        "freshness": "fresh",
+        "health": "unknown",
+        "source": "synthetic_fixture",
+        "observed_at": "2026-01-01T00:00:00Z"
+      },
+      "proved": [
+        "metadata_read"
+      ]
+    },
+    {
+      "provider": "example",
+      "instance": "tenant-b:instance-1",
+      "surface": "mcp",
+      "kind": "connector",
+      "label": "Example",
+      "declarations": [
+        "metadata_read",
+        "write"
+      ],
+      "observation": {
+        "state": "denied",
+        "coverage": "unknown",
+        "freshness": "fresh",
+        "health": "unknown",
+        "source": "synthetic_fixture",
+        "observed_at": "2026-01-01T00:00:00Z"
+      },
+      "proved": []
+    },
+    {
+      "provider": "example-warehouse",
+      "instance": null,
+      "surface": "api",
+      "kind": "service",
+      "label": "Example warehouse",
+      "declarations": [
+        "metadata_read"
+      ],
+      "observation": {
+        "state": "catalog_only",
+        "coverage": "unknown",
+        "freshness": "unknown",
+        "health": "unknown",
+        "source": "synthetic_fixture",
+        "observed_at": null
+      },
+      "proved": []
+    },
+    {
+      "provider": "example",
+      "instance": "tenant-a:instance-2",
+      "surface": "cli",
+      "kind": "compute",
+      "label": "Example compute",
+      "declarations": [
+        "metadata_read"
+      ],
+      "observation": {
+        "state": "verified_metadata",
+        "coverage": "complete",
+        "freshness": "stale",
+        "health": "unknown",
+        "source": "synthetic_fixture",
+        "observed_at": "2025-01-01T00:00:00Z"
+      },
+      "proved": []
+    }
+  ],
+  "synthetic_measurement": {
+    "scope": "tenant-a:instance-1",
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": "2026-01-01T01:00:00Z",
+    "elapsed_seconds": 3600,
+    "consumption": {
+      "value": null,
+      "unit": "USD",
+      "evidence": "unknown"
+    },
+    "outcome": {
+      "receipt": "synthetic-check-1",
+      "work_class": "synthetic-fixture",
+      "result": "passed",
+      "provenance": "synthetic_fixture",
+      "verified_count": 1
+    },
+    "rates": {
+      "outcomes_per_hour": 1,
+      "outcomes_per_usd": null
+    }
+  }
+}

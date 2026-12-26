@@ -698,9 +698,10 @@ fn maintain(
             .filter(|host| v["machines"][host]["scan_failed"] == true)
             .count();
         let catalogs = crate::providers::scan(pool, state, &policy.hosts, true, false);
+        // One that was read and not kept is not there for the next job either.
         let missing = catalogs
             .values()
-            .filter(|row| row["scan_failed"] == true)
+            .filter(|row| row["scan_failed"] == true || !row["cache_error"].is_null())
             .count();
         let cloud = crate::topology::refresh(pool, state, &policy.hosts);
         let access = crate::sign_ins::ask(pool, state, &policy.hosts)

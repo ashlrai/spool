@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from urllib.parse import quote
 
 REPO = "ashlrai/spool"
 BOT = "github-actions[bot]"
@@ -24,29 +25,24 @@ MAC = "~/Applications/Spool.app/Contents/MacOS/spool-desktop"
 DEBIAN = "/usr/bin/spool-desktop"
 WIN = r"%LOCALAPPDATA%\Spool\spool-desktop.exe"
 
+def on_x64_and_arm(system, *values):
+    return {f"{system} on {arch}": values for arch in ("x64", "Arm")}
+
+
 # Each system, with the shell a person has there and the place of the app, if it has
 # one. An image means a fresh container.
 SYSTEMS = {
     "macOS on Apple silicon": ("sh", None, MAC),
     "macOS on Intel": ("sh", None, MAC),
-    "Ubuntu 24.04 on x64": ("sh", None, DEBIAN),
-    "Ubuntu 24.04 on Arm": ("sh", None, DEBIAN),
-    "Ubuntu 22.04 on x64": ("sh", "ubuntu:22.04", DEBIAN),
-    "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04", DEBIAN),
-    "Debian 12 on x64": ("sh", "debian:12", DEBIAN),
-    "Debian 12 on Arm": ("sh", "debian:12", DEBIAN),
-    "Debian 11 on x64": ("sh", "debian:11", None),
-    "Debian 11 on Arm": ("sh", "debian:11", None),
-    "Alpine on x64": ("sh", "alpine:3.22", None),
-    "Alpine on Arm": ("sh", "alpine:3.22", None),
-    "Fedora on x64": ("sh", "fedora:latest", None),
-    "Fedora on Arm": ("sh", "fedora:latest", None),
-    "AlmaLinux 9 on x64": ("sh", "almalinux:9", None),
-    "AlmaLinux 9 on Arm": ("sh", "almalinux:9", None),
-    "Windows PowerShell 5.1 on x64": ("powershell", None, WIN),
-    "Windows PowerShell 5.1 on Arm": ("powershell", None, WIN),
-    "PowerShell 7 on x64": ("pwsh", None, WIN),
-    "PowerShell 7 on Arm": ("pwsh", None, WIN),
+    **on_x64_and_arm("Ubuntu 24.04", "sh", None, DEBIAN),
+    **on_x64_and_arm("Ubuntu 22.04", "sh", "ubuntu:22.04", DEBIAN),
+    **on_x64_and_arm("Debian 12", "sh", "debian:12", DEBIAN),
+    **on_x64_and_arm("Debian 11", "sh", "debian:11", None),
+    **on_x64_and_arm("Alpine", "sh", "alpine:3.22", None),
+    **on_x64_and_arm("Fedora", "sh", "fedora:latest", None),
+    **on_x64_and_arm("AlmaLinux 9", "sh", "almalinux:9", None),
+    **on_x64_and_arm("Windows PowerShell 5.1", "powershell", None, WIN),
+    **on_x64_and_arm("PowerShell 7", "pwsh", None, WIN),
 }
 
 # The line from the README, how to put Spool in the path as the installer says,
@@ -70,9 +66,12 @@ PREPARE = ("if grep -q bullseye /etc/os-release; then "
 LOOK = """
 import hashlib, json, os, sys
 path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
-if os.path.exists(path):
+if os.path.isfile(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as file:
-        print(json.dumps([path, os.stat(path).st_mtime_ns, hashlib.sha256(file.read()).hexdigest()]))
+        for piece in iter(lambda: file.read(2**16), b""):
+            digest.update(piece)
+    print(json.dumps([path, os.stat(path).st_mtime_ns, digest.hexdigest()]))
 """
 
 STEPS = {
@@ -92,22 +91,28 @@ ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n
 
 # What is needed of what this workflow wrote, and how many comments an issue has.
 AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
-            '{number, body: (.body // ""), comments} | '
-            'if .comments == null then del(.comments) else . end')
+            '{number, body: (.body // ""), comments}')
 
 
 def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
-    try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=SECONDS, **options)
-        code, out, err = done.returncode, done.stdout, done.stderr
-    except subprocess.TimeoutExpired as late:
-        code, out, err = 1, late.stdout or b"", (late.stderr or b"") + b"\nIt took more than %d seconds." % SECONDS
-    except OSError as error:
-        code, out, err = 1, b"", f"{error}\n".encode("utf-8")
+    # Files, not pipes: a process it leaves running would hold a pipe open.
+    with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as complained:
+        note = b""
+        try:
+            code = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=said, stderr=complained,
+                                  timeout=SECONDS, **options).returncode
+        except subprocess.TimeoutExpired:
+            code, note = 1, b"\nIt took more than %d seconds." % SECONDS
+        except OSError as error:
+            code, note = 1, f"{error}\n".encode("utf-8")
+        said.seek(0)
+        complained.seek(0)
+        out, err = said.read(), complained.read() + note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
-    print(log, flush=True)
+    # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
+    print(log.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
     return code, out, log
 
 
@@ -127,6 +132,7 @@ class Person:
         self.shell = [shell, "-c"] if shell == "sh" else [shell, "-NoProfile", "-Command"]
         self.python = sys.executable
         self.inside = []
+        self.container = None
         # They have no account, so the token stays with `gh`, and so do the files
         # that steer later steps of the job, like GITHUB_ENV. PowerShell 7 starts
         # this program and would lead an older one to the wrong modules.
@@ -135,15 +141,16 @@ class Person:
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
-            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "2147483647")
-            self.inside, self.python = ["docker", "exec", "fresh"], "python3"
+            self.container = need("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
+            self.inside, self.python = ["docker", "exec", self.container], "python3"
             need(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
             # Every desktop does this by itself once a day.
             need("sudo", "apt-get", "update")
 
-    def install(self, line):
-        return start(*self.inside, *self.shell, line, **self.at)
+    def install(self, line, program):
+        code, _, log = start(*self.inside, *self.shell, line, **self.at)
+        return code, None if code else self.look(program), log
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
@@ -151,12 +158,17 @@ class Person:
     def look(self, program):
         """The path of the program, its time stamp and its checksum, or None."""
         told = need(*self.inside, self.python, "-I", "-c", LOOK, program, **self.at)
-        return json.loads(told) if told else None
+        if not told:
+            return None
+        try:
+            return json.loads(told)
+        except ValueError as error:
+            raise RuntimeError(f"Cannot inspect {program}: {told}") from error
 
     def verify(self, path):
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
-            need("docker", "cp", f"fresh:{path}", copy)
+            need("docker", "cp", f"{self.container}:{path}", copy)
             path = copy
         return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")
@@ -170,15 +182,23 @@ def proven(out):
         return False
 
 
+def after_failed_repeat(person, program):
+    """Best-effort inspection must not discard the failed installer's log."""
+    try:
+        return person.look(program)
+    except (OSError, RuntimeError) as error:
+        return f"Unknown: {error}"
+
+
 def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
-    code, _, log = person.install(person.line)
-    first = person.look(person.program)
+    code, first, log = person.install(person.line, person.program)
+    if code:
+        return {"install": log}
     # A shell calls it a success when curl gave it nothing to run.
-    if code or not first:
-        if not code and not first:
-            log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
+    if not first:
+        log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
         return {"install": log}
     code, out, log = person.spool("--version")
     if code or out.split() != ["spool", newest.lstrip("v")]:
@@ -186,20 +206,26 @@ def attempt(person, newest):
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
-    code, _, log = person.install(person.line)
-    second = person.look(person.program)
+    code, second, log = person.install(person.line, person.program)
+    if code:
+        second = after_failed_repeat(person, person.program)
     if code or second != first:
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
     if code or not proven(out):
+        if not code:
+            log += 'It exited 0, without JSON having "status": "verified" and "promoted": true.\n'
         failed["demo"] = log
     if person.app:
-        code, _, log = person.install(person.app_line)
-        first = person.look(person.app)
+        code, first, log = person.install(person.app_line, person.app)
+        second = first
         if not code and first:
-            code, _, log = person.install(person.app_line)
-        second = person.look(person.app)
+            code, second, log = person.install(person.app_line, person.app)
+            if code:
+                second = after_failed_repeat(person, person.app)
         if code or not first or second != first:
+            if not code and not first:
+                log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
             failed["app"] = f"{log}Before: {first}\nAfter:  {second}"
     return failed
 
@@ -213,11 +239,26 @@ def trouble(results):
 
 def tail(log, most):
     """The end of a log as text that GitHub shows and does not act on."""
-    log = ESCAPES.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
-    log = "".join(c for c in log if c in "\n\t" or unicodedata.category(c)[0] != "C")
+    log = log.rstrip()
+    end = len(log)
+    start = max(0, end - most)
+    while True:
+        while start:
+            esc = max(log.rfind("\x1b", 0, start), log.rfind("\x9b", 0, start))
+            if esc == -1:
+                break
+            match = ESCAPES.match(log, esc)
+            if not match or match.end() <= start:
+                break
+            start = esc
+        part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
+        part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+        if len(part) >= most or not start:
+            break
+        start = max(0, end - 2 * (end - start))
     # Indented, a line stays code whatever it holds. A fence could be closed.
     # Code notifies nobody, and the invisible space makes sure of it.
-    return "\n".join("    " + line.replace("@", "@\u200b") for line in log.strip()[-most:].splitlines()[-20:])
+    return "\n".join("    " + line.replace("@", "@\u200b") for line in part[-most:].splitlines()[-20:])
 
 
 def state(failing):
@@ -230,51 +271,59 @@ def describe(failing, link):
     most = min(2000, 16000 // sum(map(len, failing.values())))
     parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
              f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
+    grouped = {}
     for system, failed in failing.items():
-        parts.append(f"### {system}")
-        for step, log in failed.items():
+        grouped.setdefault(tuple(sorted(failed.items())), []).append(system)
+    for systems in grouped.values():
+        parts.append("### " + ", ".join(systems))
+        for step, log in failing[systems[0]].items():
             parts += [STEPS[step], tail(log, most)]
     return "\n\n".join(part for part in parts if part)
+
+
+def latest(said):
+    for text in reversed(said):
+        if told := STATE.findall(text):
+            return told[-1]
+    return None
 
 
 def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
     # Lazy, so no thread is read after the issue in use.
-    ours = ((number, told[-1]) for number, said in issues if (told := STATE.findall("\n".join(said))))
+    ours = ((number, last) for number, said in issues if (last := latest(said)) is not None)
     if not failing:
-        done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
+        empty = state(failing)
+        done = (f"<!-- newcomer {empty} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
-        return [call for number, _ in ours for call in (
-            ("POST", f"issues/{number}/comments", {"body": done}),
-            ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]
+        calls = []
+        for number, last in ours:
+            if last != empty:
+                calls.append(("POST", f"issues/{number}/comments", {"body": done}))
+            calls.append(("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
+        return calls
     number, last = next(ours, (None, None))
     if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    if last == state(failing):
-        return []
-    return [("POST", f"issues/{number}/comments", {"body": describe(failing, link)})]
+    calls = []
+    if last != state(failing):
+        calls.append(("POST", f"issues/{number}/comments", {"body": describe(failing, link)}))
+    for extra, _ in ours:
+        calls.append(("PATCH", f"issues/{extra}", {"state": "closed", "state_reason": "duplicate"}))
+    return calls
 
 
 def github(route, *options, **more):
-    done = subprocess.run(["gh", "api", f"repos/{REPO}/{route}", *options], check=True, stdout=subprocess.PIPE,
-                          encoding="utf-8", timeout=60, **more)
-    return done.stdout
+    return subprocess.check_output(["gh", "api", f"repos/{REPO}/{route}", *options],
+                                   stderr=subprocess.PIPE, encoding="utf-8", timeout=60, **more)
 
 
-def rows(text):
-    """Each row that came back."""
+def written(route, paginate=True):
+    """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
+    options = ("--paginate",) if paginate else ()
+    text = github(f"{route}per_page=100", *options, "--jq", AUTHORED)
     # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
     return [json.loads(row) for row in text.split("\n") if row]
-
-
-def written(route):
-    """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
-    return rows(github(f"{route}per_page=100", "--paginate", "--jq", AUTHORED))
-
-
-def one_page(route):
-    """What this workflow wrote on one page."""
-    return rows(github(f"{route}per_page=100", "--jq", AUTHORED))
 
 
 def thread(row):
@@ -283,7 +332,7 @@ def thread(row):
     if total is None:
         return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
     for page in range((total + 99) // 100, 0, -1):
-        for comment in reversed(one_page(f"issues/{number}/comments?page={page}&")):
+        for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
             if STATE.search(comment["body"]):
                 return [row["body"], comment["body"]]
     return [row["body"]]
@@ -291,24 +340,55 @@ def thread(row):
 
 def received(folder):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
-    for path in Path(folder).rglob("*.json"):
+    root = Path(folder).resolve()
+    for system in SYSTEMS:
+        path = Path(folder) / system / "result.json"
         try:
+            if not path.is_symlink() and not path.exists():
+                continue
+            if not path.resolve().is_relative_to(root / system):
+                raise ValueError("outside system folder")
             row = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(row, dict) or not isinstance(row.get("system"), str) or not isinstance(row.get("failed"), dict):
+            if (not isinstance(row, dict)
+                    or not isinstance(row.get("failed"), dict)
+                    or row.get("system") != system
+                    or any(step not in STEPS or not isinstance(log, str)
+                           for step, log in row["failed"].items())):
                 raise ValueError("not a result")
             yield row
-        except ValueError as error:
+        except (OSError, ValueError, RuntimeError) as error:
             print(f"Cannot read {path}: {error}")
 
 
+def threads(rows, failing):
+    """The first issue's thread, and only the body of each extra."""
+    first = True
+    for row in rows:
+        if not STATE.search(row["body"]):
+            continue
+        yield row["number"], thread(row) if first or not failing else [row["body"]]
+        first = False
+
+
 def report(folder):
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    if not run_id:
+        return "GITHUB_RUN_ID is not set. Set it to the GitHub Actions run ID before running report."
+    if not (run_id.isascii() and run_id.isdigit()):
+        return "GITHUB_RUN_ID must be digits only."
+    if not Path(folder).is_dir():
+        return f"{folder} is not a directory. Pass the directory with the result.json files."
     failing = trouble(received(folder))
-    issues = ((row["number"], thread(row) if failing else [row["body"]])
-              for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
-    link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    for method, route, fields in decide(failing, issues, link):
-        print(method, route)
-        github(route, "--method", method, "--input", "-", input=json.dumps(fields))
+    link = f"https://github.com/{REPO}/actions/runs/{run_id}"
+    try:
+        issues = threads(written(f"issues?state=open&direction=asc&creator={quote(BOT, safe='')}&"), failing)
+        for method, route, fields in decide(failing, issues, link):
+            print(method, route)
+            github(route, "--method", method, "--input", "-", input=json.dumps(fields))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None)
+        detail = detail.strip() if isinstance(detail, str) else ""
+        return f"Cannot reach GitHub: {error}" + (f"\n{detail}" if detail else "")
 
 
 def main(argv):
@@ -322,7 +402,7 @@ def main(argv):
     try:
         newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
         failed = attempt(Person(*SYSTEMS[options.system]), newest)
-    except RuntimeError as error:
+    except (OSError, RuntimeError) as error:
         # Without this, the issue could not say why there is no result.
         failed = {"result": str(error)}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")

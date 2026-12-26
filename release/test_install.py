@@ -1555,10 +1555,30 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(hashed.call_count, 1)
         self.assertEqual(sorted(place["state"] for place in report["places"]), ["current", "own"])
 
+    def test_look_reports_staged_packaged_desktop_updates(self):
+        self.kind, self.target = "desktop", updater.WIN
+        folder = self.home / ".local/share/spool/bin"
+        folder.mkdir(parents=True)
+        for name in ("spool.exe", "spool-desktop.exe"):
+            binary = folder / name
+            binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+            binary.chmod(0o700)
+        self.release("v1.1.0")
+        self.assertEqual(self.app("1.0.0").run("stage", self.tag)["status"], "manual")
+        keeper = updater.Keeper(self.home, self.target)
+        with patch.object(updater, "worker_active", return_value=False), \
+             patch.object(keeper, "works", return_value=False):
+            report = keeper.look("1.1.0")
+        self.assertEqual(len(report["places"]), 1)
+        self.assertEqual(report["places"][0]["kind"], "desktop")
+        self.assertTrue(report["places"][0]["staged"])
+
     def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
         keeper = updater.Keeper(self.home, self.target)
         updater.tree(self.home, keeper.base, create=True)
-        parcel = {"rows": {"cli latest": {"tag": "v1.1.0"}},
+        row = {"tag": "v1.1.0", "sha": "a" * 40, "source": False,
+               "asset": "b" * 64, "asset_size": 1, "bundle": "c" * 64, "bundle_size": 1}
+        parcel = {"rows": {"cli latest": row},
                   "notes": ["\x1b[31m" + "x" * 300]}
         with patch.object(updater, "PARCEL", parcel):
             with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
@@ -1568,6 +1588,40 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater, "PARCEL", parcel):
             keeper.ask(100)
         self.assertEqual(json.loads(keeper.record.read_bytes())["notes"], ["A plain change"])
+
+    def test_malformed_parcel_rows_report_invalid_metadata(self):
+        row = {"tag": "v1.1.0", "sha": "a" * 40, "source": False,
+               "asset": "b" * 64, "asset_size": 1, "bundle": "c" * 64, "bundle_size": 1}
+        cases = (
+            {"notes": []},
+            {"rows": None},
+            {"rows": ["cli latest"]},
+            {"rows": {"cli latest": "bad"}},
+            {"rows": {"cli latest": {**row, "source": True}}},
+            {"rows": {"cli latest": {**row, "sha": "not-a-commit"}}},
+            {"rows": {"cli latest": {**row, "extra": "x"}}},
+        )
+        for parcel in cases:
+            with self.subTest(parcel=parcel), patch.object(updater, "PARCEL", parcel):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    updater.published("cli", self.target)
+        with patch.object(updater, "PARCEL", {"rows": {"cli latest": None}}):
+            self.assertIsNone(updater.published("cli", self.target))
+        with patch.object(updater, "PARCEL", {"rows": {"cli latest": row}}):
+            self.assertEqual(updater.published("cli", self.target), row)
+        with patch.object(updater, "PARCEL", {"rows": {"cli v1.0.0": row}}):
+            with self.assertRaisesRegex(updater.Stop, "tag_mismatch"):
+                updater.published("cli", self.target, "v1.0.0")
+
+    def test_receive_rejects_an_oversized_parcel_header(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        raw = b'{"files": []}' + b" " * updater.MIB + b"\n"
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+            with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
 
     def test_receive_rejects_invalid_parcel_file_entries(self):
         folder = self.home / "parcel"
@@ -1606,6 +1660,45 @@ class UpdateTests(unittest.TestCase):
                 updater.receive(folder)
         self.assertEqual(list(folder.iterdir()), [])
 
+    def test_receive_rejects_duplicate_parcel_file_names(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        cases = (
+            b'{"files": [["asset.bin", 4], ["asset.bin", 4]]}\nabcdabcd',
+            b'{"files": [["asset.bin", 4], ["ASSET.BIN", 4]]}\nabcdabcd',
+        )
+        for raw in cases:
+            with self.subTest(raw=raw), patch.object(updater, "PARCEL", None), \
+                 patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_worker_active_stops_scanning_proc_once_a_worker_is_found(self):
+        entries = []
+        for index, content in enumerate((b"python3\0/home/spool-home/worker.py\0", b"sleep\060\0", b"sh\0")):
+            entry = self.home / f"cmdline-{index}"
+            entry.write_bytes(content)
+            entries.append(entry)
+        reads = []
+        original = Path.read_bytes
+
+        def observe(path):
+            reads.append(path)
+            return original(path)
+
+        with patch.object(updater.sys, "platform", "linux"), \
+             patch.object(Path, "glob", return_value=iter(entries)), \
+             patch.object(Path, "read_bytes", observe):
+            self.assertTrue(updater.worker_active())
+        self.assertEqual(reads, [entries[0]])
+        reads.clear()
+        with patch.object(updater.sys, "platform", "linux"), \
+             patch.object(Path, "glob", return_value=iter(entries[1:])), \
+             patch.object(Path, "read_bytes", observe):
+            self.assertFalse(updater.worker_active())
+        self.assertEqual(reads, entries[1:])
+
     def test_malformed_release_metadata_reports_invalid_metadata(self):
         repo = {"id": updater.REPO_ID, "full_name": updater.REPO,
                 "private": False, "default_branch": "main"}
@@ -1642,6 +1735,19 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
                     self.app().run("stage", None)
         self.assertIsNone(self.app().run("status", None)["staged"])
+
+    def test_pack_verifies_each_needed_release_once(self):
+        def api(path):
+            if path == "/releases/tags/" + self.tag:
+                return self.api("/releases/latest")
+            return self.api(path)
+
+        with patch.object(updater, "api", side_effect=api), \
+             patch.object(updater, "verify", wraps=updater.verify) as verified:
+            report = updater.pack(self.home, self.target, ["cli"] * 20, "1.0.0")
+        self.assertEqual(report["status"], "packed")
+        self.assertEqual(len(report["paths"]), 2)
+        self.assertEqual(verified.call_count, 1)
 
 
 if __name__ == "__main__":

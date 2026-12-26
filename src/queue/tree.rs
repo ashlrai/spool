@@ -29,6 +29,21 @@ const LOOK: Duration = Duration::from_secs(60);
 /// change of anyone's.
 pub(super) const ORDER: &str = "Put the latest changes in order";
 
+/// The worktree of this project that has a branch.
+fn elsewhere(repo: &Path, full: &str) -> Option<String> {
+    let list = ["worktree", "list", "--porcelain"];
+    let out = transport::project_git(repo, &list, &[], None).ok()?.stdout;
+    let out = String::from_utf8(out).ok()?;
+    let mut blocks = out.split("\n\n");
+    let has = |block: &&str| {
+        block
+            .lines()
+            .any(|line| line.strip_prefix("branch ") == Some(full))
+    };
+    let block = blocks.find(has)?;
+    Some(block.lines().next()?.strip_prefix("worktree ")?.into())
+}
+
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
         transport::project_git(&self.dir, args, input, None)
@@ -107,10 +122,14 @@ impl Tree {
             } else {
                 vec!["worktree", "add", "-b", branch, dir, base]
             };
-            ensure!(
-                transport::project_git(repo, &args, &[], None)?.success,
-                "cannot create `{branch}`. Commit your project first, and check that no other worktree uses it"
-            );
+            if !transport::project_git(repo, &args, &[], None)?.success {
+                match elsewhere(repo, &full) {
+                    Some(other) => bail!(
+                        "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
+                    ),
+                    None => bail!("cannot create `{branch}`. Commit your project first"),
+                }
+            }
         }
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
         let on = String::from_utf8_lossy(&on.stdout);

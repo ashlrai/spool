@@ -71,9 +71,9 @@ def mine(sources):
          "that can use a Grok balance resetting at midnight at the start of March 1, "
          "2032. Whole seconds, 24-hour clock. One second later it is expired.")
 
-    rule = clock(glm, "reset_time", "seconds")
-    if ast.unparse(rule.comparators[1]) != "now + DURATIONS[period]":
-        raise ValueError("review GLM period lookup")
+    rule = find(glm, "reset_time", ast.BoolOp, lambda n: (
+        isinstance(n.op, ast.And) and ast.unparse(n) ==
+        "now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000"))
     divisor = find(glm, "reset_time", ast.BinOp, lambda n: (
         isinstance(n.op, ast.FloorDiv) and ast.unparse(n.left) == "milliseconds"))
     table = find(glm, None, ast.Assign, lambda n: ast.unparse(n.targets[0]) == "DURATIONS").value
@@ -88,8 +88,8 @@ def mine(sources):
         edge(f"glm-{period}-last", glm, value,
              f"Supply [period_minutes,whole_seconds_ahead,extra_milliseconds] for the GLM "
              f"{period} window. A weekly window is seven days. Find the latest reset "
-             "accepted after truncation to whole seconds. The truncated offset may equal "
-             "the window length. Extra milliseconds are 0..999. One millisecond later "
+             "accepted at the exact nominal window end in milliseconds. Extra milliseconds "
+             "are 0..999. One millisecond later "
              "must be rejected.")
     edge("glm-future", glm, rule,
          "Supply [period_minutes,whole_seconds_ahead,extra_milliseconds] for the GLM "
@@ -216,12 +216,12 @@ def glm_clock(minutes, seconds, millis):
         limit = hours * 3600
         if period == "5h" and offset == 1000:
             target = "glm-future"
-        elif offset + 1 == (limit + 1) * 1000:
+        elif offset == limit * 1000:
             target = f"glm-{period}-last"
         else:
             return set()
         for value in (offset - 1, offset, offset + 1):
-            reset = NOW + value // 1000 if 1000 <= value < (limit + 1) * 1000 else None
+            reset = NOW + value // 1000 if 1000 <= value <= limit * 1000 else None
             glm(period, value, 25, 7500, reset)
         return {target}
     return set()

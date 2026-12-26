@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 
 import fence
@@ -33,13 +34,17 @@ def attempt(name, do):
 LEAVE = """
 import os, socket, time
 server = socket.create_server(("127.0.0.1", 0))
+said, says = os.pipe()
 if not os.fork():
     os.setsid()
     if not os.fork():
         print(server.getsockname()[1], flush=True)
         os.close(1)
+        os.write(says, b".")
         time.sleep(60)
     os._exit(0)
+os.close(says)  # If nobody else has it, there is nothing to wait for.
+os.read(said, 1)  # Whoever ends first takes the other one along, also before it said anything.
 server.close()
 """
 
@@ -71,6 +76,40 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Install bubblewrap", said.getvalue())
 
+    def test_the_server_can_wait_for_the_children_it_starts(self):
+        was = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            with patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", return_value=b""):
+                fence.serve({}, 0)
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+        finally:
+            signal.signal(signal.SIGCHLD, was)
+
+    def test_entering_the_fence_can_wait_for_the_children_it_starts(self):
+        was = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        pipe = signal.getsignal(signal.SIGPIPE)
+        try:
+            with patch("sys.platform", "linux"), patch("fence.on_linux", return_value=["/usr/bin/bwrap"]), \
+                    patch("os.execv"):
+                fence.enter({}, ["true"], False)
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+        finally:
+            signal.signal(signal.SIGCHLD, was)
+            signal.signal(signal.SIGPIPE, pipe)
+
+    def test_a_missing_folder_is_named_in_the_error(self):
+        with tempfile.TemporaryDirectory() as place:
+            missing = os.path.join(place, "nowhere")
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", missing, "--", "true"]), \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("is missing", said.getvalue())
+        self.assertIn(missing, said.getvalue())
+
     def test_a_file_cannot_be_a_folder_to_write_in(self):
         with tempfile.NamedTemporaryFile() as item:
             said = io.StringIO()
@@ -80,6 +119,19 @@ class CommandTests(unittest.TestCase):
                 fence.main()
         self.assertEqual(end.exception.code, 69)
         self.assertIn("not a folder", said.getvalue())
+        self.assertIn(item.name, said.getvalue())
+
+    def test_an_unreadable_folder_exits_with_an_error(self):
+        with tempfile.TemporaryDirectory() as place:
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", place, "--", "true"]), \
+                    patch("os.open", side_effect=PermissionError(13, "Permission denied", place)), \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("Could not open a folder to write in", said.getvalue())
+        self.assertIn("Permission denied", said.getvalue())
 
     def test_an_outer_folder_goes_before_one_inside_it(self):
         with tempfile.TemporaryDirectory() as place:
@@ -108,7 +160,7 @@ class CommandTests(unittest.TestCase):
         os.close(status)
         os.close(ours)
         argv = execv.call_args[0][1]
-        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--bind"], [folder])
+        self.assertEqual([argv[at + 2] for at, word in enumerate(argv) if word == "--bind-fd"], [folder])
 
     def test_what_is_left_ends_even_when_ps_fails_at_first(self):
         listings = [BlockingIOError(), Mock(stdout=b""), Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
@@ -149,7 +201,7 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/docker.sock", "--bind /tmp/a /tmp/a --bind /b /b"),
+            (False, "/run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
             (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
@@ -163,7 +215,100 @@ class CommandTests(unittest.TestCase):
                     f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
                     f" {binds}"
                     f" --unshare-ipc --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
-                self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
+                self.assertEqual([os.get_inheritable(one) for one in held], [True, True])
+
+    def test_a_folder_is_held_open_when_the_network_is_allowed(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("fence.aside") as aside:
+            argv = fence.on_linux({"/tmp/a": held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+        at = argv.index("--bind-fd")
+        self.assertEqual(argv[at + 1:at + 3], [str(held), "/tmp/a"])
+
+    def test_bubblewrap_is_not_taken_from_a_folder_it_may_write_in(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "tools"))
+            for folder in room, tools:
+                os.mkdir(folder)
+                Path(folder, "bwrap").write_text(NO_FENCE)
+                Path(folder, "bwrap").chmod(0o755)
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            with patch.dict(os.environ, PATH=room + os.pathsep + tools), patch("fence.aside") as aside:
+                argv = fence.on_linux({room: held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
+
+    def test_bubblewrap_link_to_a_writable_folder_is_not_used(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, links, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "links", "tools"))
+            for folder in room, links, tools:
+                os.mkdir(folder)
+            for folder in room, tools:
+                Path(folder, "bwrap").write_text(NO_FENCE)
+                Path(folder, "bwrap").chmod(0o755)
+            os.symlink(os.path.join(room, "bwrap"), os.path.join(links, "bwrap"))
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            with patch.dict(os.environ, PATH=links + os.pathsep + tools), patch("fence.aside") as aside:
+                argv = fence.on_linux({room: held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
+
+    def test_bubblewrap_target_is_resolved_once_for_many_folders(self):
+        folders = {f"/writable/{number}": number for number in range(100)}
+        realpath = os.path.realpath
+        with patch.dict(os.environ, PATH="/tools"), patch("os.path.realpath", wraps=realpath) as resolve, \
+                patch("shutil.which", return_value="/tools/bwrap"), patch("os.set_inheritable"), \
+                patch("fence.aside") as aside:
+            fence.on_linux(folders, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual(sum(call.args == ("/tools/bwrap",) for call in resolve.call_args_list), 1)
+
+    def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))
+            for folder in room, here, tools:
+                os.mkdir(folder)
+            for folder in here, tools:
+                Path(folder, "bwrap").write_text(NO_FENCE)
+                Path(folder, "bwrap").chmod(0o755)
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            with patch.dict(os.environ, PATH=os.pathsep + tools), patch("fence.aside") as aside:
+                argv = fence.on_linux({room: held}, ["true"])
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            self.assertEqual(argv[0], os.path.join(tools, "bwrap"))
+
+    def test_empty_filtered_path_does_not_look_up_bubblewrap(self):
+        with tempfile.TemporaryDirectory() as place:
+            room, here = (os.path.join(os.path.realpath(place), name) for name in ("room", "here"))
+            for folder in room, here:
+                os.mkdir(folder)
+            Path(here, "bwrap").write_text(NO_FENCE)
+            Path(here, "bwrap").chmod(0o755)
+            held = os.open(room, os.O_RDONLY)
+            self.addCleanup(os.close, held)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            for given in "", os.pathsep, room:
+                with self.subTest(given), patch.dict(os.environ, PATH=given), \
+                        patch("shutil.which", return_value=None) as which, self.assertRaises(OSError):
+                    fence.on_linux({room: held}, ["true"])
+                which.assert_not_called()
 
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
@@ -180,6 +325,15 @@ class CommandTests(unittest.TestCase):
         for end in pipe:
             with self.assertRaises(OSError):
                 os.fstat(end)
+
+    def test_the_command_runs_in_a_shell_inside_one_that_holds_the_output_open(self):
+        with patch("os.pipe", return_value=(10, 11)), patch("os.fork", return_value=0), \
+                patch("os.open", return_value=12), patch("os.dup2"), patch("os.chdir"), \
+                patch("fence.enter") as enter, patch("os._exit", side_effect=SystemExit(69)):
+            with self.assertRaises(SystemExit):
+                fence.Call(1, {}, ".", "echo x", 1)
+        self.assertEqual(enter.call_args[0], (
+            {}, ["/bin/sh", "-c", '/bin/sh -c "$1"; exit $?', "sh", "echo x"], True))
 
     def test_a_call_without_an_object_for_its_arguments_is_answered(self):
         for given in "true", ["true"], 7:
@@ -225,6 +379,114 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
             "content": [{"type": "text", "text": 'Unknown tool \'bash\'. Call "run" instead.'}], "isError": True}})
 
+    def test_an_unknown_method_names_the_supported_methods(self):
+        line = json.dumps(dict(id=1, method="resources/list")).encode() + b"\n"
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[line, b""]), \
+                redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "error": {
+            "code": -32601,
+            "message": "Method not found: 'resources/list'. Use initialize, ping, tools/list, or tools/call."}})
+
+    def test_a_call_with_a_non_string_tool_name_follows_the_schema(self):
+        for name in None, 7, ["run"]:
+            call = dict(id=1, method="tools/call", params=dict(name=name, arguments=dict(command="true")))
+            line = json.dumps(call).encode() + b"\n"
+            said = io.StringIO()
+            with self.subTest(name), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(name):
+                self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
+    def test_constants_that_are_not_json_are_parse_errors(self):
+        for word in "NaN", "Infinity", "-Infinity":
+            line = b'{"id": ' + word.encode() + b', "method": "ping"}\n'
+            said = io.StringIO()
+            with self.subTest(word), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(word):
+                answer = json.loads(said.getvalue())
+                self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
+    def test_numbers_beyond_the_float_range_are_parse_errors(self):
+        for word in "1e999", "-1e999":
+            line = b'{"id": ' + word.encode() + b', "method": "ping"}\n'
+            said = io.StringIO()
+            with self.subTest(word), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(word):
+                answer = json.loads(said.getvalue())
+                self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
+    def test_a_line_that_grows_without_end_is_a_parse_error(self):
+        line = b" " * (fence.LONGEST_LINE + 1)
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        answer = json.loads(said.getvalue())
+        self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
+    def test_ending_an_overlong_line_does_not_report_a_second_parse_error(self):
+        line = b" " * (fence.LONGEST_LINE + 1)
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b"x\n", b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        answers = [json.loads(item) for item in said.getvalue().splitlines()]
+        self.assertEqual([(answer["id"], answer["error"]["code"]) for answer in answers], [(None, -32700)])
+
+    def test_an_unfinished_input_line_at_the_end_is_a_parse_error(self):
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[b'{"id": 1, "method": "ping"', b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        answer = json.loads(said.getvalue())
+        self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+
+    def test_a_long_input_line_in_chunks_is_not_copied_on_every_read(self):
+        copied = [0]
+
+        class Counted:
+            def __init__(self, size):
+                self.size = size
+
+            def __len__(self):
+                return self.size
+
+            def __contains__(self, item):
+                return False
+
+            def __add__(self, right):
+                copied[0] += self.size + len(right)
+                return Counted(self.size + len(right))
+
+            def __radd__(self, left):
+                copied[0] += len(left) + self.size
+                return Counted(len(left) + self.size)
+
+            def split(self, sep):
+                return [self]
+
+        chunks = [Counted(1000) for _ in range(100)]
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[*chunks, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(copied[0], 0)
+
+        line = json.dumps(dict(id=1, method="ping")).encode() + b"\n"
+        parts = [line[at:at + 3] for at in range(0, len(line), 3)]
+        said = io.StringIO()
+        with patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[*parts, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {}})
+
     def test_cancelling_with_true_does_not_stop_call_one(self):
         call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         cancel = dict(method="notifications/cancelled", params=dict(requestId=True))
@@ -238,6 +500,43 @@ class CommandTests(unittest.TestCase):
         running.stop.assert_not_called()
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
 
+    def test_cancelling_with_one_point_zero_stops_call_one(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=1.0))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+
+    def test_cancelling_a_call_with_an_array_id_stops_it(self):
+        request = [1, {"first": True, "second": None}]
+        call = dict(id=request, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=[1, {"second": None, "first": True}]))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=request, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+
+    def test_cancelling_with_nested_true_does_not_stop_nested_one(self):
+        request = [1, {"id": 1}]
+        call = dict(id=request, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=[True, {"id": True}]))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=request, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_not_called()
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": request, "result": {"ok": True}})
+
     def test_a_call_with_null_id_is_answered(self):
         call = dict(id=None, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
         line = json.dumps(call).encode() + b"\n"
@@ -248,6 +547,39 @@ class CommandTests(unittest.TestCase):
                 patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
             fence.serve({}, 0)
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": None, "result": {"ok": True}})
+
+    def test_cancelling_a_call_with_null_id_stops_it(self):
+        call = dict(id=None, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=None))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=None, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        self.assertEqual(said.getvalue(), "")
+
+    def test_a_request_id_is_frozen_once_for_a_call(self):
+        scans = 0
+
+        class Counted(dict):
+            def items(self):
+                nonlocal scans
+                scans += 1
+                return super().items()
+
+        request = Counted(id=1)
+        scans = 0
+        frame = dict(id=request, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        running = Mock(request=request, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        with patch("json.loads", return_value=frame), patch("json.dumps", return_value="{}"), \
+                patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[b"request\n", b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(scans, 1)
 
     def test_finishing_calls_does_not_scan_all_running_calls(self):
         checks = 0
@@ -320,6 +652,68 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(all(call.stopped for call in running))
         self.assertLess(reads, 500)
 
+    def test_keeping_the_end_of_a_large_output_copies_only_what_is_kept(self):
+        copied = [0]
+
+        class Counted:
+            def __init__(self, size):
+                self.size = size
+
+            def __len__(self):
+                return self.size
+
+            def __getitem__(self, part):
+                start, stop, step = part.indices(self.size)
+                length = len(range(start, stop, step))
+                copied[0] += length
+                return b"x" * length
+
+            def __radd__(self, left):
+                copied[0] += len(left) + self.size
+                return Counted(len(left) + self.size)
+
+        def make_call():
+            output, theirs = os.pipe()
+            self.addCleanup(os.close, output)
+            with patch("os.pipe", return_value=(output, theirs)), patch("os.fork", return_value=7):
+                return fence.Call(1, {}, ".", "true", 1)
+
+        chunk = Counted(1 << 16)
+        call = make_call()
+        with patch("os.read", return_value=chunk):
+            self.assertIs(call.read(), chunk)
+        self.assertLessEqual(copied[0], fence.KEPT)
+
+        copied[0] = 0
+        chunks = [Counted(1000) for _ in range(10)]
+        call = make_call()
+        with patch("os.read", side_effect=chunks):
+            for chunk in chunks:
+                self.assertIs(call.read(), chunk)
+        self.assertEqual(copied[0], 0)
+
+    def test_stopping_a_call_twice_kills_it_only_once(self):
+        call = Mock(pid=20, ends=1)
+        with patch("os.kill") as kill:
+            fence.Call.stop(call)
+            fence.Call.stop(call)
+        kill.assert_called_once_with(20, signal.SIGKILL)
+
+    def test_stopping_a_call_that_has_already_exited(self):
+        call = Mock(pid=20, ends=1)
+        with patch("os.kill", side_effect=ProcessLookupError) as kill:
+            fence.Call.stop(call)
+            fence.Call.stop(call)
+        kill.assert_called_once_with(20, signal.SIGKILL)
+        self.assertEqual(call.ends, float("inf"))
+
+    def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
+        call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
+            text = fence.Call.result(call)["content"][0]["text"]
+        self.assertIn("what follows is the end", text)
+        self.assertIn("write long output to a file and read that file in parts", text.lower())
+
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
 
@@ -353,6 +747,122 @@ class CommandTests(unittest.TestCase):
             fence.serve({}, 0)
         self.assertLess(reads, 500)
 
+    def test_finished_calls_are_released_behind_a_running_call(self):
+        made, released = [], []
+
+        class Command:
+            def __init__(self, request):
+                self.request = request
+                self.ends = time.monotonic() + (100 if request == 1 else 200)
+
+            def read(self):
+                return b""
+
+            def stop(self):
+                pass
+
+            def result(self):
+                return {"ok": True}
+
+        def make_call(request, *args):
+            call = Command(request)
+            made.append((request, weakref.ref(call)))
+            return call
+
+        step, reads = 0, 0
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(1, 6)
+        )
+
+        def choose(read, *_):
+            nonlocal step
+            step += 1
+            if step == 2:
+                return [call for call in read if call != 0 and call.request != 1], [], []
+            return [0], [], []
+
+        def read_stdin(fd, size):
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return lines
+            released.extend(reference() is None for request, reference in made if request != 1)
+            return b""
+
+        with patch("fence.Call", make_call), patch("select.select", choose), patch("os.read", read_stdin), \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(released, [True] * 4)
+
+    def test_no_clock_is_read_when_no_call_waits_on_time(self):
+        pings = [(json.dumps(dict(id=number, method="ping")) + "\n").encode() for number in range(100)]
+        said = io.StringIO()
+        with patch("select.select", side_effect=[([0], [], [])] * 101), patch("os.read", side_effect=[*pings, b""]), \
+                patch("time.monotonic") as clock, redirect_stdout(said):
+            fence.serve({}, 0)
+        self.assertEqual(len(said.getvalue().splitlines()), 100)
+        clock.assert_not_called()
+
+    def test_finishing_all_calls_clears_deadlines_without_popping_each_one(self):
+        running = [
+            Mock(request=number, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+            for number in range(100)
+        ]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        ready = [([0], [], []), (running, [], []), ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), patch("fence.heapq.heappop", wraps=fence.heapq.heappop) as pop, \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        pop.assert_not_called()
+
+    def test_finished_calls_are_compacted_from_deadlines_while_another_runs(self):
+        now = time.monotonic()
+        first = Mock(request=0, ends=now + 100, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        short = [
+            Mock(request=number, ends=now + 200, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+            for number in range(1, 101)
+        ]
+        last = Mock(request=101, ends=now + 300, read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        running = [first, *short, last]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(102)
+        )
+        ready = [([0], [], []), (short, [], []), ([first], [], []), ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), patch("fence.heapq.heappop", wraps=fence.heapq.heappop) as pop, \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertEqual(pop.call_count, 1)
+
+    def test_waiting_for_the_last_process_reads_no_proc_file_with_a_pidfd(self):
+        status, ours = os.pipe()
+        os.write(ours, b'{"child-pid": 7}\n')
+        pidfd, writer = os.pipe()
+        os.close(writer)
+        running, zombie = "7 (sh) R 0", "7 (sh) Z 0"
+        choose = fence.select.select
+        with patch.object(os, "pidfd_open", return_value=pidfd, create=True) as opened, \
+                patch.object(fence.select, "select", wraps=choose) as waiting, \
+                patch.object(Path, "read_text", side_effect=[running, running, zombie]) as read_text:
+            fence.wait_for_the_rest(status, ours)
+        read_text.assert_not_called()
+        opened.assert_called_once_with(7)
+        waiting.assert_called_once_with([pidfd], [], [])
+
+    def test_waiting_for_the_last_process_ignores_broken_status_json(self):
+        for broken in b"{\n", b"[]\n":
+            status, ours = os.pipe()
+            os.write(ours, broken)
+            with self.subTest(broken), patch.object(Path, "read_text") as read_text:
+                fence.wait_for_the_rest(status, ours)
+            read_text.assert_not_called()
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
@@ -372,6 +882,40 @@ class CommandTests(unittest.TestCase):
         with patch("os.open", side_effect=OSError), patch("fence.aside"):
             argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
         self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
+
+    def test_aside_waits_only_for_its_own_child(self):
+        with patch("os.fork", return_value=42), patch("os.waitpid", return_value=(42, 0)) as waitpid:
+            fence.aside(lambda: None)
+        waitpid.assert_called_once_with(42, 0)
+
+    def test_aside_refuses_to_start_without_a_watcher(self):
+        with patch("os.fork", return_value=42), patch("os.waitpid", return_value=(42, 1 << 8)), \
+                self.assertRaises(OSError) as error:
+            fence.aside(lambda: None)
+        self.assertIn("watcher did not start", str(error.exception))
+
+    def test_a_reset_input_connection_stops_a_running_call(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        line = json.dumps(call).encode() + b"\n"
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""))
+        with patch("fence.Call", return_value=running), patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, ConnectionResetError(104, "Connection reset by peer")]), \
+                redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        running.read.assert_called_once_with()
+        running.result.assert_called_once_with()
+
+    def test_ending_the_server_closes_and_reaps_running_calls(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="sleep 60")))
+        line = json.dumps(call).encode() + b"\n"
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""))
+        with patch("fence.Call", return_value=running), patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        running.read.assert_called_once_with()
+        running.result.assert_called_once_with()
 
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")
@@ -487,7 +1031,10 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
         done = subprocess.run([*self.argv, "sh", "-c", "yes | head -1; exit 7"], capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (7, "y\n", ""))
         missing = subprocess.run([*FENCE, "--write", self.out / "nowhere", "--", "true"], capture_output=True, text=True)
-        self.assertEqual((missing.returncode, missing.stderr), (69, "A folder to write in is missing.\n"))
+        self.assertEqual(
+            (missing.returncode, missing.stderr),
+            (69, f"A folder to write in is missing: {self.out / 'nowhere'}. Create it or name an existing folder.\n"),
+        )
 
     def test_nothing_is_left_when_its_output_ends(self):
         for end in ("by itself", "killed", "group killed", "starter killed"):
@@ -506,6 +1053,12 @@ attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
                 with self.assertRaises(ConnectionRefusedError):
                     socket.create_connection(("127.0.0.1", port), 5)
                 self.assertLess(time.monotonic() - started, 30)
+
+    def test_who_leaves_a_server_waits_for_nobody_that_is_gone(self):
+        gone = LEAVE.replace('os.write(says, b".")', "os._exit(0)")
+        self.assertNotEqual(gone, LEAVE)
+        done = subprocess.run([sys.executable, "-c", gone], capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_it_cannot_type_into_the_terminal_it_was_started_from(self):
         import pty
@@ -645,7 +1198,9 @@ class ServerTests(unittest.TestCase):
 
     def test_of_a_long_output_the_end_is_kept(self):
         text, failed = self.run_it("yes | head -c 20000; echo end")
-        self.assertTrue(text.startswith("Exit code 0. The first 12004 bytes of its output are left out.\ny\n"), text[:90])
+        self.assertTrue(text.startswith(
+            "Exit code 0. The first 12004 bytes of its output are left out; what follows is the end."
+            " Write long output to a file and read that file in parts.\ny\n"), text[:90])
         self.assertTrue(text.endswith("y\nend\n"))
         self.assertLess(len(text), 10000)
         self.assertFalse(failed)
@@ -677,7 +1232,7 @@ class ServerTests(unittest.TestCase):
 
     @unittest.skipUnless(LOCAL, "this is what the fence does")
     def test_nothing_that_a_command_started_is_left(self):
-        leave = f"'{sys.executable}' -c 'import os, time; os.setsid(); time.sleep(60)' > "
+        leave = "'{}' -c 'import os, time; os.setsid(); os.mkdir(\"up{}\"); time.sleep(60)' > {} & until [ -d up{} ]; do sleep 0.02; done; {}"
         ends = {"by itself": ("Exit code 0.\n", False), "time": ("Stopped after 1 seconds, with all that it started.\n", True)}
         self.assertEqual(self.run_it("true"), ends["by itself"])  # Or the pipes below would wait forever.
         for number, end in enumerate((*ends, "cancelled", "end of input", "killed")):
@@ -687,8 +1242,14 @@ class ServerTests(unittest.TestCase):
                     self.setUp()
                 started, pipe = time.monotonic(), self.room / str(number)
                 os.mkfifo(pipe)
-                self.call(number, command=f"{leave}{number} & {'true' if end == 'by itself' else 'sleep 60'}", seconds=1 if end == "time" else 100)
-                with open(pipe) as left:  # It ends when the last process that has it open is gone.
+                then = "true" if end == "by itself" else "sleep 60"
+                # Nobody waits here for one that was ended before it could open its side.
+                with open(pipe, opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as left:
+                    self.call(number, command=leave.format(sys.executable, number, number, number, then), seconds=1 if end == "time" else 100)
+                    while end not in ends and not (self.room / f"up{number}").exists():
+                        self.assertLess(time.monotonic() - started, 30)
+                        time.sleep(0.02)
+                    os.set_blocking(left.fileno(), True)  # It ends when the last process that has it open is gone.
                     if end == "killed":
                         self.server.kill()
                     elif end == "cancelled":

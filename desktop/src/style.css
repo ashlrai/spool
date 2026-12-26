@@ -284,9 +284,26 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .markLine>span:not(.push){overflow:hidden;text-overflow:ellipsis}
 .markLine b{color:var(--ink)}
 /* Jobs that wait stand under what they wait for. */
+.waitingJobs .sectionHead,.waitHead,.waitReading{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.waitingJobs .link,.waitReading .link{min-height:28px}
+.waitReading,.routeReading{color:var(--soft);font-size:12px}
+.routeReading{max-width:none;margin-bottom:4px}
+.waitHead{justify-content:space-between}
+.waitHead .markLine{white-space:normal;overflow-wrap:anywhere}
+.waitHead .markLine>span{overflow:visible}
+.waitRows{margin-left:16px}
+.waitSizes{margin:0 0 12px 12px}
+.waitSizes p{color:var(--text)}
+.waitSizes dl{display:flex;flex-wrap:wrap;margin:8px 0 0;gap:8px 32px}
+.waitSizes dt{font-size:12px;color:var(--soft)}
+.waitSizes dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
+.jobs td.requestBytes:nth-child(2){width:42%;text-align:right;white-space:normal;overflow-wrap:anywhere}
+.requestBytes span{display:block}
+.jobs:has(.requestBytes span+span) .requestBytes{height:56px}
+.jobs .requestBytes+td:last-child{display:table-cell;width:96px;text-align:right;color:var(--soft)}
 .waits+.waits{margin-top:16px}
-.waits .tableWrap{margin-left:16px}
-.waits .more{margin:4px 0 0 28px}
+.waitRows .tableWrap{margin-left:0}
+.waitRows .more{margin:4px 0 0 12px}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
 .meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
 .meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width var(--slow) var(--ease)}

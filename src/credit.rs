@@ -227,7 +227,9 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         .iter()
         .find(|id| **id == account || holdings::parts(id).0 == account)
         .with_context(|| match &credits[..] {
-            [] => "this pool has no credit, see docs/usage.md#credits-that-expire".into(),
+            [] => "no organization with a credit is connected in this pool. How to do that: spool \
+                 docs providers#api-credits"
+                .into(),
             all => format!(
                 "no credit is called {account}, choose from {}",
                 all.join(", ")

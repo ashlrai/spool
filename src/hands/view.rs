@@ -94,6 +94,7 @@ impl Part {
             && (self.selectable
                 || self.takes_text()
                 || self.takes_number()
+                || self.can("ShowMenu")
                 || PRESS.iter().any(|a| self.can(a)))
     }
 
@@ -166,20 +167,32 @@ impl Part {
 
     /// What sets it apart from others in the same place.
     fn words(&self) -> impl Iterator<Item = &str> {
-        let value = self.value.as_deref().filter(|_| self.takes_text());
+        let value = self
+            .value
+            .as_deref()
+            .filter(|_| self.takes_text() && self.name.is_empty());
         let words = [&self.name, value.unwrap_or_default()];
         words.into_iter().filter(|w| !w.is_empty())
     }
 
     /// What it is and what it is called.
     pub fn label(&self, longest: usize) -> String {
+        let mut checked = HashMap::new();
+        self.label_with(longest, &mut checked)
+    }
+
+    fn label_with(&self, longest: usize, checked: &mut HashMap<char, bool>) -> String {
         match self.name.as_str() {
             "" => self.word(),
-            name => format!("{} {}", self.word(), quote(name, longest)),
+            name => format!(
+                "{} {}",
+                self.word(),
+                quote_with(name, longest, |c| cached(checked, c))
+            ),
         }
     }
 
-    fn describe(&self, longest: usize) -> String {
+    fn describe(&self, longest: usize, checked: &mut HashMap<char, bool>) -> String {
         let value = self.value.as_deref().unwrap_or_default();
         let state = match (self.role.as_str(), value) {
             ("CheckBox" | "RadioButton" | "DisclosureTriangle", "0") => " off".into(),
@@ -189,7 +202,7 @@ impl Part {
             ("StaticText" | "Heading", _) => String::new(),
             _ if self.secret() || value == self.name && !self.takes_text() => String::new(),
             (_, "") if !self.takes_text() => String::new(),
-            _ => format!(" = {}", quote(value, longest)),
+            _ => format!(" = {}", quote_with(value, longest, |c| cached(checked, c))),
         };
         let marks = [
             (self.selected, " selected"),
@@ -197,21 +210,29 @@ impl Part {
             (self.disabled, " disabled"),
         ];
         let marks: String = marks.iter().filter(|m| m.0).map(|m| m.1).collect();
-        self.label(longest) + &state + &marks
+        self.label_with(longest, checked) + &state + &marks
+    }
+
+    /// What the part itself says: its text when it is static, else its name.
+    fn spoken(&self) -> &str {
+        match self.value.as_deref().filter(|v| !v.is_empty()) {
+            Some(text) if self.role == "StaticText" => text,
+            _ => &self.name,
+        }
     }
 
     /// The text inside, without what belongs to a control of its own.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
-            if kid.foreign {
+            if kid.foreign || kid.usable() {
                 continue;
             }
             if kid.role == "StaticText" {
-                let text = kid.value.as_ref().unwrap_or(&kid.name);
-                if !text.is_empty() && !to.contains(text) {
-                    to.push(text.clone());
+                let text = kid.spoken();
+                if !text.is_empty() && !to.iter().any(|t| t == text) {
+                    to.push(text.into());
                 }
-            } else if !kid.usable() {
+            } else {
                 Self::texts(&kid.kids, to);
             }
         }
@@ -222,8 +243,11 @@ impl Part {
         if self.foreign {
             return None;
         }
-        let holds = self.role == "StaticText" || self.takes_text();
-        let own = self.value.as_deref().filter(|v| holds && !v.is_empty());
+        let own = match self.role.as_str() {
+            "StaticText" => Some(self.spoken()).filter(|v| !v.is_empty()),
+            _ if self.takes_text() => self.value.as_deref().filter(|v| !v.is_empty()),
+            _ => None,
+        };
         own.or_else(|| self.kids.iter().find_map(Part::first))
     }
 
@@ -234,8 +258,7 @@ impl Part {
         if self.foreign || self.lists() || !buttons && self.role.ends_with("Button") {
             return;
         }
-        let text = self.value.as_deref().filter(|_| self.role == "StaticText");
-        let text = text.unwrap_or(&self.name);
+        let text = self.spoken();
         if !text.is_empty() {
             to.push(text);
         }
@@ -245,7 +268,7 @@ impl Part {
     /// Nothing that a password field holds gets into an answer or a reference.
     fn hush(&mut self) {
         if self.secret() {
-            (self.value, self.kids, self.more) = (None, vec![], 0);
+            (self.value, self.does, self.kids, self.more) = (None, vec![], vec![], 0);
         }
         self.kids.iter_mut().for_each(Part::hush);
     }
@@ -253,7 +276,7 @@ impl Part {
     /// A row seldom has a context menu of its own. The list around it does, or
     /// a text inside it. Gives back the first one in here.
     fn lend_menu(&mut self, list: Option<usize>) -> Option<usize> {
-        if self.foreign {
+        if self.foreign || self.secret() {
             return None;
         }
         let own = self.can("ShowMenu").then_some(self.at);
@@ -321,14 +344,18 @@ fn entry(kids: &[Part], at: usize) -> String {
     reference(&format!("{first:?}{words}"))
 }
 
-/// On one line and in quotes, so that text on screen can never pass for
-/// another line of an answer. Two characters break a line without being a line
-/// break for a program.
-pub fn quote(text: &str, longest: usize) -> String {
+fn cached(checked: &mut HashMap<char, bool>, c: char) -> bool {
+    *checked
+        .entry(c)
+        .or_insert_with(|| visible(c.encode_utf8(&mut [0; 4])))
+}
+
+fn quote_with(text: &str, longest: usize, mut check: impl FnMut(char) -> bool) -> String {
+    let plain = |c: &char| c.is_ascii() && !c.is_ascii_control();
     let shown: Vec<char> = text
         .replace(['\u{2028}', '\u{2029}'], "\n")
         .chars()
-        .filter(|c| visible(c.encode_utf8(&mut [0; 4])))
+        .filter(|c| plain(c) || check(*c))
         .collect();
     let end = shown.len().min(longest);
     let quoted = json!(shown[..end].iter().collect::<String>()).to_string();
@@ -336,6 +363,14 @@ pub fn quote(text: &str, longest: usize) -> String {
         0 => quoted,
         rest => format!("{quoted} and {rest} more characters"),
     }
+}
+
+/// On one line and in quotes, so that text on screen can never pass for
+/// another line of an answer. Two characters break a line without being a line
+/// break for a program.
+pub fn quote(text: &str, longest: usize) -> String {
+    let mut checked = HashMap::new();
+    quote_with(text, longest, |c| cached(&mut checked, c))
 }
 
 /// A short name for one place in a window. It follows from what is there, so
@@ -396,6 +431,7 @@ pub struct View {
     pub quit: bool,
     cut: bool,
     longest: usize,
+    checked: HashMap<char, bool>,
 }
 
 impl View {
@@ -419,6 +455,7 @@ impl View {
             quit: look.quit,
             cut: look.cut,
             longest,
+            checked: HashMap::new(),
         };
         for mut window in look.windows {
             window.lend_menu(None);
@@ -431,10 +468,20 @@ impl View {
         view
     }
 
-    fn line(&self, depth: usize, place: String, part: Part) -> Line {
+    fn quote(&self, text: &str, longest: usize, extra: &mut HashMap<char, bool>) -> String {
+        quote_with(text, longest, |c| {
+            self.checked
+                .get(&c)
+                .copied()
+                .unwrap_or_else(|| cached(extra, c))
+        })
+    }
+
+    fn line(&mut self, depth: usize, place: String, part: Part) -> Line {
+        let text = part.describe(self.longest, &mut self.checked);
         Line {
             depth,
-            text: format!("{:1$}{2}", "", depth * 2, part.describe(self.longest)),
+            text: format!("{:1$}{2}", "", depth * 2, text),
             place,
             reference: String::new(),
             part,
@@ -459,8 +506,18 @@ impl View {
                 ..Part::default()
             };
             self.note(depth, text, String::new(), theirs);
-            if let Some(mut cancel) = part.cancel() {
-                cancel.foreign = false;
+            if let Some(cancel) = part
+                .cancel()
+                .filter(|part| part.role == "Button" && part.can("Press"))
+            {
+                let cancel = Part {
+                    at: cancel.at,
+                    role: "Button".into(),
+                    name: "Cancel".into(),
+                    disabled: cancel.disabled,
+                    does: vec!["Press".into()],
+                    ..Part::default()
+                };
                 self.add(cancel, depth + 1, place, &[]);
             }
             return;
@@ -470,8 +527,12 @@ impl View {
             "ScrollBar" | "Splitter" | "Column" | "ValueIndicator" | "GrowArea" | "Ruler" => true,
             "MenuItem" => !part.choice(),
             "StaticText" => {
-                part.name = part.value.take().unwrap_or(part.name);
-                part.name.is_empty() || said.contains(&part.name)
+                part.name = part
+                    .value
+                    .take()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(part.name);
+                part.name.is_empty() || !part.usable() && said.contains(&part.name)
             }
             _ => ["ZoomButton", "FullScreenButton", "MinimizeButton"].contains(&part.kind.as_str()),
         };
@@ -558,7 +619,12 @@ impl View {
     }
 
     pub fn same(&self, other: &View) -> bool {
-        self.texts() == other.texts()
+        self.lines.len() == other.lines.len()
+            && self
+                .lines
+                .iter()
+                .zip(&other.lines)
+                .all(|(a, b)| a.text == b.text)
     }
 
     /// Nothing to read yet, or a web page that has not arrived.
@@ -581,11 +647,14 @@ impl View {
         self.lines.iter().any(|l| l.part.role == role)
     }
 
-    /// The first window, and whether another process draws something in it.
+    /// The first window, and whether another process draws something in it or
+    /// puts a window of its own into the app.
     pub fn window(&self) -> Option<(&Part, bool)> {
         let at = self.lines.iter().position(|l| l.part.role == "Window")?;
         let mut inside = self.lines[at + 1..].iter().take_while(|l| l.depth > 0);
-        Some((&self.lines[at].part, inside.any(|l| l.part.foreign)))
+        let panel = inside.any(|l| l.part.foreign)
+            || self.lines.iter().any(|l| l.depth == 0 && l.part.foreign);
+        Some((&self.lines[at].part, panel))
     }
 
     /// The lines around one, from the inside out.
@@ -624,18 +693,21 @@ impl View {
     /// are. Beside means in the same small part of the window, or close by.
     pub fn matching(&self, text: &str) -> Vec<&str> {
         let text = text.to_lowercase();
+        let mut extra = HashMap::new();
         // A line escapes quotes and cuts long text, so what it shows counts in full.
-        let has = |l: &Line| {
+        let mut has = |l: &Line| {
             let fits = |t: &str| t.to_lowercase().contains(&text);
             fits(&l.text)
                 || fits(&l.part.name)
-                || l.part
-                    .value
-                    .as_deref()
-                    .is_some_and(|v| fits(v) && l.text.contains(&quote(v, self.longest)))
+                || l.part.value.as_deref().is_some_and(|v| {
+                    fits(v) && l.text.contains(&self.quote(v, self.longest, &mut extra))
+                })
         };
         let mut keep = vec![false; self.lines.len()];
-        for (i, line) in self.lines.iter().enumerate().filter(|(_, l)| has(l)) {
+        for (i, line) in self.lines.iter().enumerate() {
+            if !has(line) {
+                continue;
+            }
             let inside = self.lines[i + 1..]
                 .iter()
                 .take_while(|l| l.depth > line.depth);
@@ -644,7 +716,11 @@ impl View {
             let mut around = self.parts.iter().filter(|p| p.contains(&i) && p.len() > 1);
             let beside = match around.next() {
                 Some(part) if part.len() <= 10 => part.clone(),
-                _ => i.saturating_sub(2)..self.lines.len().min(i + 3),
+                Some(part) => {
+                    let window = around.next_back().unwrap_or(part);
+                    i.saturating_sub(2).max(window.start)..window.end.min(i + 3)
+                }
+                None => i..i + 1,
             };
             keep[beside].fill(true);
             self.around(i).for_each(|above| keep[above] = true);
@@ -666,15 +742,23 @@ impl View {
             return "The app has quit.\n".into();
         }
         let lines = find.map_or_else(|| self.texts(), |text| self.matching(text));
+        let mut extra = HashMap::new();
         let mut text = match (lines.is_empty(), find) {
-            (true, Some(find)) => format!("Nothing here contains {}.\n", quote(find, 80)),
+            (true, Some(find)) => format!(
+                "Nothing here contains {}.\n",
+                self.quote(find, 80, &mut extra)
+            ),
             (true, None) => "No window to read. The app may still be starting, or its window is \
                              on another desktop.\n"
                 .into(),
             _ => list(&lines, "", " Use find to see them."),
         };
         if find.is_none() && !self.titles.is_empty() {
-            let titles: Vec<_> = self.titles.iter().map(|t| quote(t, 80)).collect();
+            let titles: Vec<_> = self
+                .titles
+                .iter()
+                .map(|t| self.quote(t, 80, &mut extra))
+                .collect();
             text += &format!("menus: {}\n", titles.join(", "));
         }
         if self.cut {
@@ -685,7 +769,10 @@ impl View {
 
     /// The one control an agent means, if it is here and can be used.
     pub fn target(&self, target: &str) -> Result<Option<&Line>> {
-        let name = || quote(target, 80);
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let name = || self.quote(target, 80, &mut HashMap::new());
         let last = format!(" > {target}");
         let means = |l: &&Line| match target.starts_with('@') {
             true => l.reference == target,
@@ -695,13 +782,20 @@ impl View {
             }
         };
         let found: Vec<_> = self.lines.iter().chain(&self.items).filter(means).collect();
+        let usable: Vec<_> = found.iter().copied().filter(|l| l.part.usable()).collect();
+        let found = if !usable.is_empty() { usable } else { found };
         let line = match found[..] {
             [line] => line,
             [] => return Ok(None),
             _ => {
                 let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
+                let hint = if found[0].part.usable() {
+                    "Use a reference, such as these:"
+                } else {
+                    "None can be used right now:"
+                };
                 bail!(
-                    "{} fits {} controls. Use a reference, such as these:\n{}",
+                    "{} fits {} controls. {hint}\n{}",
                     name(),
                     found.len(),
                     list(&lines, "", "")
@@ -727,46 +821,69 @@ impl View {
         Ok(Some(line))
     }
 
-    /// Whether something that is still there stands in another order.
-    fn moved(&self, after: &View) -> bool {
-        let mut seen = HashMap::<&str, [usize; 2]>::new();
-        for (i, view) in [self, after].into_iter().enumerate() {
-            for text in view.texts() {
-                seen.entry(text).or_default()[i] += 1;
-            }
-        }
-        let order = |mut texts: Vec<_>| {
-            texts.retain(|t| seen[t] == [1, 1]);
-            texts
-        };
-        order(self.texts()) != order(after.texts())
-    }
-
     /// What is different in a later view.
     pub fn changes(&self, after: &View) -> String {
         if after.quit {
             return after.show(None);
         }
-        let mut new = after.texts();
-        let mut gone = self.texts();
-        gone.retain(|line| match new.iter().position(|n| n == line) {
-            Some(at) => {
-                new.remove(at);
-                false
-            }
-            None => true,
-        });
         let nothing = self.same(after);
-        let mut text = match gone.len() {
-            0 if nothing => "Nothing changed in its windows.\n".into(),
-            0..=20 => list(&gone, "- ", ""),
-            // After a change of page only the new one matters.
-            n => format!("- {n} lines\n"),
+        let mut text = if nothing {
+            "Nothing changed in its windows.\n".into()
+        } else {
+            let mut seen =
+                HashMap::<&str, [usize; 2]>::with_capacity(self.lines.len().max(after.lines.len()));
+            for (i, view) in [self, after].into_iter().enumerate() {
+                for line in &view.lines {
+                    seen.entry(&line.text).or_default()[i] += 1;
+                }
+            }
+            let moved = !self
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .filter(|t| seen[t] == [1, 1])
+                .eq(after
+                    .lines
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .filter(|t| seen[t] == [1, 1]));
+            let gone: Vec<_> = self
+                .lines
+                .iter()
+                .filter_map(|l| {
+                    let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[1];
+                    if *left > 0 {
+                        *left -= 1;
+                        None
+                    } else {
+                        Some(l.text.as_str())
+                    }
+                })
+                .collect();
+            let new: Vec<_> = after
+                .lines
+                .iter()
+                .filter_map(|l| {
+                    let left = &mut seen.get_mut(l.text.as_str()).expect("counted")[0];
+                    if *left > 0 {
+                        *left -= 1;
+                        None
+                    } else {
+                        Some(l.text.as_str())
+                    }
+                })
+                .collect();
+            let mut text = match gone.len() {
+                0..=20 => list(&gone, "- ", ""),
+                // After a change of page only the new one matters.
+                n => format!("- {n} lines\n"),
+            };
+            text += &list(&new, "+ ", " Use see to read them.");
+            if moved || text.is_empty() {
+                text += "Some lines are in another order now. Use see to read them.\n";
+            }
+            text
         };
-        text += &list(&new, "+ ", " Use see to read them.");
-        if self.moved(after) || text.is_empty() {
-            text += "Some lines are in another order now. Use see to read them.\n";
-        }
         if nothing && self.hidden && self.has("WebArea") {
             text += "The app is out of sight, where web pages do not animate. If this should have \
                      done something, open the app with shown and try again.\n";
@@ -893,7 +1010,7 @@ fn refer(lines: &mut [Line], parts: &[Range<usize>]) {
 pub fn list(lines: &[&str], mark: &str, hint: &str) -> String {
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
-        if i == LINES || text.len() + line.len() > LETTERS {
+        if i == LINES || text.len() + mark.len() + line.len() + 1 > LETTERS {
             return text + &format!("{} more lines.{hint}\n", lines.len() - i);
         }
         text += &format!("{mark}{line}\n");

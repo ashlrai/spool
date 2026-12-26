@@ -2,8 +2,9 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, rehearsal, report::countdown,
-    service, show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
+    access, contribute::receive, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
+    rehearsal, report::countdown, service, show::usd, sign_ins, store::Ledger, team, teammates,
+    topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -50,7 +51,9 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::endings,
         See::agents,
         See::team,
+        See::mates,
         See::deliveries,
+        See::strangers,
         See::software,
     ]
     .iter()
@@ -64,7 +67,7 @@ const DAY: u64 = 24 * HOUR;
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
 /// How a person gives work to an agent with a computer of its own.
-const DUET: &str = "https://spool.ashlr.ai/docs/persistent-agents";
+const DUET: &str = "https://spoolsf.com/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -329,6 +332,10 @@ impl<'a> See<'a> {
                     false => "Its job goes on until you answer.",
                 }
             }
+        } else if let Some(mate) = &q.mate {
+            field.run = words(&["teammates", "--write", mate, "--answer"]);
+            case = "question.mate";
+            "It waits for this on its own computer. Spool sends it your answer in Messages."
         } else {
             ELSEWHERE
         };
@@ -1115,9 +1122,13 @@ impl<'a> See<'a> {
                         "Look at what keeps your changes waiting.",
                         format!(
                             "{mean} of the way of a change is {what}. {}",
-                            match part["nobody"] == true {
-                                true => "No area of the loop owns it.",
-                                false => "Three changes of the loop did not make that shorter.",
+                            match (part["because"].as_str(), part["nobody"] == true) {
+                                (Some(why), _) => format!(
+                                    "No code can shorten that, because {why}. {}.",
+                                    said(part, "help")
+                                ),
+                                (_, true) => "No area of the loop owns it.".into(),
+                                _ => "Three changes of the loop did not make that shorter.".into(),
                             }
                         ),
                     )
@@ -1136,6 +1147,137 @@ impl<'a> See<'a> {
             }
         }
         out
+    }
+
+    /// Changes from outside that no program and no agent may decide about. Whoever lets one
+    /// land does that on GitHub, where the change itself is in front of them.
+    /// What only a person can do for an agent with a computer of its own.
+    fn mates(&self) -> Vec<Entry> {
+        let of = &self.data["teammates"];
+        let title = |name: &str| self.pool.teammates[name].title(name);
+        let resume = |label: &str, doing: &str, names: &[&str]| Answer {
+            doing: Some(doing.into()),
+            ..Answer::new(
+                "resume",
+                label,
+                &["teammates", "--resume", &names.join(",")],
+            )
+        };
+        let (refused, silent): (Vec<_>, Vec<_>) = teammates::stops(self.pool, self.state)
+            .into_iter()
+            .partition(|stop| stop.why.is_some());
+        let mut out = vec![];
+        // It is one Messages, whoever it is for.
+        if let Some(why) = refused.first().and_then(|stop| stop.why.as_deref()) {
+            let names: Vec<_> = refused.iter().map(|stop| &*stop.name).collect();
+            let titles: Vec<_> = names.iter().map(|name| title(name)).collect();
+            let send = resume("Send it now", "Sending…", &names);
+            out.push(Entry {
+                case: "mate.refused",
+                since: refused.iter().map(|stop| stop.at).min(),
+                answers: vec![send.here()],
+                ..Entry::new(
+                    "mate",
+                    "messages",
+                    format!("Let Spool write to {} in Messages.", titles.join(" and ")),
+                    why,
+                )
+            });
+        }
+        for stop in silent {
+            // It is there again.
+            if of[&stop.name]["seen_at"].as_u64() > Some(stop.at) {
+                continue;
+            }
+            let who = title(&stop.name);
+            let issue = stop.issue.map_or(String::new(), |n| format!(" #{n}"));
+            let doing = "Looking for its next issue…";
+            let answer = resume("Give it work again", doing, &[&stop.name]);
+            out.push(Entry {
+                case: "mate.silent",
+                since: Some(stop.at),
+                answers: vec![answer],
+                ..Entry::new(
+                    "mate",
+                    &format!("{}-{}", stop.name, stop.at),
+                    format!("See what is wrong with {who}."),
+                    format!(
+                        "It gave no answer about issue{issue}, so others may take that now. Open its \
+                         app or chat and see whether it still works."
+                    ),
+                )
+            });
+        }
+        let rows = || of.as_object().into_iter().flatten();
+        let closed = rows().filter(|(_, row)| row["closed"] == true);
+        let closed: Vec<_> = closed.map(|(name, _)| title(name)).collect();
+        if !closed.is_empty() {
+            let look = Answer::new("look", "Read them now", &["teammates", "--refresh"]);
+            out.push(Entry {
+                case: "mate.closed",
+                answers: vec![look.here(), Answer::go("GitHub is enough")],
+                ..Entry::new(
+                    "mate",
+                    "answers",
+                    format!("Let Spool read the answers of {} in Messages.", closed.join(" and ")),
+                    "macOS keeps Messages closed. In System Settings, under Privacy & Security, Full \
+                     Disk Access, turn on the app that starts Spool, such as Terminal. Spool reads \
+                     only these talks, and only since it first wrote there.",
+                )
+            });
+        }
+        for (name, row) in rows() {
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"));
+            let ("waits", Some(at)) = (said(row, "state"), row["seen_at"].as_u64()) else {
+                continue;
+            };
+            // With all-in the leader hears it first.
+            let key = format!("{name}-{at}");
+            if self.book.questions.contains_key(&format!("mate-{key}")) {
+                continue;
+            }
+            let open = url.map(|url| Answer::open("Answer it on GitHub", url, &["teammates"]));
+            let went = Answer::go("I answered it");
+            out.push(Entry {
+                case: if open.is_some() {
+                    "mate.asks"
+                } else {
+                    "mate.writes"
+                },
+                since: Some(at),
+                from: Some(title(name)),
+                answers: open.into_iter().chain([went]).collect(),
+                ..Entry::new(
+                    "mate",
+                    &key,
+                    format!("Answer {}.", title(name)),
+                    said(row, "asks"),
+                )
+            });
+        }
+        out
+    }
+
+    fn strangers(&self) -> Vec<Entry> {
+        let asks = receive::asking(self.state);
+        let entry = |row: &Value| {
+            let (repo, head) = (said(row, "repo"), said(row, "head"));
+            let key = digest(format!("{repo}#{}@{head}", row["number"]).as_bytes());
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
+            let run = ["receive", repo, "--list"];
+            Some(Entry {
+                since: row["at"].as_u64(),
+                from: Some(said(row, "by").into()).filter(|by: &String| !by.is_empty()),
+                answers: vec![Answer::open("Open it", url, &run), Answer::go("Leave it")],
+                ..Entry::new(
+                    "stranger",
+                    &key[..12],
+                    format!("Look at “{}”, a change from outside.", said(row, "title")),
+                    said(row, "why").replace('\n', " "),
+                )
+            })
+        };
+        asks.iter().filter_map(entry).collect()
     }
 
     fn software(&self) -> Vec<Entry> {

@@ -8,8 +8,9 @@ use crate::{
     Permissions, compute,
     fleet::{LOCAL, Scope},
     health, integrations, meter, providers,
-    spec::{Group, Map, Pool, Resource, hash},
+    spec::{Group, Map, Pool, Resource, hash, left_of_limit},
     store::{Ledger, now},
+    trace::many,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -235,8 +236,11 @@ impl Graph {
                 node.active = a["active"].as_u64();
                 node.reset_at = g.expires_at;
                 node.evidence = vec![
-                    format!("{} · {} slots", g.billing, g.slots),
-                    format!("{} of {} units reserved or spent", a["used"], g.limit),
+                    format!("{} · {}", g.billing, many(g.slots as u64, "slot")),
+                    match left_of_limit(g.limit) {
+                        Some(limit) => format!("{} of {limit} units reserved or spent", a["used"]),
+                        None => format!("{} units reserved or spent, no limit set", a["used"]),
+                    },
                 ];
             } else if let Some(n) = self.nodes.get_mut(&account)
                 && n.provider.as_deref() != provider
@@ -336,7 +340,7 @@ impl Graph {
                         let s = self.add(
                             &key,
                             &format!("Pending reservation {}", index + 1),
-                            "active",
+                            "reserved",
                             None,
                         );
                         s.evidence = vec!["Unsettled reservation".into()];

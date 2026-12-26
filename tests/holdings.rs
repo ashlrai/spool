@@ -216,6 +216,37 @@ fn a_duet_day_reset_before_its_reading_does_not_panic() {
 }
 
 #[test]
+fn control_characters_from_outside_text_stay_out_of_account_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pool.json"), pool().to_string()).unwrap();
+    let (at, reset) = (now(), now() + 2 * 86400);
+    let week = json!({"remaining_bps":5400,"reset_at":reset});
+    let reading = json!({"version":1,"observed_at":at,"windows":{"claude-week":week}});
+    spool(root, &["observe"], &reading).unwrap();
+    let ledger = root.join(".spool/capacity.json");
+    let mut kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    kept["claude_page"] = json!({"at":at,"why":"Chrome said so.\n\u{1b}[2J"});
+    fs::write(&ledger, kept.to_string()).unwrap();
+    let usage = spool(root, &["usage"], &Value::Null).unwrap();
+    let duet = usage["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Claude Duet")
+        .unwrap();
+    let week = duet["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "duet-week")
+        .unwrap();
+    let help = week["help"].as_str().unwrap();
+    assert_eq!(help, "Chrome said so.  [2J");
+    assert!(!help.chars().any(|c| c.is_control()));
+}
+
+#[test]
 fn offers_are_named_only_to_those_who_have_an_account_there() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -235,6 +266,15 @@ fn offers_are_named_only_to_those_who_have_an_account_there() {
         json!({page:look}).to_string(),
     )
     .unwrap();
+    // `spool init` also writes down accounts that nobody has connected.
+    let mut wider = pool();
+    let any = wider["resources"].as_object().unwrap().values();
+    let mut other = any.clone().next().unwrap().clone();
+    other["group"] = json!("codex");
+    other["disabled"] = json!(true);
+    wider["resources"]["codex"] = other;
+    wider["groups"]["codex"] = json!({"billing":"subscription","slots":1});
+    fs::write(root.join("pool.json"), wider.to_string()).unwrap();
     let mut after = more();
     assert_eq!(after[0]["gone"], json!(["$100"]));
     assert_eq!(

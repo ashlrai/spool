@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { paceModel, paceBins, pacePanel } from './pace.mjs'
+
+const start = Date.parse('2026-01-01T00:00:00Z') / 1000
+const now = start + 2*86400 + 300
+const stamp = at => new Date(at*1000).toISOString()
+const rows = [[start, 3, 1], [start + 900, 2, 2], [now - 3900, 4, 2], [now - 300, 1, 0]]
+const report = {started_at:stamp(start), read_at:stamp(now), changes:10, verified:5, pace:{bucket_seconds:900, rows}}
+
+test('the receipt is exact, and old or invalid data is not fabricated', () => {
+  assert.deepEqual(paceModel(report), {start,end:now,rows})
+  for (const bad of [
+    {...report,pace:null}, {...report,verified:6}, {...report,changes:11},
+    {...report,pace:{bucket_seconds:1800,rows}}, {...report,pace:{bucket_seconds:900,rows:[rows[1],rows[0],...rows.slice(2)]}},
+    {...report,pace:{bucket_seconds:900,rows:[...rows,[now+900,1,1]]}},
+    {...report,pace:{bucket_seconds:900,rows:[[start,3,4],...rows.slice(1)]}},
+    {...report,pace:{bucket_seconds:900,rows:[[start+1,3,1],...rows.slice(1)]}},
+  ]) assert.equal(paceModel(bad),null)
+  assert.match(pacePanel({...report,pace:undefined}), /no quarter-hour history/)
+  assert.doesNotMatch(pacePanel({...report,pace:undefined}), /data-pace-panel/)
+})
+
+test('fine and coarse bins preserve exact period totals, empty intervals and partial edges', () => {
+  const model=paceModel(report), totals = bins => [bins.reduce((n,b)=>n+b.all,0),bins.reduce((n,b)=>n+b.verified,0)]
+  for (const interval of [900,1800,3600,86400,604800]) {
+    const recent=paceBins(model,0,interval), life=paceBins(model,3,interval)
+    assert.deepEqual(totals(recent),[5,2])
+    assert.deepEqual(totals(life),[10,5])
+    assert.equal(recent.at(-1).to,now)
+    assert.equal(recent.at(-1).partial,true)
+  }
+  const half=paceBins(model,0,1800)
+  assert.equal(half.length,48)
+  assert.equal(half.at(-1).all,1)
+  assert.equal(half.at(-2).all,0)
+  assert.equal(half.at(-3).all,4)
+  assert.equal(half.at(-3).verified,2)
+  assert.equal(half.filter(b=>b.all===0).length,46)
+  assert.equal(paceBins(model,0,600),null)
+  assert.equal(paceBins(model,99,900),null)
+})
+test('bounded views never silently coarsen and retain totals on older projects', () => {
+  const old={...report,started_at:stamp(start-900*86400)}, model=paceModel(old)
+  assert.equal(paceBins(model,3,900),null)
+  assert.equal(paceBins(model,3,86400),null)
+  const bins=paceBins(model,3,604800)
+  assert.ok(bins.length<720)
+  assert.equal(bins.reduce((n,b)=>n+b.all,0),10)
+})
+test('the initial static panel has the chart, UTC timestamp, and exact table', () => {
+  const html=pacePanel(report)
+  assert.match(html,/Landing pace/)
+  assert.match(html,/Verified before landing/)
+  assert.match(html,/No qualifying check record/)
+  assert.match(html,/<strong data-pace-count>5 of 10 verified<\/strong>/)
+  assert.match(html,/<time data-pace-at datetime="2026-01-03T00:05:00.000Z">2026-01-03 00:05 UTC<\/time>/)
+  assert.match(html,/Showing the dated build receipt\./)
+  assert.match(html,/Source commit not recorded/)
+  assert.equal((html.match(/data-pace-index="/g)||[]).length,48)
+  assert.match(html,/Exact counts by interval/)
+  assert.match(html,/class="pace-controls" hidden/)
+  assert.match(html,/class="pace-data" hidden/)
+})
+
+test('the native public count handler limits methods, upstream, output and cache', async () => {
+  const {handler} = await import('./api/latest-numbers.mjs')
+  const {project,readCount} = await import('./latest-numbers.mjs')
+  const read_at='2026-01-01T00:01:00Z', started_at='2026-01-01T00:00:00Z'
+  const publicReceipt={version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),
+    read_at,started_at,changes:2,verified:1,history:{step:'hour',rows:[[read_at,2,1,null]]},
+    pace:{bucket_seconds:900,rows:[[start,2,1]]},extra:'do not propagate'}
+  const now=()=>Date.parse(read_at)
+  const base='https://spool.ashlr.ai/api/latest-numbers'
+  let calls=0
+  const fetcher=async (url,opts)=>{
+    calls++
+    assert.equal(url,'https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.json')
+    assert.deepEqual(opts.headers,{Accept:'application/json'})
+    assert.equal(opts.credentials,'omit')
+    assert.equal(opts.redirect,'error')
+    assert.equal(opts.referrerPolicy,'no-referrer')
+    assert.equal(opts.method,'GET')
+    return new Response(JSON.stringify(publicReceipt),{headers:{'content-type':'text/plain'}})
+  }
+  const get=handler(fetcher,now)
+  for(const req of [new Request(base,{method:'POST'}),new Request(base+'?query=x'),new Request(base+'/other')]){
+    const r=await get(req)
+    assert.ok([404,405].includes(r.status))
+    assert.equal(r.headers.get('cache-control'),'no-store')
+  }
+  assert.equal(calls,0)
+  const r=await get(new Request(base,{headers:{Cookie:'not-forwarded',Authorization:'not-forwarded'}}))
+  assert.equal(r.status,200)
+  assert.equal(r.headers.get('Vercel-CDN-Cache-Control'),'public, max-age=60, must-revalidate')
+  assert.equal(r.headers.get('cache-control'),'public, max-age=30, must-revalidate')
+  assert.deepEqual(await r.json(),project(publicReceipt,{now:now()}))
+  assert.equal(calls,1)
+  for(const resp of [
+    ()=>new Response('x'.repeat(256*1024+1),{headers:{'content-type':'application/json'}}),
+    ()=>new Response('{}',{headers:{'content-type':'application/json','content-length':'262145'}}),
+    ()=>new Response('invalid',{headers:{'content-type':'application/json'}}),
+    ()=>new Response(JSON.stringify({...publicReceipt,repository:'other/repo'}),{headers:{'content-type':'application/json'}}),
+    ()=>Response.redirect('https://example.invalid/'),
+    ()=>{throw new Error('not available')},
+  ]){
+    const x=await handler(resp,now)(new Request(base))
+    assert.equal(x.status,503)
+    assert.equal(x.headers.get('cache-control'),'no-store')
+    assert.equal(x.headers.get('Vercel-CDN-Cache-Control'),'no-store')
+  }
+  assert.equal(project({...publicReceipt,read_at:'2026-01-01T00:00:59Z'},{now:now(),floor:publicReceipt}),null)
+  assert.equal(project(publicReceipt,{now:now(),floor:publicReceipt}),null)
+  await assert.rejects(readCount(()=>new Promise(()=>{}),base,{signal:AbortSignal.abort()}))
+})
+
+test('diagnostic pages never start public count refresh, with or without a receipt', async () => {
+  const {boot,controller} = await import('./latest-numbers.mjs')
+  const read_at='2026-01-01T00:01:00Z', started_at='2026-01-01T00:00:00Z'
+  const receipt={version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),
+    read_at,started_at,changes:2,verified:1,history:{step:'hour',rows:[[read_at,2,1,null]]},
+    pace:{bucket_seconds:900,rows:[[start,2,1]]}}
+  for(const [path,eligible] of [['/',true],['/numbers',true],['/?look',false],['/?look=',false],
+    ['/?look=1',false],['/?%6cook=1',false],['/?look=0&look=1',false],['/look',false],
+    ['/look?look=1',false],['/docs',false]]) {
+    for(const present of [true,false]){
+      let calls=0, events=0
+      const doc={visibilityState:'visible',querySelector:q=>q==='[data-latest-receipt]'&&present?{textContent:JSON.stringify(receipt)}:null,
+        addEventListener:()=>events++}
+      const win={location:new URL('https://spool.ashlr.ai'+path),addEventListener:()=>events++,setInterval:()=>events++}
+      const fetcher=async()=>{calls++;throw new Error('synthetic refusal')}
+      const expected=eligible&&present
+      assert.equal(Boolean(boot(win,doc,fetcher)),expected,path)
+      await new Promise(queueMicrotask)
+      await new Promise(queueMicrotask)
+      assert.equal(calls,expected?1:0,path)
+      assert.equal(events,expected?4:0,path)
+      const state=controller({doc,location:win.location,fetcher})
+      assert.equal(state.eligible(),expected,path)
+      if(!expected)assert.equal(await state.poll(),false,path)
+    }
+  }
+})

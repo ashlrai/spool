@@ -21,9 +21,13 @@ type Policy = {
   news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
+type StorageReceipt = {
+  freed_bytes?:number; busy?:boolean; scan_failed?:boolean
+  complete?:boolean; observed_at?:number; refused_count?:number
+}
 type Last = {
   at:number; retry:boolean
-  storage?:Record<string,{freed_bytes?:number;busy?:boolean;scan_failed?:boolean}>|null
+  storage?:Record<string,StorageReceipt>|null
   updates:Record<string,{status:string; actions?:{tool:string; status:string}[]}>
 }
 type Check = {as_of:number; pool_sha256:string; machines:Record<string,Inventory>}
@@ -35,10 +39,10 @@ type Report = {
 type Props = {app:App}
 type Data = {report:Report; now:number}
 const names:Record<string,string>={
-  agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok CLI',devin:'Devin CLI',
-  gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Cursor CLI',
+  agy:'Antigravity',claude:'Claude Code',codex:'Codex CLI',grok:'Grok Build TUI',devin:'Devin CLI',
+  gemini:'Gemini CLI',ollama:'Ollama',lms:'LM Studio CLI','cursor-cli':'Grok Build CLI (former Cursor CLI)',
   'claude-desktop':'Claude Desktop','claude-duet':'Claude Duet',chatgpt:'ChatGPT','codex-app':'Codex',
-  'devin-desktop':'Devin Desktop','grok-bot':'Grokbot',chrome:'Google Chrome','lm-studio':'LM Studio',cursor:'Cursor',
+  'devin-desktop':'Devin Desktop','grok-bot':'Grokbot',chrome:'Google Chrome','lm-studio':'LM Studio',cursor:'Grok Build Desktop (former Cursor)',
 }
 const managers:Record<string,string>={
   'homebrew-formula':'Homebrew','homebrew-cask':'Homebrew Cask',npm:'npm',app:'Desktop app',
@@ -142,21 +146,31 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
   </div>
 }
 
+function storageResult(host:string,row:StorageReceipt){
+  const {freed_bytes:freed,busy,scan_failed,complete,observed_at,refused_count}=row
+  const result=(status:string,text:string)=>({host,status,text,observed_at})
+  if(scan_failed)return result('unavailable','Cleaning unavailable')
+  if(busy)return result('held','Another cleaning was at work')
+  const saved=typeof freed==='number'&&freed>=0?(freed?bytes(freed)+' freed':'Nothing freed'):'Freed bytes unknown'
+  const refused=typeof refused_count==='number'&&refused_count>0?'; '+count(refused_count,'root')+' not searched':''
+  if(complete===false)return result('held','Incomplete scan; '+saved+refused)
+  if(refused)return result('held',saved+refused)
+  if(complete!==true||refused_count!==0||typeof freed!=='number'||freed<0)
+    return result('unknown','Scan coverage unknown; '+saved)
+  return result(freed?'updated':'current',saved)
+}
+
 function Receipt({last}:{last:Last}){
   const actions=Object.entries(last.updates).flatMap(([host,row])=>row.status==='unavailable'
     ?[{host,tool:'',status:row.status}]:(row.actions??[]).map(a=>({host,tool:a.tool,status:a.status})))
-  // A receipt of an older version has none of these fields.
-  const storage=Object.entries(last.storage??{}).flatMap(([host,{freed_bytes:freed,busy,scan_failed}])=>
-    scan_failed?[{host,status:'unavailable',text:'Cleaning unavailable'}]:freed==null?[]:
-    busy?[{host,status:'held',text:'Another cleaning was at work'}]:
-    freed?[{host,status:'updated',text:bytes(freed)+' freed'}]:[{host,status:'current',text:'Nothing to clean'}])
+  const storage=Object.entries(last.storage??{}).map(([host,row])=>storageResult(host,row))
   const total=actions.length+storage.length
   if(!total)return null
   const issues=[...actions,...storage].filter(row=>!['observed','updated','current'].includes(row.status)).length
   return <details className="upReceipts">
     <summary><History size={14}/>Last run, {count(total,'result')}{issues>0&&<span className="warn">{issues} to review</span>}<ChevronDown size={14}/></summary>
-    {storage.map(({host,status,text})=><div className="upLine" key={host+'/storage'}>
-      <span className="inlineName"><Host name={host==='local'?null:host}/>Storage</span>
+    {storage.map(({host,status,text,observed_at})=><div className="upLine" key={host+'/storage'}>
+      <span className="inlineName" title={typeof observed_at==='number'?absolute(observed_at):undefined}><Host name={host==='local'?null:host}/>Storage</span>
       <State state={status} text={text}/>
     </div>)}
     {actions.map(({host,tool,status})=><div className="upLine" key={host+'/'+tool}>
@@ -164,6 +178,24 @@ function Receipt({last}:{last:Last}){
       <State state={status}/>
     </div>)}
   </details>
+}
+
+// The queue's receipt is independent of this app's local maintenance request.
+function HoldReceipt({app,report,now}:{app:App;report:Report;now:number}){
+  const s=app.snapshot
+  const matches=!!s&&s.pool_sha256===report.pool_sha256&&Number.isFinite(now)&&Number.isFinite(s.as_of)&&s.as_of<=now
+  const h=matches?s!.queue.hold:undefined
+  const fresh=matches&&!app.readError&&now-s!.as_of<=60
+  const valid=!!h&&h.reason==='update'&&Number.isFinite(h.until)
+  const text=!matches||h&&!valid?'Queue update hold status unavailable.':
+    valid&&h!.until<=now?'Last reported update hold deadline has passed. Current hold status is unknown.':
+    valid&&fresh?'Queue reports an update hold. New work waits.':
+    valid?'Last queue reading reported an update hold. Current hold status is unknown.':
+    fresh?'No update hold in the last queue reading.':'Queue update hold status unavailable.'
+  return <div role="group" aria-label="Queue update hold">
+    <p className="caption">{text}{valid&&<> Reported deadline: {absolute(h!.until)}.</>}</p>
+    {matches&&<p className="caption">Queue read {elapsed(s!.as_of,now)}. This does not establish which maintenance step is running.</p>}
+  </div>
 }
 
 type Administration=Data&{
@@ -184,11 +216,12 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
     {p?<div className="upFacts">
       <div><small>Scope</small><b>{scopeSummary(p)}</b><small>{p.hosts.map(hostName).join(', ')}</small></div>
       <div><small>Frequency</small><b>{interval(p.interval_hours)}</b></div>
-      <div><small>Last run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'Never'}</b></div>
+      <div><small>Last completed run</small><b title={last?absolute(last.at):undefined}>{last?elapsed(last.at,now):'None recorded'}</b></div>
       <div><small>{last?.retry?'Next retry':'Next run'}</small>
         <b title={active&&next?absolute(next):undefined}>{!active?'Off':running?'In progress':next==null?'—':next<=now?'When idle':'In '+until(next,now)}</b>
       </div>
     </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
+    <HoldReceipt app={app} report={report} now={now}/>
     {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
     {active&&<p className="caption">Runs while Spool is open and the factory is idle.</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}

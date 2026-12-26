@@ -106,8 +106,10 @@ fn last_app(dir: &Path) -> Option<Value> {
 /// Only the process running a job holds its lock. An old open call without one
 /// belongs to a Spool that stopped, and nobody is working on it.
 pub(crate) fn alive(dir: &Path) -> bool {
-    fs::File::open(dir.join("lock"))
-        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    let path = dir.join("lock");
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && fs::File::open(path)
+            .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 pub(crate) fn outcome(kind: &str) -> Option<&'static str> {
@@ -141,8 +143,8 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
     Some(words.to_owned())
 }
 
-fn uses(detail: &Value) -> Option<String> {
-    Some(name::noted(detail)?["words"].as_str()?.to_owned())
+fn words(uses: Option<Value>) -> Option<String> {
+    Some(uses?["words"].as_str()?.to_owned())
 }
 
 pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec<Mark>) {
@@ -173,7 +175,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 call.outcome = outcome;
                 call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
-                if let Some(uses) = uses(detail) {
+                if let Some(uses) = words(name::noted(detail)) {
                     call.uses = Some(uses);
                     call.way = name::way(&call.worker, detail);
                 }
@@ -194,8 +196,11 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         match kind {
             "dispatch" => {
                 for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    let used = trace::used(dir, call.event, &call.worker);
+                    call.bill.add_up(used.unwrap_or_default(), None, call.start);
                     call.outcome = "lost";
                     call.end = Some(call.start);
+                    call.why = Some("Spool went on without its answer".into());
                 }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
@@ -211,7 +216,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         },
                         worker: id.into(),
                         role: text("role").unwrap_or_default(),
-                        uses: uses(picked),
+                        uses: words(name::sent(detail, id)),
                         way: name::way(id, picked),
                         step,
                         start: at,
@@ -244,6 +249,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
         if !alive {
             call.outcome = "lost";
             call.end = Some(call.start);
+            call.why = Some("nobody is working on it".into());
         }
     }
     (calls, marks)
@@ -348,18 +354,27 @@ pub(crate) fn scan_dirs<T: Send>(
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> (Vec<T>, usize, bool) {
     let found = record_paths(dirs, since, true);
-    let mut truncated = found.len() > most;
+    let mut truncated = false;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;
     let mut paths = Vec::new();
-    for (_, path, size) in found.into_iter().take(most) {
+    let mut counted = 0;
+    for (_, path, size) in found {
+        // Its size alone refuses it, so it costs no read and no limit.
+        let oversized = size > MAX_BODY;
+        if !oversized {
+            if counted == most {
+                truncated = true;
+                continue;
+            }
+            counted += 1;
+        }
         if size > left {
             truncated = true;
-            unreadable += usize::from(size > MAX_BODY);
+            unreadable += usize::from(oversized);
             continue;
         }
-        // Its size alone refuses it, so it costs no read and no limit.
-        if size > MAX_BODY {
+        if oversized {
             unreadable += 1;
             continue;
         }
@@ -394,7 +409,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             units: record.units,
             calls,
             marks,
-            hands: last_app(dir),
+            hands: if live { last_app(dir) } else { None },
             run: record.id,
         }
     })?;
@@ -476,10 +491,11 @@ pub fn table(report: &Value) -> String {
                     "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]}),
                 );
             } else {
-                let row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
+                let mut row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
                     "outcome":call["outcome"], "took_ms":call["elapsed_ms"],
                     "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]});
                 if let Some(why) = call["why"].as_str() {
+                    row["why"] = json!(why);
                     let agent = call["worker"].as_str().unwrap_or_default();
                     let id = run["run"].as_str().unwrap_or_default();
                     let told = format!("{agent}: {why} (see spool status {id})");
@@ -514,6 +530,19 @@ mod tests {
             "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_call_that_is_open_says_what_it_was_sent_off_with() {
+        let detail = json!({"step":1,"role":"writer","workers":["g","h","i"],
+            "models":{"g":"gemini-4-neon-high","h":"gemini-4-neon-high"},
+            "picked":{"g":{"model":"gemini-4-neon-low"}}});
+        let open = record(json!([{"event":"dispatch","at":5,"detail":detail}])).open_call();
+        let uses = open.unwrap()["uses"].take();
+        // One was picked for this call, one follows its worker, and of one nobody knows.
+        assert_eq!(uses["g"]["words"], "Gemini 4 Neon low");
+        assert_eq!(uses["h"]["words"], "Gemini 4 Neon high");
+        assert_eq!(uses.as_object().unwrap().len(), 2);
     }
 
     #[test]
@@ -681,6 +710,18 @@ mod tests {
         let all = show(true);
         assert_eq!(calls(&all).iter().map(|run| run.1).sum::<usize>(), 27);
         assert!(all.get("older").is_none() && all["runs"][0].get("job").is_some());
+    }
+
+    #[test]
+    fn a_call_that_a_later_one_replaced_keeps_what_it_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let detail = json!({"step":1,"role":"writer","workers":["a"]});
+        let sent = json!({"event":"dispatch","at":10,"detail":detail});
+        let told = trace::path(dir.path(), 0, "a").with_extension("used");
+        fs::create_dir_all(told.parent().unwrap()).unwrap();
+        fs::write(told, r#"[{"input":500000}]"#).unwrap();
+        let (calls, _) = calls(&record(json!([sent, sent])), dir.path(), true);
+        assert_eq!(calls[0].bill.tokens, Some(500_000));
     }
 
     #[test]

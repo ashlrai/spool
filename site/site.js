@@ -45,3 +45,79 @@ for (const box of all('.copy')) {
   // On a phone, an agent is one more app that takes a text.
   if ('send' in box.dataset && navigator.share && navigator.maxTouchPoints) add('Send', () => navigator.share({text: text()}).catch(() => {}))
 }
+
+/* Compose locally. The visitor, not this site, decides whether to send. */
+function enterpriseDraft(team, inquiry) {
+  const body = [team.trim() && `Team: ${team.trim()}`, inquiry.trim()].filter(Boolean).join('\n\n').replace(/\r\n?|\n/g, '\r\n')
+  return `mailto:support@ashlr.ai?subject=${encodeURIComponent('Spool enterprise inquiry')}&body=${encodeURIComponent(body)}`
+}
+const contact = one('#enterprise-form')
+if (contact) {
+  const team = one('#enterprise-team', contact), message = one('#enterprise-message', contact), status = one('#enterprise-status', contact)
+  message.addEventListener('input', () => message.setCustomValidity(''))
+  contact.addEventListener('submit', event => {
+    event.preventDefault()
+    if (!message.value.trim()) {
+      message.setCustomValidity('Please enter a short inquiry.')
+      message.reportValidity()
+      return
+    }
+    try {
+      const draft = document.createElement('a')
+      draft.href = enterpriseDraft(team.value, message.value)
+      draft.click()
+      status.textContent = 'Review the draft in your email app. If it did not open, use the email address above.'
+    } catch {
+      status.textContent = 'The draft could not open. You can email support@ashlr.ai directly.'
+    }
+  })
+  contact.hidden = false
+}
+
+/* A dated illustration only: move the existing vector beads, never change a
+   number. Nothing runs when it's off screen, hidden or motion is unwanted. */
+const factory = one('.factory-illustration')
+if (factory && 'IntersectionObserver' in window) {
+  const loop = one('.factory-track', factory), beads = all('.factory-bead', factory)
+  const pause = one('.factory-pause', factory), motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const length = loop.getTotalLength()
+  let visible = false, away = false, stopped = false, frame = 0, last, phase = 0
+  const allowed = () => visible && !away && !stopped && !motion.matches && !document.hidden
+  function tick(now) {
+    frame = 0
+    if (!allowed()) return
+    if (last !== undefined) phase = (phase + Math.min(now - last, 64) / 12000) % 1
+    last = now
+    for (const bead of beads) {
+      const {x, y} = loop.getPointAtLength(length * ((Number(bead.dataset.phase) + phase) % 1))
+      bead.setAttribute('transform', `translate(${x} ${y})`)
+    }
+    frame = requestAnimationFrame(tick)
+  }
+  function reconcile() {
+    pause.hidden = motion.matches
+    if (allowed()) {
+      if (!frame) frame = requestAnimationFrame(tick)
+    } else {
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+      last = undefined
+    }
+  }
+  const intersection = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting
+    reconcile()
+  }, {threshold: 0})
+  intersection.observe(one('.factory-loop', factory))
+  pause.addEventListener('click', () => {
+    stopped = !stopped
+    pause.textContent = stopped ? 'Resume motion' : 'Pause motion'
+    reconcile()
+  })
+  if (motion.addEventListener) motion.addEventListener('change', reconcile)
+  else motion.addListener(reconcile)
+  document.addEventListener('visibilitychange', reconcile)
+  window.addEventListener('pagehide', () => { away = true; reconcile() })
+  window.addEventListener('pageshow', () => { away = false; reconcile() })
+  reconcile()
+}

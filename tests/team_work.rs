@@ -499,6 +499,27 @@ fn a_damaged_receipt_does_not_starve_a_later_intact_delivery() {
 }
 
 #[test]
+fn completed_turn_restores_never_count_against_the_new_request_allowance() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    let state = f.state();
+    let before = fs::read(&state).unwrap();
+    let pass = f.ok(WORK);
+    assert_eq!(pass["verified"], 2, "{pass}");
+    fs::write(state, before).unwrap();
+    let probes = f.events("probes");
+    let restored = f.ok(&["work", "--agent", "a,b", "--live", "--limit", "1"]);
+    assert_eq!(restored["attempted"], 0, "{restored}");
+    assert_eq!(restored["restored"], 2, "{restored}");
+    assert_eq!(restored["held"], 0, "{restored}");
+    assert_eq!(restored["units"], 0, "{restored}");
+    assert_eq!(f.events("calls"), ["a", "b"]);
+    assert_eq!(f.events("probes"), probes);
+}
+
+#[test]
 fn a_reply_whose_call_broke_off_has_a_second_one_once_its_agent_has_ended() {
     let f = Fixture::new();
     f.init();
@@ -1036,6 +1057,31 @@ fn a_byte_order_mark_before_piped_json_does_not_lose_the_handoff() {
 }
 
 #[test]
+fn a_reused_message_id_names_the_read_command_and_next_step() {
+    let f = Fixture::new();
+    f.init();
+    f.send("note", "operator", "a", None);
+    let before = f.ok(&["status"]);
+    let args = ["send", "--id", "note", "--from", "operator", "--to", "a"];
+    let out = f
+        .child(&args, Some(json!({"text":"PRIVATE_REQUEST_changed"})))
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains("message ID already used with different fields"),
+        "{message}"
+    );
+    assert!(
+        message.contains("spool team read --kind message --id note"),
+        "{message}"
+    );
+    assert!(message.contains("choose a different ID"), "{message}");
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
 fn a_message_cannot_hide_its_reading_order_from_the_operator() {
     let f = Fixture::new();
     f.init();
@@ -1218,6 +1264,27 @@ fn project_import_refuses_linked_instruction_files() {
     fs::create_dir(f.path("docs")).unwrap();
     f.write("secret.md", "Do not share this.\n");
     std::os::unix::fs::symlink(f.path("secret.md"), f.path("docs/AGENTS.md")).unwrap();
+    let before = f.ok(&["status"]);
+    let out = f
+        .child(&["project", "docs"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains("plain project instruction files"),
+        "{message}"
+    );
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
+fn project_import_refuses_instruction_files_that_are_not_plain_files() {
+    let f = Fixture::new();
+    f.init();
+    let docs = f.path("docs");
+    fs::create_dir(&docs).unwrap();
+    fs::create_dir(docs.join("AGENTS.md")).unwrap();
     let before = f.ok(&["status"]);
     let out = f
         .child(&["project", "docs"], None)
@@ -1506,6 +1573,28 @@ fn a_missing_mailbox_keeps_inflight_results_and_names_the_rest() {
 }
 
 #[test]
+fn a_full_mailbox_names_the_requests_it_cannot_answer() {
+    let f = Fixture::new();
+    f.init();
+    f.send("last", "operator", "a", None);
+    let path = f.state();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for n in 0..2047 {
+        state["messages"][format!("fill{n:04}")] = json!({"from":"operator","to":"b","at":1,
+            "acknowledged_at":null,"reply_to":null,"text":"PRIVATE_REQUEST_fill"});
+    }
+    fs::write(path, state.to_string()).unwrap();
+    let report = f.ok(&["work", "--agent", "a", "--live"]);
+    assert_eq!(report["eligible"], 1);
+    assert_eq!(report["attempted"], 0);
+    assert_eq!(report["held"], 1);
+    assert_eq!(report["deferred"], 0);
+    assert_eq!(report["units"], 0);
+    assert_eq!(report["results"][0]["reason"], "mailbox_full");
+    assert!(f.events("calls").is_empty());
+}
+
+#[test]
 fn stale_team_revision_reports_current_revision_and_status_command() {
     let f = Fixture::new();
     f.init();
@@ -1584,4 +1673,147 @@ fn stale_import_expectation_tells_operator_to_rerun_without_expect() {
     let message = String::from_utf8_lossy(&out.stderr).into_owned();
     Fixture::result(out, false);
     assert!(message.contains("without --expect"), "{message}");
+}
+
+#[test]
+fn stale_forget_expectation_reports_current_digest_and_read_command() {
+    let f = Fixture::new();
+    f.init();
+    let saved = f
+        .child(
+            &["remember", "--agent", "operator", "--id", "note"],
+            Some(json!({"text": "Run the tests."})),
+        )
+        .wait_with_output()
+        .unwrap();
+    Fixture::result(saved, true);
+    let current = f.ok(&["read", "--kind", "memory", "--id", "note"])["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = f
+        .child(&["forget", "--id", "note", "--expect", "stale"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains(&current), "{message}");
+    assert!(
+        message.contains("spool team read --kind memory --id note"),
+        "{message}"
+    );
+    f.ok(&["forget", "--id", "note", "--expect", &current]);
+}
+
+#[test]
+fn stale_remember_expectation_rejects_unchanged_text_and_reports_current_digest() {
+    let f = Fixture::new();
+    f.init();
+    let save = |args: &[&str], text: &str| {
+        f.child(args, Some(json!({"text": text})))
+            .wait_with_output()
+            .unwrap()
+    };
+    Fixture::result(
+        save(
+            &["remember", "--agent", "operator", "--id", "note"],
+            "Run the tests.",
+        ),
+        true,
+    );
+    let current = f.ok(&["read", "--kind", "memory", "--id", "note"])["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = f.ok(&["status"]);
+    for text in ["Run the tests.", "Keep changes small."] {
+        let out = save(
+            &[
+                "remember", "--agent", "operator", "--id", "note", "--expect", "stale",
+            ],
+            text,
+        );
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains(&current), "{message}");
+        assert!(
+            message.contains("spool team read --kind memory --id note"),
+            "{message}"
+        );
+    }
+    assert_eq!(f.ok(&["status"]), before);
+    Fixture::result(
+        save(
+            &["remember", "--agent", "operator", "--id", "note"],
+            "Run the tests.",
+        ),
+        true,
+    );
+    assert_eq!(f.ok(&["status"]), before);
+    Fixture::result(
+        save(
+            &[
+                "remember", "--agent", "operator", "--id", "note", "--expect", &current,
+            ],
+            "Keep changes small.",
+        ),
+        true,
+    );
+    assert_eq!(
+        f.ok(&["read", "--kind", "memory", "--id", "note"])["text"],
+        "Keep changes small."
+    );
+}
+
+#[test]
+fn a_command_before_team_setup_names_the_init_command() {
+    let f = Fixture::new();
+    f.write("pool.json", &f.pool.to_string());
+    let out = f
+        .child(&["inbox", "--agent", "a"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("initialize the team first"), "{message}");
+    assert!(message.contains("spool team init"), "{message}");
+}
+
+#[test]
+fn an_import_cannot_create_a_member_in_the_observed_grok_bot_namespace() {
+    let f = Fixture::new();
+    f.init();
+    f.write(
+        "import.json",
+        &json!({"version":1,"agents":[{"id":"gb-0123456789abcdef0123456789abcdef","role":"agent","provider":"custom","channel":"external"}]}).to_string(),
+    );
+    let before = f.ok(&["status"]);
+    let out = f
+        .child(&["import", "import.json"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(message.contains("Grok Bot"), "{message}");
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
+fn one_ack_command_can_settle_a_full_inbox_page() {
+    let f = Fixture::new();
+    f.init();
+    let ids = (0..16).map(|n| format!("note{n:02}")).collect::<Vec<_>>();
+    for id in &ids {
+        f.send(id, "operator", "a", None);
+    }
+    let all = ids.join(",");
+    f.ok(&["ack", "--agent", "a", "--id", all.as_str()]);
+    let status = f.ok(&["status"]);
+    let messages = status["messages"].as_array().unwrap();
+    let settled = messages
+        .iter()
+        .filter(|row| row["acknowledged_at"].is_u64())
+        .count();
+    assert_eq!(settled, ids.len(), "{status}");
+    assert_eq!(f.ok(WORK)["eligible"], 0);
 }

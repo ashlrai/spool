@@ -20,6 +20,7 @@ pub(crate) use receipt::open_receipt;
 
 use crate::{
     activity::{self, Spent},
+    models::name,
     patch, show,
     spec::*,
     store::*,
@@ -84,6 +85,13 @@ pub enum Command {
     Again,
     /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
+    /// Put a job that waits before all others.
+    First {
+        id: String,
+        /// Put it back where it was in line.
+        #[arg(long)]
+        back: bool,
+    },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
     /// Put a held job back in line after you fixed what held it.
@@ -206,12 +214,18 @@ pub(crate) struct Entry {
     plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
+    /// When somebody put it first in line, after it had come. The last one wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<u64>,
     pub(crate) submitted_ns: u64,
     pub(crate) updated_at: u64,
     pub(crate) status: Status,
     pub(crate) units: u64,
     pub(crate) action: Option<String>,
     pub(crate) writer: Option<String>,
+    /// What its writer worked with. The same worker can have another model by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<name::Use>,
     pub(crate) handoffs: u64,
     binding: Option<String>,
     pub(crate) reason: Option<String>,
@@ -241,6 +255,7 @@ impl Entry {
     fn update_route(&mut self, rec: &Record) {
         let (writer, handoffs) = rec.route();
         self.writer = writer.map(str::to_owned);
+        self.used = writer.and_then(|id| rec.worked_with(id));
         self.handoffs = handoffs;
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
@@ -260,14 +275,38 @@ impl Entry {
         self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
     }
 
+    /// Whether nobody put it before others. A judge has a priority, as has what a person
+    /// puts first.
+    fn ordinary(&self) -> bool {
+        self.priority == 0 && self.first.is_none()
+    }
+
     /// Whether something can still become of it.
     fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
     }
 
+    /// Its calls broke off, and it waits until an agent answers again.
+    fn lost_calls(&self) -> bool {
+        self.status == Status::Held && self.reason.as_deref() == Some("lost_calls")
+    }
+
     /// Its receipt alone says how it ended.
     fn closed(&self) -> bool {
         self.status.finished() && self.status != Status::Abandoned
+    }
+
+    /// A person cancels a job or gives it up, so that is no work of a factory.
+    fn worked(&self) -> bool {
+        matches!(
+            self.status,
+            Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered
+        )
+    }
+
+    /// Whether somebody may have to look at it for a week after it ended.
+    fn asks_after_its_end(&self) -> bool {
+        self.status == Status::Failed || self.identity.revises.is_some()
     }
 
     /// The run and the ledger can know more than the receipt of such a job. Any
@@ -295,6 +334,37 @@ pub(crate) struct Queue<'a> {
     checking: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
+    // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
+    // all of them each time that it has a place free.
+    open: std::sync::Mutex<Map<(Stamp, Entry)>>,
+}
+
+/// What tells a file from every one that was there before it. A save makes a new file.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp([i64; 6]);
+
+impl Stamp {
+    /// None right after a save. Some disks count in steps of two seconds, and the next file
+    /// can get the number of the one before it.
+    #[cfg(unix)]
+    fn of(meta: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let age = meta.modified().ok()?.elapsed().ok()?;
+        if age < Duration::from_secs(2) {
+            return None;
+        }
+        let changed = [meta.ctime(), meta.ctime_nsec()];
+        let saved = [meta.mtime(), meta.mtime_nsec()];
+        let which = [meta.ino() as i64, meta.size() as i64];
+        Some(Self([
+            which[0], which[1], saved[0], saved[1], changed[0], changed[1],
+        ]))
+    }
+
+    #[cfg(not(unix))]
+    fn of(_: &fs::Metadata) -> Option<Self> {
+        None
+    }
 }
 
 impl<'a> Queue<'a> {
@@ -305,6 +375,7 @@ impl<'a> Queue<'a> {
             reviewing: Default::default(),
             checking: Default::default(),
             closed: Default::default(),
+            open: Default::default(),
         }
     }
 
@@ -362,10 +433,22 @@ impl Snapshot {
         Self::frozen(mission, parent, pool)
     }
 
-    fn frozen(mut mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
+    fn frozen(mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
+        Self::with_history(mission, parent, pool, None)
+    }
+
+    fn with_history(
+        mut mission: Mission,
+        parent: &Path,
+        pool: &Pool,
+        history: Option<(&str, &str)>,
+    ) -> Result<Self> {
         let root = parent.join(&mission.root).canonicalize()?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
+        if let Some((history, hint)) = history {
+            improve::fit_history(&mut mission, &files, pool, history, hint)?;
+        }
         let verifier = mission.verifier(parent)?;
         let definition_sha256 = hash(&(&mission, &verifier))?;
         // Preserve the verifier command as exact argv. Bind the declared
@@ -459,14 +542,26 @@ impl Queue<'_> {
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
-    /// A new shift can clear the flag while the one before still looks.
-    fn stop_says(&self, what: &str) -> Result<bool> {
+    /// Read one snapshot: another shift can publish or clear the flag.
+    fn stop_request(&self) -> Result<Option<Value>> {
+        self.read_stop(read)
+    }
+    fn read_stop(&self, read: impl FnOnce(&Path) -> Result<Value>) -> Result<Option<Value>> {
         let path = self.dir.join("stop");
-        match read::<Value>(&path) {
-            Ok(stop) => Ok(stop[what] == true),
-            Err(_) if !path.try_exists()? => Ok(false),
+        match read(&path) {
+            Ok(stop) => Ok(Some(stop)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
+    }
+    fn stop_says(&self, what: &str) -> Result<bool> {
+        Ok(self.stop_request()?.is_some_and(|stop| stop[what] == true))
     }
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
@@ -535,15 +630,27 @@ impl Queue<'_> {
             }
             found => found?,
         };
-        ensure!(
-            dir.is_dir() && receipt.symlink_metadata()?.is_file(),
-            "invalid queue receipt"
-        );
-        let mut e: Entry = read(&receipt)?;
-        ensure!(
-            e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
-            "invalid submission"
-        );
+        let meta = receipt.symlink_metadata()?;
+        ensure!(dir.is_dir() && meta.is_file(), "invalid queue receipt");
+        let stamp = Stamp::of(&meta);
+        let open = || self.open.lock().expect("open jobs");
+        let known = open().get(id).filter(|(s, _)| Some(*s) == stamp).cloned();
+        let mut e = match known {
+            Some((_, e)) => e,
+            None => {
+                let e: Entry = read(&receipt)?;
+                ensure!(
+                    e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
+                    "invalid submission"
+                );
+                // If it was saved between the look and the read, its stamp fits no file.
+                match stamp.filter(|_| e.open()) {
+                    Some(stamp) => open().insert(id.into(), (stamp, e.clone())),
+                    None => open().remove(id),
+                };
+                e
+            }
+        };
         // A crash can leave the receipt at running. Settlement updates only
         // the bound run and ledger. Recover both the final route and debits
         // here so a settled claim cannot block discovery or be resumed.
@@ -606,7 +713,10 @@ impl Queue<'_> {
 
     fn order(entries: &mut [Entry]) {
         // Entries are large, so sort their keys and move each entry once.
-        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
+        entries.sort_by_cached_key(|e| {
+            let first = e.first.filter(|_| e.open());
+            (Reverse((first, e.priority)), e.submitted_ns, e.id.clone())
+        });
     }
 
     fn active_dir(&self) -> PathBuf {
@@ -762,9 +872,22 @@ impl Queue<'_> {
         if !active && e.why.as_deref() == Some(work::BUSY) {
             view.as_object_mut().map(|row| row.remove("why"));
         }
+        view.as_object_mut().map(|row| row.remove("used"));
+        let tell = |view: &mut Value, used: Option<name::Use>| {
+            if let Some(words) = used.and_then(|used| name::in_words(&used)) {
+                view["uses"] = words;
+            }
+        };
+        tell(&mut view, e.used.clone());
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
+        if e.lost_calls()
+            && let Some(at) = self.record(e).and_then(|rec| rec.again_at())
+            && at > now()
+        {
+            view["until"] = json!(at);
+        }
         if !e.in_hand(ledger) {
             return Ok(view);
         }
@@ -774,6 +897,7 @@ impl Queue<'_> {
             view["writer"] = json!(writer);
             view["handoffs"] = json!(handoffs);
             view["units"] = json!(rec.units);
+            tell(&mut view, writer.and_then(|id| rec.worked_with(id)));
         }
         if let Some(call) = call {
             view["units"] = json!(call.total_units);
@@ -873,7 +997,8 @@ impl Queue<'_> {
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
         let mut known = existing.identity.clone();
-        if !existing.pinned() {
+        // The name of a find holds the pool it was found with.
+        if !existing.pinned() || existing.grant_sha256.is_some() {
             known.pool_sha256.clone_from(&identity.pool_sha256);
         }
         ensure!(
@@ -983,9 +1108,17 @@ impl Queue<'_> {
             .saturating_mul(3)
             .max(proof_ms)
             .min(3_600_000);
+        // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
+        // On the original files, prove always returns this hint before the first call.
+        let hint = if tests.is_empty() {
+            "not-shorter"
+        } else {
+            "no-new-test"
+        };
+        let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
         let parent = path.parent().context("missing parent")?;
-        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        let mut snapshot = Snapshot::with_history(mission, parent, pool, history)?;
         snapshot.identity.trial = project.and_then(|(_, lot, _)| lot);
         self.publish(id.into(), 0, snapshot)
     }
@@ -1172,6 +1305,7 @@ impl Queue<'_> {
             grant_sha256: grant.map(hash).transpose()?,
             plan,
             priority,
+            first: None,
             run,
             submitted_ns: SystemTime::now()
                 .duration_since(UNIX_EPOCH)?
@@ -1182,6 +1316,7 @@ impl Queue<'_> {
             units: 0,
             action: None,
             writer: None,
+            used: None,
             handoffs: 0,
             binding: None,
             reason: None,
@@ -1258,9 +1393,36 @@ impl Queue<'_> {
         // Whoever wanted to drop it earlier has changed their mind.
         let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
+        if e.lost_calls() {
+            let dir = run_dir(self.state, &e.run)?;
+            let _lock = lock(&dir.join("lock"))?;
+            let mut rec = self.record(&e).context("run changed")?;
+            rec.event(&dir, RETRY, json!({}))?;
+        }
         e.set(Status::Queued, None);
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
+        self.save_receipt(&old, &e)?;
+        Ok(serde_json::to_value(e)?)
+    }
+
+    /// Put a job before all others that wait, or back where it was.
+    fn put_first(&self, id: &str, back: bool) -> Result<Value> {
+        let _lock = self.edit()?;
+        let old = self.get(id)?;
+        ensure!(
+            old.resumable() && !matches!(old.status, Status::Running | Status::Uncertain),
+            "only a job that waits has a place in line. A held one gets it back with spool \
+             queue retry"
+        );
+        let mut e = old.clone();
+        if back {
+            ensure!(e.first.is_some(), "nobody put it first");
+            e.first = None;
+        } else {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            e.first = Some(since.as_nanos().try_into()?);
+        }
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
@@ -1393,10 +1555,15 @@ fn brief(report: &mut Value, omitted: usize) {
         );
         // What it waits for, in one line. A reason says more than who got it.
         if !finished(job)
-            && job["reason"].is_null()
             && let Some(why) = job["why"].as_str()
         {
-            row["why"] = json!(improve::line(why, show::CELL - 1));
+            if job["reason"].is_null() {
+                row["why"] = json!(improve::line(why, show::CELL - 1));
+            } else if job["reason"] == "no_eligible_route"
+                && let Some(size) = crate::engine::compact_input_size(why)
+            {
+                row["why"] = json!(size);
+            }
         }
         *job = row;
     }
@@ -1468,24 +1635,47 @@ pub(crate) fn activity(
     since: Option<u64>,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let (entries, unreadable) = q.entries_at(Some(ledger))?;
+    let known = match q.known(ledger, since) {
+        Some(known) => known,
+        None => {
+            let (entries, unreadable) = q.entries_at(Some(ledger))?;
+            counts::Known::all(entries, unreadable)
+        }
+    };
+    let (entries, unreadable) = (known.entries, known.unreadable);
     let active = q.consumer_active()?;
     let mut counts = Map::<usize>::new();
     let mut units = 0_u64;
     let mut other_pending = 0;
     let mut last_verified = None;
-    let mut last_finished = None;
+    let mut last_finished = known.last_finished;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
     let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
-    let (from, older) = latest(ended.collect(), LISTED);
+    let ended: Vec<_> = ended.collect();
+    let not_read: usize = known.rest.values().flat_map(|s| s.statuses.values()).sum();
+    let too_many = (ended.len() + not_read).saturating_sub(LISTED);
+    let (from, mut older) = latest(ended, LISTED);
+    if not_read > 0 {
+        // All that are not read ended before `since`.
+        older = too_many;
+    }
+    for (pool, sums) in &known.rest {
+        for (status, n) in sums.statuses.iter().filter(|(_, n)| **n > 0) {
+            *all_counts.entry(status.clone()).or_default() += n;
+            if pool == pool_hash {
+                *counts.entry(status.clone()).or_default() += n;
+            }
+        }
+        if pool == pool_hash {
+            units += sums.units;
+            last_verified = sums.last_verified;
+        }
+    }
     let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
     let lately = now().saturating_sub(crate::inbox::WEEK);
-    let asks = |e: &Entry| {
-        let ended = e.status == Status::Failed || e.identity.revises.is_some();
-        e.open() || ended && e.updated_at > lately
-    };
+    let asks = |e: &Entry| e.open() || e.asks_after_its_end() && e.updated_at > lately;
     let mut asking = vec![];
     let rows = spread(&entries, |e| {
         if listed(e) || asks(e) || e.in_hand(ledger) {
@@ -1496,10 +1686,7 @@ pub(crate) fn activity(
     });
     for (e, row) in entries.iter().zip(rows) {
         let row = row?;
-        // A person cancels a job or gives it up, so that is no work of a factory.
-        if let Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered =
-            e.status
-        {
+        if e.worked() {
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
@@ -1636,9 +1823,14 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if view["status"] == "failed" {
+                // Only its log says what went wrong.
+                view["more"] = json!(format!("spool trace q-{id}"));
+            }
             Ok(view)
         }
         Command::Cancel { id } => queue.control(&id, false),
+        Command::First { id, back } => queue.put_first(&id, back),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
         Command::Retry { id } => queue.control(&id, true),
         Command::Note { id, text } => queue.add_note(&id, &text.map_or_else(notes::stdin, Ok)?),
@@ -1714,7 +1906,40 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::latest;
+    use super::{Queue, latest, read, save};
+    use serde_json::json;
+
+    #[test]
+    fn a_handback_published_after_a_missed_stop_read_is_seen_on_the_next_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(dir.path());
+        std::fs::create_dir_all(&q.dir).unwrap();
+        let handback = json!({"checkpoint":true,"handback":true});
+        let missed = q.read_stop(|path| {
+            let missed = read(path);
+            assert!(missed.is_err());
+            save(path, &handback).unwrap();
+            missed
+        });
+        assert!(missed.unwrap().is_none());
+        assert_eq!(q.stop_request().unwrap(), Some(handback));
+    }
+
+    #[test]
+    fn compact_status_keeps_reason_and_only_safe_input_size_detail() {
+        let note = "Input too large on every considered route: writer minimum request 201 bytes, largest rejected limit 200 bytes. Split into smaller jobs with the same checks.";
+        let mut report = serde_json::json!({"jobs":[
+            {"id":"oversized","status":"blocked","reason":"no_eligible_route",
+             "why":format!("Nobody can take this job now.\n{note}\n  private-worker")},
+            {"id":"other","status":"blocked","reason":"no_eligible_route",
+             "why":"Nobody can take this job now.\n  private-worker: quota exhausted"}
+        ]});
+        super::brief(&mut report, 0);
+        assert_eq!(report["jobs"][0]["reason"], "no_eligible_route");
+        assert_eq!(report["jobs"][0]["why"], note);
+        assert!(report["jobs"][1]["why"].is_null());
+        assert!(!report.to_string().contains("private-worker"));
+    }
 
     #[test]
     fn a_report_lists_the_latest_of_what_ended_and_counts_the_rest() {

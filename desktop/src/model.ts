@@ -190,6 +190,43 @@ const answers:Record<string,string>={
   no_new_change:'The last answer was the earlier change again, or none.',
   earlier_patch_did_not_fit:'The last agent had no room for the earlier change and got only your comment.',
 }
+export const sizeHeading='Input too large on every considered route',splitAdvice='Split into smaller jobs with the same checks.'
+type InputSize={role:string;bytes:number;limit:number}
+/** Match the fixed note in engine::compact_input_size, alone or on line two of the full receipt.
+ * The lines after it can contain private worker details. Never copy them to the page. */
+export function inputSizes(j:Job):InputSize[]|undefined{
+  if(j.status!=='blocked'||j.reason!=='no_eligible_route'||j.cancels||j.away||typeof j.why!=='string')return
+  const [first,second]=j.why.split(/\r?\n/,2)
+  const line=first==='Nobody can take this job now.'?second:j.why
+  const start=sizeHeading+': ',end='. '+splitAdvice
+  if(!line?.startsWith(start)||!line.endsWith(end))return
+  const sizes:InputSize[]=[]
+  for(const part of line.slice(start.length,-end.length).split('; ',3)){
+    const match=/^(reader|writer) minimum request ([1-9]\d*) bytes, largest rejected limit ([1-9]\d*) bytes$/.exec(part)
+    if(!match)return
+    const role=match[1],bytes=Number(match[2]),limit=Number(match[3])
+    if(!Number.isSafeInteger(bytes)||!Number.isSafeInteger(limit)||bytes<=limit||sizes.some(s=>s.role===role))return
+    sizes.push({role,bytes,limit})
+  }
+  return sizes
+}
+/** A rejection from an earlier check is never a reason to choose an agent. */
+export function assignmentWhy(s:Snapshot,j:Job){
+  const why=j.why
+  return typeof why==='string'&&j.reason!=='no_eligible_route'&&!why.startsWith('Nobody can take this job now.')&&!why.startsWith(sizeHeading)?named(why,s):''
+}
+/** One job's measurements, as recorded at the last route check. */
+function routeSays(j:Job){
+  const sizes=inputSizes(j)
+  if(!sizes)return 'No route qualified for this job. The specific reason is unknown.'
+  return [sizeHeading+'.',...sizes.map(({role,bytes,limit})=>pretty(role)+' minimum request '+formatNum(bytes)+
+    ' bytes, largest rejected limit '+formatNum(limit)+' bytes.'),splitAdvice].join(' ')
+}
+/** A queue read can be up to thirty seconds apart from the next one. */
+export function staleQueue(s:Snapshot,error:string){
+  const now=Math.floor(Date.now()/1000)
+  return !!error||!Number.isSafeInteger(s.as_of)||s.as_of<=0||s.as_of>now||now-s.as_of>=30
+}
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
   if(j.away)return j.away.status
@@ -198,14 +235,15 @@ export function jobSays(s:Snapshot,j:Job){
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
-    case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
+    case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':assignmentWhy(s,j)||'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
       :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
-      :'No agent may or can take it now. Resources says what each one waits for.'
+      :j.reason==='no_eligible_route'?routeSays(j):'This job was blocked. The reason is unknown.'
     case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
       :j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
+      :j.reason==='lost_calls'?'The calls to its agents broke off. It goes on when an agent answers again'+(on&&!paused&&(j.until??0)>s.as_of?', or in '+until(j.until!,s.as_of)+'.':'.')
       :'The check itself broke. Repair it, then try again.'
     case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
       on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
@@ -219,25 +257,37 @@ export function jobSays(s:Snapshot,j:Job){
   return ''
 }
 /** Why jobs wait, as it follows "3 wait". For the one agent they wait for it also says when that should have the first one done. */
-export type Wait={says:string;worker?:string;first?:{seconds:number;text:string};jobs:Job[]}
+export type Wait={says:string;worker?:string;first?:{seconds:number;text:string};jobs:Job[];route?:boolean;sizes?:InputSize[]}
 function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
+  if(j.cancels)return {says:'for cancellation'}
   switch(j.status){
     case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
-    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':'for an agent that may do this work'}
+    case 'blocked':{
+      if(j.reason==='no_eligible_route'){
+        if(j.pool_sha256!==s.pool_sha256)return {says:'for a route check in this pool',route:true}
+        const sizes=inputSizes(j)
+        return {says:sizes?'because the input is too large':'because no route qualified',route:true,sizes}
+      }
+      return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':
+        j.reason==='no_agent_allowed'?'for an agent that may do this work':'for an unknown reason'}
+    }
     case 'uncertain':return {says:'since a call broke off'}
     case 'interrupted':return {says:'since the queue stopped in the middle'}
   }
   if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
-  const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(j.why??'')??[], worker=s.actions[id]?.writer??id
-  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for an agent with room':'in line'}
+  const why=typeof j.why==='string'?j.why:''
+  const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(why)??[], worker=s.actions[id]?.writer??id
+  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:why.startsWith('Everyone')?'for an agent with room':'in line'}
 }
 /** The jobs that go on by themselves, by what they wait for: the most first, and among each the next one first. */
 export function waiting(s:Snapshot,jobs:Job[]):Wait[]{
   const all=new Map<string,Wait>()
   for(const j of jobs.filter(j=>waits.includes(j.status)&&!toReview(s,j)).sort((a,b)=>b.priority-a.priority||a.submitted_ns-b.submitted_ns)){
-    const why=waitsFor(s,j),wait=all.get(why.says)??{...why,jobs:[]}
+    const why=waitsFor(s,j),wait=all.get(why.says)
+    if(!wait){all.set(why.says,{...why,jobs:[j]});continue}
     if(why.first&&why.first.seconds<wait.first!.seconds)wait.first=why.first
-    wait.jobs.push(j);all.set(wait.says,wait)
+    if(why.sizes)wait.sizes!.push(...why.sizes)
+    wait.jobs.push(j)
   }
   return [...all.values()].sort((a,b)=>b.jobs.length-a.jobs.length)
 }

@@ -77,12 +77,12 @@ function Tabs({app,state}:{app:App;state:LayoutState}){
 }
 function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
-  const active=app.working||!!s&&running(s)
+  const active=app.working||!!s&&running(s),unavailable=!!app.readError
   return <header className="topbar">
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} keys="B" run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
-    {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
-      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</span>}
+    {s&&<span className="systemState" title={(unavailable?'Last successful ledger read ':'Ledger checked ')+elapsed(s.as_of,app.now)}>
+      <Dot tone={unavailable?'warn':failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{unavailable?'Ledger read unavailable, last read '+elapsed(s.as_of,app.now):<>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</>}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
@@ -171,7 +171,7 @@ function Desktop(){
   const focusOrb=()=>document.getElementById('leader-orb')?.focus()
   const hideLeader=()=>{
     if(orb){flushSync(()=>app.setPanel(false));focusOrb()}
-    else{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
+    else{flushSync(()=>app.setPanel(false));document.querySelector<HTMLButtonElement>('.topbar button[aria-label="Show leader"]')?.focus()}
   }
   const dockLeader=()=>{
     flushSync(()=>{
@@ -230,7 +230,7 @@ function Desktop(){
           <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/>}
-        {(app.panel||orb)&&<Leader key={app.session.token} app={app} state={state} close={hideLeader} dock={dockLeader}/>}
+        <Leader key={app.session.file} app={app} state={state} close={hideLeader} dock={dockLeader}/>
         {orb&&!app.panel&&<LeaderOrb state={state} open={showLeader}/>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}

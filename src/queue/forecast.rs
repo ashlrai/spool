@@ -43,6 +43,33 @@ struct Detail {
     passed: Option<bool>,
 }
 
+fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
+    if root.is_symlink() {
+        return false;
+    }
+    let Ok(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for part in rest.components() {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return false;
+        }
+        current.push(part.as_os_str());
+        if current.is_symlink() {
+            return false;
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&current) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let shared = std::os::unix::fs::MetadataExt::nlink(&meta) > 1;
+    #[cfg(not(unix))]
+    let shared = false;
+    meta.file_type().is_file() && !shared
+}
+
 impl Timing {
     fn comparable(&self, engine: &Engine<'_>) -> bool {
         // Only a plan states its permissions. A lost plan is damage, not a mismatch.
@@ -51,7 +78,12 @@ impl Timing {
             && first.is_none_or(|e| e.detail.all_in.unwrap_or(false) == engine.permissions.all_in)
     }
 
-    fn duration(&self, entry: &Entry, engine: &Engine<'_>) -> Option<u64> {
+    fn times(&self, entry: &Entry, engine: &Engine<'_>, checked: bool) -> Option<(u64, u64)> {
+        let expected = match entry.status {
+            Status::Verified => "verified",
+            Status::Failed => "failed",
+            _ => return None,
+        };
         let first = self.events.first()?;
         let last = self.events.last()?;
         let verified = entry.status == Status::Verified;
@@ -62,10 +94,9 @@ impl Timing {
             || &self.action != entry.action.as_ref()?
             || self.units != entry.units
             || !self.comparable(engine)
-            || self.status != if verified { "verified" } else { "failed" }
+            || self.status != expected
             || first.event != "plan"
-            || last.event != "check"
-            || last.detail.passed != Some(verified)
+            || (checked && (last.event != "check" || last.detail.passed != Some(verified)))
             // A run cannot start before its job was submitted.
             || entry.submitted_ns / 1_000_000_000 > first.at as _
             || last.at > entry.updated_at
@@ -74,13 +105,23 @@ impl Timing {
                 .iter()
                 .enumerate()
                 .any(|(n, e)| e.seq != n || e.run != self.id)
-            || self.events.windows(2).any(|pair| pair[0].at > pair[1].at)
+            || !self.events.is_sorted_by_key(|e| e.at)
         {
             return None;
         }
+        Some((first.at, last.at))
+    }
+
+    fn ended_before_check(&self, entry: &Entry, engine: &Engine<'_>) -> bool {
+        !self.events.iter().any(|e| e.event == "check")
+            && self.times(entry, engine, false).is_some()
+    }
+
+    fn duration(&self, entry: &Entry, engine: &Engine<'_>) -> Option<u64> {
+        let (first, last) = self.times(entry, engine, true)?;
         // Timestamps have one-second precision. Round up, including for
         // completions that land in the same second as the initial plan.
-        (last.at - first.at).checked_add(1)
+        (last - first).checked_add(1)
     }
 }
 
@@ -141,15 +182,22 @@ pub(crate) fn forecast(
         // older failure once its input is counted, nor any repeat from another
         // family. Do not read their files.
         let input = &e.identity.input_sha256;
-        let seen = group.inputs.get(input);
         let family_match = families.get(input.as_str()).copied();
         if family_match == Some(false)
-            || seen.is_some_and(|timed| *timed || e.status != Status::Verified)
+            || group
+                .inputs
+                .get(input)
+                .is_some_and(|timed| *timed || e.status != Status::Verified)
         {
             continue;
         }
         if family_match.is_none() {
-            let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
+            let mission = queue.path(&e.id).join("mission.json");
+            if !inside(queue.state, &mission) {
+                damaged.push(e.id.as_str());
+                continue;
+            }
+            let Ok(family) = read::<Family>(&mission) else {
                 damaged.push(e.id.as_str());
                 continue;
             };
@@ -163,17 +211,24 @@ pub(crate) fn forecast(
             continue;
         }
         let path = run_dir(queue.state, &e.run)?.join("record.json");
+        if !inside(queue.state, &path) {
+            damaged.push(e.id.as_str());
+            continue;
+        }
         let Ok(record) = read::<Timing>(&path) else {
             damaged.push(e.id.as_str());
             continue;
         };
         let Some(seconds) = record.duration(e, engine) else {
-            // A checked run under these permissions should have usable times.
-            // Report a contradictory record instead of hiding the lost sample.
-            // A failed run may also end before its check, which is not damage.
-            let checked =
-                e.status == Status::Verified || record.events.iter().any(|l| l.event == "check");
-            if checked && record.comparable(engine) {
+            // A failed run may end before its check, which is not damage.
+            // Any other contradictory run under these permissions is damage
+            // and must be reported instead of hiding the lost sample.
+            if e.status == Status::Failed && record.ended_before_check(e, engine) {
+                group.inputs.entry(record.input_sha256).or_default();
+            } else if (e.status != Status::Unanswered
+                || record.events.iter().any(|l| l.event == "check"))
+                && record.comparable(engine)
+            {
                 damaged.push(e.id.as_str());
             }
             continue;
@@ -198,9 +253,14 @@ pub(crate) fn forecast(
     if !damaged.is_empty() || !unreadable.is_empty() {
         let mut next = String::new();
         if !damaged.is_empty() {
+            // A few names are enough to start on. `unreadable` counts them all.
+            let more = damaged.len().saturating_sub(3);
+            let mut named = damaged[..damaged.len() - more].join(", ");
+            if more > 0 {
+                named.push_str(&format!(" and {more} more"));
+            }
             next.push_str(&format!(
-                "No usable times for saved jobs: {}. Inspect each with spool queue status ID. ",
-                damaged.join(", ")
+                "No usable times for saved jobs: {named}. Inspect each with spool queue status ID. "
             ));
         }
         if !unreadable.is_empty() {

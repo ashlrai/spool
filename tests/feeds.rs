@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -120,6 +120,158 @@ exit 1
 }
 
 #[test]
+fn standby_review_discovery_uses_the_pool_at_takeover() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args(["queue", "work"]);
+        cmd
+    };
+    let mut primary = command()
+        .args(["--coordinator", "primary", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|status| status["consumer_active"] == true);
+    let log = d.0.path().join("waiting");
+    let standby = command()
+        .args(["--coordinator", "standby", "--feed", "fresh=one"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["cpu"]["limit"] = json!(13);
+    d.write("pool.json", &pool.to_string());
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", fs::read_to_string(log).unwrap());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["feeds"]["fresh"]["counts"], json!({"queued":1}));
+    assert_eq!(result["finished"], 1);
+}
+
+#[test]
+fn standby_retries_a_torn_pool_after_takeover() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    let work = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args(["queue", "work"]);
+        cmd
+    };
+    let mut primary = work()
+        .args(["--coordinator", "primary", "--for-seconds", "30"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|v| v["consumer_active"] == true);
+    let log = d.0.path().join("standby.log");
+    let mut standby = work()
+        .args(["--coordinator", "standby", "--feed", "one=one"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut wait_for = |message: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = fs::read_to_string(&log).unwrap();
+            assert!(standby.try_wait().unwrap().is_none(), "{output}");
+            if output.contains(message) {
+                break;
+            }
+            assert!(Instant::now() < end, "{output}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for("Waiting for the queue coordinator.");
+    let pool_path = d.0.path().join("pool.json");
+    let pool = fs::read_to_string(&pool_path).unwrap();
+    d.write("pool.json", "{");
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    wait_for("Waiting for a readable queue pool.");
+    d.write("pool.json", &pool);
+    let out = standby.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", fs::read_to_string(log).unwrap());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["counts"], json!({"verified":1}));
+    assert_eq!(result["feeds"]["one"]["jobs"], 1);
+}
+
+#[test]
+fn standby_resumes_feed_after_the_returning_primary_dies() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b"], 1);
+    d.write(
+        "worker.py",
+        r#"import json, sys, time
+from pathlib import Path
+name, = json.load(sys.stdin)["writable"]
+root = Path(__file__).parent
+with (root / "calls").open("a") as out:
+    print(name, file=out)
+if name == "a":
+    (root / "working").touch()
+    while not (root / "finish").exists():
+        time.sleep(0.05)
+print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
+"#,
+    );
+    let work = |role: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(d.0.path()).args([
+            "queue",
+            "work",
+            "--coordinator",
+            role,
+            "--for-seconds",
+            "30",
+        ]);
+        cmd
+    };
+    let mut standby = work("standby")
+        .args(["--feed", "one=one", "--interval-seconds", "3600"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    d.wait(|v| d.exists("working") && v["feeds"]["one"]["jobs"] == 1);
+    let mut primary = work("primary").stdout(Stdio::null()).spawn().unwrap();
+    d.wait(|v| {
+        v["stopping"] == true
+            && matches!(
+                v["feeds"]["one"]["status"].as_str(),
+                Some("paused" | "stopped")
+            )
+    });
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+    d.wait(|v| v["stopping"] == false);
+    d.write("finish", "");
+    let live = d.wait(|v| v["feeds"]["one"]["jobs"] == 2);
+    assert_eq!(live["consumer_active"], true);
+    d.wait(|v| v["counts"]["verified"] == 2);
+    d.queue(&["stop"]);
+    assert!(standby.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(d.0.path().join("calls")).unwrap(),
+        "a\nb\n"
+    );
+}
+
+#[test]
 fn all_authority_is_checked_before_any_checker_or_existing_work() {
     let d = Fixture::new();
     d.profile("one", &["a"], 2);
@@ -161,9 +313,93 @@ fn all_authority_is_checked_before_any_checker_or_existing_work() {
     assert_eq!(eight["counts"], json!({"verified":2}));
 }
 
-/// A campaign has its budget for one pool.
+impl Fixture {
+    /// Save the pool with another value in it.
+    fn edit(&self, at: &str, value: Value) {
+        let path = self.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let (folder, name) = at.rsplit_once('/').unwrap();
+        pool.pointer_mut(folder).unwrap()[name] = value;
+        self.write("pool.json", &pool.to_string());
+    }
+    fn calls(&self) -> usize {
+        let calls = fs::read_to_string(self.0.path().join("calls"));
+        calls.map_or(0, |calls| calls.lines().count())
+    }
+}
+
 #[test]
-fn a_shift_that_looks_for_work_ends_when_its_pool_changes() {
+fn a_campaign_goes_on_after_an_edit_that_gives_it_no_more() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b", "c"], 3);
+    d.write("b", "good");
+    d.write("c", "good");
+    let shift = ["queue", "work", "--feed", "a=one", "--for-seconds", "600"];
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(shift)
+        .args(["--interval-seconds", "1"])
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    d.wait(|status| status["counts"] == json!({"verified":1}));
+    // More places, a limit that is lower and a plan that is new.
+    d.edit("/groups/cpu/slots", json!(2));
+    d.edit("/groups/cpu/limit", json!(11));
+    d.edit(
+        "/groups/plan",
+        json!({"slots":1,"limit":5,"billing":"subscription"}),
+    );
+    thread::sleep(Duration::from_secs(1));
+    d.write("b", "PRIVATE_INPUT");
+    let status = d.wait(|status| status["counts"] == json!({"verified":2}));
+    assert_eq!(status["feeds"]["a"]["granted_units"], 2, "{status}");
+    d.queue(&["stop"]);
+    let out = shift.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(d.calls(), 2);
+
+    // The next shift goes on with the same budget, and with what waits.
+    d.write("c", "PRIVATE_INPUT");
+    let found = d.queue(&["discover", "one", "--id", "a"]);
+    assert_eq!(found["counts"]["queued"], 1, "{found}");
+    d.edit("/groups/cpu/slots", json!(3));
+    let done = d.queue(&["work", "--feed", "a=one"]);
+    assert_eq!(done["counts"], json!({"verified":3}), "{done}");
+    assert_eq!(done["skipped"], json!({}));
+    assert_eq!(done["feeds"]["a"]["granted_units"], 3);
+    // What it found is known by the name it got before the edits.
+    assert_eq!(done["feeds"]["a"]["counts"], json!({"duplicate":3}));
+    assert_eq!(d.calls(), 3);
+
+    // It never gets more than it began with, in one step or in two.
+    d.edit("/groups/cpu/limit", json!(12));
+    d.queue(&["work", "--feed", "a=one"]);
+    d.edit("/groups/cpu/limit", json!(13));
+    d.invoke(&["work", "--feed", "a=one"], 2);
+    d.edit("/groups/cpu/limit", json!(12));
+    d.edit("/resources/stub/command", json!(["true"]));
+    d.invoke(&["work", "--feed", "a=one"], 2);
+}
+
+#[test]
+fn a_find_that_waits_stays_where_its_campaign_got_more() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 1);
+    d.queue(&["discover", "one", "--id", "a"]);
+    d.edit("/groups/cpu/limit", json!(13));
+    let left = d.queue(&["work"]);
+    let skipped = left["skipped"].as_object().unwrap();
+    assert!(skipped.values().all(|why| why == "pool_changed") && skipped.len() == 1);
+    assert_eq!(d.calls(), 0);
+    d.edit("/groups/cpu/limit", json!(12));
+    assert_eq!(d.queue(&["work"])["counts"], json!({"verified":1}));
+}
+
+/// A campaign has its budget for the limits it began with.
+#[test]
+fn a_shift_that_looks_for_work_ends_when_its_pool_allows_more() {
     let d = Fixture::new();
     d.profile("one", &["a"], 2);
     d.write("a", "good");
@@ -179,8 +415,9 @@ fn a_shift_that_looks_for_work_ends_when_its_pool_changes() {
     let out = shift.wait_with_output().unwrap();
     assert!(!out.status.success(), "{out:?}");
     let said = String::from_utf8(out.stderr).unwrap();
-    // Either the search or the shift sees it first.
+    // Either the search or the shift sees it first, and both say what to do.
     assert!(said.contains("pool") && said.contains("changed"), "{said}");
+    assert!(said.contains("new ID"), "{said}");
 }
 
 #[test]

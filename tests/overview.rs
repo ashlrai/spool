@@ -505,6 +505,9 @@ fn uncertain_charges_survive_pool_changes_until_explicit_settlement() {
     assert_eq!(q["jobs"][0]["stage"], "transport");
     assert_eq!(q["jobs"][0]["pending"], true);
     let run: Value = serde_json::from_str(&f.raw(&["status", "q-missing"], 1)).unwrap();
+    // A job goes by its own name too.
+    let same: Value = serde_json::from_str(&f.raw(&["status", "missing"], 1)).unwrap();
+    assert_eq!((&same["pending"], &same), (&json!(true), &run));
     assert_eq!(run["status"], "uncertain");
     assert_eq!(run["units"], 1);
     f.pool["groups"]["desktop"]["limit"] = json!(32);
@@ -702,6 +705,24 @@ fn exhaustion_and_returned_percentages_remain_distinct_from_dispatch_units() {
     assert_eq!(restored["workers"]["alias"]["state"], "eligible");
     assert_eq!(restored["pending_reservations"], 0);
     assert!(!f.root().join("dispatch").exists());
+}
+
+#[test]
+fn live_status_never_probes_workers_whose_window_reading_is_unconfirmed() {
+    let f = Fleet::new();
+    let poll = ["status", "--refresh", "--all-in"];
+    f.write("remaining", "0");
+    f.cli(&poll);
+    f.write("remaining", "6250");
+    let pending = f.cli(&poll);
+    assert_eq!(pending["windows"]["week"]["doubt"], true);
+
+    let live = f.cli(&["status", "--live", "--all-in"]);
+    assert!(f.root().join("cpu.probe").exists());
+    for id in ["main", "alias"] {
+        assert!(!f.root().join(format!("{id}.probe")).exists());
+        assert_eq!(live["workers"][id]["state"], "blocked");
+    }
 }
 
 #[test]

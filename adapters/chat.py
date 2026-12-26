@@ -112,50 +112,81 @@ def call(host, method, path, headers, body=None, timeout=20):
             conn.close()
         break
     if status == 429:
+        if retry is None:
+            # Telegram says how long in the body.
+            try:
+                retry = json.loads(raw)["parameters"]["retry_after"]
+            except STRANGE + (RecursionError,):
+                pass
         try:
-            wait = min(300, max(1, float(retry or 30)))
-        except ValueError:
-            wait = 30
+            seconds = float(30 if retry is None else retry)
+            if seconds != seconds or abs(seconds) == float("inf"):
+                raise ValueError("non-finite")
+            wait = min(300, max(1, seconds))
+        except (TypeError, ValueError, OverflowError):
+            try:
+                when = parsedate_to_datetime(str(retry)).timestamp() - time.time()
+                wait = min(300, max(1, when))
+            except (TypeError, ValueError, OverflowError, OSError):
+                wait = 30
         raise Trouble("slow_down", wait)
     if status >= 500 or len(raw) > LIMIT:
         raise Trouble("offline")
     try:
         data = json.loads(raw) if raw else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Trouble("offline") from None
     return status, data
 
 
+def piece_spans(text, size):
+    start, end = 0, len(text)
+    while end - start > size:
+        cut = max(text.rfind("\n", start + size // 2, start + size),
+                  text.rfind(" ", start + size // 2, start + size))
+        cut = cut if cut > start else start + size
+        keep = cut
+        while keep > start and text[keep - 1].isspace():
+            keep -= 1
+        yield text[start:keep], start
+        start = cut
+        while start < end and text[start].isspace():
+            start += 1
+    if end > start:
+        yield text[start:end], start
+
+
 def pieces(text, size):
     """Split a long reply where a reader would."""
-    text = text.strip()
-    while len(text) > size:
-        cut = max(text.rfind("\n", size // 2, size), text.rfind(" ", size // 2, size))
-        cut = cut if cut > 0 else size
-        yield text[:cut].rstrip()
-        text = text[cut:].lstrip()
-    if text:
-        yield text
+    for part, _start in piece_spans(text.strip(), size):
+        yield part
 
 
 def post_pieces(text, size, post):
     """Post each piece. A failure carries the text that was not sent yet."""
     rest = text.strip()
-    for part in pieces(text, size):
+    for part, start in piece_spans(rest, size):
         try:
             post(part)
         except Trouble as e:
-            e.rest = rest
+            e.rest = rest[start:]
             raise
-        rest = rest[len(part):].lstrip()
+
+
+def messages_or_cursor(found, cursor, moved):
+    if found:
+        found[-1]["cursor"] = cursor
+    elif moved:
+        return [dict(event="cursor", cursor=cursor)]
+    return found
 
 
 class Telegram:
     host, pause = "api.telegram.org", 0
 
     def __init__(self, setup):
-        self.token = setup["secret"]
-        if not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", self.token):
+        self.token = setup.get("secret")
+        if not isinstance(self.token, str) or not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", self.token):
             raise Trouble("bad_secret")
         # `after` is the offset Telegram has been allowed to forget.
         # `pending` has been handed to the engine and is not stored yet.
@@ -169,7 +200,7 @@ class Telegram:
         except (TypeError, ValueError):
             return
         with self.gate:
-            if cursor > self.after:
+            if self.after < cursor <= self.pending:
                 self.after = cursor
                 self.gate.notify_all()
 
@@ -202,31 +233,34 @@ class Telegram:
         rows = self.api("getUpdates", offset=offset, timeout=25, allowed_updates=["message"])
         high, found = offset, []
         for row in rows:
-            high = max(high, int(row["update_id"]) + 1)
+            update = int(row["update_id"]) + 1
+            high = max(high, update)
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
             # A group has other readers. Only a private chat is one person.
             if chat.get("type") == "private" and not who.get("is_bot") and m.get("text"):
                 found.append(dict(
                     id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
-                    at=m["date"], text=m["text"], cursor=str(int(row["update_id"]) + 1)))
+                    at=m["date"], text=m["text"], cursor=str(update)))
         if high == offset:
             return
         self.pending = high
-        if not found:
-            yield dict(event="cursor", cursor=str(high))
-            return
         # Trailing updates that were not messages still have to be stored.
-        found[-1]["cursor"] = str(high)
-        yield from found
+        yield from messages_or_cursor(found, str(high), True)
 
     def send(self, chat, text, _reply):
+        chat = int(chat)
+        if chat <= 0:
+            raise ValueError("bad recipient")
         post_pieces(text, 4000, lambda part: self.api(
-            "sendMessage", chat_id=int(chat), text=part,
+            "sendMessage", chat_id=chat, text=part,
             link_preview_options={"is_disabled": True}))
 
     def typing(self, chat):
-        self.api("sendChatAction", chat_id=int(chat), action="typing")
+        chat = int(chat)
+        if chat <= 0:
+            raise ValueError("bad recipient")
+        self.api("sendChatAction", chat_id=chat, action="typing")
 
 
 class Discord:
@@ -234,10 +268,10 @@ class Discord:
     epoch = 1420070400000
 
     def __init__(self, setup):
-        self.person, token = setup["person"], setup["secret"]
-        if not re.fullmatch(r"[A-Za-z0-9._-]{40,120}", token):
+        self.person, token = setup.get("person"), setup.get("secret")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{40,120}", token):
             raise Trouble("bad_secret")
-        if not re.fullmatch(r"[0-9]{16,20}", self.person):
+        if not isinstance(self.person, str) or not re.fullmatch(r"[0-9]{16,20}", self.person):
             raise Trouble("bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
@@ -274,36 +308,51 @@ class Discord:
 
     def read(self):
         room = self.channel(self.room)
-        rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=50")
-        for m in sorted(rows, key=lambda m: int(m["id"])):
-            self.after = max(self.after, int(m["id"]))
-            if m["author"]["id"] == self.person and m.get("content"):
-                yield dict(id=m["id"], sender=self.person, chat=room,
-                           at=((int(m["id"]) >> 22) + self.epoch) // 1000,
-                           text=m["content"], cursor=str(self.after))
+        while True:
+            rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=100")
+            start, found = self.after, []
+            after = start
+            stamped = ((int(m["id"]), m) for m in rows)
+            for snowflake, m in sorted(stamped, key=lambda pair: pair[0]):
+                after = max(after, snowflake)
+                if m["author"]["id"] == self.person and m.get("content"):
+                    found.append(dict(
+                        id=m["id"], sender=self.person, chat=room,
+                        at=((snowflake >> 22) + self.epoch) // 1000,
+                        text=m["content"], cursor=str(after)))
+            self.after = after
+            yield from messages_or_cursor(found, str(self.after), self.after != start)
+            if len(rows) < 100 or self.after == start:
+                break
 
     def send(self, chat, text, _reply):
         room = self.channel(chat)
+        if room != self.room:
+            raise ValueError("bad recipient")
         post_pieces(text, 1900, lambda part: self.api(
             "POST", f"/channels/{room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        self.api("POST", f"/channels/{self.channel(chat)}/typing", {})
+        room = self.channel(chat)
+        if room != self.room:
+            raise ValueError("bad recipient")
+        self.api("POST", f"/channels/{room}/typing", {})
 
 
 class Slack:
     host, pause = "slack.com", 3
+    escaped = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
     states = {"invalid_auth": "bad_secret", "token_revoked": "bad_secret",
               "account_inactive": "bad_secret", "not_authed": "bad_secret",
               "missing_scope": "missing_scope", "user_not_found": "bad_person",
               "channel_not_found": "cannot_reach_you", "ratelimited": "slow_down"}
 
     def __init__(self, setup):
-        self.person, token = setup["person"], setup["secret"]
-        if not re.fullmatch(r"xoxb-[A-Za-z0-9-]{20,200}", token):
+        self.person, token = setup.get("person"), setup.get("secret")
+        if not isinstance(token, str) or not re.fullmatch(r"xoxb-[A-Za-z0-9-]{20,200}", token):
             raise Trouble("bad_secret")
-        if not re.fullmatch(r"[UW][A-Z0-9]{7,23}", self.person):
+        if not isinstance(self.person, str) or not re.fullmatch(r"[UW][A-Z0-9]{7,23}", self.person):
             raise Trouble("bad_person")
         self.headers = {"Authorization": "Bearer " + token}
         self.after = setup.get("cursor") or f"{int(time.time()) - 600}.000000"
@@ -311,9 +360,8 @@ class Slack:
     def api(self, method, get=False, **params):
         path = "/api/" + method
         if get:
-            _, data = call(self.host, "GET", path + "?" + urlencode(params), self.headers)
-        else:
-            _, data = call(self.host, "POST", path, self.headers, params)
+            path += "?" + urlencode(params)
+        _, data = call(self.host, "GET" if get else "POST", path, self.headers, None if get else params)
         if data.get("ok") is not True:
             raise Trouble(self.states.get(data.get("error"), "refused"))
         return data
@@ -332,28 +380,38 @@ class Slack:
         rows, cursor, seen = [], "", set()
         while cursor not in seen:
             seen.add(cursor)
-            query = dict(channel=self.room, oldest=self.after, limit=50)
+            query = dict(channel=self.room, oldest=self.after, limit=500)
             if cursor:
                 query["cursor"] = cursor
             data = self.api("conversations.history", get=True, **query)
             rows.extend(data["messages"])
             meta = data.get("response_metadata") or {}
             cursor = str(meta.get("next_cursor") or "") if data.get("has_more") is True else ""
-            if not cursor:
-                break
-        for m in sorted(rows, key=lambda m: float(m["ts"])):
-            if float(m["ts"]) <= float(self.after):
+            if data.get("has_more") is True and (not cursor or cursor in seen):
+                raise Trouble("offline")
+        start, found = self.after, []
+        after = float(self.after)
+        stamped = ((float(m["ts"]), m) for m in rows)
+        for ts, m in sorted(stamped, key=lambda pair: pair[0]):
+            if ts <= after:
                 continue
             self.after = m["ts"]
+            after = ts
             if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
                 # Slack escapes exactly these three.
-                text = m["text"].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-                yield dict(id=m["ts"], sender=self.person, chat=self.room,
-                           at=int(float(m["ts"])), text=text, cursor=self.after)
+                text = re.sub(r"&lt;|&gt;|&amp;", lambda match: {
+                    "&lt;": "<", "&gt;": ">", "&amp;": "&"
+                }[match.group()], m["text"])
+                found.append(dict(
+                    id=m["ts"], sender=self.person, chat=self.room,
+                    at=int(ts), text=text, cursor=self.after))
+        yield from messages_or_cursor(found, self.after, self.after != start)
 
     def send(self, chat, text, _reply):
+        if chat != self.room:
+            raise ValueError("bad recipient")
         def post(part):
-            part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            part = part.translate(self.escaped)
             self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,
                      unfurl_links=False, unfurl_media=False)
 
@@ -367,18 +425,20 @@ def html_text(raw):
     """Words a person would read. Styles, scripts and marked quotes are not."""
 
     class Plain(HTMLParser):
-        skip = {"script", "style", "head", "title"}
+        skip = {"script", "style", "head", "template", "title"}
         blocks = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table"}
         # These do not end. Leaving <br> on the stack would hide the rest.
         void = {"br", "img", "hr", "meta", "link", "wbr"}
 
         def __init__(self):
             super().__init__(convert_charrefs=True)
-            self.parts, self.hidden = [], []
+            self.parts, self.hidden, self.kept = [], [], 0
 
         def handle_data(self, data):
             if not self.hidden:
                 self.parts.append(data)
+                if data.strip():
+                    self.kept += len(" ".join(data.split()))
 
         def handle_starttag(self, tag, attrs):
             if tag in self.void:
@@ -393,6 +453,9 @@ def html_text(raw):
                 self.hidden.append(tag)
             elif tag in self.blocks:
                 self.parts.append("\n")
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
 
         def handle_endtag(self, tag):
             if tag in self.void:
@@ -413,8 +476,12 @@ def html_text(raw):
             return "gmail_quote" in blob or "gmail_attr" in blob
 
     parser = Plain()
-    parser.feed(raw)
-    parser.close()
+    for start in range(0, len(raw), 4096):
+        parser.feed(raw[start:start + 4096])
+        if parser.kept > TEXT:
+            break
+    else:
+        parser.close()
     lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip())
 
@@ -435,7 +502,14 @@ class Email:
     }
 
     def __init__(self, setup):
-        self.me, self.secret = setup["person"].lower(), setup["secret"].replace(" ", "")
+        person, secret = setup.get("person"), setup.get("secret")
+        if not isinstance(person, str):
+            raise Trouble("bad_person")
+        if not isinstance(secret, str):
+            raise Trouble("bad_secret")
+        self.me, self.secret = person.lower(), secret.replace(" ", "")
+        if not re.fullmatch(r"[!-~]+", self.secret):
+            raise Trouble("bad_secret")
         if not re.fullmatch(r"[a-z0-9._%-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+", self.me):
             raise Trouble("bad_person")
         name, domain = self.me.split("@")
@@ -443,7 +517,10 @@ class Email:
         self.imap, self.smtp = setup.get("imap") or hosts[0], setup.get("smtp") or hosts[1]
         if not self.imap or not self.smtp:
             raise Trouble("unknown_mail_server")
-        tag = setup["tag"].lower()
+        tag = setup.get("tag")
+        if not isinstance(tag, str):
+            raise Trouble("bad_person")
+        tag = tag.lower()
         if not re.fullmatch(r"[a-z0-9]+", tag):
             raise Trouble("bad_person")
         self.tagged = f"{name}+spool-{tag}@{domain}"
@@ -451,12 +528,9 @@ class Email:
         self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
         raw = setup.get("cursor")
         if raw:
-            text = str(raw)
-            if ":" in text:
-                validity, uid = text.split(":", 1)
-                self.validity, self.after = int(validity), int(uid)
-            else:
-                self.after = int(text)
+            first, sep, uid = str(raw).partition(":")
+            self.validity = int(first) if sep else None
+            self.after = int(uid if sep else first)
         self.subjects = {}
 
     def inbox(self):
@@ -469,38 +543,43 @@ class Email:
                 pass
             self.leave(self.box)
             self.box = None
-        box = None
+        box, signed_in = None, False
         try:
             box = imaplib.IMAP4_SSL(self.imap, 993, ssl_context=trust(),
                                     timeout=20)
             box.login(self.me, self.secret)
+            signed_in = True
             # Read only: a note to Spool must not change what is unread.
             if box.select("INBOX", readonly=True)[0] != "OK":
                 self.leave(box)
                 raise Trouble("offline")
             self.box = box
             return box
-        except imaplib.IMAP4.error as e:
+        except (imaplib.IMAP4.error, OSError) as e:
             if box:
                 self.leave(box)
             # A dropped or refused connection says nothing about the password.
-            if not box or isinstance(e, imaplib.IMAP4.abort):
+            if not box or isinstance(e, (imaplib.IMAP4.abort, OSError)):
                 raise Trouble("offline") from None
             # These codes mean later. The password may be fine.
             if re.search(r"\[(UNAVAILABLE|INUSE|LIMIT)\]", str(e).upper()):
                 raise Trouble("slow_down", 30) from None
+            # Once signed in, a failure says nothing about the password.
+            if signed_in:
+                raise Trouble("offline") from None
             raise Trouble("bad_secret", 300) from None
-        except OSError:
-            if box:
-                self.leave(box)
-            raise Trouble("offline") from None
 
     @staticmethod
     def leave(box):
         try:
             box.logout()
         except (imaplib.IMAP4.error, OSError):
-            pass
+            shutdown = getattr(box, "shutdown", None)
+            if shutdown is not None:
+                try:
+                    shutdown()
+                except (imaplib.IMAP4.error, OSError):
+                    pass
 
     def open(self):
         self.leave(self.inbox())
@@ -515,9 +594,7 @@ class Email:
                     chat=self.me)
 
     def position(self):
-        if self.validity is None:
-            return str(self.after)
-        return f"{self.validity}:{self.after}"
+        return str(self.after) if self.validity is None else f"{self.validity}:{self.after}"
 
     @staticmethod
     def generation(box, name):
@@ -525,8 +602,10 @@ class Email:
         for item in reversed(data or []):
             if item is None:
                 continue
-            token = item.split()[0] if isinstance(item, (bytes, str)) else item
-            return int(token)
+            try:
+                return int(item.split()[0] if isinstance(item, (bytes, str)) else item)
+            except (IndexError, TypeError, ValueError):
+                continue
         raise Trouble("offline")
 
     def sync(self, box):
@@ -536,16 +615,17 @@ class Email:
             # The mailbox was rebuilt. Those UIDs belong to another life, so
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
+            self.misses.clear()
         self.validity = validity
         return changed, nxt
 
     def fetch(self, box, uid):
         try:
-            _, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
-        except (imaplib.IMAP4.abort, OSError):
+            status, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
+        except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
-        except imaplib.IMAP4.error:
-            return None
+        if status != "OK":
+            raise Trouble("offline")
         return next((part[1] for part in parts or () if isinstance(part, tuple) and len(part) > 1), None)
 
     def read(self):
@@ -581,15 +661,12 @@ class Email:
                 if nxt - 1 > self.after:
                     self.after = nxt - 1
                     yield dict(event="cursor", cursor=self.position())
-        except (imaplib.IMAP4.error, OSError):
+        except BaseException as e:
             self.leave(box)
             if self.box is box:
                 self.box = None
-            raise Trouble("offline") from None
-        except BaseException:
-            self.leave(box)
-            if self.box is box:
-                self.box = None
+            if isinstance(e, (imaplib.IMAP4.error, OSError)):
+                raise Trouble("offline") from None
             raise
 
     def parse(self, raw):
@@ -597,6 +674,13 @@ class Email:
         try:
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
+            # The provider writes the first one. Later ones came with the mail.
+            verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
+            automatic = any(
+                str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
+            ) or bool(m.get_all("X-Spool"))
+            if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
+                return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             part = m.get_body(("plain",))
             if part is not None:
@@ -605,33 +689,61 @@ class Email:
                 part = m.get_body(("html",))
                 text = html_text(part.get_content()) if part is not None else ""
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
-            # The provider writes the first one. Later ones came with the mail.
-            verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
-            automatic = str(m["Auto-Submitted"] or "no").lower() != "no" or m["X-Spool"]
-        except STRANGE + (LookupError,):
+        except STRANGE + (LookupError, OverflowError):
             return None
-        if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
-            return None
-        self.subjects[key] = subject
-        if len(self.subjects) > 64:
-            self.subjects.pop(next(iter(self.subjects)))
+        if key:
+            self.subjects[key] = subject
+            if len(self.subjects) > 64:
+                self.subjects.pop(next(iter(self.subjects)))
         return dict(id=key, sender=self.me, chat=self.me, at=at,
                     text=self.fresh(text) or subject)
 
     @staticmethod
     def fresh(text):
         """Only what was just written, without the quoted thread or signature."""
-        lines, kept = text.replace("\r", "").split("\n"), []
-        for n, line in enumerate(lines):
+        kept, start, end = [], 0, len(text)
+        left = TEXT + 1
+        while start < end and left > 0:
+            cut = text.find("\n", start)
+            if cut < 0:
+                cut = end
+            if cut - start > left:
+                head = text[start:min(cut, start + 16)]
+                if ("\r" not in head
+                        and not head.startswith((">", "Sent from my ", "On ", "-"))
+                        and not head[:1].isspace()):
+                    piece = text[start:start + left]
+                    if "\r" not in piece:
+                        kept.append(piece)
+                        break
+            line = text[start:cut]
+            if "\r" in line:
+                line = line.replace("\r", "")
             # Mail apps wrap a long "On ... wrote:" onto a second line.
-            intro = line.startswith("On ") and any(
-                part.rstrip().endswith("wrote:") for part in lines[n:n + 2])
+            intro = line.startswith("On ")
+            if intro:
+                intro = line.rstrip().endswith("wrote:")
+                if not intro and cut < end:
+                    more = text.find("\n", cut + 1)
+                    if more < 0:
+                        more = end
+                    intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
             # Outlook and some phones copy the thread unmarked below this line.
             copied = re.fullmatch(r"-{2,} ?original message ?-{2,}", line.strip().lower())
             if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
                 break
+            if not kept:
+                line = line.lstrip()
+                if not line:
+                    start = cut + 1
+                    continue
+            if len(line) >= left:
+                kept.append(line[:left])
+                break
             kept.append(line)
-        return "\n".join(kept).strip()
+            left -= len(line) + 1
+            start = cut + 1
+        return "\n".join(kept).strip()[:TEXT]
 
     def outgoing(self):
         if self.out is not None:
@@ -653,16 +765,16 @@ class Email:
             server.login(self.me, self.secret)
             self.out = server
             return server
-        except smtplib.SMTPAuthenticationError as e:
+        except (smtplib.SMTPException, OSError) as e:
             if server:
                 server.close()
-            # A 4xx answer means later. It says nothing about the password.
-            if e.smtp_code < 500:
+            if isinstance(e, smtplib.SMTPAuthenticationError):
+                # A 4xx answer means later. It says nothing about the password.
+                if e.smtp_code < 500:
+                    raise Trouble("slow_down", 30) from None
+                raise Trouble("bad_secret", 300) from None
+            if 400 <= getattr(e, "smtp_code", 0) < 500:
                 raise Trouble("slow_down", 30) from None
-            raise Trouble("bad_secret", 300) from None
-        except (smtplib.SMTPException, OSError):
-            if server:
-                server.close()
             raise Trouble("offline") from None
 
     def letter(self, chat, text, reply):
@@ -675,30 +787,29 @@ class Email:
         letter_id = make_msgid("spool", self.me.partition("@")[2])
         # These stop this program, and other automatic ones, from answering.
         m["Message-ID"], m["X-Spool"], m["Auto-Submitted"] = letter_id, "1", "auto-replied"
-        if reply in self.subjects and re.fullmatch(r"<[!-;=?-~]{3,250}>", reply):
+        if reply and re.fullmatch(r"<[!-;=?-~]{3,250}>", reply):
             m["In-Reply-To"] = m["References"] = reply
         m.set_content(text)
         return m
 
     def send(self, chat, text, reply):
+        if not isinstance(chat, str) or chat.lower() != self.me:
+            raise ValueError("bad recipient")
         letter, server = self.letter(chat, text, reply), self.outgoing()
         try:
             server.send_message(letter)
-        except (smtplib.SMTPException, OSError) as e:
+        except BaseException as e:
             server.close()
             if self.out is server:
                 self.out = None
+            if not isinstance(e, (smtplib.SMTPException, OSError)):
+                raise
             codes = [code for code, _ in getattr(e, "recipients", {}).values()]
             # A 4xx answer means later, and that the letter was not taken. A
             # dropped connection has no code, and the letter may have arrived.
             if all(400 <= code < 500 for code in codes or [getattr(e, "smtp_code", 0)]):
                 raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
-        except BaseException:
-            server.close()
-            if self.out is server:
-                self.out = None
-            raise
 
     def typing(self, _chat):
         pass
@@ -714,7 +825,7 @@ def deliver(link, row, ended):
             confirm(row["ack"])
         return None
     text = row.get("text")
-    for _ in range(3):
+    for attempt in range(3):
         try:
             if row.get("typing"):
                 return link.typing(row["chat"])
@@ -722,7 +833,11 @@ def deliver(link, row, ended):
         except Trouble as e:
             # Sending twice is worse than not sending, so only a service
             # that said "later" is asked again.
-            if str(e) != "slow_down" or row.get("typing"):
+            state = str(e)
+            if row.get("typing"):
+                return None
+            if state != "slow_down" or attempt == 2:
+                say(event="trouble", state=state)
                 return None
             if ended.wait(e.wait):
                 return None
@@ -813,7 +928,13 @@ def main():
     try:
         # A line cut inside a character must not stop the reader before the end.
         sys.stdin.reconfigure(errors="replace")
-        serve(json.loads(sys.stdin.readline()))
+        try:
+            setup = json.loads(sys.stdin.readline())
+        except ValueError:
+            return
+        if not isinstance(setup, dict) or not isinstance(setup.get("service"), str) or setup["service"] not in SERVICES:
+            return
+        serve(setup)
     except Trouble as e:
         say(event="trouble", state=str(e))
     except (BrokenPipeError, KeyboardInterrupt):

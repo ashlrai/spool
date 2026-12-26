@@ -115,7 +115,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.19
+tag=v0.1.24
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -144,7 +144,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.19'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.24'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -241,7 +241,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.19
+tag=v0.1.24
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -335,6 +335,9 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   waits for the next one.
 - When a loop runs it, a new version waits while `main` has changes of that loop that no
   judge has read yet.
+- After a change from somebody outside, a new version waits until that change has been on
+  `main` for six hours, so that somebody can still take it back. The page of the release
+  names these changes. `--at-once` does not wait. It is for a person who has read them.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
 - A release has 15 files: two for each of six systems, the source, the checksums and the

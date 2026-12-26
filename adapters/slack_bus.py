@@ -34,11 +34,9 @@ NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 class Hold(Exception):
     """An operator-facing state from a closed vocabulary."""
 
-
-class ReconcileRequired(Hold):
-    def __init__(self, pending):
-        super().__init__("reconcile_required")
-        self.pending = pending
+    def __init__(self, state, **details):
+        super().__init__(state)
+        self.details = details
 
 
 def check(ok, why="invalid_receipt"):
@@ -47,14 +45,10 @@ def check(ok, why="invalid_receipt"):
 
 
 def decode(body):
-    def invalid():
-        raise Hold("invalid_receipt")
-
     try:
-        result = decode_object(body, LIMIT, invalid, empty=True, parse_constant=False)
+        return decode_object(body, LIMIT, lambda: check(False), empty=True, parse_constant=False)
     except (UnicodeDecodeError, ValueError):
         raise Hold("invalid_receipt")
-    return result
 
 
 def service_time(header):
@@ -70,12 +64,37 @@ def service_time(header):
 
 
 
+_CONNECTION = None
+
+
+def _connection():
+    global _CONNECTION
+    if _CONNECTION is None:
+        _CONNECTION = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+    return _CONNECTION
+
+
+def _drop(connection):
+    global _CONNECTION
+    if _CONNECTION is connection:
+        _CONNECTION = None
+    connection.close()
+
+
+def _retry_details(response):
+    retry = response.getheader("Retry-After")
+    if isinstance(retry, str) and re.fullmatch(r"[0-9]{1,10}", retry):
+        return {"retry_after_seconds": int(retry)}
+    return {}
+
+
 def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
-    check(token and token.isascii() and token.isprintable() and len(token) < 2048, "missing_oauth")
-    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+    check(isinstance(token, str) and token and token.isascii() and token.isprintable()
+          and not any(c.isspace() for c in token) and len(token) < 2048, "missing_oauth")
+    conn = _connection()
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         path = "/api/" + method
@@ -85,7 +104,8 @@ def api(token, method, params):
         else:
             conn.request("GET", path + "?" + urlencode(params), headers=headers)
         response = conn.getresponse()
-        check(response.status != 429, "rate_limited")
+        if response.status == 429:
+            raise Hold("rate_limited", **_retry_details(response))
         check(response.status == 200, "service_unavailable")
         data = decode(response.read(LIMIT + 1))
         if data.get("ok") is not True:
@@ -95,7 +115,7 @@ def api(token, method, params):
                 code = "invalid_auth"
             elif code == "ratelimited":
                 # The same state as an HTTP 429.
-                code = "rate_limited"
+                raise Hold("rate_limited", **_retry_details(response))
             elif code in ("internal_error", "fatal_error", "request_timeout"):
                 # The same state as an HTTP 5xx: Slack failed, it did not refuse.
                 code = "service_unavailable"
@@ -104,11 +124,15 @@ def api(token, method, params):
                                         "service_unavailable") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
+        if getattr(response, "will_close", False) is True:
+            _drop(conn)
         return data
     except (http.client.HTTPException, OSError):
+        _drop(conn)
         raise Hold("service_unavailable")
-    finally:
-        conn.close()
+    except Exception:
+        _drop(conn)
+        raise
 
 
 def _label(labels, key, value):
@@ -136,16 +160,23 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
-          and not any(info.get(key) for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
-                                                "pending_shared", "pending_connected_team_ids",
-                                                "connected_team_ids", "connected_limited_team_ids",
-                                                "is_im", "is_mpim")), "channel_not_approved")
+          and all(info.get(key) is None or info.get(key) is False
+                  for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
+                              "is_im", "is_mpim"))
+          and all(info.get(key) is None or info.get(key) == []
+                  for key in ("pending_shared", "pending_connected_team_ids",
+                              "connected_team_ids", "connected_limited_team_ids",
+                              "shared_team_ids")), "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
         # one local transaction. A missing Date never blocks read-only sync.
         stamp = response.get("_service_time")
-        check(type(stamp) is int and abs(stamp - int(time.time())) <= 5, "clock_mismatch")
+        if type(stamp) is not int:
+            raise Hold("clock_mismatch", cause="missing_service_time", next="retry")
+        skew = stamp - int(time.time())
+        if abs(skew) > 5:
+            raise Hold("clock_mismatch", service_time_skew_seconds=skew, next="sync_clock")
         return user, stamp
     return user
 
@@ -190,8 +221,11 @@ class Local:
             check(sender_sha256 and type(service_time) is int)
             argv.extend(["--service-time", str(service_time)])
         body = json.dumps(data).encode("utf-8") if data else b""
-        completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, timeout=10, check=False)
+        try:
+            completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, timeout=10, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            raise Hold("local_hold")
         if completed.returncode == 1 and action == "receive-page":
             item = decode(completed.stdout)
             check(item.get("version") == 1 and item.get("pool_sha256") == self.scope
@@ -200,34 +234,37 @@ class Local:
             if item["state"] == "reconcile_required":
                 pending = item.get("pending_id")
                 check(isinstance(pending, str) and re.fullmatch(NAME, pending) and pending != msg)
-                raise ReconcileRequired(pending)
+                raise Hold("reconcile_required", id=pending)
             raise Hold(item["state"])
         check(completed.returncode == 0, "local_hold")
         item = decode(completed.stdout)
         check(item.get("version") == 1 and item.get("pool_sha256") == self.scope, "pool_changed")
         if action in ("preview", "claim", "thread", "pending"):
             check(item.get("id") == msg and item.get("transport") == "slack"
-                  and re.fullmatch(r"T[A-Z0-9]{7,23}", item["workspace"])
-                  and re.fullmatch(r"[CG][A-Z0-9]{7,23}", item["target"])
-                  and re.fullmatch(SCOPE, item["expect"]))
+                  and all(isinstance(item.get(key), str) and re.fullmatch(pattern, item[key])
+                          for key, pattern in (("workspace", r"T[A-Z0-9]{7,23}"),
+                                               ("target", r"[CG][A-Z0-9]{7,23}"),
+                                               ("expect", SCOPE))))
         return item
 
 
-def proof(packet, row, reply=False):
+def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
           and row.get("channel", packet["target"]) == packet["target"]
+          and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
           and (row.get("subtype") in (None, "bot_message")
                or reply and row.get("subtype") == "thread_broadcast")
           and not row.get("files") and not row.get("attachments"))
     message = row.get("text")
     # Slack returns &, < and > as entities. Only our own exact text is restored.
-    if not reply and message == html.escape(packet["text"], quote=False):
+    if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
-    check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096
-          and all(sign.isprintable() or sign in "\n\t" for sign in message))
+    check(isinstance(message, str) and message.strip()
+          and all(sign.isprintable() or sign in "\n\t" for sign in message)
+          and len(message.encode("utf8")) <= 4096)
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")
@@ -243,51 +280,68 @@ def proof(packet, row, reply=False):
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
     if row.get("user") is not None:
-        item["sender_sha256"] = sender_key(packet, row["user"])
+        user = row["user"]
+        key = senders.get(user) if senders is not None and isinstance(user, str) else None
+        if key is None:
+            key = sender_key(packet, user)
+            if senders is not None:
+                senders[user] = key
+        item["sender_sha256"] = key
     return item
 
 
 def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
-    text = html.escape(preview["text"], quote=False)
+    text = preview.get("text")
+    check(isinstance(text, str) and text.strip()
+          and all(sign.isprintable() or sign in "\n\t" for sign in text)
+          and len(text.encode("utf8")) <= 4096)
+    text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
+    check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
     packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
-    check(packet == preview, "preview_changed")
-    body = {
-        "channel": packet["target"], "text": text, "mrkdwn": False,
-        "parse": "none", "unfurl_links": False, "unfurl_media": False,
-    }
-    if thread is not None:
-        body.update(thread_ts=thread, reply_broadcast=False)
-    response = api(token, "chat.postMessage", body)
-    sent = response.get("message")
-    check(response.get("channel") == packet["target"] and isinstance(sent, dict)
-          and sent.get("ts") == response.get("ts") and sent.get("user") == user)
-    return local.call("deliver", msg, digest, proof(packet, sent))
+    try:
+        check(packet == preview, "preview_changed")
+        body = {
+            "channel": packet["target"], "text": text, "mrkdwn": False,
+            "parse": "none", "unfurl_links": False, "unfurl_media": False,
+        }
+        if thread is not None:
+            body.update(thread_ts=thread, reply_broadcast=False)
+        response = api(token, "chat.postMessage", body)
+        sent = response.get("message")
+        check(response.get("channel") == packet["target"] and isinstance(sent, dict)
+              and sent.get("ts") == response.get("ts") and sent.get("user") == user)
+        return local.call("deliver", msg, digest, proof(packet, sent, escaped=text))
+    except Hold as err:
+        err.details["next"] = "reconcile"
+        raise
 
 
 def reconcile(local, token, msg, digest, stamp, sender):
     check(re.fullmatch(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
-    user = pending_sender(packet, token)
-    check(user == sender, "different_sender")
+    root = packet.get("thread")
+    if root is not None:
+        check(isinstance(root, str) and re.fullmatch(STAMP, root) and stamp != root)
+    check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     floor = packet.get("service_time")
     if floor is None:
         floor = packet["submitted"]
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
+    user = pending_sender(packet, token)
+    check(user == sender, "different_sender")
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
-    root = packet.get("thread")
     if root is not None:
         # Thread replies normally do not appear on a channel's timeline.
-        check(re.fullmatch(STAMP, root) and stamp != root)
         fields.update(ts=root, limit=2)
     method = "conversations.history" if root is None else "conversations.replies"
     rows = api(token, method, fields).get("messages")
@@ -329,16 +383,21 @@ def receive(local, token, msg, after=None, replay=False):
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
     rows = data.get("messages")
-    check(isinstance(rows, list) and len(rows) <= 16)
+    # Slack leaves out what is not after `oldest`, and that can be the parent too.
+    check(isinstance(rows, list) and len(rows) <= 16
+          and ("oldest" in args or rows and isinstance(rows[0], dict) and rows[0].get("ts") == thread))
     receipts = []
+    senders = {}
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and not (thread == root and row.get("edited"))
-                  and row.get("thread_ts") in (None, thread))
+                  and row.get("thread_ts") in (None, thread)
+                  and row.get("team", packet["workspace"]) == packet["workspace"]
+                  and row.get("channel", packet["target"]) == packet["target"])
             continue
-        item = proof(packet, row, True)
+        item = proof(packet, row, True, senders)
         current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current
@@ -346,7 +405,9 @@ def receive(local, token, msg, after=None, replay=False):
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
           and isinstance(data.get("has_more", False), bool))
-    more = bool(data.get("has_more") or metadata.get("next_cursor"))
+    more = bool(data.get("has_more") or metadata.get("next_cursor")
+                or (len(receipts) == 15 and "has_more" not in data
+                    and "next_cursor" not in metadata))
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))
     # One engine transaction also checks the previous private cursor. A lost
@@ -400,14 +461,16 @@ def main():
             result = receive(local, token, args.id, args.after, args.replay)
         print(json.dumps(result))
         return 0
-    except ReconcileRequired as err:
-        print(json.dumps({"state": str(err), "id": err.pending, "check_local_receipt": True}))
-        return 2
     except Hold as err:
         state = str(err)
+        details = err.details
     except Exception:
         state = "unavailable"
-    print(json.dumps({"state": state, "check_local_receipt": True}))
+        details = {}
+    output = {"state": state}
+    if state == "reconcile_required":
+        output["id"] = details["id"]
+    print(json.dumps({**output, "check_local_receipt": True, **details}))
     return 2
 
 

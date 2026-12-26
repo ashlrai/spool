@@ -148,6 +148,29 @@ impl Place {
         let first = ["--pool", pool.to_str().unwrap(), "check", "--away"];
         self.check(&[&first, args].concat())
     }
+    /// What `spool compute` says about the other computer.
+    fn other(&self, more: &[&str]) -> Value {
+        let pool = self.at("mine.json");
+        let args = [
+            &["--pool", pool.to_str().unwrap(), "compute", "--fleet"],
+            more,
+        ]
+        .concat();
+        let out = self.spool(&args).output().unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        said["machines"]["other"].clone()
+    }
+    /// Where the change of the run `one` was proven, as its record says.
+    fn proven_on(&self) -> Value {
+        let pool = self.at("mine.json");
+        let args = ["--pool", pool.to_str().unwrap(), "trace", "one"];
+        let out = self.spool(&args).output().unwrap();
+        let events = serde_json::Deserializer::from_slice(&out.stdout).into_iter::<Value>();
+        let mut events = events.map(Result::unwrap);
+        let check = events.find(|e| e["event"] == "check").unwrap();
+        check["detail"]["computer"].clone()
+    }
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.at(name)).unwrap_or_default()
     }
@@ -189,6 +212,8 @@ fn a_pass_there_counts_here_and_only_new_files_travel() {
         .map(|n| n.parse::<usize>().unwrap())
         .sum();
     assert!(sent < 20_000, "{sent} bytes");
+    let hour = place.other(&[])["last_hour"].to_string();
+    assert!(hour.starts_with("\"2 checks in "), "{hour}");
 }
 
 #[test]
@@ -275,6 +300,72 @@ fn a_project_that_a_factory_here_improves_needs_no_pool() {
     let said = place.check(&["check", "--away"]);
     assert_eq!(said["status"], "passed", "{said}");
     assert_eq!(said["elsewhere"][0]["computer"], "other", "{said}");
+}
+
+/// Is there until there is a file `go`. How often this ran there is in `at`.
+const STAYS: &str = "there || exit 1\necho $$ >> \"$top/at\"\nn=0\nuntil [ -e \"$top/go\" ]; do
+    sleep 0.1; n=$((n+1)); [ $n -lt 250 ] || exit 1\ndone";
+
+#[test]
+fn it_takes_as_many_runs_at_once_as_it_says_it_has_room_for() {
+    let place = Place::new(&[
+        ("one", STAYS),
+        ("two", STAYS),
+        ("three", "! there"),
+        ("four", "there"),
+    ]);
+    let plan = json!({"version":1,"groups":[{"id":"t","each":"{name}.sh","run":["sh","{name}.sh"],
+        "needs":["{name}.sh"],"first":["sh","-c","mkdir -p out && echo built >> out/log"],"keep":["out"]}]});
+    place.write("app/checks.json", &plan.to_string());
+    let here = &place;
+    thread::scope(|scope| {
+        let mut runs = vec![];
+        for (n, id) in ["t/one", "t/two"].into_iter().enumerate() {
+            runs.push(scope.spawn(move || here.away(&["--only", id])));
+            until(|| place.read("at").lines().count() > n);
+        }
+        place.state(json!({"cpu_busy_bps":9000}));
+        let third = place.away(&["--only", "t/three"]);
+        assert_eq!(third["status"], "passed", "{third}");
+        assert_eq!(third["elsewhere"][0]["ended"], "it is busy", "{third}");
+        place.write("go", "");
+        for run in runs {
+            let said = run.join().unwrap();
+            assert_eq!(said["status"], "passed", "{said}");
+            assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+        }
+    });
+    // Two that ended make room, although one was just turned away.
+    place.state(json!({}));
+    let four = place.away(&["--only", "t/four"]);
+    assert_eq!(four["elsewhere"][0]["passed"], 1, "{four}");
+    // What each of them did and learned is still known, here and there.
+    let all = place.away(&[]);
+    assert_eq!((&all["ran"], &all["known"]), (&json!(0), &json!(4)));
+    let learned = |top: &str, file: &str| {
+        let found = walk(&place.at(top)).into_iter().filter(|at| {
+            let text = fs::read_to_string(at).unwrap_or_default();
+            at.ends_with(file)
+                && ["t/one", "t/two", "t/four"]
+                    .iter()
+                    .all(|id| text.contains(id))
+        });
+        found.count()
+    };
+    assert_eq!(learned("there/spool-home/checks", "habits.json"), 1);
+    let builds = walk(&place.at("there/spool-home/checks"));
+    assert_eq!(
+        builds.iter().filter(|at| at.ends_with("out/log")).count(),
+        2
+    );
+}
+
+/// All files below a folder.
+fn walk(top: &Path) -> Vec<PathBuf> {
+    let items = fs::read_dir(top).into_iter().flatten().flatten();
+    let each = items.map(|item| item.path());
+    each.flat_map(|at| if at.is_dir() { walk(&at) } else { vec![at] })
+        .collect()
 }
 
 #[test]
@@ -426,6 +517,45 @@ fn a_change_is_proven_there_while_this_computer_is_full() {
     );
     // With the change and without it.
     assert_eq!(place.read("log"), "there\nthere\n");
+    assert_eq!(place.proven_on(), "other");
+    let other = place.other(&["--refresh"]);
+    assert_eq!(other["does"], "nothing from here");
+    // Three quarters of its four cores, and what is busy there is one.
+    assert_eq!(other["could_take"], "2 cores");
+    let hour = other["last_hour"].as_str().unwrap();
+    assert!(hour.starts_with("1 proof in "), "{hour}");
+    place.state(json!({"cpu_busy_bps":9000}));
+    let other = place.other(&["--refresh"]);
+    assert_eq!(other["could_take"], "nothing, it is busy", "{other}");
+}
+
+#[test]
+fn two_changes_are_proven_there_at_once() {
+    let place = Place::new(&[("code", "broken"), ("test", STAYS)]);
+    let args = change(&place, "grep -q fixed code.sh");
+    let door = full(&place);
+    thread::scope(|scope| {
+        let runs = ["one", "two"].map(|id| {
+            let mut args = args.clone();
+            *args.last_mut().unwrap() = id.into();
+            let mut run = place.spool(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            scope.spawn(move || run.output().unwrap())
+        });
+        until(|| place.read("at").lines().count() == 2);
+        assert_eq!(place.other(&[])["does"], "2 runs from here");
+        place.write("go", "");
+        for run in runs {
+            let said = run.join().unwrap();
+            assert!(
+                said.status.success(),
+                "{}",
+                String::from_utf8_lossy(&said.stderr)
+            );
+        }
+    });
+    drop(door);
+    // Each with the change and without it.
+    assert_eq!(place.read("at").lines().count(), 4);
 }
 
 #[test]
@@ -460,6 +590,7 @@ fn a_failure_there_counts_once_the_same_tests_have_passed_there() {
 #[test]
 fn a_change_that_is_not_proven_there_is_proven_here() {
     let hangs = "there && { echo $$ > \"$top/pid\"; sleep 60; }";
+    let rests = "nothing, it had no room or did not answer";
     for test in ["there && exit 1", hangs] {
         let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
         let args = change(&place, &format!("{test}\ngrep -q fixed code.sh"));
@@ -470,6 +601,8 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             if test == hangs {
                 until(|| place.read("pid").ends_with('\n'));
                 place.write("cut", "");
+                // Let the disconnect be recorded before a local turn can cancel the loan.
+                until(|| place.other(&[])["could_take"] == rests);
             }
             until(|| place.read("log").contains("there"));
             drop(door);
@@ -487,7 +620,12 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             "there\nthere\nhere\nhere\n"
         };
         assert_eq!(place.read("log"), expected);
+        // What did not count there did not move there either.
+        assert_eq!(place.proven_on(), Value::Null);
+        let other = place.other(&[]);
+        assert_eq!(other["last_hour"], "nothing", "{other}");
         if test == hangs {
+            assert_eq!(other["could_take"], rests, "{other}");
             until(|| !alive(&place));
         }
     }

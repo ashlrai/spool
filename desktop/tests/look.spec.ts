@@ -5,6 +5,8 @@ import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
+// A worker can load this file minutes before a test starts. For exact ages
+// and countdowns, give the browser the same time as the fixture.
 const now=Math.floor(Date.now()/1000)
 const agent=(group:string,more:Partial<Worker>={}):Worker=>({group,billing:'subscription',peer:null,remote:false,windows:[],probe:true,state:'ready',blocked:null,model:null,
   capabilities:[],slot_limit:4,units:1,context_bytes:4096,observation:{state:'available',evidence:'worker_ready',checked_at:now-1},
@@ -81,6 +83,7 @@ test('who works is a bead on the loop, who could stands beside it, and both lead
 })
 
 test('the rings name the accounts, what is left and when it resets',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   await boot(page,s=>{
     s.workers['sonnet-two']=agent('claude',{windows:['claude-week']})
     s.workers.api=agent('api',{provider:'claude-console',billing:'credit',model:'Opus 5.6'})
@@ -111,29 +114,34 @@ test('the rings name the accounts, what is left and when it resets',async({page}
   await expect(blocked.locator('.left')).toHaveCount(0)
 })
 
-test('persistent agents work on the loop even without a local agent or job',async({page})=>{
+test('reported persistent work stays in evidence, not the live work loop',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   const {snapshot}=await boot(page,s=>{
     s.workers={};s.windows={};s.queue.jobs=[];s.queue.consumer_active=false
     s.accounts=[
       {id:'duet',name:'Claude Duet',kind:'Persistent agent',mark:'claude-duet',state:'ready',groups:[],workers:[],limits:[],
-        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',open:[]}},
+        teammate:{kind:'claude-duet',state:'working',seen:'Pushed a fix to #17',seen_at:s.as_of-8*3600,open:[{number:17,title:'Reported fix',url:'https://github.com/example/repo/pull/17'}]}},
       {id:'dot',name:'OpenAI Dot',kind:'Persistent agent',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[],
         teammate:{kind:'chatgpt-dot',state:'idle',open:[]}},
     ]
   })
-  await expect(page.getByRole('heading',{name:'1 at work',level:1})).toBeVisible()
-  await expect(beads(page)).toHaveCount(1)
-  await expect(page.locator('.bead.free')).toHaveCount(0)
-  const duet=beads(page).and(page.getByRole('button',{name:'Claude Duet, Pushed a fix to #17',exact:true}))
-  await expect(duet.locator('img')).toHaveAttribute('data-brand','claude-duet')
-  await expect.poll(()=>moves(page)).toBe(true)
-  await home(page).hover()
-  await duet.hover()
-  await expect(page.getByRole('tooltip')).toContainText('Pushed a fix to #17')
-  snapshot.accounts![0].teammate!.state='idle'
-  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'Reported activity',level:1})).toBeVisible()
+  const evidence=page.getByRole('region',{name:'Persistent agent evidence'})
+  await expect(evidence).toContainText('Claude Duet')
+  await expect(evidence).toContainText('Recent reported work')
+  await expect(evidence).toContainText('Live session, model and entitlement are unconfirmed.')
+  await expect(evidence).not.toContainText('OpenAI Dot')
   await expect(beads(page)).toHaveCount(0)
+  await expect(page.locator('.bead.free')).toHaveCount(1)
+  await expect.poll(()=>moves(page)).toBe(false)
+  // A real queue-backed call, not a configured persistent account, still gets a bead.
+  snapshot.workers={'chatgpt-dot':agent('chatgpt-dot')}
+  snapshot.queue.jobs=[job('actual-dot-call','chatgpt-dot')]
+  snapshot.queue.consumer_active=true
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(beads(page)).toHaveCount(1)
+  await expect(beads(page)).toHaveAttribute('title',/actual-dot-call/)
+  await expect(evidence).toContainText('Claude Duet')
 })
 
 test('every bead stays on the thread, on top of it, all the way round',async({page})=>{
@@ -350,7 +358,7 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
 test('the headline says what goes on, and gives its place to what needs a person',async({page})=>{
   expect([headline(0,2),headline(9,12),headline(9,0)]).toEqual(['No agents yet','12 at work','All at rest'])
   const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
-  await expect(title).toHaveText('3 at work')
+  await expect(title).toHaveText('3 work entries')
   // One agent has two of the three jobs.
   await expect(page.getByText('4 agents on 1 computer. 2 working on 3 jobs, 2 ready.')).toBeVisible()
   await expect(page.getByText('Nothing needs you.')).toBeVisible()
@@ -419,6 +427,7 @@ test('only a worker goes by its model, and a tool or a member of the team by its
 })
 
 test('recent work is what came out, the latest first and a line each',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const row=(id:string,status:string,ago:number):Job=>({...job(id,'grok',false),status,updated_at:now-ago*60})
   await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
     row('left','abandoned',12),row('done-before','already_passing',30),...[40,50,60].map(ago=>row('old-'+ago,'verified',ago))]})
@@ -428,6 +437,7 @@ test('recent work is what came out, the latest first and a line each',async({pag
 })
 
 test('jobs that wait for the same are one line, and the next one stands first below it',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which has room: 4 of 5 such jobs succeeded at about 9 min each.`
   const row=(id:string,added:number,more:Partial<Job>={}):Job=>({...job(id,'grok',false),status:'queued',writer:null,units:0,submitted_ns:(now-added*60)*1e9,...more})
   const {snapshot:s}=await boot(page,s=>{s.queue.counts={running:1,queued:6,held:1,verified:1};s.queue.jobs=[job('at-work','claude'),row('second',30,{why:why('3 min')}),row('third',5,{why:why('90 s')}),
@@ -518,6 +528,7 @@ test('a dialog, the leader and the theme do not draw the page again',async({page
 })
 
 test('the last state is there at once, while the engine still starts',async({page})=>{
+  await page.clock.setFixedTime(now*1000)
   const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs[1].status='verified'})
   // Little shows the public cases, so nobody asks for them here.
   expect(times('catalog')).toBe(0)
@@ -608,7 +619,7 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
   })
   expect(drawn).toEqual({own:[true,true],loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
   const face=(name:string)=>page.getByRole('heading',{name,exact:true}).last().evaluate(el=>getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"',''))
-  expect(await face('3 at work')).toBe('Spool')
+  expect(await face('3 work entries')).toBe('Spool')
   expect(await face('Recent work')).toBe('Hanken Grotesk')
   // Where the app speaks it has its letters. The name of a thing stays as its owner wrote it.
   await page.getByRole('button',{name:'New job'}).first().click()
@@ -635,6 +646,7 @@ test('a number shows which way it changed, and a press gives way',async({page})=
   s.queue.jobs=[...s.queue.jobs,{...most,id:'one-more',run:'q-one-more',writer:'grok',calling:{...most.calling!,workers:['grok']}}]
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(page.getByRole('heading',{level:1}).locator('.count')).toHaveClass('count up')
+  await expect(page.getByRole('heading',{level:1})).toHaveText('4 work entries')
   await expect(beads).toHaveCount(n+1)
   await expect(beads.last()).toHaveCSS('animation-name','beadIn')
   const button=page.getByRole('button',{name:'New job'}).first()

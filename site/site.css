@@ -201,16 +201,22 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
    nothing has to move for it. */
 .works {margin: 64px var(--edge) 0}
 .works section {display: grid; grid-template-columns: minmax(200px, 1fr) 3.4fr; gap: 20px 56px; padding: 30px 0 22px; border-top: 1px solid var(--line)}
-.works h3 {margin: 0 0 8px; font-size: 21px; line-height: 1.3}
+.works h3, .audiences h3 {margin: 0 0 8px; font-size: 21px; line-height: 1.3}
 .works p {margin: 0; color: var(--soft); font-size: 15px}
 .works ul {position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 2px 8px; align-content: start; margin: -8px 0 0 -12px; padding: 0 0 44px; list-style: none}
 .works a {display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; color: inherit; font-size: 16px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background .15s}
 .works img {width: 24px; height: 24px; object-fit: contain; transition: transform .25s}
-.works a span {position: absolute; right: 0; bottom: 6px; left: 12px; color: var(--soft); font-size: 15px; font-weight: 400; opacity: 0; white-space: normal; pointer-events: none; transition: opacity .15s}
+.works a .work-tip {position: absolute; right: 0; bottom: 6px; left: 12px; color: var(--soft); font-size: 15px; font-weight: 400; opacity: 0; white-space: normal; pointer-events: none; transition: opacity .15s}
 .works a:hover, .works a:focus-visible {background: var(--wash)}
 .works a:hover img, .works a:focus-visible img {transform: scale(1.18)}
-.works a:hover span, .works a:focus-visible span {opacity: 1}
-.works ul:hover a:focus-visible:not(:hover) span {opacity: 0}
+.works a:hover .work-tip, .works a:focus-visible .work-tip {opacity: 1}
+.works ul:hover a:focus-visible:not(:hover) .work-tip {opacity: 0}
+.works a.persistent-agent, .works a.grok-family {min-height: 44px; white-space: normal}
+.works a.grok-family {min-width: 0; white-space: nowrap}
+.works a.persistent-agent img, .works a.grok-family img {flex: none}
+/* Compute resources can have longer names; let their labels wrap on a phone. */
+.works section:last-child a {white-space: normal; min-width: 0; min-height: 44px}
+.works section:last-child img {flex: none}
 .yours {margin: 34px var(--edge) 10px; font-size: 21px; font-weight: 600}
 .any > .small {margin: 0 var(--edge)}
 
@@ -220,6 +226,39 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .pool .drawn + .beside {margin-top: 110px}
 .app .drawn {margin: 0}
 .app .drawn img {width: 294px}
+.app .factory-illustration {width: min(100%, 294px); min-width: 0; color: var(--ink)}
+.factory-loop {display: block; width: 100%; height: auto; overflow: hidden}
+.factory-rear {stroke: var(--behind)}
+.factory-front {stroke: var(--dye)}
+.factory-bead rect {fill: var(--bead); stroke: var(--line); stroke-width: .45}
+.factory-bead text {fill: currentColor}
+.factory-rings {display: flex; justify-content: center; align-items: flex-start; gap: 8px; position: relative; margin-top: 12px; padding-bottom: 37px}
+.factory-rings details {flex: 0 1 44px; min-width: 0}
+.factory-rings summary {display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; list-style: none; border-radius: 50%}
+.factory-rings summary::-webkit-details-marker {display: none}
+.factory-rings svg {display: block; width: 38px; height: 38px}
+.factory-ring-track, .factory-ring-value {fill: none; stroke-width: 3.5}
+.factory-ring-track {stroke: #c6cdff}
+.factory-ring-value {stroke: var(--dye); stroke-linecap: round}
+.factory-detail, .factory-rings details:not([open]) summary:focus-visible::after {
+  position: absolute; top: 48px; left: 0; right: 0; text-align: center; font-size: 13px;
+  line-height: 1.3; color: var(--ink); background: var(--wash); padding: 5px; border-radius: 8px
+}
+.factory-rings details:not([open]) summary:focus-visible::after {content: attr(data-tip)}
+@media (hover: hover) {
+  .factory-rings details:not([open]) summary:hover::after {
+    content: attr(data-tip); position: absolute; z-index: 1; top: 48px; left: 0; right: 0; text-align: center;
+    font-size: 13px; line-height: 1.3; color: var(--ink); background: var(--wash); padding: 5px; border-radius: 8px
+  }
+}
+.factory-illustration figcaption {margin-top: 4px; font-size: 13px; line-height: 1.4}
+.factory-pause {border: 0; background: transparent; color: var(--soft); font: inherit; text-decoration: underline; cursor: pointer; min-height: 44px}
+.factory-pause[hidden] {display: none}
+@media (prefers-color-scheme: dark) {
+  .factory-rear {stroke: var(--behind); stroke-opacity: .42}
+  .factory-front {stroke: var(--behind)}
+  .factory-ring-track {stroke: #505b81}
+}
 @media (min-width: 1100px) {.app .beside {grid-template-columns: 1fr 1fr 294px; align-items: start}}
 
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
@@ -276,6 +315,23 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere}
 code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
 
+.audiences {margin: 80px var(--edge) 0}
+.audiences h2 {font-size: 36px}
+.audiences ul {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 24px; margin: 28px 0; padding: 0; list-style: none}
+.audiences a {display: inline-flex; align-items: center; min-height: 44px}
+
+/* An inquiry stays on the page until the visitor opens an email draft. */
+.contact {margin: 100px var(--edge) 0; padding-top: 40px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(30px, 6vw, 92px)}
+.contact .lede {margin: 16px 0 20px}
+.contact a {overflow-wrap: anywhere}
+.contact form:not([hidden]) {display: grid; gap: 10px; align-content: start; min-width: 0; max-width: 36em}
+.contact label {font-weight: 600; font-size: 16px}
+.contact input, .contact textarea {width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; color: var(--ink); background: var(--paper)}
+.contact textarea {resize: vertical}
+.contact .button {justify-self: start; min-height: 44px; margin-top: 6px}
+.contact [role=status]:empty {display: none}
+@media (max-width: 900px) {.contact {margin-top: 72px; grid-template-columns: minmax(0, 1fr)}}
+
 footer {margin-top: 130px; padding: 0 var(--edge); overflow: hidden}
 footer nav {display: flex; flex-wrap: wrap; gap: 12px 30px; font-weight: 600; font-size: 17px}
 footer nav a {text-decoration: none}
@@ -283,6 +339,22 @@ footer nav a:hover {text-decoration: underline}
 footer .small {max-width: 52em; margin: 24px 0 40px}
 .huge {max-width: none; margin: 0 -1vw -.12em; font: 400 35.5vw/.9 Spool; text-align: center; white-space: nowrap}
 @media (prefers-color-scheme: dark) {.huge {font-palette: --night}}
+.footer-egg > summary {display: block; list-style: none; text-align: center}
+.footer-egg > summary::-webkit-details-marker {display: none}
+.footer-egg > summary:focus-visible {outline-offset: -4px}
+.footer-egg .huge {display: block}
+.footer-terminal {max-width: 48rem; margin: 16px auto 40px; padding: 16px; border-radius: 16px; background: #171a3d; color: #f1f3fe; text-align: center; font: 14px/1.5 monospace}
+.footer-terminal .views {margin: 0; justify-content: center}
+.footer-terminal label:hover {color: var(--ink)}
+.sf-art {position: relative; max-width:23rem; margin:auto; aspect-ratio:35/44}
+details[open] .sf-art {background:url(/factory/compact.svg) center/contain no-repeat}
+.sf-art b {position:absolute; left:16%; top:47.727%; width:1.5%; aspect-ratio:1; border-radius:50%; background:#fff; translate:-50% -50%}
+.footer-terminal:has(#sf-v:checked) b {left:47.5%}
+.footer-terminal:has(#sf-s:checked) b {left:79%}
+@media (min-width:760px) {
+  .sf-art {max-width:none; aspect-ratio:72/44}
+  details[open] .sf-art {background-image:url(/factory/wide.svg)}
+}
 
 @media (max-width: 900px) {
   .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
@@ -297,8 +369,11 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .works {margin-top: 40px}
   .works section {grid-template-columns: minmax(0, 1fr); padding-top: 24px}
   .works ul {grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); margin-top: 0; padding-bottom: 8px}
-  .works a span {display: none}
+  .works a .work-tip {display: none}
   .works a {gap: 10px; padding: 8px 6px 8px 12px; font-size: 15px}
+  .works section:first-child ul {grid-template-columns: repeat(auto-fill, minmax(170px, 1fr))}
+  .works section:first-child a {min-height: 44px}
+  .works section:first-child img {flex: none}
   .drawn {margin-top: 36px}
   .pool .drawn + .beside {margin-top: 72px}
   .phone picture {height: 340px}

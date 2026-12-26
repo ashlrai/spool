@@ -6,7 +6,7 @@ pub(super) use changes::decision_id;
 use super::{broken::broken, words::Relation};
 use crate::{
     Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
-    models::name,
+    models::{name, pick},
     queue::{self, Entry, improve},
     sign_ins,
     spec::{Map, Pool},
@@ -114,6 +114,10 @@ pub struct World<'a> {
     jobs: Option<Vec<(Entry, String)>>,
     loops: Option<Vec<Value>>,
     changes_read: bool,
+    /// Whether the changes are also those that only the history of a project has.
+    past_read: bool,
+    /// How far back that goes, where older ones exist.
+    pub back_to: Option<u64>,
     decisions_read: bool,
     /// By the ID of a thing. All jobs together have none.
     numbers: Option<Map<[Sum; 4]>>,
@@ -140,6 +144,8 @@ impl<'a> World<'a> {
             jobs: None,
             loops: None,
             changes_read: false,
+            past_read: false,
+            back_to: None,
             decisions_read: false,
             numbers: None,
         };
@@ -369,6 +375,11 @@ impl<'a> World<'a> {
         for (tool, list) in listed {
             let own = self.tool(&tool);
             for (alias, offer) in list.models {
+                // Devin lists the models of everybody. Those that cost of the plan and
+                // that no agent names would hide the others.
+                if offer.price.is_some() && !pick::gives(self.pool, &tool, &alias, &offer) {
+                    continue;
+                }
                 let id = offer.usual.model.as_deref().unwrap_or(&alias);
                 let words = name::noted(&json!({"model":id})).unwrap_or_default();
                 let model = self.model(id, &words);

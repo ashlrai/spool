@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
@@ -35,6 +35,72 @@ mod team {
         }
     }
 }
+
+#[allow(dead_code)]
+#[derive(Default)]
+pub struct Client {
+    pub closed: std::sync::atomic::AtomicBool,
+    pub cancelled: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+#[allow(dead_code)]
+pub struct Hands {
+    pub client: Option<std::sync::Arc<Client>>,
+    pub request: String,
+}
+
+impl Hands {
+    pub fn apps(&self) -> anyhow::Result<Vec<String>> {
+        Ok(vec!["build/Demo.app".into()])
+    }
+
+    pub fn call(&mut self, _: &Verb) -> anyhow::Result<(String, Option<std::path::PathBuf>)> {
+        unreachable!()
+    }
+}
+
+#[allow(dead_code)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "name", content = "arguments", rename_all = "lowercase")]
+pub enum Verb {
+    See { app: String },
+}
+
+pub fn app_name(listed: &str) -> &str {
+    let file = listed.rsplit('/').next().unwrap_or(listed);
+    file.strip_suffix(".app").unwrap_or(file)
+}
+
+static SCHEMA_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn verb_schema() -> Value {
+    let _ = SCHEMA_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    json!(schemars::schema_for!(Verb))
+}
+
+#[allow(dead_code)]
+#[path = "../src/hands/serve.rs"]
+mod serve;
+
+struct Counting;
+
+thread_local! {
+    static ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        ALLOCS.with(|n| n.set(n.get() + 1));
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 // Stands in for an agent. It talks to the server it was given and keeps the
 // answers for the test.
@@ -170,6 +236,95 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(other(&["activity"])["hands_stopped"], false);
+}
+
+#[test]
+fn hands_status_leaves_out_disabled_workers() {
+    let project = Project::new();
+    let pool = project.path().join("pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["disabled"] = json!(true);
+    fs::write(&pool, edited.to_string()).unwrap();
+    let status = project.json(&["hands", "status"]);
+    assert_eq!(status["workers"], json!({}));
+}
+
+#[test]
+fn a_disabled_worker_may_not_use_apps() {
+    let project = Project::new();
+    let pool = project.path().join("pool.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}").unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut first = String::new();
+    output.read_line(&mut first).unwrap();
+    assert!(serde_json::from_str::<Value>(&first).unwrap()["result"].is_object());
+
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["disabled"] = json!(true);
+    fs::write(&pool, edited.to_string()).unwrap();
+
+    let (code, answer, why) = project.spool(&["hands", "--worker", "maker", "see", "Mail"]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert_eq!(
+        why,
+        "worker maker is disabled. Run spool hands status to see who may use apps.\n"
+    );
+
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let see = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"see","arguments":{"app":"Mail"}}});
+    writeln!(input, "{list}\n{see}").unwrap();
+    let mut listed = String::new();
+    output.read_line(&mut listed).unwrap();
+    let mut called = String::new();
+    output.read_line(&mut called).unwrap();
+    drop(input);
+    assert!(server.wait().unwrap().success());
+
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["id"], 2);
+    assert_eq!(listed["error"]["code"], -32603);
+    assert!(
+        listed["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("worker maker is disabled")),
+        "{listed}"
+    );
+
+    let called: Value = serde_json::from_str(&called).unwrap();
+    assert_eq!(called["id"], 3);
+    assert_eq!(called["result"]["isError"], true);
+    assert!(
+        called["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|m| m.contains("worker maker is disabled")),
+        "{called}"
+    );
+}
+
+#[test]
+fn stopping_and_resuming_read_the_pool_zero_times() {
+    let project = Project::new();
+    fs::write(project.path().join("pool.json"), "{").unwrap();
+    let stop = &["hands", "stop"][..];
+    let resume = &["hands", "resume"][..];
+    for (args, stopped) in [(stop, true), (resume, false)] {
+        let answer = project.json(args);
+        assert_eq!(answer["stopped"], json!(stopped));
+        assert!(answer.get("workers").is_none(), "{answer}");
+    }
 }
 
 #[test]
@@ -483,6 +638,45 @@ fn a_request_that_is_too_long_gets_one_answer() {
 }
 
 #[test]
+fn tools_list_reports_a_pool_that_became_unreadable() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}").unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut first = String::new();
+    output.read_line(&mut first).unwrap();
+    assert!(serde_json::from_str::<Value>(&first).unwrap()["result"].is_object());
+
+    fs::write(project.path().join("pool.json"), "{").unwrap();
+    writeln!(input, "{list}").unwrap();
+    drop(input);
+    let mut second = String::new();
+    output.read_line(&mut second).unwrap();
+    assert!(server.wait().unwrap().success());
+    let answer: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(answer["id"], 2);
+    assert_eq!(answer["error"]["code"], -32603);
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()),
+        "{answer}"
+    );
+}
+
+#[test]
 fn the_newest_supported_protocol_version_is_accepted() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
@@ -504,6 +698,147 @@ fn the_newest_supported_protocol_version_is_accepted() {
     let said = String::from_utf8(out.stdout).unwrap();
     let said: Value = serde_json::from_str(&said).unwrap();
     assert_eq!(said["result"]["protocolVersion"], "2026-07-28");
+}
+
+#[test]
+fn an_older_protocol_version_that_was_negotiated_is_accepted() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-11-25"}});
+    let ping = json!({"jsonrpc":"2.0","id":2,"method":"ping",
+        "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}\n{ping}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(said[1]["error"], Value::Null);
+    assert!(said[1]["result"].is_object());
+}
+
+#[test]
+fn twelve_tool_listings_build_the_schema_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    SCHEMA_CALLS.store(0, Relaxed);
+    for _ in 0..12 {
+        assert_eq!(serve::tools(&["Demo"])[0]["name"], "see");
+    }
+    assert_eq!(SCHEMA_CALLS.load(Relaxed), 1);
+}
+
+#[test]
+fn long_app_lists_are_named_on_demand_not_repeated_in_every_schema() {
+    let project = Project::new();
+    let names: Vec<String> = (0..32)
+        .map(|i| format!("{i:02}-{}", "x".repeat(900)))
+        .collect();
+    let apps: Vec<_> = names
+        .iter()
+        .map(|name| format!("build/{name}.app"))
+        .collect();
+    let pool = project.path().join("pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["apps"] = json!(apps);
+    fs::write(&pool, edited.to_string()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2026-07-28"}});
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let ask = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"apps","arguments":{}}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{initialize}\n{list}\n{ask}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    let offered = said[1]["result"]["tools"].as_array().unwrap();
+    assert!(offered.iter().any(|tool| tool["name"] == "apps"));
+    let tools = serde_json::to_string(offered).unwrap();
+    assert!(tools.len() < 20_000, "{} bytes", tools.len());
+    assert!(!tools.contains(&"x".repeat(900)), "{tools}");
+    let answered = said[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(answered, json!(names).to_string());
+}
+
+#[test]
+fn a_mistyped_app_does_not_repeat_a_long_list() {
+    let project = Project::new();
+    let apps: Vec<_> = (0..32)
+        .map(|i| format!("build/{i:02}-{}.app", "x".repeat(900)))
+        .collect();
+    let pool = project.path().join("pool.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    edited["resources"]["maker"]["apps"] = json!(apps);
+    fs::write(&pool, edited.to_string()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let see = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"see","arguments":{"app":"Mail"}}});
+    let mut input = server.stdin.take().unwrap();
+    writeln!(input, "{see}").unwrap();
+    // Closing the input would end the call, so read its answer first.
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut said = String::new();
+    output.read_line(&mut said).unwrap();
+    drop(input);
+    assert!(server.wait().unwrap().success());
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let why = said["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(why.len() < 100, "{} bytes", why.len());
+    assert_eq!(
+        why,
+        "\"Mail\" is not one of your apps. The apps tool names them."
+    );
+
+    let see = ["hands", "--worker", "maker", "see", "Mail"];
+    let (code, answer, why) = project.spool(&see);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.len() < 100, "{} bytes", why.len());
+    assert!(!why.contains(&"x".repeat(900)), "{why}");
+    assert_eq!(
+        why,
+        "\"Mail\" is not one of your apps. Run spool hands status to see them.\n"
+    );
 }
 
 #[test]
@@ -580,6 +915,55 @@ fn an_interrupted_write_hides_no_other_action() {
 }
 
 #[test]
+fn an_interrupted_write_never_becomes_an_action_that_happened() {
+    let project = Project::new();
+    project.run("maker");
+    let record = project.path().join(".spool/runs/maker/hands.jsonl");
+    let fake = json!({"at":1,"event":"hands",
+        "detail":{"worker":"maker","did":"press","app":"Demo"}});
+    let mut log = fs::File::options().append(true).open(&record).unwrap();
+    log.write_all(fake.to_string().as_bytes()).unwrap();
+    drop(log);
+
+    let did = || {
+        let (_, trace, _) = project.spool(&["trace", "maker"]);
+        trace
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e["event"] == "hands")
+            .map(|e| e["detail"]["did"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = did();
+    assert_eq!(before, ["open"], "{before:?}");
+    let see = [
+        "hands", "--worker", "maker", "--run", "maker", "see", "Mail",
+    ];
+    let (_, _, why) = project.spool(&see);
+    assert!(why.contains("is not one of your apps"), "{why}");
+    let after = did();
+    assert_eq!(after, ["open", "see"], "{after:?}");
+}
+
+#[test]
+fn a_run_name_cannot_send_the_record_outside_the_runs_folder() {
+    let project = Project::new();
+    for run in ["..", "../shared", "../../escape"] {
+        let see = ["hands", "--worker", "maker", "--run", run, "see", "Mail"];
+        let (code, _, why) = project.spool(&see);
+        assert_eq!(code, 2, "{run}: {why}");
+        assert!(
+            why.contains("run names must be single folder names"),
+            "{run}: {why}"
+        );
+    }
+    assert!(!project.path().join(".spool/runs/hands.jsonl").exists());
+    assert!(!project.path().join(".spool/hands.jsonl").exists());
+    assert!(!project.path().join(".spool/shared/hands.jsonl").exists());
+    assert!(!project.path().join("escape/hands.jsonl").exists());
+}
+
+#[test]
 fn a_refusal_on_the_command_line_is_plain_text() {
     let project = Project::new();
     let see = |worker: &str| project.spool(&["hands", "--worker", worker, "see", "Mail"]);
@@ -596,6 +980,48 @@ fn a_refusal_on_the_command_line_is_plain_text() {
         see("nobody").2,
         "unknown worker nobody. Run spool hands status to see who may use apps.\n"
     );
+}
+
+#[test]
+fn an_unusable_copy_folder_names_the_option_and_the_fix() {
+    let project = Project::new();
+    let open = [
+        "hands", "--worker", "maker", "--in", "missing", "open", "Demo",
+    ];
+    let (code, answer, why) = project.spool(&open);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(
+        why.starts_with(
+            "--in missing cannot be used. Pass an existing folder where the agent builds its apps."
+        ),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_file_passed_to_in_is_refused_as_an_unusable_copy_folder() {
+    let project = Project::new();
+    for command in [
+        &[
+            "hands",
+            "--worker",
+            "maker",
+            "--in",
+            "pool.json",
+            "open",
+            "Demo",
+        ][..],
+        &["hands", "--worker", "maker", "--in", "pool.json", "serve"][..],
+    ] {
+        let (code, answer, why) = project.spool(command);
+        assert_eq!((code, answer.as_str()), (2, ""), "{command:?}: {why}");
+        assert_eq!(
+            why,
+            "--in pool.json cannot be used. Pass an existing folder where the agent builds its apps.\n",
+            "{command:?}"
+        );
+    }
+    assert!(!project.path().join(".spool/hands.jsonl").exists());
 }
 
 #[test]
@@ -622,6 +1048,26 @@ fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
     ]);
     assert_eq!((code, answer.as_str()), (2, ""));
     assert!(why.contains("An agent can only see, press"), "{why}");
+}
+
+#[test]
+fn control_names_to_check_can_start_with_a_dash_on_the_command_line() {
+    let project = Project::new();
+    for name in ["-5 %", "--total"] {
+        let (_, _, why) = project.spool(&[
+            "hands",
+            "--worker",
+            "maker",
+            "check-path",
+            "--",
+            "Demo",
+            name,
+        ]);
+        assert!(
+            why.contains("say with --in where the agent builds its apps"),
+            "{name}: {why}"
+        );
+    }
 }
 
 #[test]
@@ -679,6 +1125,38 @@ fn app_names_match_case_insensitively_beyond_ascii() {
         "CAF\u{c9}",
     ]);
     assert!(why.contains("Build build/Caf\u{e9}.app first"), "{why}");
+}
+
+#[test]
+fn failed_hands_logs_strip_control_characters_from_app_names() {
+    let project = Project::new();
+    let bad = "Mail\x1b[31m\r\nfake";
+    let (code, _, why) = project.spool(&["hands", "--worker", "maker", "see", bad]);
+    assert_eq!(code, 2);
+    assert!(why.contains("is not one of your apps"), "{why}");
+
+    let record = fs::read_to_string(project.path().join(".spool/hands.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(record.trim()).unwrap();
+    let app = event["detail"]["app"].as_str().unwrap();
+    let failed = event["detail"]["failed"].as_str().unwrap();
+    assert_eq!(app, "Mail[31mfake");
+    assert!(!app.chars().any(char::is_control), "{app:?}");
+    assert!(!failed.chars().any(char::is_control), "{failed:?}");
+}
+
+#[test]
+fn a_worker_name_with_control_characters_is_refused_before_logging() {
+    let project = Project::new();
+    let bad = "worker\u{1b}[31m\r\nfake";
+    let (code, _, why) = project.spool(&["hands", "--worker", bad, "see", "Mail"]);
+    assert_eq!(code, 2);
+    assert!(
+        why.contains("worker names with control characters are not allowed"),
+        "{why}"
+    );
+    let without_end = why.strip_suffix('\n').unwrap_or(why.as_str());
+    assert!(!without_end.chars().any(char::is_control), "{why:?}");
+    assert!(!project.path().join(".spool/hands.jsonl").exists());
 }
 
 #[test]
@@ -796,6 +1274,44 @@ fn foreign_static_text_is_not_copied_into_an_unnamed_parent() {
 }
 
 #[test]
+fn a_foreign_cancel_button_shows_no_text_from_the_panel() {
+    let secret = view::Part {
+        role: "StaticText".into(),
+        value: Some("secret.txt".into()),
+        ..Default::default()
+    };
+    let cancel = view::Part {
+        role: "Button".into(),
+        name: "Cancel".into(),
+        value: Some("vault.key".into()),
+        id: "CancelButton".into(),
+        does: vec!["Press".into()],
+        kids: vec![secret],
+        ..Default::default()
+    };
+    let panel = view::Part {
+        role: "Sheet".into(),
+        foreign: true,
+        kids: vec![cancel],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![panel],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(!shown.contains("secret.txt"), "{shown}");
+    assert!(!shown.contains("vault.key"), "{shown}");
+    assert!(shown.contains("button \"Cancel\" @"), "{shown}");
+}
+
+#[test]
 fn a_row_in_a_group_keeps_its_lists_context_menu() {
     let row = view::Part {
         at: 4,
@@ -834,6 +1350,13 @@ fn a_row_in_a_group_keeps_its_lists_context_menu() {
         .find(|l| l.part.role == "Row")
         .expect("row");
     assert_eq!(row.part.menu, Some(2));
+}
+
+#[test]
+fn the_marks_and_line_ends_count_toward_the_limit_of_an_answer() {
+    let line = "x".repeat(9_998);
+    let text = view::list(&[line.as_str(), line.as_str()], "+ ", "");
+    assert_eq!(text, format!("+ {line}\n1 more lines.\n"));
 }
 
 #[test]
@@ -888,10 +1411,58 @@ fn a_foreign_menu_title_is_not_shown() {
 }
 
 #[test]
+fn plain_ascii_is_quoted_without_checking_each_character() {
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert_eq!(view::quote("plain ASCII text", 80), "\"plain ASCII text\"");
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+}
+
+#[test]
+fn repeated_unicode_letters_are_checked_once_when_text_is_quoted() {
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert_eq!(view::quote("ééé café", 80), "\"ééé café\"");
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 1);
+}
+
+#[test]
+fn unicode_letters_are_checked_once_across_a_view() {
+    let field = |i: usize| view::Part {
+        role: "TextArea".into(),
+        name: format!("Café {i}"),
+        value: Some(format!("{} end {i}", "é".repeat(250))),
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Café".into(),
+        kids: (0..25).map(field).collect(),
+        ..Default::default()
+    };
+    let menus = (0..10)
+        .map(|i| view::Part {
+            role: "MenuBarItem".into(),
+            name: format!("Café {i}"),
+            ..Default::default()
+        })
+        .collect();
+    let look = view::Look {
+        windows: vec![window],
+        menus,
+        ..Default::default()
+    };
+    team::proposal::CHECKS.with(|n| n.set(0));
+    let view = view::View::new(look, 200);
+    let shown = view.show(None);
+    assert!(shown.contains("menus: \"Café 0\""), "{shown}");
+    assert!(!view.matching("end 24").is_empty());
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 1);
+}
+
+#[test]
 fn menu_titles_are_quoted_only_when_shown() {
     let menu = view::Part {
         role: "MenuBarItem".into(),
-        name: "File".into(),
+        name: "Café".into(),
         ..Default::default()
     };
     let look = view::Look {
@@ -901,8 +1472,8 @@ fn menu_titles_are_quoted_only_when_shown() {
     team::proposal::CHECKS.with(|n| n.set(0));
     let view = view::View::new(look, 200);
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
-    assert!(view.show(None).contains("menus: \"File\"\n"));
-    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 4);
+    assert!(view.show(None).contains("menus: \"Café\"\n"));
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 1);
 }
 
 #[test]
@@ -928,6 +1499,502 @@ fn target_only_quotes_the_name_on_error() {
     assert!(view.target("Add").unwrap().is_some());
     assert!(view.target("Missing").unwrap().is_none());
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+}
+
+#[test]
+fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
+    let button = |disabled: bool| view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        disabled,
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button(true), button(false)],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let line = view.target("Add").unwrap().expect("the enabled Add");
+    assert!(!line.part.disabled);
+    assert!(line.reference.starts_with('@'));
+}
+
+#[test]
+fn ambiguous_targets_only_list_usable_controls_for_references() {
+    let button = |disabled: bool| view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        disabled,
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let view_of = |kids| {
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids,
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+
+    let mut kids: Vec<_> = (0..10).map(|_| button(true)).collect();
+    kids.extend([button(false), button(false)]);
+    let error = view_of(kids).target("Add").err().unwrap().to_string();
+    assert!(
+        error.contains("\"Add\" fits 2 controls. Use a reference, such as these:\n"),
+        "{error}"
+    );
+    assert!(!error.contains("disabled"), "{error}");
+    assert_eq!(error.matches("button \"Add\" @").count(), 2, "{error}");
+
+    let error = view_of(vec![button(true), button(true)])
+        .target("Add")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("\"Add\" fits 2 controls. None can be used right now:\n"),
+        "{error}"
+    );
+    assert!(!error.contains("Use a reference"), "{error}");
+}
+
+#[test]
+fn matching_stays_within_the_window_of_each_match() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let window = |name: &str, prefix: &str, count: usize| view::Part {
+        role: "Window".into(),
+        name: name.into(),
+        kids: (0..count).map(|i| text(&format!("{prefix} {i}"))).collect(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![
+            window("Empty", "", 0),
+            window("First", "Alpha", 12),
+            window("Second", "Beta", 12),
+        ],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    assert_eq!(view.matching("Empty"), ["window \"Empty\""]);
+    assert_eq!(
+        view.matching("Alpha 11"),
+        [
+            "window \"First\"",
+            "  text \"Alpha 9\"",
+            "  text \"Alpha 10\"",
+            "  text \"Alpha 11\"",
+        ]
+    );
+    assert_eq!(
+        view.matching("Beta 0"),
+        [
+            "window \"Second\"",
+            "  text \"Beta 0\"",
+            "  text \"Beta 1\"",
+            "  text \"Beta 2\"",
+        ]
+    );
+}
+
+#[test]
+fn an_empty_target_does_not_match_an_unnamed_control() {
+    let close = view::Part {
+        role: "Button".into(),
+        kind: "CloseButton".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![close],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    assert!(view.target("").unwrap().is_none());
+}
+
+#[test]
+fn a_numbered_row_whose_text_is_only_a_name_gets_a_new_reference() {
+    let row = |number: usize| view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![view::Part {
+            role: "StaticText".into(),
+            name: format!("Room {number}"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let view_for = |number: usize| {
+        let list = view::Part {
+            role: "List".into(),
+            kids: vec![row(number)],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![list],
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let reference = |view: &view::View| {
+        view.lines
+            .iter()
+            .find(|line| line.part.role == "Row")
+            .unwrap()
+            .reference
+            .clone()
+    };
+    let first = reference(&view_for(1));
+    let second = reference(&view_for(2));
+    assert!(first.starts_with('@'));
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_pressable_static_text_is_not_swallowed_or_hidden_by_its_parent() {
+    let row = view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![
+            view::Part {
+                role: "StaticText".into(),
+                value: Some("Item 1".into()),
+                ..Default::default()
+            },
+            view::Part {
+                role: "StaticText".into(),
+                value: Some("Edit".into()),
+                does: vec!["Press".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let group = view::Part {
+        role: "Group".into(),
+        name: "Details".into(),
+        kids: vec![view::Part {
+            role: "StaticText".into(),
+            value: Some("Details".into()),
+            does: vec!["Press".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![row, group],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let shown = view.show(None);
+    assert!(shown.contains("row \"Item 1\" @"), "{shown}");
+    assert!(!shown.contains("row \"Item 1, Edit\""), "{shown}");
+    assert!(shown.contains("text \"Edit\" @"), "{shown}");
+    assert!(shown.contains("text \"Details\" @"), "{shown}");
+    assert!(view.target("Edit").unwrap().is_some());
+    assert!(view.target("Details").unwrap().is_some());
+}
+
+#[test]
+fn static_text_with_an_empty_value_falls_back_to_its_name() {
+    let text = |name: &str| view::Part {
+        role: "StaticText".into(),
+        name: name.into(),
+        value: Some(String::new()),
+        ..Default::default()
+    };
+    let row = |number: usize| view::Part {
+        role: "Row".into(),
+        selectable: true,
+        kids: vec![text(&format!("Room {number}"))],
+        ..Default::default()
+    };
+    let view_for = |number: usize| {
+        let list = view::Part {
+            role: "List".into(),
+            kids: vec![row(number)],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![text("Total"), list],
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let first = view_for(1);
+    let shown = first.show(None);
+    assert!(shown.contains("text \"Total\"\n"), "{shown}");
+    assert!(shown.contains("row \"Room 1\" @"), "{shown}");
+    let second = view_for(2);
+    let reference = |view: &view::View| {
+        view.lines
+            .iter()
+            .find(|line| line.part.role == "Row")
+            .unwrap()
+            .reference
+            .clone()
+    };
+    assert_ne!(reference(&first), reference(&second));
+}
+
+#[test]
+fn a_text_with_only_a_context_menu_can_be_used() {
+    let text = view::Part {
+        at: 4,
+        role: "StaticText".into(),
+        value: Some("Item".into()),
+        does: vec!["ShowMenu".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![text],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let shown = view.show(None);
+    assert!(shown.contains("text \"Item\" @"), "{shown}");
+    let line = view.target("Item").unwrap().expect("context menu text");
+    assert_eq!(line.part.menu, Some(4));
+}
+
+#[test]
+fn a_password_field_does_not_lend_its_context_menu_to_a_row() {
+    let password = view::Part {
+        at: 4,
+        role: "TextField".into(),
+        kind: "SecureTextField".into(),
+        name: "Password".into(),
+        value: Some("hunter2".into()),
+        does: vec!["ShowMenu".into()],
+        ..Default::default()
+    };
+    let row = view::Part {
+        at: 3,
+        role: "Row".into(),
+        name: "Account".into(),
+        selectable: true,
+        kids: vec![password],
+        ..Default::default()
+    };
+    let table = view::Part {
+        at: 2,
+        role: "Table".into(),
+        kids: vec![row],
+        ..Default::default()
+    };
+    let window = view::Part {
+        at: 1,
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![table],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let row = view
+        .lines
+        .iter()
+        .find(|l| l.part.role == "Row")
+        .expect("row");
+    let password = view
+        .lines
+        .iter()
+        .find(|l| l.part.secret())
+        .expect("password");
+    assert_eq!(row.part.menu, None);
+    assert_eq!(password.part.menu, None);
+    assert!(password.part.does.is_empty());
+}
+
+#[test]
+fn a_fields_reference_does_not_depend_on_what_it_holds() {
+    let field = |value: &str| view::Part {
+        role: "TextField".into(),
+        name: "Name".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let view_for = |second: &str| {
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![field("Ada"), field(second)],
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let references = |view: &view::View| {
+        view.lines
+            .iter()
+            .filter(|line| line.part.role == "TextField")
+            .map(|line| line.reference.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = references(&view_for("Lee"));
+    let after = references(&view_for("Morgan"));
+    assert_ne!(before[0], before[1]);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_top_level_foreign_window_blocks_pictures_of_the_app() {
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        window: 7,
+        ..Default::default()
+    };
+    let panel = view::Part {
+        role: "Window".into(),
+        foreign: true,
+        ..Default::default()
+    };
+    for windows in [
+        vec![panel.clone(), window.clone()],
+        vec![window.clone(), panel],
+    ] {
+        let look = view::Look {
+            windows,
+            ..Default::default()
+        };
+        let view = view::View::new(look, 200);
+        let (found, blocked) = view.window().expect("app window");
+        assert_eq!(found.window, 7);
+        assert!(blocked);
+    }
+    let clean = view::View::new(
+        view::Look {
+            windows: vec![window],
+            ..Default::default()
+        },
+        200,
+    );
+    let (found, blocked) = clean.window().expect("app window");
+    assert_eq!(found.window, 7);
+    assert!(!blocked);
+}
+
+#[test]
+fn comparing_views_does_not_rebuild_line_lists() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let view_of = |items: &[String]| {
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: items.iter().map(|s| text(s)).collect(),
+            ..Default::default()
+        };
+        view::View::new(
+            view::Look {
+                windows: vec![window],
+                ..Default::default()
+            },
+            200,
+        )
+    };
+    let mut before_items: Vec<_> = (0..200).map(|i| format!("Item {i}")).collect();
+    before_items.push("Old".into());
+    let mut after_items: Vec<_> = (0..200).map(|i| format!("Item {i}")).collect();
+    after_items.push("New".into());
+    let before = view_of(&before_items);
+    let same = view_of(&before_items);
+    let after = view_of(&after_items);
+
+    ALLOCS.with(|n| n.set(0));
+    assert!(before.same(&same));
+    assert_eq!(ALLOCS.with(|n| n.get()), 0);
+
+    ALLOCS.with(|n| n.set(0));
+    assert_eq!(before.changes(&same), "Nothing changed in its windows.\n");
+    assert_eq!(ALLOCS.with(|n| n.get()), 1);
+
+    ALLOCS.with(|n| n.set(0));
+    assert_eq!(
+        before.changes(&after),
+        "-   text \"Old\"\n+   text \"New\"\n"
+    );
+    let allocs = ALLOCS.with(|n| n.get());
+    assert!(allocs <= 12, "{allocs} allocations");
+
+    let dup_before = view_of(&["A".into(), "B".into(), "A".into()]);
+    let dup_after = view_of(&["A".into(), "C".into()]);
+    assert_eq!(
+        dup_before.changes(&dup_after),
+        "-   text \"B\"\n-   text \"A\"\n+   text \"C\"\n"
+    );
+    let order_before = view_of(&["A".into(), "B".into()]);
+    let order_after = view_of(&["B".into(), "A".into()]);
+    assert_eq!(
+        order_before.changes(&order_after),
+        "Some lines are in another order now. Use see to read them.\n"
+    );
 }
 
 /// A shop with a field, a password, a popup, a button, a text, a page, a list

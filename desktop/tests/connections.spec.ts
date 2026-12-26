@@ -74,6 +74,29 @@ test('what needs somebody stands first, and a tool that says the same everywhere
   expect(errors).toEqual([])
 })
 
+test('MCP servers share a line only when their tool counts agree',async({page})=>{
+  function server(tools:number|null){
+    const host=machine(), sources=host.connectors!.sources
+    sources.codex_apps.items=[]
+    sources.codex_plugins.items=[]
+    sources.codex_mcp.items=[{id:'playwright',enabled:null,callable:null,reachable:true,auth:'unknown',tools}]
+    return host
+  }
+  const old=server(21)
+  old.scan_failed=true
+  old.connectors!.observed_at=now-86400
+  const {view,errors,calls}=await connections(page,{local:server(21),desk:server(21),lab:server(0),studio:server(null),old})
+  const rows=view.locator('.cnEntry')
+  await expect(rows.locator('.cnLocation')).toHaveText(['This computer, desk','lab','old','studio'])
+  await expect(rows.locator('.cnTitle small')).toHaveText(['21 tools','0 tools','21 tools'])
+  await expect(rows.filter({hasText:'studio'}).locator('.cnTitle small')).toHaveCount(0)
+  await expect(rows.filter({hasText:'Older reading'}).locator('.cnLocation')).toHaveText('old')
+  await rows.filter({hasText:'studio'}).click()
+  await expect(page.getByRole('dialog').locator('.detail').filter({hasText:'Tools'}).locator('div')).toHaveText('Unknown')
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('one computer needs no column for it, and what was not read is said',async({page})=>{
   const local=machine()
   local.connectors!.sources.codex_mcp={state:'failed',items:[],other:0}
@@ -113,5 +136,33 @@ test('every agent of the table can be found and joined from here',async({page})=
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{document.title=text}}}))
   await view.getByRole('button',{name:'Copy the command for OpenClaw'}).click()
   await expect(page).toHaveTitle('spool pool --connect openclaw --project FOLDER')
+  expect(errors).toEqual([])
+})
+
+test('documentation references remain separate from connected agents and copy only official links',async({page})=>{
+  const {view,errors,calls}=await connections(page,{local:machine()})
+  await view.getByRole('button',{name:'Agents'}).click()
+  const desktop=view.getByRole('region',{name:'Other desktop and cloud surfaces (reference only)'})
+  const server=view.getByRole('region',{name:'Potential model servers (reference only)'})
+  for(const group of [desktop,server]){
+    await expect(group.locator('.cnEntry')).toHaveCount(5)
+    await expect(group.getByText('Reference only',{exact:true})).toHaveCount(5)
+    await expect(group.getByText('Connected',{exact:true})).toHaveCount(0)
+  }
+  await view.getByLabel('Filter agents').fill('Grok Build')
+  const row=desktop.locator('.cnEntry')
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText('Grok Build Agents Window')
+  await expect(row).toContainText('No native desktop route verified')
+  await expect(view.getByRole('region',{name:'Coding agents'})).toContainText('Grok Build')
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{document.title=text}}}))
+  await row.getByRole('button',{name:'Copy the official documentation for Grok Build Agents Window'}).click()
+  await expect(page).toHaveTitle('https://docs.grok.com/build/agents-window/help/getting-started/install')
+  await view.getByLabel('Filter agents').fill('vLLM')
+  await expect(server.locator('.cnEntry')).toHaveCount(1)
+  await server.getByRole('button',{name:'Copy the official documentation for vLLM'}).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveTitle('https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/')
+  expect(calls.filter(r=>'refresh' in r&&r.refresh)).toEqual([])
   expect(errors).toEqual([])
 })

@@ -45,6 +45,41 @@ const DOES: [(&str, &str); 14] = [
     ("other", "for no reason that Spool knows"),
 ];
 
+/// What a place does that no code can shorten, why jobs wait then, and what helps.
+const BEYOND: [(&str, &str, &str); 7] = [
+    (
+        WORKS,
+        "every agent had its hands full",
+        "Another plan, more places or a model of your own would help",
+    ),
+    (
+        "limit",
+        "the plans with a free place were used up",
+        "Another plan or a model of your own would help, or a higher limit in the pool",
+    ),
+    (
+        "off",
+        "the agents with a free place are turned off",
+        "Turn one of them on",
+    ),
+    (
+        "unreadable",
+        "nobody could read what is left of the plans",
+        "See what `spool usage` says about them",
+    ),
+    (
+        "unreachable",
+        "the agents with a free place are signed out or out of reach",
+        "Sign in to them again",
+    ),
+    (
+        "full_disk",
+        "the disk where the agents work is full",
+        "Make room with `spool storage`",
+    ),
+    ("paused", "the queue was paused", "Let it go on"),
+];
+
 /// Milliseconds by hour, account and what its places did.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
@@ -231,6 +266,24 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
     all.into_iter()
         .map(|((id, what), n)| (id, what, n))
         .collect()
+}
+
+/// Why jobs waited for an agent in the last day, where no code of a project can change
+/// that, and what a person can do about it.
+pub(crate) fn beyond(report: &Value) -> Option<(&'static str, &'static str)> {
+    let rows = report["places"].as_array()?;
+    let ms = |row: &&Value| row["ms"].as_u64().unwrap_or(0);
+    let whole: u64 = rows.iter().map(|row| ms(&row)).sum();
+    // Below a tenth of the time it is not what matters.
+    let busy = |row: &&Value| row["does"] == WORKS && 10 * ms(row) >= 9 * whole;
+    // A place was free, and a job waited beside it.
+    let beside = |row: &&Value| row["does"] != WORKS && row["does"] != "no_job";
+    let idle: u64 = rows.iter().filter(beside).map(|row| ms(&row)).sum();
+    let most = || rows.iter().filter(beside).max_by_key(ms);
+    let most = most().filter(|row| 2 * ms(row) > idle && 10 * ms(row) >= whole);
+    let most = rows.iter().find(busy).or(most)?;
+    let (_, because, help) = BEYOND.iter().find(|(id, ..)| most["does"] == *id)?;
+    Some((because, help))
 }
 
 /// What the places did in the last day, by account.

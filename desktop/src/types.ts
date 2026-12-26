@@ -30,7 +30,7 @@ export type Maintenance = {fleet:boolean; tools:string[]; integrations:boolean; 
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
-  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean}
+  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null
   uses?:Uses|null; account?:string|null}
@@ -88,8 +88,10 @@ export type Job = {
   until?:number|null
   /** Somebody cancelled it while its agent worked. */
   cancels?:boolean
+  /** Model named by this job's writer, not the worker's current configuration. */
+  uses?:Omit<Uses,'from'>|null
   // Agents on a call this moment. Only a live consumer reports it.
-  calling?:{workers:string[];role:string;step:number;at:number}
+  calling?:{workers:string[];role:string;step:number;at:number;uses?:Record<string,Omit<Uses,'from'>>}
   /** Only what a session does on its maker's computers has this, and then few of the fields above. */
   away?:Issue
 }
@@ -182,7 +184,7 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'again'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;steps?:Deed[];quoted?:boolean;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;why?:string|null;steps?:Deed[];quoted?:boolean;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 /** Something the leader wants to do or did, and why. */
 export type Deed = {id:string;n:number;says:string;why:string;text?:string;asks?:string;failed?:string;state:'offered'|'began'|'done'|'failed'|'undone';undo?:boolean}
 export type History = {turns:Turn[];unreadable:number}

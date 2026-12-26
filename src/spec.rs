@@ -16,6 +16,7 @@ pub type Map<T> = BTreeMap<String, T>;
 pub const MAX: usize = 2 * 1024 * 1024;
 
 pub fn digest(bytes: &[u8]) -> String {
+    crate::io_counts::hashed(bytes.len());
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -152,6 +153,11 @@ pub struct Pool {
 /// The largest number that older pools can hold stands for no limit.
 pub(crate) fn unlimited() -> u64 {
     u32::MAX.into()
+}
+
+/// What is left of a limit in units, or none where nobody set one.
+pub(crate) fn left_of_limit(units: u64) -> Option<u64> {
+    Some(units).filter(|n| *n <= unlimited() / 2)
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -516,21 +522,37 @@ impl Pool {
     }
 
     /// Whether the models of this group are one's own and there for what the
-    /// plans leave.
-    pub fn spare(&self, group: &str) -> bool {
-        let plan = |g: &Group| matches!(&*g.billing, "subscription" | "credit");
+    /// plans leave, if there are any plans. To look for one takes a while with
+    /// many accounts, so ask that once.
+    pub fn stands_in(&self, group: &str) -> bool {
         let own = |g: &Group| g.billing == "local" && g.spare != Some(false);
-        self.groups.get(group).is_some_and(own) && self.groups.values().any(plan)
+        self.groups.get(group).is_some_and(own)
+    }
+
+    pub fn plans(&self) -> bool {
+        crate::io_counts::walked(self.groups.len());
+        let plan = |g: &Group| matches!(&*g.billing, "subscription" | "credit");
+        self.groups.values().any(plan)
     }
 
     /// Whether this worker waits for another spare model on its computer. One that
     /// has other things to do runs one model at a time.
     pub fn waits(&self, key: &str, busy: &Map<u32>) -> bool {
         let own = &self.resources[key];
-        let beside = |r: &Resource| {
-            busy.contains_key(&r.group) && r.computer() == own.computer() && self.spare(&r.group)
-        };
-        own.computer().is_some() && self.spare(&own.group) && self.resources.values().any(beside)
+        let there = |host| self.stands_in(&own.group) && self.at_work(busy).contains(host);
+        own.computer().is_some_and(there)
+    }
+
+    /// The computers where a spare model works.
+    pub fn at_work(&self, busy: &Map<u32>) -> BTreeSet<&str> {
+        crate::io_counts::walked(self.resources.len());
+        let works = |r: &&Resource| busy.contains_key(&r.group) && self.stands_in(&r.group);
+        let working = self.resources.values().filter(works);
+        let hosts: BTreeSet<_> = working.filter_map(Resource::computer).collect();
+        match hosts.is_empty() || self.plans() {
+            true => hosts,
+            false => BTreeSet::new(),
+        }
     }
 
     /// Every limit that a call of this worker counts on: those of its account, its

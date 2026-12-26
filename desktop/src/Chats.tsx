@@ -42,6 +42,19 @@ export function ServiceMark({id,size=20}:{id:ChatService;size?:number}){
   return brand?<Brand id={brand} size={size}/>:Icon?<Icon className={'chatMark '+id} size={size}/>:null
 }
 
+type ChatRow=ChatApps['services'][number]
+function channelStatus(row:ChatRow|undefined,on:boolean,serving:boolean|undefined,unavailable:boolean){
+  if(unavailable||serving===undefined)return 'Connection status not confirmed.'
+  if(!row)return 'Not set up.'
+  if(row.problem)return row.problem
+  if(!row.linked.length)return 'Configured. Link your own chat.'
+  if(!on&&!serving)return 'Linked. Access is off.'
+  if(!on||!serving)return 'Linked. Server status not confirmed.'
+  if(row.state==='starting')return 'Linked. The service is starting.'
+  if(row.state==='ready')return 'Linked. The service last reported ready.'
+  return 'Linked. Service status not confirmed.'
+}
+
 export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
   const {call}=app
   const [apps,setApps]=useState<ChatApps>()
@@ -49,10 +62,11 @@ export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
   const [link,setLink]=useState<ChatLink|null>(null)
   const [secret,setSecret]=useState(''),[person,setPerson]=useState('')
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
+  const [statusError,setStatusError]=useState(''),statusUnavailable=!!statusError
   const alive=useRef(true)
   const pull=useCallback(async()=>{
-    try{const next=await call<ChatApps>({op:'chatApps'});if(alive.current)setApps(next)}
-    catch(e){if(alive.current)setError(String(e instanceof Error?e.message:e))}
+    try{const next=await call<ChatApps>({op:'chatApps'});if(alive.current){setApps(next);setStatusError('')}}
+    catch(e){if(alive.current){setStatusError(String(e instanceof Error?e.message:e))}}
   },[call])
   useEffect(()=>{
     alive.current=true;void pull()
@@ -73,26 +87,28 @@ export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
   }
   const mine=(id:ChatService)=>apps?.services.find(s=>s.service===id)
   const found=pick?mine(pick):undefined
+  const foundReady=on&&apps?.serving===true&&!statusUnavailable&&found?.state==='ready'&&!found.problem
   const joined=!!link&&!!found?.linked.some(l=>l.paired_at>=link.expires_at-600)
   const info=pick?about[pick]:undefined
 
-  if(!apps&&!error)return <p className="caption" role="status"><Spin text="Checking chat apps"/></p>
+  if(!apps&&!error&&!statusError)return <p className="caption" role="status"><Spin text="Checking chat apps"/></p>
   if(!pick||!info)return <div className="chats">
     <p className="phoneLead">{leader?'Message the leader, check on work and hear when something needs you, in an app you already use.':'Check on work, steer it and hear when something needs you, in an app you already use.'}</p>
-    {error&&<div className="errorBox" role="alert">{error}</div>}
+    {(error||statusError)&&<div className="errorBox" role="alert">{error||statusError}</div>}
     <ul className="chatList">{order.map(id=>{
       const s=mine(id),linked=!!s?.linked.length
+      const status=channelStatus(s,on,apps?.serving,statusUnavailable)
       return <li key={id}><button type="button" className="chatRow" onClick={()=>setPick(id)}>
-        <ServiceMark id={id} size={24}/><span><b>{about[id].name}</b><small className={s?.problem?'warnText':''}>
-          {!s?about[id].effort:s.problem??(linked?s.name+(on?' is listening':' is linked. Turn access on to use it'):s.name+' is connected. Link your chat to finish')}</small></span>
-        {linked&&!s?.problem&&on&&<Check size={16} className="goodText" aria-label="Linked"/>}<ChevronRight size={16}/></button></li>
+        <ServiceMark id={id} size={24}/><span><b>{about[id].name}</b><small className={statusUnavailable||s?.problem?'warnText':''}>
+          {status}{!s&&apps&&!statusUnavailable?' '+about[id].effort:''}</small></span>
+        {linked&&!statusUnavailable&&<Check size={16} aria-label="Linked chat"/>}<ChevronRight size={16}/></button></li>
     })}</ul>
-    <p className="caption">Messages pass through that service, as any chat does. Your token stays in a private file on this computer. iMessage has no bots, so use the phone page there.</p>
+    <p className="caption">Messages pass through that service. A linked chat is not proof that the service can answer now. Your token stays in a private file on this computer. For iMessage, use the private phone page to reach the leader; reviewed team messages are a separate connection.</p>
   </div>
   return <div className="chats">
     <button type="button" className="link chatBack" onClick={back}><ArrowLeft size={14}/>All chat apps</button>
     <div className="chatHead"><ServiceMark id={pick} size={24}/><h3>{info.name}</h3></div>
-    {error&&<div className="errorBox" role="alert">{error}</div>}
+    {(error||statusError)&&<div className="errorBox" role="alert">{error||statusError}</div>}
     {!found&&!link?<form onSubmit={connect}>
       <ol className="chatSteps">{info.steps.map(s=><li key={s}>{s}</li>)}</ol>
       {info.open&&<div className="phoneLink"><code>{info.open[1].split('?')[0]!.replace('https://','')}</code>
@@ -112,12 +128,12 @@ export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
         <p className="caption">Works once, until {time(link.expires_at)}.{!on&&' Turn access on below so Spool can hear it.'}</p>
         <button type="button" className="btn" onClick={()=>app.copy(link.link)}><Copy size={14}/>Copy link</button></div>
     </div>:<>
-      {found?.linked.length?<div className={'phoneStep'+(found.problem?'':' good')} role="status">{found.problem?<CircleAlert className="warn" size={19}/>:<Check size={19}/>}
-        <div><h3>{found.problem?info.name+' does not work now':'Your chat is linked'}</h3>
-          <p>{found.problem?found.problem+'.'+(lasting.includes(found.state)?' Disconnect it, then connect it again.':''):!on?'Turn access on below to use it.':
-            (leader?'Ask the leader anything in your own words, or send':'Send')+' “status”, “usage”, “run”, “pause” or “help”.'}</p></div></div>
-        :<div className="phoneStep"><MessageCircle size={19}/><div><h3>{found?.name||info.name} is connected</h3>
-          <p>{found?.problem??'Link your own chat so Spool knows it is you.'}</p>
+      {found?.linked.length?<div className={'phoneStep'+(foundReady?' good':'')} role="status">{!statusUnavailable&&found.problem?<CircleAlert className="warn" size={19}/>:<Check size={19}/>}
+        <div><h3>{!statusUnavailable&&found.problem?info.name+' does not work now':'Your chat is linked'}</h3>
+          <p>{statusUnavailable?channelStatus(found,on,apps?.serving,true):found.problem?found.problem+'.'+(lasting.includes(found.state)?' Disconnect it, then connect it again.':''):!on?'Turn access on below to use it.':apps?.serving!==true||found.state!=='ready'?channelStatus(found,on,apps?.serving,statusUnavailable):
+            'The service last reported ready. '+(leader?'Ask the leader anything in your own words, or send':'Send')+' “status”, “usage”, “run”, “pause” or “help”.'}</p></div></div>
+        :<div className="phoneStep"><MessageCircle size={19}/><div><h3>{found?.name||info.name} is configured</h3>
+          <p>{statusUnavailable?channelStatus(found,on,apps?.serving,true):found?.problem??'Link your own chat so Spool knows it is you.'}</p>
           <button type="button" className="btn primary" disabled={busy} onClick={()=>act(()=>call<ChatLink>({op:'chatLink',service:pick}),setLink)}>Link my chat</button></div></div>}
       <button type="button" className="btn dangerous" disabled={busy} onClick={()=>act(()=>call<ChatApps>({op:'chatRemove',service:pick}),v=>{setApps(v);back()})}><Trash2 size={14}/>Disconnect {info.name}</button>
     </>}

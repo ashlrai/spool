@@ -111,7 +111,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
   const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
-  const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked}|null>(null)
+  const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked;file?:string}|null>(null)
   const [sending,setSending]=useState(false)
   const [query,setQuery]=useLasting('query','')
   const [pendingOp,setPendingOp]=useState(false)
@@ -396,7 +396,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
     // The person has read this before, so it counts as their own words.
     if(carried&&!focus)prior.unshift({role:'user',text:`I worked on this in ${carried.tool} until now. This is how things stand there:\n\n${carried.text}`})
-    setError('');setPending({id,message,at:Date.now(),of});setSending(true);asking.current=true
+    setError('');setPending({id,message,at:Date.now(),of,file:session?.file});setSending(true);asking.current=true
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
@@ -416,7 +416,9 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
   return {outside,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,now,
-    sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
+    sheet,open,close,refreshing,working,pendingOp,leaders,
+    /** Only its own factory shows it, also after the pool file of that one changed. */
+    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,
     /** When the last live check began. */
     checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }

@@ -47,6 +47,23 @@ A connector that Spool does not know is only counted, under `other`. Description
 addresses and paths are dropped. The answer also names your workers, models and
 computers, so look at it before you share it.
 
+## Ask DeepWiki about a public project
+
+DeepWiki explains public projects on GitHub. The makers of Devin run it, and it needs no
+account and no setup:
+
+```sh
+spool wiki tauri-apps/tauri "How does a window get its menu?"
+```
+
+The answer was written by a model that nobody checked. DeepWiki sees the project and your
+question, so put nothing private in it. It does not know private projects.
+
+As long as one of your agents uses Devin, `spool integrations` lists it under `services`,
+and [the leader](lead.md#it-looks-things-up) can ask it too. Agents at work on a job cannot
+ask it by themselves, because their tools end at the job's files. Put what you learned into
+the goal of the job.
+
 ## Keep tools up to date
 
 `spool upkeep check` compares what is installed with the newest release and changes
@@ -86,6 +103,7 @@ other computers you still quit the app yourself.
 | State | What to do |
 | --- | --- |
 | `current` | Nothing. |
+| `missing` | It is not installed. Nothing, unless you want it. |
 | `available` | Apply it. An app that has it ready waits for a restart. |
 | `running` | Finish what you do in that program, then try again. |
 | `manual` | Update it the way you installed it. |

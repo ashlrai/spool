@@ -343,6 +343,29 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
+fn an_uncertain_call_keeps_its_joined_wait_in_latency() {
+    let p = Fleet::new();
+    let id = "uncertain_wait";
+    let events = vec![
+        (
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+        ),
+        ("unknown", json!({"step":1,"worker":"a"})),
+        (
+            "joined",
+            json!({"step":1,"role":"writer","elapsed_ms":2_460_000}),
+        ),
+    ];
+    p.save(id, &record(id, &p.current, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["workload"]["uncertain"], 1);
+    assert_eq!(r["workload"]["latency_samples"], 1);
+    assert_eq!(r["workload"]["p50_ms"], 2_460_000);
+    assert_eq!(r["workers"]["a"]["latency_samples"], 1);
+}
+
+#[test]
 fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
@@ -1145,6 +1168,56 @@ fn pool_changed_splits_previous_and_current_pool_totals() {
 }
 
 #[test]
+fn pool_changed_away_from_current_keeps_earlier_dispatches_current() {
+    let p = Fleet::new();
+    let old = "b".repeat(64);
+    let id = "left_current_pool";
+    let mut rec = record(
+        id,
+        &old,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            ("pool_changed", json!({"pool_sha256":old})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":7,
+                    "groups":{"a":"after_move"},"worker_units":{"a":7}}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+            (
+                "check",
+                json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ],
+    );
+    rec["events"][0]["detail"]["pool_sha256"] = json!(p.current);
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["current"]["calls"], 1);
+    assert_eq!(r["current"]["units"], 1);
+    assert_eq!(r["current"]["previous_calls"], 0);
+    assert_eq!(r["previous"]["calls"], 1);
+    assert_eq!(r["previous"]["units"], 7);
+    assert_eq!(r["previous"]["previous_calls"], 1);
+    assert_eq!(r["groups"]["local"]["previous_calls"], 0);
+    assert_eq!(r["groups"]["after_move"]["previous_calls"], 1);
+}
+
+#[test]
 fn truncated_report_says_what_happened_and_how_to_narrow_it() {
     let p = Fleet::new();
     let old = "d".repeat(64);
@@ -1246,6 +1319,10 @@ fn unreadable_receipts_are_reported_in_says() {
     assert_eq!(r["coverage"]["unreadable"], 1);
     let says = r["says"].as_str().unwrap_or("");
     assert!(says.contains("1 unreadable receipt was skipped."), "{says}");
+    assert!(
+        says.contains("Repair each one or move it out of the runs directory, then retry."),
+        "{says}"
+    );
     let second = p.save("bad_two", &json!({}));
     fs::write(second.join("record.json"), b"{PRIVATE").unwrap();
     let r = p.analytics(&[]);
@@ -1304,4 +1381,426 @@ fn does_not_look_up_leader_for_a_record_dropped_at_the_call_limit() {
     assert_eq!(r["workload"]["calls"], 80_004);
     assert_eq!(r["coverage"]["records"], 4);
     assert_eq!(r["coverage"]["reads"], 5);
+}
+
+#[test]
+fn truncated_one_day_report_does_not_tell_you_to_narrow_days() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let mut events = Vec::new();
+    for i in 0..1025 {
+        let id = format!("w{i}");
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
+        ));
+        events.push((
+            "quota_paused",
+            json!({"step":1,"role":"writer","worker":id}),
+        ));
+        events.push(("joined", json!({"step":1,"role":"writer"})));
+    }
+    p.save("many", &record("many", &old, p.now, events));
+    let r = p.analytics(&["--days", "1"]);
+    assert_eq!(r["coverage"]["truncated"], true);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(
+        says.contains("even at --days 1") && !says.contains("narrow --days"),
+        "{says}"
+    );
+}
+
+#[test]
+fn skips_opening_empty_or_aliased_receipts_before_reading() {
+    let p = Fleet::new();
+    for i in 0..20 {
+        let path = p.save(&format!("empty_{i}"), &json!({}));
+        fs::write(path.join("record.json"), b"").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let aliased = p.save("aliased", &one("aliased", &p.current, p.now));
+        fs::hard_link(aliased.join("record.json"), aliased.join("other.json")).unwrap();
+    }
+    p.save("good", &one("good", &p.current, p.now));
+    let r = p.analytics(&[]);
+    let expected_unreadable = if cfg!(unix) { 21 } else { 20 };
+    assert_eq!(r["coverage"]["unreadable"], expected_unreadable);
+    assert_eq!(r["coverage"]["records"], 1);
+    assert_eq!(r["coverage"]["reads"], 1);
+    assert_eq!(r["workload"]["calls"], 1);
+}
+
+#[test]
+fn an_empty_receipt_beyond_the_record_limit_is_not_counted() {
+    let p = Fleet::new();
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let first = p.now - 20_000;
+    for i in 0..10_000 {
+        let id = format!("limited_{i}");
+        let path = p.save(&id, &record(&id, &p.current, p.now, vec![]));
+        stamp(path, first + i);
+    }
+    let empty = p.save("empty", &json!({}));
+    fs::write(empty.join("record.json"), b"").unwrap();
+    stamp(empty, first - 1);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["records"], 10_000);
+    assert_eq!(r["coverage"]["reads"], 10_000);
+    assert_eq!(r["coverage"]["truncated"], true);
+}
+
+#[test]
+fn skips_opening_truncated_receipts_shorter_than_a_valid_plan() {
+    let p = Fleet::new();
+    let minimal = format!(
+        "{{\"id\":\"m\",\"pool_sha256\":\"{}\",\"status\":\"failed\",\"units\":0,\"events\":[{{\"seq\":0,\"run\":\"m\",\"at\":1,\"event\":\"plan\",\"detail\":{{\"pool_sha256\":\"{}\"}}}}]}}",
+        p.current, p.current
+    );
+    assert_eq!(minimal.len(), 264);
+    let path = p.save("m", &json!({}));
+    fs::write(path.join("record.json"), &minimal).unwrap();
+    for i in 0..20 {
+        let path = p.save(&format!("short_{i}"), &json!({}));
+        let body = if i % 2 == 0 { "{}" } else { &minimal[..260] };
+        fs::write(path.join("record.json"), body).unwrap();
+    }
+    p.save("good", &one("good", &p.current, p.now));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 20);
+    assert_eq!(r["coverage"]["records"], 2);
+    assert_eq!(r["coverage"]["reads"], 2);
+    assert_eq!(r["workload"]["calls"], 1);
+}
+
+#[test]
+fn an_oversized_receipt_does_not_hide_the_oldest_valid_receipt() {
+    let p = Fleet::new();
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let first = p.now - 20_000;
+    for i in 0..10_000 {
+        let id = format!("limited_{i}");
+        let path = p.save(&id, &record(&id, &p.current, p.now, vec![]));
+        stamp(path, first + i);
+    }
+    let oversized = p.save("oversized", &json!({}));
+    fs::File::create(oversized.join("record.json"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    stamp(oversized, first + 10_000);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 10_000);
+    assert_eq!(r["coverage"]["reads"], 10_000);
+}
+
+fn enrollment_status(state: &str, reason: &str) -> Value {
+    json!({
+        "version": 1, "status": state, "reason": reason,
+        "collection_enabled": false, "export_enabled": false
+    })
+}
+
+#[test]
+fn enrollment_check_is_explicit_and_creates_nothing() {
+    let fleet = Fleet::new();
+    let checked = fleet.analytics(&["--check-run-enrollment"]);
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        checked,
+        enrollment_status("not_configured", "missing_draft")
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        checked,
+        enrollment_status("unavailable", "unsupported_local_permissions")
+    );
+    assert!(!fleet.root.path().join(".spool").exists());
+    for other in ["--days", "--all"] {
+        let args = if other == "--days" {
+            vec!["analytics", "--check-run-enrollment", "--days", "2"]
+        } else {
+            vec!["analytics", "--check-run-enrollment", "--all"]
+        };
+        let out = fleet.cli(&args);
+        assert!(!out.status.success());
+        assert!(!fleet.root.path().join(".spool").exists());
+    }
+    let ordinary = fleet.analytics(&[]);
+    assert_eq!(ordinary["days"], 7);
+    assert!(ordinary.get("collection_enabled").is_none());
+    assert!(!fleet.root.path().join(".spool").exists());
+}
+
+#[cfg(target_os = "linux")]
+fn proposed_enrollment(fleet: &Fleet) -> Value {
+    json!({
+        "version":1,"state":"review_only","scope":"ashlr_public_build",
+        "repository":"ashlrai/spool","consent_epoch":"ashlr-public-build-v1",
+        "factory_id":"a".repeat(32),"pool_sha256":fleet.current,
+        "not_before_utc":fleet.now + DAY,
+        "routes":[{
+            "resource":"a","route":"engine_local","provider":"codex",
+            "adapter_sha256":"b".repeat(64),"executable_sha256":"c".repeat(64),
+            "proof_protocol":1
+        }]
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn enrollment_draft(fleet: &Fleet) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = fleet.root.path().join(".spool");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    state.join("run-enrollment.draft.json")
+}
+
+#[cfg(target_os = "linux")]
+fn write_private_draft(path: &std::path::Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn enrollment_draft_is_review_only_and_does_not_read_runs() {
+    let fleet = Fleet::new();
+    let path = enrollment_draft(&fleet);
+    let state = path.parent().unwrap();
+    assert_eq!(
+        fleet.analytics(&["--check-run-enrollment"]),
+        enrollment_status("not_configured", "missing_draft")
+    );
+    let raw = proposed_enrollment(&fleet).to_string().into_bytes();
+    write_private_draft(&path, &raw);
+    // An ordinary analytics scan would reject this not-a-directory. The draft
+    // check must never read it or any of the private history.
+    fs::write(state.join("runs"), b"PRIVATE_history_sentinel").unwrap();
+    assert_eq!(
+        fleet.analytics(&["--check-run-enrollment"]),
+        enrollment_status("draft_valid_no_collection", "review_only")
+    );
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    assert_eq!(
+        fs::read(state.join("runs")).unwrap(),
+        b"PRIVATE_history_sentinel"
+    );
+    assert_eq!(fs::read_dir(state).unwrap().count(), 2);
+    fs::remove_file(state.join("runs")).unwrap();
+    let ordinary = fleet.analytics(&[]);
+    assert_eq!(ordinary["days"], 7);
+    assert!(ordinary.get("collection_enabled").is_none());
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    assert_eq!(fs::read_dir(state).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn invalid_enrollment_drafts_never_expose_data_or_enable_collection() {
+    let fleet = Fleet::new();
+    let path = enrollment_draft(&fleet);
+    let valid = proposed_enrollment(&fleet);
+    let mut invalid = Vec::new();
+    for (key, value) in [
+        ("version", json!(2)),
+        ("state", json!("active")),
+        ("scope", json!("PRIVATE_client")),
+        ("repository", json!("ashlrai/other")),
+        ("consent_epoch", json!("other")),
+        ("factory_id", json!("PRIVATE_factory")),
+        ("pool_sha256", json!("PRIVATE_pool")),
+        ("not_before_utc", json!(0)),
+        ("not_before_utc", json!(253_402_300_800_u64)),
+        ("routes", json!([])),
+        ("routes", Value::Null),
+        ("unknown", json!("PRIVATE_extra")),
+    ] {
+        let mut draft = valid.clone();
+        draft[key] = value;
+        invalid.push(draft);
+    }
+    for (key, value) in [
+        ("resource", json!("PRIVATE_missing")),
+        ("route", json!("hosted")),
+        ("provider", json!("other")),
+        ("adapter_sha256", json!("A".repeat(64))),
+        ("executable_sha256", json!("PRIVATE_pin")),
+        ("proof_protocol", json!(2)),
+        ("proof_protocol", json!(true)),
+        ("extra", json!("PRIVATE_route")),
+    ] {
+        let mut draft = valid.clone();
+        draft["routes"][0][key] = value;
+        invalid.push(draft);
+    }
+    let mut duplicate = valid.clone();
+    duplicate["routes"]
+        .as_array_mut()
+        .unwrap()
+        .push(valid["routes"][0].clone());
+    invalid.push(duplicate);
+    for draft in invalid {
+        write_private_draft(&path, draft.to_string().as_bytes());
+        assert_eq!(
+            fleet.analytics(&["--check-run-enrollment"]),
+            enrollment_status("unavailable", "invalid_draft")
+        );
+    }
+    for raw in [
+        b"{not json: PRIVATE_secret}".to_vec(),
+        br#"{"version":1,"version":1}"#.to_vec(),
+        format!("{{\"version\":1,{}", &valid.to_string()[1..]).into_bytes(),
+    ] {
+        write_private_draft(&path, &raw);
+        assert_eq!(
+            fleet.analytics(&["--check-run-enrollment"]),
+            enrollment_status("unavailable", "invalid_draft")
+        );
+    }
+    let mut changed = valid.clone();
+    changed["pool_sha256"] = json!("d".repeat(64));
+    write_private_draft(&path, changed.to_string().as_bytes());
+    assert_eq!(
+        fleet.analytics(&["--check-run-enrollment"]),
+        enrollment_status("unavailable", "pool_changed")
+    );
+    let mut passed = valid;
+    passed["not_before_utc"] = json!(fleet.now - 1);
+    write_private_draft(&path, passed.to_string().as_bytes());
+    assert_eq!(
+        fleet.analytics(&["--check-run-enrollment"]),
+        enrollment_status("unavailable", "boundary_passed")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn enrollment_check_refuses_unsafe_or_aliased_draft_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let fleet = Fleet::new();
+    let path = enrollment_draft(&fleet);
+    let state = path.parent().unwrap();
+    let raw = proposed_enrollment(&fleet).to_string().into_bytes();
+    write_private_draft(&path, &raw);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let unavailable = enrollment_status("unavailable", "unsafe_or_unreadable");
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(state, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    fs::set_permissions(state, fs::Permissions::from_mode(0o700)).unwrap();
+    let alias = fleet.root.path().join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    fs::remove_file(&alias).unwrap();
+    fs::rename(&path, &alias).unwrap();
+    symlink(&alias, &path).unwrap();
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    assert_eq!(fs::read(&alias).unwrap(), raw);
+    fs::remove_file(&path).unwrap();
+    write_private_draft(&path, &vec![b'x'; 32 * 1024 + 1]);
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    fs::remove_dir(&path).unwrap();
+    let redirected = fleet.root.path().join("redirected");
+    fs::rename(state, &redirected).unwrap();
+    symlink(&redirected, state).unwrap();
+    assert_eq!(fleet.analytics(&["--check-run-enrollment"]), unavailable);
+    assert!(fs::read_dir(&redirected).unwrap().next().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn enrollment_check_sanitizes_selected_pool_errors() {
+    let fleet = Fleet::new();
+    let pool = fleet.root.path().join("pool.json");
+    fs::write(&pool, b"PRIVATE_invalid_pool_value").unwrap();
+    assert_eq!(
+        fleet.analytics(&["--check-run-enrollment"]),
+        enrollment_status("unavailable", "invalid_pool")
+    );
+    assert!(!fleet.root.path().join(".spool").exists());
+    fs::remove_file(pool).unwrap();
+    assert_eq!(
+        fleet.analytics(&["--check-run-enrollment"]),
+        enrollment_status("unavailable", "unsafe_or_unreadable")
+    );
+    assert!(!fleet.root.path().join(".spool").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn enrollment_check_skips_pre_app_upkeep_but_ordinary_analytics_does_not() {
+    // Deliberately do not use Fleet::new: the first command must have a
+    // synthetic home, including if these tests run a release binary.
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let updates = home.join(".local/share/spool/updates");
+    let pool = json!({
+        "version":1,"default":"single",
+        "groups":{"local":{"billing":"local","slots":1,"limit":100}},
+        "resources":{"a":{"group":"local","command":["synthetic-never-started"],
+            "units":1,"context_bytes":8192}},
+        "actions":{"single":{"writer":"a"}}
+    });
+    fs::write(root.path().join("pool.json"), pool.to_string()).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("HOME", &home)
+            .env("SPOOL_TEST_UPDATES", "1")
+            .env("PATH", home.join("no-tools"))
+            .env_remove("SPOOL_FROM_APP")
+            .env_remove("DISABLE_UPDATES")
+            .env_remove("SPOOL_IO_COUNTS_FILE")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let checked = run(&["analytics", "--check-run-enrollment"]);
+    assert!(checked.status.success());
+    assert!(checked.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&checked.stdout).unwrap(),
+        enrollment_status("not_configured", "missing_draft")
+    );
+    assert!(!updates.exists());
+    assert!(!root.path().join(".spool").exists());
+
+    // Grounded positive control: upkeep::keep::look finds no auto.json and
+    // only creates its initial note. No GitHub request or updater subprocess
+    // is possible on this first synthetic call even if the regression returns.
+    let ordinary = run(&["analytics"]);
+    assert!(ordinary.status.success());
+    assert!(ordinary.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&ordinary.stdout).unwrap();
+    assert_eq!(report["days"], 7);
+    assert!(report.get("collection_enabled").is_none());
+    let note: Value =
+        serde_json::from_slice(&fs::read(updates.join("auto.json")).unwrap()).unwrap();
+    assert_eq!(note["version"], 1);
+    assert!(note["next_at"].as_u64().is_some());
+    assert!(!updates.join("begun").exists());
+    assert!(!root.path().join(".spool").exists());
 }

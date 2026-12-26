@@ -75,6 +75,10 @@ pub struct Offer {
     /// Its place in the list, which starts with what the tool likes best.
     #[serde(default)]
     pub place: u32,
+    /// What it costs of the plan, where the tool says so: `free`, `low`, `medium`,
+    /// `high`, or `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<String>,
 }
 
 impl Offer {
@@ -85,6 +89,7 @@ impl Offer {
         Self {
             usual: self.usual.shown(plain),
             efforts: self.efforts.into_iter().filter(word).take(16).collect(),
+            price: self.price.filter(word),
             ..self
         }
     }
@@ -118,6 +123,7 @@ pub fn asked(r: &Resource) -> Use {
 /// What every worker of a pool works with, and a name of one line for it that no
 /// other one has.
 pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
+    crate::io_counts::walked(pool.resources.len());
     let mut all: Map<Value> = pool
         .resources
         .iter()
@@ -140,15 +146,21 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
     let host = |id: &str| pool.resources[id].host.as_ref().map(|h| format!(" on {h}"));
     let own = |id: &str| Some(format!(" ({id})"));
     for more in [&host as &dyn Fn(&str) -> Option<String>, &own] {
-        let titles: Vec<_> = all
-            .iter()
-            .map(|(id, row)| (off(id), row["title"].clone()))
-            .collect();
+        // How many have each title, and how many of them are on.
+        let mut titles: Map<(usize, usize)> = Map::new();
+        for (id, row) in &all {
+            if let Some(title) = row["title"].as_str() {
+                let (all, on) = titles.entry(title.to_owned()).or_default();
+                *all += 1;
+                *on += usize::from(!off(id));
+            }
+        }
         for (id, row) in &mut all {
-            let same = titles
-                .iter()
-                .filter(|(other, title)| *title == row["title"] && (off(id) || !other));
-            let title = row["title"].as_str().filter(|_| same.count() > 1);
+            let same = |title: &&str| {
+                let (all, on) = titles[*title];
+                (if off(id) { all } else { on }) > 1
+            };
+            let title = row["title"].as_str().filter(same);
             if let (Some(title), Some(more)) = (title, more(id)) {
                 row["title"] = json!(title.to_owned() + &more);
             }
@@ -203,15 +215,29 @@ pub fn told(way: &str) -> (&str, Option<String>) {
 
 /// What `note` wrote down, in words. Who said it is not in the record.
 pub fn noted(detail: &Value) -> Option<Value> {
+    in_words(&used(detail)?)
+}
+
+/// What `note` wrote down.
+pub fn used(detail: &Value) -> Option<Use> {
     let text = |part: &str| detail[part].as_str().map(str::to_owned);
-    let used = Use {
+    Some(Use {
         model: Some(text("model")?),
         effort: text("effort"),
         fast: detail["fast"].as_bool(),
-    };
-    let mut row = describe(&used, &[], None);
+    })
+}
+
+pub fn in_words(used: &Use) -> Option<Value> {
+    let mut row = describe(used, &[], None);
     row.as_object_mut()?.remove("from");
     Some(row)
+}
+
+/// What an agent was sent off with: what somebody picked for this call, or the model
+/// that its worker followed then.
+pub fn sent(call: &Value, id: &str) -> Option<Value> {
+    noted(&call["picked"][id]).or_else(|| noted(&json!({"model":call["models"][id]})))
 }
 
 /// The best of what is known about each part, in words for people and with the

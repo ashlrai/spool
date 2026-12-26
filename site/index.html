@@ -70,11 +70,11 @@
           <section><h3>Agents</h3><ul>
             <li data-mark="claude-code" data-thread="#d97757">Claude Code</li>
             <li data-mark="codex" data-thread="#5b6cff">Codex</li>
-            <li data-mark="grok">Grok Build</li>
+            <li data-mark="grok">Grok Build TUI</li>
             <li data-mark="devin">Devin</li>
             <li data-mark="antigravity" data-thread="#3186ff">Antigravity</li>
             <li data-mark="gemini-cli" data-thread="#8a7bf0">Gemini CLI</li>
-            <li data-mark="cursor">Cursor</li>
+            <li data-mark="cursor">Grok Build ACP</li>
             <li data-mark="github-copilot">GitHub Copilot</li>
             <li data-mark="opencode">OpenCode</li>
             <li data-mark="cline">Cline</li>
@@ -285,7 +285,7 @@
       <div class="beside">
         <h2>Look in whenever you like</h2>
         <p class="lede">Nothing waits for you to watch. The app shows who works on what, each step, and <a href="/docs/analytics#see-what-it-costs">what it costs</a>. Leave a note for the next agent on a job, or stop it. Or ask <a href="/docs/lead">the leader</a>, one of your agents that knows how everything stands.</p>
-        <picture class="drawn"><source srcset="/docs/images/loop-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/loop.svg" alt="The endless loop of Spool with a bead for each model at work, with its mark and how many jobs it has. Below it stand the agents that wait. The ring around each is as long as what is left of its limit." width="294" height="234" loading="lazy"></picture>
+        {{factory illustration}}
       </div>
       <div class="views">
         <input type="radio" name="view" id="live" checked><label for="live">Live</label>
@@ -350,7 +350,7 @@
         <div>
           <h3 id="send">Or let your agent set it up</h3>
           <p>Send it this sentence. It asks first which of your accounts Spool may use.</p>
-          <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt</code></pre></div>
+          <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spoolsf.com/llms.txt</code></pre></div>
           <h3>Or use a terminal</h3>
           <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
           <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spool.ashlr.ai/install.sh | sh</code></pre></div>
@@ -365,6 +365,31 @@
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
       <p>Every week, allowance that somebody paid for runs out unused. With Spool it goes into your own projects and, if you say so, into <a href="/docs/contribute">an open one</a>. Send your agent this sentence, and it takes <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
     </section>
+    <section class="audiences" id="audiences" aria-labelledby="audiences-title">
+      <h2 id="audiences-title">Who Spool is for</h2>
+      <ul>
+        <li><h3>Independent builders</h3>Indie developers and small engineering teams.</li>
+        <li id="game-development"><h3>Products and games</h3>Small business websites, product development and <a href="/docs/game-development">game development</a>.</li>
+        <li><h3>Client delivery</h3>Engineering agencies and forward-deployed engineering teams.</li>
+        <li><h3>Enterprise software factories</h3>Public companies and governments.</li>
+      </ul>
+    </section>
+    <section class="contact" id="contact" aria-labelledby="contact-title">
+      <div>
+        <h2 id="contact-title">Spool for your team</h2>
+        <p class="lede">Spool’s core is MIT-licensed. Ashlr’s forward-deployed engineers offer implementation, deployment, commercial licensing and enterprise support.</p>
+        <p>Prefer to email us directly? <a href="mailto:support@ashlr.ai">support@ashlr.ai</a></p>
+      </div>
+      <form id="enterprise-form" autocomplete="off" hidden>
+        <label for="enterprise-team">Team or organization <span class="small">(optional)</span></label>
+        <input id="enterprise-team" type="text" maxlength="100">
+        <label for="enterprise-message">What would you like to discuss? <span class="small">(required)</span></label>
+        <textarea id="enterprise-message" required maxlength="600" rows="5" aria-describedby="enterprise-note"></textarea>
+        <p class="small" id="enterprise-note">Up to 600 characters. Leave out secrets and private account details. The form opens a draft in your email app; this website does not store or send what you write.</p>
+        <button class="button" type="submit">Open email draft</button>
+        <p class="small" id="enterprise-status" role="status"></p>
+      </form>
+    </section>
     <!-- Last of all, because the page is whole without it. -->
     <script src="{{story}}" defer fetchpriority="low"></script>
   </main>
@@ -375,11 +400,24 @@
       <a href="/changelog">Changelog</a>
       <a href="/agents">For agents</a>
       <a href="/docs/about">About</a>
+      <a href="/#contact">Enterprise contact</a>
       <a href="https://github.com/ashlrai/spool">GitHub</a>
       <a href="https://discord.gg/rtBcPuDJxG">Discord</a>
     </nav>
     <p class="small">Made in the open by <a href="https://github.com/ashlrai">Ashlr</a>, and by Spool. MIT licensed. Names and logos belong to their owners. Spool works with their products and is not made or endorsed by them.</p>
-    <p class="huge" aria-hidden="true">spool</p>
+    <details class="footer-egg">
+      <summary aria-label="Discover a hidden note from Spool"><span class="huge" aria-hidden="true">spool</span><span class="small">Pull the thread</span></summary>
+      <div class="footer-terminal">
+        <div class="views" role="group" aria-label="Factory stations">
+          <input type="radio" name="sf" id="sf-a" checked><label for="sf-a">Assign</label>
+          <input type="radio" name="sf" id="sf-v"><label for="sf-v">Verify</label>
+          <input type="radio" name="sf" id="sf-s"><label for="sf-s">Ship</label>
+        </div>
+        <div class="sf-art" aria-hidden="true"><b></b></div>
+        <p>SF // SOFTWARE FACTORY. San Francisco: brief, assign, verify evidence, ship, reuse.</p>
+        <p>V(T) = sum of fixed weights, one per verified outcome by T. Measure per hour and dollar; reassign.</p>
+      </div>
+    </details>
   </footer>
 </body>
 </html>

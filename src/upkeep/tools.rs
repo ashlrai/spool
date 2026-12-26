@@ -125,11 +125,11 @@ impl Tool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b == b'_')
             && match self.state.as_str() {
-                "available" => {
-                    self.current.is_some()
-                        && self.available.is_some()
-                        && self.current != self.available
-                }
+                "available" => self
+                    .current
+                    .as_deref()
+                    .zip(self.available.as_deref())
+                    .is_some_and(|(current, available)| newer(available, current)),
                 "updated" | "current" => self.current.is_some() && self.available == self.current,
                 "missing" => self.current.is_none() && self.available.is_none(),
                 _ => true,
@@ -273,9 +273,10 @@ pub fn inventory(state: &Path, pool: &Pool, host: &str, refresh: bool) -> Value 
 
 /// How many tools have a newer version waiting, going by saved checks alone.
 pub fn waiting(state: &Path, pool: &Pool) -> usize {
+    let Ok(sha) = hash(pool) else { return 0 };
     fleet::machines(pool)
         .iter()
-        .filter_map(|host| Report::cached(state, pool, host).ok().flatten())
+        .filter_map(|host| Report::open(&Report::place(state, &sha, host)).ok()?)
         .flat_map(|report| report.tools.into_values())
         .filter(|tool| tool.state == "available")
         .count()
@@ -413,8 +414,8 @@ pub fn apply(
     let tools = [tool.to_owned()];
     names(&tools)?;
     ensure!(
-        version(current) && version(target) && current != target,
-        "expected exact current and target versions"
+        version(current) && version(target) && newer(target, current),
+        "expected an exact current version and a newer target"
     );
     fs::create_dir_all(state.join("updates"))?;
     let path = receipt(state, host, tool)?;

@@ -91,7 +91,13 @@ pub(in crate::queue) fn prepare<'a>(
     let mut feeds = vec![];
     for opts in profiles {
         validate_id(&opts.id)?;
-        let template = Campaign::load(&opts.profile, pool)?;
+        // A pool that was kept before a crash, without its pin, says nothing.
+        let begun = q.dir.join("discovery").join(format!("{}.json", opts.id));
+        let first = match begun.exists() {
+            true => terms::first(q, &opts.id)?,
+            false => None,
+        };
+        let template = Campaign::load(&opts.profile, pool, first.as_ref())?;
         // Counted below, once the saved pin is known to match.
         let cap = Capacity::default();
         let scanner = Scanner {
@@ -102,6 +108,7 @@ pub(in crate::queue) fn prepare<'a>(
             opts,
             cancelled,
             pin: template.pin.clone(),
+            first: first.or_else(|| Some(pool.clone())),
             generation,
             clean: Default::default(),
             check_errors: Default::default(),
@@ -120,6 +127,7 @@ pub(in crate::queue) fn prepare<'a>(
     let _edit = if preview { None } else { Some(q.edit()?) };
     directory(&dir, "discovery directory")?;
     directory(&q.dir.join("discovery-clean"), "discovery clean cache")?;
+    directory(&q.dir.join(terms::FOLDER), "pools of the campaigns")?;
     let mut new = vec![];
     for feed in &mut feeds {
         let path = dir.join(format!("{}.json", feed.scanner.opts.id));
@@ -143,9 +151,14 @@ pub(in crate::queue) fn prepare<'a>(
                     "discovery profile, pool or verifier changed for campaign {}; restore them to resume it, or use a new ID to start a new budget",
                     feed.scanner.opts.id
                 );
+                // From an older Spool, which kept none.
+                if !preview && terms::first(q, &feed.scanner.opts.id)?.is_none() {
+                    terms::keep(q, &feed.scanner.opts.id, pool)?;
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !preview {
+                    terms::keep(q, &feed.scanner.opts.id, pool)?;
                     new.push((path, &feed.template.pin));
                 }
             }

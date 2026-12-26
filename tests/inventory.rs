@@ -31,7 +31,17 @@ const DISABLED: &str = "disabled.invalid";
 #[path = "../src/integrations.rs"]
 mod catalog;
 
-use catalog as integrations;
+mod integrations {
+    use crate::{catalog, spec::Resource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static ADAPTER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn adapter<'a>(resource: &'a Resource, billing: &'a str) -> (&'a str, Option<&'a str>) {
+        ADAPTER_CALLS.fetch_add(1, Ordering::SeqCst);
+        catalog::adapter(resource, billing)
+    }
+}
 
 // The sign-in report, with the same stand-ins.
 #[allow(dead_code)]
@@ -46,15 +56,15 @@ mod agents {
 
 #[allow(dead_code)]
 mod store {
-    use anyhow::{Result, bail};
+    use anyhow::Result;
     use std::{fs::File, path::Path};
 
     pub fn lock(_: &Path) -> Result<File> {
-        bail!("offline")
+        Ok(tempfile::tempfile()?)
     }
 
     pub fn save<T>(_: &Path, _: &T) -> Result<()> {
-        bail!("offline")
+        Ok(())
     }
 
     pub fn now() -> u64 {
@@ -85,6 +95,7 @@ mod spec {
     pub struct Pool {
         pub groups: Map<Group>,
         pub resources: Map<Resource>,
+        pub checks: Vec<String>,
     }
 
     pub struct Group {
@@ -115,8 +126,19 @@ mod spec {
         pub provider: String,
     }
 
+    pub static HASH_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    pub fn digest(_: &[u8]) -> String {
+        String::new()
+    }
+
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
+        HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(String::new())
+    }
+
+    pub fn read<T: serde::de::DeserializeOwned>(_: &std::path::Path) -> anyhow::Result<T> {
+        anyhow::bail!("offline")
     }
 
     pub fn unique_map<'de, D, T>(data: D) -> Result<Map<T>, D::Error>
@@ -134,11 +156,18 @@ mod fleet {
     use anyhow::{Result, bail};
     use std::{
         path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     pub const LOCAL: &str = "local";
     pub static READS: AtomicUsize = AtomicUsize::new(0);
+    pub static ALLOWED_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static CHECK_DIR_CALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static CHECK_DIR_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
+    pub static LOCK: Mutex<()> = Mutex::new(());
 
     #[derive(clap::Args, Default)]
     pub struct Scope {}
@@ -149,16 +178,48 @@ mod fleet {
         }
     }
 
+    pub fn allowed(_: &Pool, _: &str) -> Result<()> {
+        ALLOWED_CALLS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn check_dir(_: &Path) -> Result<bool> {
+        CHECK_DIR_CALLS.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = *CHECK_DIR_ERROR.lock().unwrap_or_else(|e| e.into_inner()) {
+            bail!("{error}");
+        }
+        Ok(true)
+    }
+
+    pub fn ensure_dir(_: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn check_file(_: &Path) -> Result<()> {
+        Ok(())
+    }
+
     pub trait Snapshot: Sized {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
-        fn path(state: &Path, _: &Pool, host: &str) -> Result<PathBuf> {
+        fn path(state: &Path, pool: &Pool, host: &str) -> Result<PathBuf> {
+            crate::spec::hash(pool)?;
             Ok(state.join(host))
         }
-        fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
+        fn place(state: &Path, _: &str, host: &str) -> PathBuf {
+            state.join(host)
+        }
+        fn cached(state: &Path, pool: &Pool, host: &str) -> Result<Option<Self>> {
+            let path = Self::path(state, pool, host)?;
+            Self::open(&path)
+        }
+        fn open(_: &Path) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
             bail!("unreadable")
+        }
+        fn store_at(&self, _: &Path) -> Result<()> {
+            Ok(())
         }
         fn store(&self, _: &Path, _: &Pool, _: &str) -> Result<()> {
             Ok(())
@@ -177,6 +238,49 @@ mod fleet {
         hosts.iter().map(|h| (h.clone(), read(h))).collect()
     }
 }
+
+#[allow(dead_code)]
+mod transport {
+    use anyhow::Result;
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+    use std::path::Path;
+
+    pub const PYTHON: &str = "python3";
+
+    pub struct Output {
+        pub success: bool,
+        pub stdout: Vec<u8>,
+    }
+
+    pub fn with_runtime_bytes(body: &[u8]) -> Vec<u8> {
+        body.to_vec()
+    }
+
+    pub fn invoke(
+        argv: &[String],
+        _: &Path,
+        stdin: &[u8],
+        _: u64,
+        _: usize,
+        _: &[String],
+    ) -> Result<Output> {
+        Ok(Output {
+            success: true,
+            stdout: json!({"argv": argv, "stdin": String::from_utf8_lossy(stdin)})
+                .to_string()
+                .into_bytes(),
+        })
+    }
+
+    pub fn object<T: DeserializeOwned>(stdout: &[u8]) -> Result<T> {
+        Ok(serde_json::from_slice(stdout)?)
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../src/fleet.rs"]
+mod fleet_transport;
 
 fn private(path: &Path, mode: u32) {
     #[cfg(unix)]
@@ -663,7 +767,10 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
         report["machines"][PEER]["sample"]["disk_pressure"],
         "critical"
     );
-    assert!(report["history_error"].is_string());
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(error.contains("were not kept"), "{error}");
+    assert!(error.contains("run the same command again"), "{error}");
     fs::remove_dir(&path).unwrap();
     let report = p.ok(&refresh);
     assert_eq!(report["machines"][PEER]["fresh"], true);
@@ -786,6 +893,8 @@ fn a_failed_connector_scan_says_how_to_recover() {
 
 #[test]
 fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
     let hosts = ["local", PEER].map(String::from);
     let pool = spec::Pool::default();
     let reads = |refresh: bool| {
@@ -806,6 +915,202 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     }
     let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count, 2);
+}
+
+#[test]
+fn sign_in_scan_classifies_each_selected_worker_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pool = spec::Pool::default();
+    pool.groups.insert(
+        "plan".into(),
+        spec::Group {
+            billing: "subscription".into(),
+            windows: vec![],
+        },
+    );
+    let worker = |host: Option<&str>, disabled: bool| spec::Resource {
+        group: "plan".into(),
+        host: host.map(str::to_owned),
+        command: vec!["python3".into(), "worker.py".into(), "devin".into()],
+        target: None,
+        disabled,
+        probe: false,
+        capabilities: vec![],
+        windows: vec![],
+    };
+    pool.resources.insert("a".into(), worker(None, false));
+    pool.resources.insert("b".into(), worker(Some(PEER), false));
+    pool.resources
+        .insert("c".into(), worker(Some("peer2.invalid"), false));
+    pool.resources
+        .insert("other".into(), worker(Some("elsewhere.invalid"), false));
+    pool.resources.insert("off".into(), worker(None, true));
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    integrations::ADAPTER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(
+        integrations::ADAPTER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert_eq!(view["local"]["providers"]["devin"]["workers"], json!(["a"]));
+    assert_eq!(view["local"]["providers"]["claude"]["workers"], json!([]));
+    assert_eq!(view[PEER]["providers"]["devin"]["workers"], json!(["b"]));
+    assert_eq!(
+        view["peer2.invalid"]["providers"]["devin"]["workers"],
+        json!(["c"])
+    );
+}
+
+#[test]
+fn a_sign_in_scan_hashes_the_pool_once_for_the_whole_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[test]
+fn a_sign_in_scan_checks_the_inventory_directory_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 3);
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let empty = access::scan(&pool, Path::new(""), &[], false);
+    assert!(empty.is_empty());
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
+fn a_sign_in_scan_propagates_the_inventory_directory_error_across_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::CHECK_DIR_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    *fleet::CHECK_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some("inventory metadata unreadable");
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    *fleet::CHECK_DIR_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    assert_eq!(
+        fleet::CHECK_DIR_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    for host in &hosts {
+        let row = &view[host];
+        assert_eq!(row["scan_failed"], true);
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(error.contains("inventory metadata unreadable"), "{error}");
+        assert!(!error.contains("invalid inventory directory"), "{error}");
+    }
+}
+
+#[test]
+fn a_sign_in_report_hashes_the_pool_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let opts = access::Options {
+        refresh: false,
+        if_idle: false,
+        sign_in: None,
+        code: false,
+        scope: fleet::Scope::default(),
+    };
+    spec::HASH_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let report = access::run(&pool, Path::new(""), opts).unwrap();
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        spec::HASH_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[test]
+fn a_sign_in_scan_checks_enabled_hosts_once_for_the_fleet() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pool = spec::Pool::default();
+    pool.groups.insert(
+        "plan".into(),
+        spec::Group {
+            billing: "subscription".into(),
+            windows: vec![],
+        },
+    );
+    let worker =
+        |host: Option<String>, target: Option<spec::Target>, disabled: bool| spec::Resource {
+            group: "plan".into(),
+            host,
+            command: vec!["python3".into(), "worker.py".into(), "devin".into()],
+            target,
+            disabled,
+            probe: false,
+            capabilities: vec![],
+            windows: vec![],
+        };
+    pool.resources
+        .insert("local".into(), worker(None, None, false));
+    let mut hosts = vec!["local".to_owned()];
+    for n in 1..=64 {
+        let host = format!("host-{n}.invalid");
+        let target = (n == 1).then(|| spec::Target {
+            provider: "openai".into(),
+        });
+        pool.resources.insert(
+            format!("worker-{n}"),
+            worker(Some(host.clone()), target, false),
+        );
+        hosts.push(host);
+    }
+    pool.resources
+        .insert("off".into(), worker(Some(DISABLED.into()), None, true));
+    fleet::ALLOWED_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, false);
+    assert_eq!(view.len(), 65);
+    assert_eq!(
+        fleet::ALLOWED_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let _ = access::scan(&pool, Path::new(""), &[DISABLED.to_owned()], false);
+    assert_eq!(
+        fleet::ALLOWED_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[test]
+fn a_failed_sign_in_refresh_reads_each_saved_report_once() {
+    let _guard = fleet::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = spec::Pool::default();
+    let hosts = ["local", PEER, "peer2.invalid"].map(String::from);
+    fleet::READS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let view = access::scan(&pool, Path::new(""), &hosts, true);
+    assert_eq!(view.len(), 3);
+    for host in &hosts {
+        assert_eq!(view[host]["scan_failed"], true);
+        let error = view[host]["scan_error"].as_str().unwrap();
+        assert!(error.contains("sign-in scan failed: offline"), "{error}");
+    }
+    assert_eq!(
+        fleet::READS.load(std::sync::atomic::Ordering::SeqCst),
+        hosts.len()
+    );
 }
 
 fn connector_labels() -> Vec<&'static str> {
@@ -857,6 +1162,19 @@ fn disk_forecast_never_compares_free_with_available_bytes() {
 }
 
 #[test]
+fn an_unrepresentable_disk_full_time_is_left_out_of_the_forecast() {
+    let p = Pool::new();
+    let mut trend = [sample(u64::MAX - 300), sample(u64::MAX)];
+    trend[0]["disk_available_bytes"] = json!(10000);
+    trend[1]["disk_available_bytes"] = json!(9400);
+    let history = json!({"machines":{"local":{"trend":trend,"scan_failed":false}}});
+    write(&p.cache("compute", "local"), history.to_string());
+    let forecast = &p.ok(&["compute"])["machines"]["local"]["disk_forecast"];
+    assert_eq!(forecast["bytes_per_hour"], 7200);
+    assert!(forecast["full_at"].is_null());
+}
+
+#[test]
 fn local_is_reserved_for_the_coordinator_before_peer_setup_or_inventory() {
     let mut p = Pool::new();
     for alias in ["local", "LOCAL", "LoCaL"] {
@@ -899,7 +1217,9 @@ fn only_enabled_peers_are_selectable_and_fleet_stays_bounded() {
         for unknown in [DISABLED, "missing.invalid"] {
             p.reject(
                 &[command, &["--host", unknown]].concat(),
-                "enabled SSH alias",
+                &format!(
+                    "{unknown} is not local or an enabled SSH alias; use one of: local, peer.invalid"
+                ),
             );
         }
         p.reject(
@@ -1101,7 +1421,7 @@ fn cleanup_only_policy_defers_while_busy_and_then_records_what_it_freed() {
     assert_eq!(receipt["status"], "complete");
     assert_eq!(
         receipt["last"]["storage"]["local"],
-        json!({"freed_bytes":30,"busy":false})
+        json!({"freed_bytes":30,"busy":false,"complete":false,"observed_at":p.now,"refused_count":0})
     );
     // Without a reading of the disk only what can never be used again may go.
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();
@@ -1535,6 +1855,13 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert!(node(&map, "key:local:ANTHROPIC_API_KEY").is_null());
     assert_eq!(node(&map, "worker:remote")["provider"], "openai");
     assert_eq!(node(&map, "account:plan")["active"], 1);
+    let pending = map["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["label"] == "Pending reservation 1")
+        .unwrap();
+    assert_eq!(pending["state"], "reserved");
     for e in map["edges"].as_array().unwrap() {
         assert!(node(&map, e["from"].as_str().unwrap()).is_object());
         assert!(node(&map, e["to"].as_str().unwrap()).is_object());
@@ -1545,6 +1872,10 @@ fn topology_is_an_offline_scoped_projection_not_an_authorization() {
     assert_eq!(node(&known, "tool:local:claude")["state"], "signed_out");
     fs::remove_file(access).unwrap();
     let nearby = p.ok(&["topology", "--focus", "account:plan"]);
+    assert_eq!(
+        node(&nearby, "account:plan")["evidence"],
+        json!(["subscription · 2 slots", "8 of 100 units reserved or spent"])
+    );
     assert!(node(&nearby, "worker:cli").is_object());
     assert!(node(&nearby, "worker:local").is_null());
     assert!(
@@ -1769,12 +2100,22 @@ fn sign_in_inventory_is_private_fresh_and_independent_of_worker_admission() {
         "signed_in"
     );
     data["observed_at"] = json!(p.now);
+    data["providers"]["devin"]["version"] = json!("2.1.0");
+    write(&path, data.to_string());
+    let good = p.ok(&["access"]);
+    assert_eq!(good["machines"]["local"]["scan_failed"], false);
+    assert_eq!(
+        good["machines"]["local"]["providers"]["devin"]["version"],
+        "2.1.0"
+    );
     for corrupt in [
         json!({"state":"signed_in","evidence":"status","email":"PRIVATE_email"}),
         json!({"state":"signed_in","evidence":"missing"}),
         json!({"state":"signed_in","evidence":"status","ends_at":"PRIVATE_day"}),
         json!({"state":"signed_out","evidence":"status","ends_at":soon}),
         json!({"state":"PRIVATE_output","evidence":"status"}),
+        json!({"state":"signed_in","evidence":"status","version":""}),
+        json!({"state":"signed_in","evidence":"status","version":"1..2"}),
         Value::Null,
     ] {
         data["providers"]["devin"] = corrupt;
@@ -1820,6 +2161,35 @@ fn an_interrupted_sign_in_clear_keeps_a_newer_saved_report() {
 }
 
 #[test]
+fn a_same_second_sign_in_replacement_counts_when_its_file_follows_the_marker() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    write(&path, sign_ins(p.now).to_string());
+    write(&marker, json!(p.now).to_string());
+    write(&path, sign_ins(p.now).to_string());
+    stamp(&marker, 1_700_000_000);
+    stamp(&path, 1_700_000_010);
+    let home = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(home["scan_failed"], false);
+    assert_eq!(home["fresh"], true);
+    assert_eq!(home["observed_at"], p.now);
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_020);
+    let held = &p.ok(&["access"])["machines"]["local"];
+    assert_eq!(held["scan_failed"], true);
+    assert_eq!(held["fresh"], false);
+}
+
+#[test]
 fn an_unreadable_sign_in_predecessor_keeps_only_its_replacement() {
     let p = Pool::new();
     let path = p.cache("access", "local");
@@ -1849,6 +2219,39 @@ fn an_unreadable_sign_in_predecessor_keeps_only_its_replacement() {
     assert_eq!(home["fresh"], true);
     assert_eq!(home["observed_at"], p.now);
     assert_eq!(home["providers"]["devin"]["state"], "signed_in");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_future_sign_in_predecessor_does_not_mask_a_current_replacement() {
+    let p = Pool::new();
+    let path = p.cache("access", PEER);
+    let marker = path.with_extension("failed");
+    let stamp = |file: &Path, secs: u64| {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    write(&path, sign_ins(p.now + 3600).to_string());
+    p.stub("ssh", &json!({"unexpected": "output"}));
+    let failed = p.ok(&["access", "--host", PEER, "--refresh"]);
+    assert_eq!(failed["machines"][PEER]["scan_failed"], true);
+    assert!(marker.is_file());
+    stamp(&path, 1_700_000_000);
+    stamp(&marker, 1_700_000_010);
+    let before = &p.ok(&["access", "--host", PEER])["machines"][PEER];
+    assert_eq!(before["scan_failed"], true);
+    assert_eq!(before["fresh"], false);
+    // Removal of the marker was interrupted after a current replacement was saved.
+    write(&path, sign_ins(p.now).to_string());
+    stamp(&path, 1_700_000_020);
+    let after = &p.ok(&["access", "--host", PEER])["machines"][PEER];
+    assert_eq!(after["scan_failed"], false);
+    assert_eq!(after["fresh"], true);
+    assert_eq!(after["observed_at"], p.now);
 }
 
 #[test]
@@ -1996,7 +2399,10 @@ fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     assert_eq!(peer["scan_failed"], false);
     assert_eq!(peer["fresh"], true);
     assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
-    assert!(peer["cache_error"].is_string());
+    let error = peer["cache_error"].as_str().unwrap();
+    let next = format!("run access --host {PEER} --refresh");
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(error.contains(&next), "{error}");
     fs::remove_dir(&path).unwrap();
     let report = p.ok(&refresh);
     let peer = &report["machines"][PEER];
@@ -2264,6 +2670,90 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
 
 #[cfg(unix)]
 #[test]
+fn inventory_rejects_a_symlinked_state_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = home.path().join("outside");
+    fs::create_dir_all(outside.join("inventory")).unwrap();
+    let state = home.path().join(".spool");
+    std::os::unix::fs::symlink(&outside, &state).unwrap();
+    let path = state.join("inventory/access.json");
+    let error = fleet_transport::check_dir(&path).unwrap_err().to_string();
+    assert!(error.contains(".spool is a symlink"), "{error}");
+    assert!(fleet_transport::ensure_dir(&path).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_inventory_never_follows_a_symlinked_inventory_directory() {
+    let p = Pool::new();
+    let outside = p.root().join("outside");
+    let access = p.cache("access", "local");
+    let providers_path = p.cache("providers", "local");
+    write(
+        &outside.join(access.file_name().unwrap()),
+        sign_ins(p.now).to_string(),
+    );
+    write(
+        &outside.join(providers_path.file_name().unwrap()),
+        providers(p.now).to_string(),
+    );
+    fs::create_dir_all(p.state()).unwrap();
+    std::os::unix::fs::symlink(&outside, p.state().join("inventory")).unwrap();
+    let report = p.ok(&["access"]);
+    let local = &report["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
+    assert_eq!(
+        p.ok(&["providers"])["machines"]["local"],
+        json!({"scan_failed":true})
+    );
+    p.stub("ssh", &sign_ins(p.now));
+    let refreshed = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let peer = &refreshed["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory directory")
+    );
+    let peer_access = p.cache("access", PEER);
+    for ext in ["json", "lock", "scan.lock", "failed"] {
+        assert!(
+            !outside
+                .join(peer_access.with_extension(ext).file_name().unwrap())
+                .exists()
+        );
+    }
+    p.stub("ssh", &integrations(p.now));
+    let refreshed = p.ok(&["integrations", "--host", PEER, "--refresh"]);
+    let peer = &refreshed["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert!(peer["cache_error"].is_string());
+    let peer_integrations = p.cache("integrations", PEER);
+    for ext in ["json", "lock"] {
+        assert!(
+            !outside
+                .join(peer_integrations.with_extension(ext).file_name().unwrap())
+                .exists()
+        );
+    }
+    let p2 = Pool::new();
+    let target = p2.root().join("outside.txt");
+    write(&target, "0");
+    let failed = p2.cache("access", "local").with_extension("failed");
+    fs::create_dir_all(failed.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &failed).unwrap();
+    write(&p2.cache("access", "local"), sign_ins(p2.now).to_string());
+    let local = &p2.ok(&["access"])["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
+}
+
+#[cfg(unix)]
+#[test]
 fn machine_history_never_follows_a_symlink_to_another_file() {
     let p = Pool::new();
     let target = p.root().join("outside.json");
@@ -2273,4 +2763,961 @@ fn machine_history_never_follows_a_symlink_to_another_file() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     p.reject(&["compute"], "invalid machine history");
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_history_never_follows_a_symlinked_inventory_directory() {
+    let p = Pool::new();
+    let outside = p.root().join("outside");
+    let path = p.cache("compute", "local");
+    let target = outside.join(path.file_name().unwrap());
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    fs::create_dir_all(p.state()).unwrap();
+    std::os::unix::fs::symlink(&outside, p.state().join("inventory")).unwrap();
+    p.reject(&["compute"], "invalid machine history");
+    p.stub("ssh", &sample(p.now));
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("invalid machine history"), "{error}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+    assert!(
+        !outside
+            .join(format!("routing-{}.json", p.revision))
+            .exists()
+    );
+    assert!(
+        !outside
+            .join(format!("compute-{}.lock", p.revision))
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_pressure_keeps_one_sample_for_each_machine() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let trend = vec![sample(p.now); 30];
+    let history = json!({"machines":{(PEER):{"trend":trend,"scan_failed":false}}});
+    write(&path, history.to_string());
+    p.stub("ssh", &sample(p.now));
+    p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 10 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert!(cached["machines"][PEER].get("trend").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_scans_reject_model_server_names_that_are_not_plain_labels() {
+    let p = Pool::new();
+    for name in ["PRIVATE_username", "line\nbreak"] {
+        let mut row = sample(p.now);
+        row["model_servers"] = json!([{"name":name,"memory_bytes":0,"cpu_ms":0}]);
+        p.stub("ssh", &row);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert!(peer["sample"].is_null());
+        assert!(
+            peer["scan_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid machine sample")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_peer_scan_opens_no_configured_port_forwards() {
+    let p = Pool::new();
+    p.stub("ssh", &sign_ins(p.now));
+    p.ok(&["access", "--host", PEER, "--refresh"]);
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
+    assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_machine_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["compute", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run compute --host {PEER} --refresh");
+    let explains = |args: &[&str], reason: &str| {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains(&next), "{error}");
+    };
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    explains(&refresh, "machine scan failed: invalid inventory response");
+    explains(&offline, "last machine scan did not finish");
+    p.stub("ssh", &sample(p.now + 3600));
+    explains(
+        &refresh,
+        "machine scan failed: machine clock is out of range",
+    );
+    p.stub("ssh", &sample(p.now));
+    for args in [&refresh[..], &offline] {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["fresh"], true);
+        assert!(peer.get("scan_error").is_none());
+    }
+}
+
+#[test]
+fn future_machine_samples_are_not_treated_as_recent() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    let history = json!({"machines":{
+        "local":{"trend":[sample(p.now + 3600)],"scan_failed":false},
+        (PEER):{"trend":[sample(p.now - 80)],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let machines = &p.ok(&["compute", "--fleet"])["machines"];
+    assert_eq!(machines["local"]["fresh"], false);
+    assert!(machines["local"]["cpu_busy_bps"].is_null());
+    assert_eq!(machines[PEER]["fresh"], false);
+    assert_eq!(machines[PEER]["cpu_busy_bps"], 10000);
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_skips_quiet_machines_and_avoids_rewrites() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let quiet = |busy: u64| {
+        let mut row = sample(p.now);
+        row["cpu_busy_bps"] = json!(busy);
+        row
+    };
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend":[quiet(500)],"scan_failed":false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend":[quiet(500)],"scan_failed":false}),
+        );
+    }
+    write(&path, json!({"machines":machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &quiet(1000));
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 100 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert!(cached["machines"].as_object().unwrap().is_empty());
+    let mut rewrites = 0;
+    for step in 1..=10 {
+        let busy = 1000 + step * 100;
+        p.stub("ssh", &quiet(busy));
+        let marked = fs::read_to_string(&routing).unwrap() + "\n\n\n";
+        write(&routing, &marked);
+        let report = p.ok(&refresh);
+        assert_eq!(report["machines"][PEER]["sample"]["cpu_busy_bps"], busy);
+        if fs::read_to_string(&routing).unwrap() != marked {
+            rewrites += 1;
+        }
+    }
+    assert_eq!(rewrites, 0);
+    p.stub("ssh", &sample(p.now));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 1);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
+    assert!(fs::metadata(&routing).unwrap().len() * 10 <= history_len);
+    p.stub("ssh", &quiet(1000));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert!(cached["machines"].as_object().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn first_machine_sample_never_trusts_reported_model_server_idle_time() {
+    let p = Pool::new();
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 100,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    p.stub("ssh", &row);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    assert_eq!(peer["idle_models"], json!([]));
+    assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+    // A second reading after a long gap starts a fresh trend too.
+    let mut old = sample(p.now - 1000);
+    old["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 100,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    let history = json!({"machines":{(PEER):{"trend":[old],"scan_failed":false}}});
+    write(&p.cache("compute", PEER), history.to_string());
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["idle_models"], json!([]));
+    assert!(peer["sample"]["model_servers"][0]["idle_since"].is_null());
+}
+
+#[test]
+fn local_delivery_with_files_stops_reading_the_script_before_the_payload() {
+    let pool = spec::Pool::default();
+    let body = b"print(1)\n";
+    let files = b"payload";
+    let args = vec!["--flag".to_owned()];
+
+    let plain: Value = fleet_transport::deliver(&pool, "local", body, &[], &args, 1_000).unwrap();
+    assert_eq!(plain["argv"], json!(["python3", "-I", "-S", "-", "--flag"]));
+    assert_eq!(plain["stdin"], "print(1)\n");
+
+    let with_files: Value =
+        fleet_transport::deliver(&pool, "local", body, files, &args, 1_000).unwrap();
+    assert_eq!(
+        with_files["argv"],
+        json!([
+            "python3",
+            "-I",
+            "-S",
+            "-c",
+            format!("import sys;exec(sys.stdin.buffer.read({}))", body.len()),
+            "--flag"
+        ])
+    );
+    assert_eq!(with_files["stdin"], "print(1)\npayload");
+}
+
+#[test]
+fn compute_rejects_impossible_model_server_idle_times() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for idle_since in [0, p.now + 1] {
+        let mut row = sample(p.now);
+        row["model_servers"] = json!([{
+            "name": "Ollama",
+            "memory_bytes": 4_u64 << 30,
+            "cpu_ms": 100,
+            "idle_since": idle_since
+        }]);
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([{
+        "name": "Ollama",
+        "memory_bytes": 4_u64 << 30,
+        "cpu_ms": 100,
+        "idle_since": p.now - 3 * 3600
+    }]);
+    let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["idle_models"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn sign_in_reports_reject_a_zero_end_time() {
+    let p = Pool::new();
+    let path = p.cache("access", "local");
+    let mut data = sign_ins(p.now);
+    data["providers"]["devin"]["ends_at"] = json!(0);
+    write(&path, data.to_string());
+    let bad = p.ok(&["access"]);
+    let local = &bad["machines"]["local"];
+    assert_eq!(local["scan_failed"], true);
+    assert_eq!(local["fresh"], false);
+    assert_eq!(local["providers"]["devin"]["state"], "unknown");
+    assert!(
+        local["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_machine_history_never_keeps_momentary_idle_seconds() {
+    let mut p = Pool::new();
+    p.config["checks"] = json!([PEER]);
+    p.save();
+    p.revision = p.ok(&["compute"])["pool_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut row = sample(p.now);
+    row["cpu_busy_bps"] = json!(0);
+    row["disk_total_bytes"] = json!(20_u64 << 30);
+    row["disk_free_bytes"] = json!(10_u64 << 30);
+    row["disk_pressure"] = json!("normal");
+    row["idle_seconds"] = json!(10);
+    let history = json!({"machines":{(PEER):{"trend":[row.clone()],"scan_failed":false}}});
+    write(&p.cache("compute", PEER), history.to_string());
+    let offline = ["compute", "--host", PEER];
+    assert_eq!(p.ok(&offline)["machines"][PEER]["could_take"], "3 cores");
+    p.stub("ssh", &row);
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    assert_eq!(
+        p.ok(&refresh)["machines"][PEER]["could_take"],
+        "nothing, somebody is using it"
+    );
+    assert_eq!(p.ok(&offline)["machines"][PEER]["could_take"], "3 cores");
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_drops_stale_overloaded_machines() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let mut quiet = sample(p.now);
+    quiet["cpu_busy_bps"] = json!(500);
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend":[quiet.clone()],"scan_failed":false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend":[sample(p.now - 300)],"scan_failed":false}),
+        );
+    }
+    machines.insert(
+        "future.invalid".to_owned(),
+        json!({"trend":[sample(p.now + 3600)],"scan_failed":false}),
+    );
+    write(&path, json!({"machines":machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &quiet);
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 0);
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 100 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    p.stub("ssh", &sample(p.now));
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 1);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
+}
+
+#[test]
+fn compute_cores_rejects_remote_and_fleet_scopes_before_changing_local_limit() {
+    let p = Pool::new();
+    let before = p.ok(&["compute"])["spool"]["cores_allowed"].clone();
+    for args in [
+        &["compute", "--cores", "1", "--host", PEER][..],
+        &["compute", "--cores", "1", "--fleet"],
+    ] {
+        p.reject(args, "--cores only sets this computer");
+    }
+    p.reject(
+        &["compute", "--cores", "1", "--host", "missing.invalid"],
+        "enabled SSH alias",
+    );
+    assert_eq!(p.ok(&["compute"])["spool"]["cores_allowed"], before);
+    assert_eq!(
+        p.ok(&["compute", "--cores", "1"])["spool"]["cores_allowed"],
+        1
+    );
+    assert_eq!(
+        p.ok(&["compute", "--cores", "1", "--host", "local"])["spool"]["cores_allowed"],
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_inventory_says_whether_local_python_or_peer_ssh_failed() {
+    let p = Pool::new();
+    for command in ["python3", "ssh"] {
+        let bin = p.root().join("bin").join(command);
+        write(
+            &bin,
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nexit 1\n",
+        );
+        private(&bin, 0o700);
+    }
+    let local = p.ok(&["access", "--refresh"]);
+    let error = local["machines"]["local"]["scan_error"].as_str().unwrap();
+    assert!(error.contains("machine inventory unavailable"), "{error}");
+    assert!(error.contains("failed on local"), "{error}");
+    assert!(error.contains("--version"), "{error}");
+
+    let peer = p.ok(&["access", "--host", PEER, "--refresh"]);
+    let error = peer["machines"][PEER]["scan_error"].as_str().unwrap();
+    assert!(error.contains("machine inventory unavailable"), "{error}");
+    assert!(
+        error.contains(&format!("SSH or python3 failed on {PEER}")),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "check ssh -oBatchMode=yes {PEER} python3 --version"
+        )),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_refresh_never_writes_to_a_symlinked_history_or_routing_cache() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    let path = p.cache("compute", PEER);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    p.stub("ssh", &sample(p.now));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    let error = report["history_error"].as_str().unwrap();
+    assert!(error.contains("invalid machine history"), "{error}");
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    assert!(!routing.exists());
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &routing).unwrap();
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert!(report.get("history_error").is_none());
+    assert!(path.is_file());
+    assert!(
+        fs::symlink_metadata(&routing)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_refresh_never_writes_or_locks_a_symlinked_cache_file() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    write(&target, "keep");
+    let path = p.cache("access", PEER);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    p.stub("ssh", &sign_ins(p.now));
+    let refresh = ["access", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    let error = peer["cache_error"].as_str().unwrap();
+    assert!(error.contains("invalid inventory file"), "{error}");
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    fs::remove_file(&path).unwrap();
+
+    let lock_target = p.root().join("outside.lock");
+    let lock = path.with_extension("lock");
+    let _ = fs::remove_file(&lock);
+    std::os::unix::fs::symlink(&lock_target, &lock).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert!(
+        peer["cache_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory file")
+    );
+    assert!(!lock_target.exists());
+    fs::remove_file(&lock).unwrap();
+
+    let scan_lock = path.with_extension("scan.lock");
+    let _ = fs::remove_file(&scan_lock);
+    std::os::unix::fs::symlink(&lock_target, &scan_lock).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory file")
+    );
+    assert!(!lock_target.exists());
+    fs::remove_file(&scan_lock).unwrap();
+
+    let failed = path.with_extension("failed");
+    let _ = fs::remove_file(&failed);
+    std::os::unix::fs::symlink(&target, &failed).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid inventory file")
+    );
+    assert!(
+        fs::symlink_metadata(&failed)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn compute_rejects_duplicate_model_server_names() {
+    let p = Pool::new();
+    let mut row = sample(p.now);
+    row["model_servers"] = json!([
+        {"name": "Ollama", "memory_bytes": 4_u64 << 30, "cpu_ms": 100},
+        {"name": "Ollama", "memory_bytes": 2_u64 << 30, "cpu_ms": 200}
+    ]);
+    p.stub("ssh", &row);
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], true);
+    assert!(peer["sample"].is_null());
+    assert!(
+        peer["scan_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid machine sample")
+    );
+    let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+    write(&p.cache("compute", "local"), history.to_string());
+    p.reject(&["compute"], "invalid machine history");
+    let mut distinct = sample(p.now);
+    distinct["model_servers"] = json!([
+        {"name": "Ollama", "memory_bytes": 4_u64 << 30, "cpu_ms": 100},
+        {"name": "LM Studio", "memory_bytes": 2_u64 << 30, "cpu_ms": 200}
+    ]);
+    p.stub("ssh", &distinct);
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["scan_failed"], false);
+    assert_eq!(peer["fresh"], true);
+    assert_eq!(peer["sample"]["model_servers"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn compute_rejects_out_of_order_machine_history_trends() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let reversed = json!({"machines":{
+        (PEER):{"trend":[sample(p.now), sample(p.now - 60)],"scan_failed":false}
+    }});
+    write(&path, reversed.to_string());
+    let offline = ["compute", "--host", PEER];
+    p.reject(&offline, "invalid machine history");
+    p.reject(&offline, "run compute --refresh");
+    p.stub("ssh", &sample(p.now));
+    let report = p.ok(&[&offline[..], &["--refresh"]].concat());
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(p.ok(&offline)["machines"][PEER]["fresh"], true);
+    let ordered = json!({"machines":{
+        (PEER):{"trend":[sample(p.now - 60), sample(p.now)],"scan_failed":false}
+    }});
+    write(&path, ordered.to_string());
+    let report = p.ok(&[&offline[..], &["--all"]].concat());
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(
+        report["machines"][PEER]["trend"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn compute_rejects_malformed_spool_versions() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for bad in ["", ".", ".1", "1.", "1..2"] {
+        let mut row = sample(p.now);
+        row["spool"] = json!(bad);
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut good = sample(p.now);
+    good["spool"] = json!("1.2.3");
+    let history = json!({"machines":{"local":{"trend":[good],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["sample"]["spool"], "1.2.3");
+}
+
+#[test]
+fn invalid_machine_history_path_names_the_path_type_and_fix() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    let name = format!("compute-{}.json", p.revision);
+    fs::create_dir_all(&path).unwrap();
+    p.reject(
+        &["compute"],
+        &format!("{name} is a directory, expected a regular file; remove or replace it"),
+    );
+    fs::remove_dir(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let target = p.root().join("outside.json");
+        write(&target, "{}");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        p.reject(
+            &["compute"],
+            &format!("{name} is a symlink, expected a regular file; remove or replace it"),
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    let dir = p.state().join("inventory");
+    fs::remove_dir(&dir).unwrap();
+    write(&dir, "not a directory");
+    p.reject(
+        &["compute"],
+        "inventory is a regular file, expected a directory; remove or replace it",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_history_never_follows_a_symlinked_state_directory() {
+    let p = Pool::new();
+    let outside = p.root().join("outside");
+    let path = p.cache("compute", "local");
+    let target = outside.join("inventory").join(path.file_name().unwrap());
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    std::os::unix::fs::symlink(&outside, p.state()).unwrap();
+    p.reject(
+        &["compute"],
+        ".spool is a symlink, expected a directory; remove or replace it",
+    );
+    p.stub("ssh", &sample(p.now));
+    let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    let error = report["history_error"].as_str().unwrap();
+    assert!(
+        error.contains(".spool is a symlink, expected a directory"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), history.to_string());
+    assert!(
+        !outside
+            .join("inventory")
+            .join(format!("routing-{}.json", p.revision))
+            .exists()
+    );
+    assert!(
+        !outside
+            .join("inventory")
+            .join(format!("compute-{}.lock", p.revision))
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn compute_rejects_whitespace_only_machine_labels() {
+    let p = Pool::new();
+    let path = p.cache("compute", "local");
+    for (field, value) in [
+        ("model", json!("   ")),
+        ("processor", json!("   ")),
+        (
+            "model_servers",
+            json!([{"name": "   ", "memory_bytes": 0, "cpu_ms": 0}]),
+        ),
+    ] {
+        let mut row = sample(p.now);
+        row[field] = value;
+        p.stub("ssh", &row);
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        assert!(peer["sample"].is_null());
+        assert!(
+            peer["scan_error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid machine sample")
+        );
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&path, history.to_string());
+        p.reject(&["compute"], "invalid machine history");
+    }
+    let mut good = sample(p.now);
+    good["model"] = json!("MacBook Pro, M5 Max");
+    good["processor"] = json!("Apple M5 Max");
+    good["model_servers"] = json!([{"name": "LM Studio", "memory_bytes": 0, "cpu_ms": 0}]);
+    let history = json!({"machines":{"local":{"trend":[good],"scan_failed":false}}});
+    write(&path, history.to_string());
+    let local = &p.ok(&["compute"])["machines"]["local"];
+    assert_eq!(local["sample"]["model"], "MacBook Pro, M5 Max");
+    assert_eq!(local["sample"]["processor"], "Apple M5 Max");
+    assert_eq!(local["sample"]["model_servers"][0]["name"], "LM Studio");
+}
+
+#[test]
+fn invalid_inventory_path_names_the_path_type_and_fix() {
+    let p = Pool::new();
+    let dir = p.state().join("inventory");
+    write(&dir, "not a directory");
+    let report = p.ok(&["access"]);
+    let error = report["machines"]["local"]["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains(
+            "invalid inventory directory: inventory is a regular file, expected a directory; remove or replace it"
+        ),
+        "{error}"
+    );
+    fs::remove_file(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = p.root().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        let report = p.ok(&["access"]);
+        let error = report["machines"]["local"]["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(
+                "invalid inventory directory: inventory is a symlink, expected a directory; remove or replace it"
+            ),
+            "{error}"
+        );
+        fs::remove_file(&dir).unwrap();
+
+        p.stub("ssh", &sign_ins(p.now));
+        let refresh = ["access", "--host", PEER, "--refresh"];
+        let path = p.cache("access", PEER);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        fs::create_dir_all(&path).unwrap();
+        let report = p.ok(&refresh);
+        let error = report["machines"][PEER]["cache_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid inventory file: {name} is a directory, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        fs::remove_dir(&path).unwrap();
+
+        let scan_lock = path.with_extension("scan.lock");
+        let lock_name = scan_lock
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let _ = fs::remove_file(&scan_lock);
+        std::os::unix::fs::symlink(p.root().join("outside.lock"), &scan_lock).unwrap();
+        let report = p.ok(&refresh);
+        let error = report["machines"][PEER]["scan_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid inventory file: {lock_name} is a symlink, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_keeps_only_routing_hints_for_crowded_machines() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let crowded = |ram: u64| {
+        let mut row = sample(p.now);
+        row["ram_available_bytes"] = json!(ram);
+        row["model"] = json!("MacBook Pro, M5 Max");
+        row["processor"] = json!("Apple M5 Max");
+        row["model_servers"] = json!([
+            {"name": "Ollama", "memory_bytes": 4_u64 << 30, "cpu_ms": 100},
+            {"name": "LM Studio", "memory_bytes": 2_u64 << 30, "cpu_ms": 200}
+        ]);
+        row
+    };
+    let mut machines = serde_json::Map::new();
+    machines.insert(
+        PEER.to_owned(),
+        json!({"trend": [crowded(256)], "scan_failed": false}),
+    );
+    for n in 1..=19 {
+        machines.insert(
+            format!("host-{n}.invalid"),
+            json!({"trend": [crowded(256)], "scan_failed": false}),
+        );
+    }
+    write(&path, json!({"machines": machines}).to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    p.stub("ssh", &crowded(256));
+    p.ok(&refresh);
+    assert!(routing.is_file());
+    let history_len = fs::metadata(&path).unwrap().len();
+    let routing_len = fs::metadata(&routing).unwrap().len();
+    assert!(
+        routing_len * 10 <= history_len,
+        "routing cache {routing_len}, machine history {history_len}"
+    );
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"].as_object().unwrap().len(), 20);
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 10000);
+    assert!(cached["machines"][PEER].get("model_servers").is_none());
+    let mut rewrites = 0;
+    for step in 1..=10 {
+        p.stub("ssh", &crowded(256 + step));
+        let marked = fs::read_to_string(&routing).unwrap() + "\n\n\n";
+        write(&routing, &marked);
+        let report = p.ok(&refresh);
+        assert_eq!(
+            report["machines"][PEER]["sample"]["ram_available_bytes"],
+            256 + step
+        );
+        if fs::read_to_string(&routing).unwrap() != marked {
+            rewrites += 1;
+        }
+    }
+    assert_eq!(rewrites, 0);
+}
+
+#[test]
+fn invalid_machine_history_path_errors_omit_parent_directories() {
+    let p = Pool::new();
+    let home = p.root().file_name().unwrap().to_str().unwrap();
+    let path = p.cache("compute", "local");
+    let name = format!("compute-{}.json", p.revision);
+    fs::create_dir_all(&path).unwrap();
+    let out = p.command(&["compute"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "invalid machine history: {name} is a directory, expected a regular file; remove or replace it"
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(home), "{stderr}");
+    #[cfg(unix)]
+    {
+        p.stub("ssh", &sample(p.now));
+        let report = p.ok(&["compute", "--host", PEER, "--refresh"]);
+        let error = report["history_error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!(
+                "invalid machine history: {name} is a directory, expected a regular file; remove or replace it"
+            )),
+            "{error}"
+        );
+        assert!(!error.contains(home), "{error}");
+    }
+    let dir = p.state().join("inventory");
+    fs::remove_dir_all(&dir).unwrap();
+    write(&dir, "not a directory");
+    let out = p.command(&["compute"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "invalid machine history: inventory is a regular file, expected a directory; remove or replace it"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(home), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn routing_cache_reads_legacy_full_sample_entries() {
+    let p = Pool::new();
+    let path = p.cache("compute", PEER);
+    let legacy = sample(p.now);
+    let history = json!({"machines": {(PEER): {"trend": [legacy.clone()], "scan_failed": false}}});
+    write(&path, history.to_string());
+    let routing = p
+        .state()
+        .join("inventory")
+        .join(format!("routing-{}.json", p.revision));
+    let before = json!({"machines": {(PEER): legacy}}).to_string();
+    write(&routing, &before);
+    p.stub("ssh", &legacy);
+    let refresh = ["compute", "--host", PEER, "--refresh"];
+    let report = p.ok(&refresh);
+    assert_eq!(report["machines"][PEER]["fresh"], true);
+    assert_eq!(fs::read_to_string(&routing).unwrap(), before);
+    let mut updated = sample(p.now);
+    updated["cpu_busy_bps"] = json!(9500);
+    p.stub("ssh", &updated);
+    p.ok(&refresh);
+    let cached: Value = serde_json::from_slice(&fs::read(&routing).unwrap()).unwrap();
+    assert_eq!(cached["machines"][PEER]["observed_at"], p.now);
+    assert_eq!(cached["machines"][PEER]["cpu_busy_bps"], 9500);
+    assert!(cached["machines"][PEER].get("platform").is_none());
 }

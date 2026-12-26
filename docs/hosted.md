@@ -90,6 +90,15 @@ Each job gets one session. If a start fails, the next worker in the list gets th
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
 look. After six hours Spool waits no longer, and stops the session if its maker has a way.
 
+**When your own computer has no room,** because checks wait for free cores or more programs want
+to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,
+also beyond `offer`, and beside a session it begins one job of its own at a time instead of three.
+Once there is room again, it takes more itself. If `backlog` in `improve.json` says how many it
+begins, that number stays.
+
+A worker that is paid for each use or draws on credits starts nothing before its group in the pool
+has a `limit`. One on a plan starts nothing when the plan has nothing left.
+
 In the app, a session stands beside the agents on your own computers. Choose it to see how it
 stands, with a link to its page and to its pull request.
 

@@ -132,6 +132,12 @@ class Numbers(unittest.TestCase):
     def test_it_counts_what_the_history_and_github_show(self):
         found = self.project.main("--topic", "built-with-app")
         history = found.pop("history")
+        activity = found.pop("pace")
+        self.assertEqual(activity, {"bucket_seconds": 900, "rows": [
+            [numbers.seconds(at), changes, verified] for at, changes, verified in (
+                ("2026-01-01T09:00:00Z", 1, 0), ("2026-01-01T10:00:00Z", 1, 0),
+                ("2026-01-02T12:00:00Z", 2, 2), ("2026-01-03T12:00:00Z", 1, 0),
+                ("2026-01-03T13:00:00Z", 1, 1), ("2026-01-04T12:00:00Z", 1, 1))]})
         self.assertEqual(found, {
             "version": 1, "repository": REPO, "branch": "main", "commit": self.project.merges[-1], "read_at": "2026-01-05T12:00:00Z",
             "started_at": "2026-01-01T09:00:00Z", "days": 4,
@@ -163,6 +169,10 @@ class Numbers(unittest.TestCase):
             [squashed, "3", "2026-01-03T13:00:00Z", "head3", "Verified", "", ""],
             [lent, "4", "2026-01-04T12:00:00Z", "head4", "Verified", "kim", "codex"]])
         self.assertNotIn("@", "".join(map(show, ("numbers.json", "verified.tsv", "numbers.svg"))))
+        for name in ("numbers.svg", "numbers-dark.svg"):
+            svg = ElementTree.fromstring(show(name))
+            self.assertIn("last 24 hours of landings", svg.get("aria-label"))
+            self.assertIn("Landing pace, last 24 hours", [part.text for part in svg.iter()])
         for one in self.project.requests:
             one["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
         self.project.asked.clear()
@@ -214,6 +224,143 @@ print(answers[sys.argv[3]], end="")
         self.assertIn("no clone of a project on GitHub", done.stderr)
 
 
+class BoundManualCount(unittest.TestCase):
+    def setUp(self):
+        self.a, self.b, self.old = "a" * 40, "b" * 40, "c" * 40
+        self.run_id = "123"
+        self.prior = {"version": 1, "repository": numbers.SPOOL_REPO, "branch": "main",
+                      "commit": self.old, "read_at": numbers.stamp(NOW - numbers.HOUR),
+                      "started_at": numbers.stamp(NOW - 2 * numbers.DAY), "changes": 5, "verified": 4}
+        self.run = {"id": 123, "workflow_id": numbers.VERIFY_WORKFLOW, "name": "Verify",
+                    "path": ".github/workflows/ci.yml", "event": "push", "status": "completed",
+                    "conclusion": "success", "head_branch": "main", "head_sha": self.a,
+                    "repository": {"full_name": numbers.SPOOL_REPO},
+                    "head_repository": {"full_name": numbers.SPOOL_REPO}}
+        self.head = self.a
+        self.remote = self.a
+        self.ancestor = True
+
+    def git(self, *args):
+        if args == ("rev-parse", "--verify", "HEAD"):
+            return self.head
+        if args == ("rev-parse", "--verify", "refs/remotes/origin/main"):
+            return self.remote
+        if args == ("merge-base", "--is-ancestor", self.old, self.a):
+            if not self.ancestor:
+                raise numbers.Stop("not an ancestor")
+            return ""
+        if args == ("config", "--default", "", "--get", "remote.origin.url"):
+            return f"https://github.com/{numbers.SPOOL_REPO}.git"
+        raise AssertionError(args)
+
+    def receipt(self, expected=None, run_id=None):
+        with patch.object(numbers, "git", self.git), patch.object(numbers, "published", return_value=json.dumps(self.prior)), patch.object(numbers, "verify_receipt", return_value=self.run) as verify:
+            try:
+                return numbers.bound_receipt(numbers.SPOOL_REPO, self.a if expected is None else expected,
+                                             self.run_id if run_id is None else run_id, NOW)
+            finally:
+                self.verified = verify.call_count
+
+    def test_verify_receipt_reads_fixed_public_url_without_credentials_or_redirects(self):
+        from urllib.error import URLError
+        from unittest.mock import MagicMock
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps(self.run).encode()
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch("urllib.request.build_opener", return_value=opener) as build:
+            self.assertEqual(numbers.verify_receipt(self.run_id), self.run)
+            handler = build.call_args.args[0]()
+            self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "https://example.com"))
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, f"https://api.github.com/repos/{numbers.SPOOL_REPO}/actions/runs/{self.run_id}")
+            self.assertFalse(request.has_header("Authorization"))
+            self.assertEqual(opener.open.call_args.kwargs["timeout"], 10)
+            response.read.assert_called_once_with(128 * 1024 + 1)
+            for body in (b"!" * (128 * 1024 + 1), b"not json"):
+                response.read.return_value = body
+                with self.assertRaisesRegex(numbers.Stop, "cannot read"):
+                    numbers.verify_receipt(self.run_id)
+            opener.open.side_effect = URLError("unavailable")
+            with self.assertRaisesRegex(numbers.Stop, "cannot read"):
+                numbers.verify_receipt(self.run_id)
+
+    def test_main_advance_between_cloned_head_and_fetched_ref_is_refused_before_count(self):
+        self.assertEqual(self.receipt(), self.prior)
+        self.remote = self.b
+        with self.assertRaisesRegex(numbers.Stop, "fetched main moved"):
+            self.receipt()
+        self.assertEqual(self.verified, 0)
+
+    def test_wrong_event_receipt_and_unknown_inputs_fail_closed(self):
+        for key, value in (("head_sha", self.b), ("event", "pull_request"), ("conclusion", "failure"),
+                           ("status", "in_progress"), ("head_branch", "other"), ("workflow_id", 1),
+                           ("path", "other"), ("name", "Other"), ("id", 99),
+                           ("repository", {"full_name": "fork/spool"}), ("head_repository", None)):
+            with self.subTest(key=key):
+                old = self.run[key]
+                self.run[key] = value
+                with self.assertRaisesRegex(numbers.Stop, "Verify did not prove"):
+                    self.receipt()
+                self.run[key] = old
+        for expected, run_id in (("", self.run_id), (self.a, ""), ("main", self.run_id), (self.a, "1/2")):
+            with self.subTest(expected=expected, run_id=run_id):
+                with self.assertRaisesRegex(numbers.Stop, "requires"):
+                    self.receipt(expected, run_id)
+
+    def test_previous_receipt_fresh_malformed_or_not_an_ancestor_is_refused(self):
+        saved = self.prior.copy()
+        for change in ({"read_at": numbers.stamp(NOW - 60)}, {"read_at": numbers.stamp(NOW + 1)},
+                       {"commit": "main"}, {"verified": True}, {"verified": 6}, {"started_at": None}):
+            with self.subTest(change=change):
+                self.prior = saved | change
+                with self.assertRaisesRegex(numbers.Stop, "prior public count"):
+                    self.receipt()
+        self.prior = saved
+        self.ancestor = False
+        with self.assertRaisesRegex(numbers.Stop, "ancestor"):
+            self.receipt()
+
+    def test_bound_result_cannot_publish_wrong_commit_or_decreased_counts(self):
+        result = self.prior | {"commit": self.a, "read_at": numbers.stamp(NOW), "changes": 6, "verified": 5}
+        numbers.bound_result(result, self.prior, self.a)
+        for change in ({"commit": self.b}, {"changes": 4}, {"verified": 3}, {"verified": 7},
+                       {"read_at": self.prior["read_at"]}, {"started_at": "different"}, {"branch": "other"}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(numbers.Stop, "not a monotonic receipt"):
+                    numbers.bound_result(result | change, self.prior, self.a)
+
+    def test_count_reads_the_bound_commit_not_a_ref_that_can_move(self):
+        # A later fetch or local ref movement cannot change the source being counted.
+        with patch.object(numbers, "git", return_value="false"), patch.object(numbers, "github", return_value=[{"default_branch": "main", "stargazers_count": 0}]), patch.object(numbers, "steps", side_effect=numbers.Stop("stop after source selection")) as steps:
+            with self.assertRaisesRegex(numbers.Stop, "source selection"):
+                numbers.count(numbers.SPOOL_REPO, Namespace(expected_sha=self.a), None, NOW)
+            steps.assert_called_once_with(self.a, None)
+
+    def test_manual_main_entry_point_does_not_publish_moved_or_wrong_count(self):
+        result = self.prior | {"commit": self.b, "read_at": numbers.stamp(NOW), "changes": 6, "verified": 5}
+        for remote, expected_count_calls in ((self.b, 0), (self.a, 1)):
+            self.remote = remote
+            out = io.StringIO()
+            with patch.object(numbers, "git", self.git), patch.object(numbers, "published", return_value=json.dumps(self.prior)), patch.object(numbers, "verify_receipt", return_value=self.run), patch.object(numbers, "count", return_value=(result, "")) as count, patch.object(numbers, "publish") as publish, patch("sys.argv", ["numbers", "--publish", "--agents", "[]", "--expected-sha", self.a, "--verify-run", self.run_id]), patch("time.time", return_value=NOW), redirect_stdout(out):
+                with self.assertRaises(SystemExit):
+                    numbers.main()
+            self.assertEqual(count.call_count, expected_count_calls)
+            publish.assert_not_called()
+            self.assertIn("error", json.loads(out.getvalue()))
+
+
+    def test_manual_main_entry_point_publishes_only_bound_receipt(self):
+        result = self.prior | {"commit": self.a, "read_at": numbers.stamp(NOW), "changes": 6, "verified": 5}
+        out = io.StringIO()
+        with patch.object(numbers, "git", self.git), patch.object(numbers, "published", return_value=json.dumps(self.prior)), patch.object(numbers, "verify_receipt", return_value=self.run), patch.object(numbers, "count", return_value=(result.copy(), "proof")) as count, patch.object(numbers, "picture", return_value="<svg/>"), patch.object(numbers, "publish") as publish, patch("sys.argv", ["numbers", "--publish", "--agents", "[]", "--expected-sha", self.a, "--verify-run", self.run_id]), patch("time.time", return_value=NOW), redirect_stdout(out):
+            numbers.main()
+        self.assertEqual(count.call_args.args[1].expected_sha, self.a)
+        self.assertEqual(json.loads(publish.call_args.args[0]["numbers.json"]), result)
+        self.assertEqual(json.loads(out.getvalue())["commit"], self.a)
+
+
 class Parts(unittest.TestCase):
     def test_a_request_is_proven_by_what_had_passed_before_the_merge(self):
         merged = "2026-01-02T12:00:00Z"
@@ -242,6 +389,24 @@ class Parts(unittest.TestCase):
             found = numbers.curve(start, start + days * numbers.DAY, [start], None)
             self.assertEqual((found["step"], len(found["rows"])), (step, count))
             self.assertEqual((found["rows"][0], found["rows"][-1][1:]), ([first, 0, None], [1, None]))
+
+    def test_pace_has_exact_quarter_hours_and_no_invented_changes(self):
+        at = numbers.seconds("2026-01-01T09:00:00Z")
+        landed = [at, at + 899, at + 900, at + 1800, at + 1800, at + 7200]
+        checked = [at + 899, at + 1800, at + 7200]
+        found = numbers.pace(landed, checked)
+        self.assertEqual(found, {"bucket_seconds": 900, "rows": [
+            [at, 2, 1], [at + 900, 1, 0], [at + 1800, 2, 1], [at + 7200, 1, 1]]})
+        self.assertEqual(sum(row[1] for row in found["rows"]), len(landed))
+        self.assertEqual(sum(row[2] for row in found["rows"]), len(checked))
+        self.assertEqual(numbers.pace([], []), {"bucket_seconds": 900, "rows": []})
+        report = {"read_at": numbers.stamp(at + 7200), "pace": found}
+        bins = numbers.recent_pace(report)
+        self.assertEqual(len(bins), 48)
+        self.assertEqual(bins[-1], [1, 1])  # The current, partial bucket includes its boundary.
+        self.assertEqual(bins[-4], [2, 1])
+        self.assertEqual(bins[-5], [3, 1])
+        self.assertEqual(bins[-3:-1], [[0, 0], [0, 0]])
 
     def test_the_picture_says_the_number_in_both_themes(self):
         def shown(**more):

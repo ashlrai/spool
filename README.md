@@ -12,10 +12,10 @@ into one. It hands out the work to the agents, models and computers you already 
 keeps what a test proves, and asks only what you alone can decide. It is free and open
 source, for macOS, Linux and Windows.
 
-You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
+You can [install it](#install), [get the app](https://spoolsf.com/#get),
 [read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
-<a href="https://spool.ashlr.ai/numbers">
+<a href="https://spoolsf.com/numbers">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
   <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
@@ -50,7 +50,7 @@ On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. On macOS and Lin
 the installer needs curl, trusted CA certificates and a SHA-256 checksum tool.
 Spool also needs Git and Python 3.9 or newer, and GitHub's [`gh`](https://cli.github.com)
 for its updates. End the line with `| sh -s -- --app` to get the
-[app](https://spool.ashlr.ai/#get), too, [on Windows a little differently](docs/releases.md).
+[app](https://spoolsf.com/#get), too, [on Windows a little differently](docs/releases.md).
 To build it yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
 
@@ -75,7 +75,7 @@ your agents.
 
 An agent can also do all of it for you. Tell yours:
 
-> Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt
+> Set up Spool for this project. Follow https://spoolsf.com/llms.txt
 
 ## Connect what you have
 
@@ -143,7 +143,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose, OpenClaw and many more, and any that speaks the Agent Client Protocol |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Grok Build's former Cursor ACP connection, GitHub Copilot, OpenCode, Goose, OpenClaw and many more, and any that speaks the Agent Client Protocol |
 | Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and Meta Muse. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Nobody has seen Meta Muse do a job here yet |
 | Apps for many agents | Conductor, Paradev, Emdash and T3 Code. Spool [goes on from their workspaces](docs/providers.md#go-on-from-another-app) |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
@@ -151,6 +151,9 @@ times there was nothing worth changing. They are in this repository, by the auth
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
 | Mac apps | [The ones you list](docs/hands.md). An agent reads their windows as text and uses them in the background |
 | Anything else | A program that [reads a job and answers](docs/protocol.md) in JSON |
+
+For games, bring the engine and checks you already use. [Game development](docs/game-development.md)
+shows how to start with one gameplay, tool or build change that a test can prove.
 
 ## What you stay in charge of
 

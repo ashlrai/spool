@@ -151,6 +151,7 @@ impl Suite {
                 mission,
                 files: Map::new(),
                 verifier: self.verifier.clone(),
+                plans: Default::default(),
             };
             if engine
                 .check(files)

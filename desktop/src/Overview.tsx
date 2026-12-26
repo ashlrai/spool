@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useMemo } from 'react'
-import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { Fragment, useCallback, useMemo, useState } from 'react'
+import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ofPool, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
-import { allWork, countAtWork } from './model'
+import { allWork, countAtWork, inputSizes, pretty, sizeHeading, splitAdvice, staleQueue } from './model'
 import { useLasting } from './lasting'
 import { Count, Slide } from './motion'
 import type { Account, Job, Page, Snapshot } from './types'
@@ -9,7 +9,7 @@ import { roughly } from './accounts'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
-import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
+import { Empty, JobName, JobWorkers, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark } from './ui'
 import { FleetMap } from './Topology'
 import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
@@ -17,7 +17,7 @@ import { Leftovers } from './Leftovers'
 import { Shares } from './Share'
 import { Standstill } from './Factories'
 import { SpoolRack } from './Spools'
-import { doing, WorkingNow } from './Live'
+import { doing, PersistentEvidence, WorkingNow } from './Live'
 import type { Panel } from './layout'
 
 function More({app,page}:{app:App;page:Page}){
@@ -49,7 +49,7 @@ function Results({app}:{app:App}){
   if(!rows.length)return <Empty icon={ListTodo} title="No results yet" body="What an agent did, and whether it passed its check, stands here once it is done.">
     <button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button></Empty>
   return <div className="tableWrap"><table className="results" aria-label="Recent work"><Slide as="tbody">{rows.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>
-    <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button></td><td><Status state={j.status}/></td><td><WorkerLabel id={j.writer}/></td>
+    <td><button className="rowButton" title={j.id} aria-description="Open job details, including model evidence"><JobName id={j.id}/></button></td><td><Status state={j.status}/></td><td><JobWorkers job={j} unassigned/></td>
     <td title={absolute(j.updated_at)}>{elapsed(j.updated_at,app.now)}</td></tr>)}</Slide></table></div>
 }
 
@@ -59,16 +59,71 @@ function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
     {first&&', and '+(n===1?'':'the first ')+'should be done in about '+first.text}</span></p>
 }
 
+/** A receipt can name both roles. Keep their measurements separate, even when the limits differ. */
+function InputSizes({sizes,total}:{sizes:NonNullable<Wait['sizes']>;total:number}){
+  const range=(values:number[])=>{
+    let low=Infinity,high=0
+    for(const value of values){low=Math.min(low,value);high=Math.max(high,value)}
+    return formatNum(low)+(low===high?'':'–'+formatNum(high))+' bytes'
+  }
+  return <div className="waitSizes">
+    <p>{splitAdvice}</p>
+    {['reader','writer'].map(role=>{
+      const rows=sizes.filter(r=>r.role===role)
+      return rows.length>0&&<dl key={role}>
+        <div><dt>{pretty(role)} minimum request{rows.length!==total&&' ('+count(rows.length,'job')+')'}</dt>
+          <dd>{range(rows.map(r=>r.bytes))}</dd></div>
+        <div><dt>Largest rejected limit</dt><dd>{range(rows.map(r=>r.limit))}</dd></div>
+      </dl>
+    })}
+  </div>
+}
+
+function WaitGroup({app,wait,home,of}:{app:App;wait:Wait;home:boolean;of:string}){
+  const [expanded,setExpanded]=useState(false),{jobs,sizes}=wait,n=jobs.length
+  const toggle=expanded?'Hide jobs':'Show '+count(n,'job')
+  return <div className="waits">
+    <div className="waitHead">
+      {sizes?<p className="markLine"><TriangleAlert size={16} className="warn"/><b>{sizeHeading}</b>{(!home||expanded)&&<span>{count(n,'job')}</span>}</p>:<WaitLine wait={wait}/>}
+      {home&&<button className="link" aria-expanded={expanded} aria-label={toggle+' waiting '+wait.says} onClick={()=>setExpanded(!expanded)}>{toggle}</button>}
+    </div>
+    <div className="waitRows">
+      {sizes&&<InputSizes sizes={sizes} total={n}/>}
+      {(!home||expanded)&&<Some app={app} name={'Waiting '+wait.says} jobs={jobs} few={home?25:n>8?5:8} of={of+wait.says}/>}
+    </div>
+  </div>
+}
+
+function Waiting({app,groups,home=false,of=''}:{app:App;groups:Wait[];home?:boolean;of?:string}){
+  if(!groups.length)return null
+  const s=app.snapshot!,routes=s.eligible_actions,checked=groups.some(w=>w.route),stale=staleQueue(s,app.readError)
+  const known=routes&&typeof routes==='object'&&!Array.isArray(routes)&&Object.values(routes).every(r=>r&&Number.isInteger(r.free_slots)&&r.free_slots>=0)
+  const eligible=known?count(Object.keys(routes).length,'route')+' eligible before mission checks':'Route eligibility unknown'
+  const {running=0}=s.queue.counts
+  const activity=Number.isSafeInteger(running)&&running>=0?count(running,'job')+(s.queue.unreadable?' recorded as':'')+' running in this queue':'Running job count unknown'
+  return <section aria-label="Waiting" className="waitingJobs">
+    <div className="sectionHead"><h2>Waiting</h2><span className="secondary">{formatNum(groups.reduce((n,w)=>n+w.jobs.length,0))}</span><span className="push"/>
+      {(checked||stale)&&<button className="link" onClick={()=>void app.pull()}>Refresh status</button>}
+      {home&&<More page="queue" app={app}/>}</div>
+    {stale&&<p className="warn" role="status">Last reading only. Current status unknown.</p>}
+    {checked&&<p className="routeReading">{eligible}. {activity}.{s.live===false&&' No live probes.'}</p>}
+    {home&&s.queue.unreadable>0&&<p className="warn">{count(s.queue.unreadable,'job receipt')} could not be read.</p>}
+    {groups.map(wait=><WaitGroup key={wait.says} app={app} wait={wait} home={home} of={of}/>)}
+  </section>
+}
+
 export function Home({app,left,panels,customize}:{app:App;left:number;panels:Panel[];customize:()=>void}){
   const s=app.snapshot!,{navigate}=app
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
-  const mates=(s.accounts??[]).filter(a=>a.teammate?.state==='working'),active=all.length+mates.length,total=agents.length+mates.length
+  const mates=[...new Map((s.accounts??[]).filter(a=>a.teammate?.state==='working').map(a=>[a.id,a])).values()],active=all.length,total=agents.length+mates.length
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
+  const blocked=later.some(w=>w.route),stalled=blocked&&!active&&!mates.length&&!countAtWork(s)
+  const waitsHere=<Waiting key="waiting" app={app} groups={later} home/>
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=total-here.length
+  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),cloud=agents.length-here.length
   const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),cloud&&rangeCount(cloud,'agent')+' in the cloud']
-  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' working'].filter(Boolean)
-  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all} mates={mates}/>,out=<Summary app={app} left={left}/>
+  const states=[working(agents,all.length),mates.length&&rangeCount(mates.length,'persistent agent')+' with reported evidence'].filter(Boolean)
+  const busy=running(s)||app.working||all.some(w=>w.job.away),loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap app={app} s={s} outside={app.outside} onPick={pick} onQueue={queue}/></section>,
@@ -76,19 +131,24 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
       <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
   }
-  return <div className="view">
-    <Standstill app={app}/>
-    {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
-      <div><h1>{active?<><Count n={active}>{formatNum(active)}</Count> at work</>:headline(total,0)}</h1>
-        {total?<><Calm app={app}>{out}</Calm><p>{where.filter(Boolean).join(' and ')}. <span>{states.join(', ')}.</span></p></>:
+  const questions=asks(app), entry=questions[0]
+  const passive=questions.length===1&&entry.kind==='page'&&entry.account==='claude-duet'&&entry.provider==='claude'&&entry.waiting===0&&entry.due==null&&entry.job==null&&entry.from==null&&entry.text==null&&entry.doing==null
+  const ordinaryHero=<div className="intro hero">
+      <div><h1>{stalled?staleQueue(s,app.readError)?'Last queue reading':count(later.reduce((n,w)=>n+w.jobs.length,0),'job')+' waiting':
+        active?<><Count n={active}>{formatNum(active)}</Count> {active===1?'work entry':'work entries'}</>:mates.length?'Reported activity':headline(total,0)}</h1>
+        {total?<>{passive?out:<Calm app={app} blocked={blocked}>{out}</Calm>}<p>{where.some(Boolean)&&where.filter(Boolean).join(' and ')+'. '}<span>{states.join(', ')}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button>
             {out}</>}</div>
       {loop}
-    </div>}
+    </div>
+  return <div className="view">
+    <Standstill app={app}/>
+    {questions.length?<Inbox app={app} compact={passive}>{passive?ordinaryHero:<>{loop}{out}</>}</Inbox>:ordinaryHero}
+    {stalled&&waitsHere}
     {busy&&<WorkingNow app={app} all={all}/>}
-    {later.length>0&&<section aria-label="Waiting"><div className="sectionHead"><h2>Waiting</h2><More page="queue" app={app}/></div>
-      {later.map(wait=><WaitLine key={wait.says} wait={wait}/>)}</section>}
+    <PersistentEvidence app={app} mates={mates}/>
+    {!stalled&&waitsHere}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
     {!panels.length&&<Empty title="Every Home panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}
   </div>
@@ -99,15 +159,16 @@ const since=(j:Job)=>j.calling?.at??j.updated_at
 function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;changes?:boolean}){
   const s=app.snapshot!
   return <div className="tableWrap"><table className="jobs" aria-label={name}><Slide as="tbody">{jobs.map(j=>{
-    const works=j.status==='running',later=waits.includes(j.status),says=jobSays(s,j)
+    const works=j.status==='running',later=waits.includes(j.status),says=jobSays(s,j),sizes=j.pool_sha256===s.pool_sha256&&inputSizes(j)
     const at=works?since(j):later&&j.submitted_ns?j.submitted_ns/1e9:j.updated_at
     return <tr key={j.id} title={later?says:undefined} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id,diff:changes})}}>
-      <td><button className="rowButton" title={j.id}><JobName id={j.id}/></button>
+      <td><button className="rowButton" title={j.id} aria-description="Open job details, including model evidence"><JobName id={j.id}/></button>
         {!!j.notes&&<span className="noteCount" title={j.notes+(j.notes===1?' note':' notes')+' to its agents'}><MessageSquareText size={12}/>{j.notes}</span>}
         {toReview(s,j)&&<small title={says}>{says}</small>}</td>
+      {sizes?<td className="requestBytes">{sizes.map(r=><span key={r.role}>{pretty(r.role)} {formatNum(r.bytes)} bytes</span>)}</td>:<>
       <td>{works?doing(j.calling):!later&&!changes&&<Status state={j.status}/>}</td>
-      <td>{j.calling?<WorkerNames ids={j.calling.workers}/>:j.writer&&<WorkerLabel id={j.writer}/>}</td>
-      <td>{!works&&!later&&count(j.units,'unit')}</td>
+      <td><JobWorkers job={j}/></td>
+      <td>{!works&&!later&&count(j.units,'unit')}</td></>}
       <td title={absolute(at)}>{works?duration(app.now-at):elapsed(at,app.now)}</td>
     </tr>})}</Slide></table></div>
 }
@@ -164,9 +225,11 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   },[s,jobs])
   const plans=q.other_pool_pending-q.jobs.filter(j=>!ofPool(s,j)&&(j.status==='running'||toReview(s,j))).length
   const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s)
+  const last=!changes&&later.length>0&&staleQueue(s,app.readError)
   const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">
-    <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1><p className="lead">{says}</p>{more&&<p>{more}</p>}</div>
+    <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1>{last&&<p className="warn">Last queue reading</p>}
+      <p className="lead">{says}</p>{more&&<p>{more}</p>}</div>
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Allow new work':'Pause new work'}</button>}
     </div>
     {!changes&&q.unreadable>0&&<p className="errorBox">{count(q.unreadable,'job')} cannot be read. <code>spool queue status</code> says which.</p>}
@@ -186,8 +249,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
       changes?<section><Some app={app} name="Changes" jobs={jobs} of={of} changes/></section>:<>
         {part('Needs your review',review.length,<Some app={app} name="Needs your review" jobs={review} of={of}/>)}
         {part('Working now',now.length,<Some app={app} name="Working now" jobs={now} of={of}/>)}
-        {part('Waiting',later.reduce((n,w)=>n+w.jobs.length,0),later.map(wait=><div className="waits" key={wait.says}><WaitLine wait={wait}/>
-          <Some app={app} name={'Waiting '+wait.says} jobs={wait.jobs} few={wait.jobs.length>8?5:8} of={of}/></div>))}
+        <Waiting app={app} groups={later} of={of}/>
         {every&&<Timeline s={s} now={app.now}/>}
         {part('Done',over.length,<Some app={app} name="Done" jobs={over} of={of}/>)}</>}
   </div>

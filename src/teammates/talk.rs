@@ -17,8 +17,13 @@ use std::{collections::BTreeMap, io, path::Path};
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
 const HOUR: u64 = 3600;
+/// So long can a message of a person be.
+const LONG: usize = 4000;
 /// How long nothing happens before Spool asks, asks once more, and gives up.
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
+/// It reads the database of Messages, and only the talks that it is told.
+const READER: &str = include_str!("../../adapters/answers.py");
+const NO_MAC: &str = "Only a Mac can write in Messages.";
 
 /// What a line does with the issue it is about.
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -50,6 +55,9 @@ struct Line {
     /// Why it did not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// How Messages knows an answer, so each stands here once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guid: Option<String>,
 }
 
 impl Line {
@@ -63,6 +71,7 @@ impl Line {
             step,
             sent: None,
             why: None,
+            guid: None,
         }
     }
 }
@@ -188,8 +197,12 @@ fn words(
     )
 }
 
-/// What it hears when nothing moves.
-fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize) -> String {
+/// What it hears when nothing moves. `reads` says whether Spool sees its answers there.
+fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads: bool) -> String {
+    let only = match reads {
+        true => "",
+        false => " I see only what is on GitHub, not what you answer here.",
+    };
     let last = match asked {
         0 => "",
         _ => " If I see nothing by tomorrow, somebody else may take it.",
@@ -198,8 +211,7 @@ fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize) -> St
         "This is Spool. You have issue #{issue} of {project} from me, and I have seen nothing from \
          you there for {quiet}.\nhttps://github.com/{project}/issues/{issue}\n\n\
          Please write in the issue how far you are, and end with \"{name}\" in a line of its own. If \
-         something is missing, begin with \"Waiting for\" and what you need. I see only what is on \
-         GitHub, not what you answer here.{last}"
+         something is missing, begin with \"Waiting for\" and what you need.{only}{last}"
     )
 }
 
@@ -223,7 +235,7 @@ fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
     let out = match transport::run(command, script.as_bytes(), 60_000, 4096) {
         Err(error) => match error.root_cause().downcast_ref::<io::Error>() {
             Some(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Err("Only a Mac can write in Messages.".into()));
+                return Ok(Err(NO_MAC.into()));
             }
             _ => return Err(error),
         },
@@ -249,7 +261,7 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     let text = line.text.clone();
     let lines = all.entry(name.into()).or_default();
     // What never went out makes room for the next try.
-    lines.pop_if(|last| last.sent == Some(false));
+    lines.pop_if(|last| last.sent == Some(false) && last.issue.is_some() == line.issue.is_some());
     lines.push(line);
     let old = lines.len().saturating_sub(KEPT);
     lines.drain(..old);
@@ -262,6 +274,96 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
     save(&path, all)?;
     went.map_err(Error::msg)
+}
+
+/// What came back in Messages.
+#[derive(Default)]
+pub(super) struct Heard {
+    /// macOS did not let Spool read there.
+    pub closed: bool,
+    /// When each of them last wrote, and what it needs from a person, if it said so.
+    pub last: Map<(u64, Option<String>)>,
+}
+
+/// Read the answers of those whose entry allows it, since Spool first wrote to them.
+/// They go into the talk, and nobody does what they say.
+pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
+    let mut heard = Heard::default();
+    let of = |name: &String| pool.teammates.get(name).filter(|of| of.answers);
+    if pool.teammates.keys().all(|name| of(name).is_none()) {
+        return Ok(heard);
+    }
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let ours = |l: &&Line| l.by == "spool" && l.sent != Some(false);
+    let asks: Vec<_> = all
+        .iter()
+        .filter_map(|(name, lines)| {
+            let since = lines.iter().find(ours)?.at;
+            // One can reach this Mac a day after another that was written later.
+            let last = lines.iter().rfind(|l| l.guid.is_some());
+            let since = last.map_or(since, |l| since.max(l.at.saturating_sub(DAY)));
+            let address = of(name)?.messages.as_ref()?;
+            Some((name.clone(), json!({"address":address,"since":since})))
+        })
+        .collect();
+    if asks.is_empty() {
+        return Ok(heard);
+    }
+    let argv = [
+        transport::PYTHON,
+        "-I",
+        "-S",
+        "-B",
+        "-X",
+        "utf8",
+        "-c",
+        READER,
+    ];
+    let command = transport::command(&argv.map(str::to_owned), state, &["HOME".into()])?;
+    let asked: Vec<_> = asks.iter().map(|(_, ask)| ask).collect();
+    let input = json!({"talks":asked}).to_string();
+    let out = transport::run(command, input.as_bytes(), 60_000, 4 << 20)?;
+    let mut said: Value = transport::object(&out.stdout).context("Python 3.9 or later")?;
+    heard.closed = said["state"] == "closed";
+    let mut new = false;
+    for line in said["lines"].as_array_mut().into_iter().flatten() {
+        let place = line["talk"].as_u64().and_then(|n| asks.get(n as usize));
+        let (name, _) = place.context("talk")?;
+        let (guid, at) = (line["guid"].as_str(), line["at"].as_u64());
+        let (Some(guid), Some(at), Some(text)) = (guid, at, line["text"].as_str()) else {
+            continue;
+        };
+        let text = show::plain(text);
+        heard
+            .last
+            .insert(name.clone(), (at.min(now()), super::waits(&text)));
+        let lines = all.get_mut(name).context("talk")?;
+        if lines.iter().any(|l| l.guid.as_deref() == Some(guid)) {
+            continue;
+        }
+        // What did not go out yet still stands last.
+        let end = lines.len() - usize::from(lines.last().is_some_and(|l| l.sent == Some(false)));
+        let answer = Line {
+            at,
+            by: name.clone(),
+            text,
+            issue: None,
+            project: None,
+            step: Step::default(),
+            sent: None,
+            why: None,
+            guid: Some(guid.into()),
+        };
+        lines.insert(end, answer);
+        let old = lines.len().saturating_sub(KEPT);
+        lines.drain(..old);
+        new = true;
+    }
+    if new {
+        save(&state.join("talks.json"), &all)?;
+    }
+    Ok(heard)
 }
 
 /// The words that hand over one issue, and with `out` also send them.
@@ -321,10 +423,153 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
         let seen = seen.filter(|seen| seen.failed.is_none());
         if let (Some(work), Some(seen)) = (of.work(), seen) {
             // It stands in the talk, and one of them keeps nobody else waiting.
-            let _ = supply(pool, state, &mut all, name, of, work, seen);
+            if !rests(all.get(name)) {
+                let _ = supply(pool, state, &mut all, name, of, work, seen);
+            }
         }
     }
     Ok(())
+}
+
+/// Send these words once, as they are. They are about no issue, so nothing that Spool
+/// hands over depends on them.
+pub(super) fn write(
+    pool: &Pool,
+    state: &Path,
+    name: &String,
+    text: String,
+    by: &str,
+) -> Result<Value> {
+    let of = pool.teammates.get(name);
+    let of = of.with_context(|| format!("the pool has no teammate {name}"))?;
+    let to = of.messages.as_ref();
+    let to = to.with_context(|| {
+        format!("the pool has no address of {name}. Put it there as `messages`")
+    })?;
+    let text = text.trim().to_owned();
+    ensure!(
+        !text.is_empty() && text.len() <= LONG,
+        "a message has 1 to {LONG} bytes"
+    );
+    std::fs::create_dir_all(state)?;
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    // Also one of which nobody knows whether it went out.
+    let same = |l: &Line| l.text == text && l.sent != Some(false) && l.at + DAY > now();
+    ensure!(
+        !lines.iter().any(same),
+        "{name} was sent just that within the last day"
+    );
+    let line = Line {
+        by: by.into(),
+        issue: None,
+        project: None,
+        ..Line::new(text, "", 0, Step::Done)
+    };
+    let told = json!({"to":name,"text":line.text,"sent":true});
+    post(state, &mut all, name, to, line)?;
+    Ok(told)
+}
+
+/// Whatever kept a line from going out is hardly over after five minutes.
+fn rests(lines: Option<&Vec<Line>>) -> bool {
+    let last = lines.and_then(|lines| lines.last());
+    last.is_some_and(|l| l.sent == Some(false) && now() < l.at + HOUR)
+}
+
+/// What stopped the talk with one of them, so that only a person can let it go on.
+pub(crate) struct Stop {
+    pub name: String,
+    pub issue: Option<u64>,
+    pub at: u64,
+    /// Why Messages took nothing. Without this it gave no answer and lost its issue.
+    pub why: Option<String>,
+}
+
+pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
+    if pool.teammates.values().all(|of| of.messages.is_none()) {
+        return vec![];
+    }
+    let mut all = talks(state).unwrap_or_default();
+    let stop = |(name, of): (&String, &Teammate)| {
+        let last = all.get_mut(name)?.pop()?;
+        // Whoever wrote it heard that it did not go out.
+        last.issue?;
+        // Another computer can do nothing about Messages on a Mac.
+        let refused = last.sent == Some(false) && last.why.as_deref() != Some(NO_MAC);
+        let silent = last.step == Step::Back && of.work().is_some();
+        (of.messages.is_some() && (refused || silent)).then(|| Stop {
+            name: name.clone(),
+            issue: last.issue,
+            at: last.at,
+            why: last.why.filter(|_| refused),
+        })
+    };
+    pool.teammates.iter().filter_map(stop).collect()
+}
+
+/// A person took away what stopped the talk with these. What did not go out goes out now,
+/// and one without a sign gets work again.
+pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
+    let stops = stops(pool, state);
+    for name in names {
+        ensure!(
+            pool.teammates.contains_key(name),
+            "the pool has no teammate {name}"
+        );
+        ensure!(
+            stops.iter().any(|stop| stop.name == *name),
+            "nothing stopped the talk with {name}"
+        );
+    }
+    super::look(pool, state)?;
+    let seen: Map<Seen> = read(&super::path(state))?;
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    let mut sent = vec![];
+    for name in names {
+        let of = &pool.teammates[name];
+        let lines = all.get_mut(name).context("talk")?;
+        let count = lines.len();
+        let last = lines.last().context("line")?;
+        let refused = last.sent == Some(false);
+        if last.step == Step::Back {
+            lines.push(Line {
+                by: "you".into(),
+                issue: None,
+                project: None,
+                ..Line::new("It gets work again.".into(), "", 0, Step::Done)
+            });
+            save(&state.join("talks.json"), &all)?;
+        }
+        match (of.work(), &of.messages) {
+            (Some(work), _) => {
+                let seen = seen.get(name).context("teammate")?;
+                if let Some(why) = &seen.failed {
+                    bail!("{why}");
+                }
+                supply(pool, state, &mut all, name, of, work, seen)?;
+            }
+            (None, Some(to)) if refused => {
+                let line = all.get_mut(name).and_then(Vec::pop).context("line")?;
+                let line = Line {
+                    at: now(),
+                    sent: None,
+                    why: None,
+                    ..line
+                };
+                post(state, &mut all, name, to, line)?;
+            }
+            _ => {}
+        }
+        let last = all[name].last();
+        let new = refused || all[name].len() > count;
+        if last.is_some_and(|l| new && l.by == "spool" && l.sent == Some(true)) {
+            sent.push(name);
+        }
+    }
+    Ok(json!({"resumed":names,"sent":sent}))
 }
 
 fn supply(
@@ -339,10 +584,6 @@ fn supply(
     let at = now();
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     let last = lines.last();
-    // Whatever kept it from going out is hardly over after five minutes.
-    if last.is_some_and(|l| l.sent == Some(false) && at < l.at + HOUR) {
-        return Ok(());
-    }
     let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
     let own = has(lines);
     let ready = ready(state, project, label)?;
@@ -355,10 +596,17 @@ fn supply(
     let mut line = None;
     match own {
         Some((issue, last, asked)) if is_open(issue) => {
-            let quiet = at.saturating_sub(last.at.max(sign));
+            // Since then it is its turn again.
+            let told = |l: &&Line| l.issue.is_none() && l.guid.is_none() && l.sent == Some(true);
+            let told = lines.iter().rfind(told).map_or(0, |l| l.at);
+            let quiet = at.saturating_sub(last.at.max(sign).max(told));
+            let does = match seen.state(at) {
+                "waits" if told > sign => "idle",
+                does => does,
+            };
             // It is at work, or somebody else has to answer or to merge.
             let others = !of.merges && seen.open.iter().any(|work| work["green"] == true);
-            let busy = matches!(seen.state(at), "waits" | "working") || others;
+            let busy = matches!(does, "waits" | "working") || others;
             if busy || quiet < PATIENCE[asked.min(2)] {
                 return Ok(());
             }
@@ -373,7 +621,14 @@ fn supply(
                 return save(&state.join("talks.json"), all);
             }
             line = Some(Line::new(
-                again(name, project, issue, &quiet, asked),
+                again(
+                    name,
+                    project,
+                    issue,
+                    &quiet,
+                    asked,
+                    of.answers && !seen.closed,
+                ),
                 project,
                 issue,
                 Step::Again,
@@ -454,6 +709,15 @@ pub fn text(out: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_hears_where_spool_looks_for_its_answer() {
+        let only = "not what you answer here";
+        let text = |reads| again("dot", "acme/app", 12, "5 hours", 1, reads);
+        assert!(text(false).contains(only));
+        assert!(!text(true).contains(only));
+        assert!(text(true).contains("what you need. If I see nothing by tomorrow"));
+    }
 
     #[test]
     fn an_address_is_a_number_with_its_country_or_a_mail() {

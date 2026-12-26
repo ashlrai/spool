@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -43,8 +44,7 @@ def unique(items):
 
 
 def run(cmd, env=None, timeout=10, **opts):
-    env = {"PATH": "/usr/bin:/bin"} if env is None else env
-    return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env=env, timeout=timeout, **opts)
+    return subprocess.run(cmd, stderr=subprocess.DEVNULL, cwd="/", env={"PATH": "/usr/bin:/bin"} if env is None else env, timeout=timeout, **opts)
 
 
 def packet(args, action, reviewed=None):
@@ -57,6 +57,7 @@ def packet(args, action, reviewed=None):
         completed = run(cmd, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         raise Hold("engine_unavailable") from None
+    check(completed.returncode >= 0, "engine_unavailable")
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:
@@ -75,23 +76,30 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and len(body) <= 4096 and body.strip()
-          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body)
-          and not any(unicodedata.category(char) == "Cf" for char in body)
-          and len(body.encode("utf-8")) <= 4096)
+    check(isinstance(body, str) and len(body) <= 4096 and body
+          and not body.isspace()
+          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", body))
+    if not body.isascii():
+        # Printable characters need no category lookup; the rest are looked up once each.
+        check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
+        if not body.isprintable() and not body.translate({9: None, 10: None, 13: None}).isprintable():
+            check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
+                          for char in set(char for char in body if not char.isascii())))
     return row
 
 
 def available(name):
-    if sys.platform != "darwin" or not os.access(SHORTCUTS, os.X_OK):
+    if sys.platform != "darwin":
         return False
     # A missing Shortcut must not consume the only claim.
     try:
         listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
-    first = listed.returncode == 0 and re.search(exact, listed.stdout)
+    if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
+        return False
+    exact = re.compile(rb"(?:\A|[\n\r])" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
+    first = re.search(exact, listed.stdout)
     return bool(first) and exact.search(listed.stdout, first.end()) is None
 
 
@@ -99,14 +107,21 @@ def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
-        check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+        check(path.is_absolute(), "invalid_paths")
+        try:
+            info = os.lstat(path)
+            valid = (stat.S_ISREG(info.st_mode)
+                     and info.st_uid in (0, os.geteuid())
+                     and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+        except (OSError, ValueError):
+            valid = False
+        check(valid, "invalid_paths")
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
         return 0, dict(packet(args, "preview"), state="preview", shortcut=name)
 
-    check(args.action == "submit" and args.confirm == args.target
-          and re.fullmatch(DIGEST, args.expect), "review_required")
+    check(args.confirm == args.target and re.fullmatch(DIGEST, args.expect), "review_required")
     reviewed = packet(args, "preview")
     check(reviewed["expect"] == args.expect, "preview_changed")
     # List Shortcuts only for a message that can still be claimed.
@@ -116,7 +131,11 @@ def bridge(args):
     try:
         claimed = packet(args, "claim", reviewed)
     except (Exception, KeyboardInterrupt):
-        return 2, {"state": "claim_uncertain", "check_local_receipt": True}
+        return 2, {"state": "claim_uncertain", "check_local_receipt": True,
+                   "next": ("The engine did not return the reviewed claim packet, so nothing was "
+                            "sent but the claim may have been written. Check the local receipt "
+                            "before retrying; if no claim was written, submit again, otherwise "
+                            "do not retry the same message.")}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     try:
@@ -125,6 +144,10 @@ def bridge(args):
             return 0, dict(result, shortcut="completed")
     except (Exception, KeyboardInterrupt):
         pass
+    result["next"] = ("The claim was written, but the Shortcut did not confirm completion, "
+                      "so the message may or may not have been sent. Do not submit again. "
+                      "Check the local receipt, then look in Messages for the reviewed text; "
+                      "queue it as a new message only if it is absent.")
     return 2, dict(result, check_local_receipt=True)
 
 
@@ -146,29 +169,54 @@ def main(argv=None):
         code, result = bridge(args)
     except Hold as reason:
         code, result = 2, {"state": "held", "reason": str(reason), "check_local_receipt": True}
-        if str(reason) == "local_hold":
-            result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
-                              "bus --expect-pool POOL_SHA256 preview --id ID")
-        if str(reason) == "engine_unavailable":
-            result["next"] = ("The engine could not be started or did not answer in time, so this run "
-                              "wrote no claim and sent nothing. Confirm that the trusted spool binary "
-                              "runs, then retry.")
-        if str(reason) == "review_required":
-            result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
-                              "Run preview again, then pass its expect digest as --expect "
-                              "and its target as --confirm.")
-        if str(reason) == "preview_changed":
-            result["next"] = ("The queued message no longer matches --expect, so this run wrote "
-                              "no claim and sent nothing. Run preview again, review the current "
-                              "message, and submit with the new expect digest.")
-        if str(reason) == "shortcuts_unavailable":
-            result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
-                              "written and nothing was sent. This bridge requires macOS. Confirm "
-                              "that /usr/bin/shortcuts list completes and prints a line exactly "
-                              "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
-                              "then submit again." % args.target)
+        guidance = {
+            "local_hold": ("The engine refused and this run sent nothing. To see why, run the trusted "
+                           "binary given as --spool: SPOOL --pool POOL bus --expect-pool "
+                           "POOL_SHA256 preview --id ID"),
+            "engine_unavailable": ("The engine could not be started or did not answer in time, so this run "
+                                   "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                                   "runs, then retry."),
+            "review_required": ("The reviewed values were not confirmed, so this run sent nothing. "
+                                "Run preview again, then pass its expect digest as --expect "
+                                "and its target as --confirm."),
+            "preview_changed": ("The queued message no longer matches --expect, so this run wrote "
+                                "no claim and sent nothing. Run preview again, review the current "
+                                "message, and submit with the new expect digest."),
+            "shortcuts_unavailable": ("The Shortcut could not be verified before claiming, so no claim was "
+                                      "written and nothing was sent. This bridge requires macOS. Confirm "
+                                      "that /usr/bin/shortcuts list completes and prints exactly one line "
+                                      "equal to 'Spool iMessage - %s'; create or rename one if needed, "
+                                      "remove or rename any duplicates, then submit again." % args.target),
+            "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
+                              "not symlinks, not writable by the group or others, and owned by the operator "
+                              "or root, so this run wrote no claim and sent nothing. Resolve both "
+                              "paths to real files, ensure they are owned by the operator or root, "
+                              "remove write permission for the group and others, then retry."),
+            "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
+                               "run wrote no claim and sent nothing. Point --spool at that file, "
+                               "make it executable if needed, then retry."),
+            "invalid_scope": ("--id, --expect-pool, or --target is not a valid local scope, so this "
+                              "run wrote no claim and sent nothing. Pass a valid message ID, a "
+                              "64-character lowercase hex pool_sha256, and a lowercase local alias "
+                              "as --target, then retry."),
+            "route_changed": ("The queued message no longer matches the pinned local iMessage route, "
+                              "so this run wrote no claim and sent nothing. Verify the message's "
+                              "binding and --expect-pool, --id, and --target, then retry."),
+            "invalid_packet": ("The engine returned a malformed or disallowed message packet, so this "
+                               "run wrote no claim and sent nothing. Confirm that --spool is a "
+                               "compatible spool binary and that the queued message text is neither empty "
+                               "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
+                               "characters or control characters other than tab, line feed, or carriage "
+                               "return, then retry.")
+        }
+        result["next"] = guidance[str(reason)]
     except (Exception, KeyboardInterrupt):
-        code, result = 2, {"state": "unavailable", "check_local_receipt": True}
+        code, result = 2, {
+            "state": "unavailable", "check_local_receipt": True,
+            "next": ("The bridge was interrupted or hit an unexpected local error. "
+                     "Check the local receipt before retrying; if no claim was written, "
+                     "run the command again, otherwise do not retry the same message."),
+        }
     try:
         print(json.dumps(result), flush=True)
     except OSError:
@@ -179,7 +227,7 @@ def main(argv=None):
             pass
         try:
             print("Output closed before the result was written (state: %s). Check the local receipt."
-                  % result["state"], file=sys.stderr)
+                  % result["state"], file=sys.stderr, flush=True)
         except OSError:
             try:
                 sys.stderr.close()

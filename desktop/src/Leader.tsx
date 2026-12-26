@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
@@ -27,11 +27,12 @@ const actions:Record<Exclude<Action,'none'>,string>={
   refresh:'Refresh readings',pause:'Pause admissions',resume:'Open admissions',checkpoint:'Stop at checkpoint',drain:'Drain queue',
 }
 
-/** Who answers: its model, or its own name as long as nobody knows that. */
-function Speaker({id,uses,at,local}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean}){
+/** Who answers: use only recorded model information for a historical turn. */
+const receiptSpeaker=(id?:string|null)=>id?'Worker '+id+', model not recorded':'Model not recorded'
+function Speaker({id,uses,at,local,recorded}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean;recorded?:boolean}){
   const {profile}=useContext(LeaderIdentity)
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
-    <>{id?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
+    <>{id&&!recorded?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':recorded?receiptSpeaker(id):id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
 function took({elapsed_ms,bills,units,handoffs}:Turn){
@@ -93,7 +94,6 @@ function Growing({app,grew}:{app:App;grew:()=>void}){
 }
 
 function Reply({app,turn}:{app:App;turn:Turn}){
-  const {profile}=useContext(LeaderIdentity)
   const action=turn.action
   function run(action:Action){
     switch(action){
@@ -109,11 +109,11 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local}/>
+    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local} recorded/>
     <Looked up={turn.looked}/>
-    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):profile.name.trim()||'the leader'))}/></div>:<div className="held">
+    {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
-        <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
+        <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':turn.why??'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
           <button className="link" onClick={()=>app.ask(turn.message,false,{resume:turn.id})} disabled={app.sending}>Resume turn</button>:
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
@@ -129,15 +129,37 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:()=>void;dock:()=>void}){
-  const [input,setInput]=useLasting('leader.text','')
+type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void}
+/** Where somebody was in the message field, under which version of the pool file. */
+type Wrote={token:string;from:number;to:number}|null
+/** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
+export function Leader(props:LeaderProps){
+  const [input,setInput]=useLasting('leader.text',''),wrote=useRef<Wrote>(null),{token}=props.app.session!
+  return props.app.panel||props.state.layout.orb?<LeaderPanel key={token} {...props} input={input} setInput={setInput} wrote={wrote}/>:null
+}
+function LeaderPanel({app,state,close,dock,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){
   const [includeContext,setContext]=useLasting('leader.context',false)
   const [all,setAll]=useLasting('leader.all',false)
   const {profile}=useContext(LeaderIdentity)
   const ref=useRef<HTMLDivElement>(null)
+  const aside=useRef<HTMLElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
+  // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
+  const {token}=app.session!
+  useLayoutEffect(()=>{
+    if(wrote.current?.token===token)wrote.current=null
+    if(wrote.current)aside.current?.focus()
+    return()=>{const field=box.current;wrote.current=field&&document.activeElement===field?{token,from:field.selectionStart,to:field.selectionEnd}:null}
+  },[token,wrote])
+  // Only hand off focus from the panel itself after a deliberate open before its reading.
+  useLayoutEffect(()=>{
+    if(!app.panel||!ready||document.activeElement!==aside.current)return
+    box.current?.focus()
+    if(wrote.current)box.current?.setSelectionRange(wrote.current.from,wrote.current.to)
+    wrote.current=null
+  },[app.panel,ready,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
@@ -149,22 +171,25 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
     const e=ref.current!,last=e.lastElementChild,start=last?last.getBoundingClientRect().top-e.getBoundingClientRect().top+e.scrollTop-16:0
     return Math.max(0,Math.min(start,e.scrollHeight-e.clientHeight))
   }
-  const follow=()=>{if(follows.current)ref.current!.scrollTop=place()}
+  // What grows is drawn before the list around it is there, if the leader opens while it answers.
+  const follow=()=>{if(follows.current&&ref.current)ref.current.scrollTop=place()}
   useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
   async function send(){
     if(app.sending||!input.trim())return
     const message=input.trim()
+    // It keeps the focus while it is read-only. So a late answer has none to give back, or to take.
+    box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way})
-    if(!ok)setInput(message)
+    if(!ok)setInput(input)
     else setContext(true)
-    box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
-  const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
+  // The list gave the focus back as it closed. Chrome does that without a caret, and then loses what is typed.
+  const picked=()=>{flushSync(()=>setPicking(null));box.current?.blur();box.current?.focus()}
   const {side,leader:width,orb}=state.layout,recipient=profile.name.trim()||'the leader'
-  return <aside className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
+  return <aside ref={aside} className="leader" tabIndex={-1} hidden={!app.panel} aria-label={leaderName(profile)}>{orb?null:side==='bottom'||side==='float'?<Corner state={state}/>:
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
         width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
     <Head state={state}>
@@ -185,11 +210,11 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
     {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&!app.history.turns[0]?.steps?.length&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={includeContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
-      {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
+      {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' is selected':'Spool picks'}.</p>}
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
-        <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} rows={3} value={input}
-          disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
+        <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
+          readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">
@@ -198,10 +223,11 @@ export function Leader({app,state,close,dock}:{app:App;state:LayoutState;close:(
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
+        <p className="caption" id="leader-dictation">Use your keyboard’s dictation, then review and send.</p>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>{next.length?next[0]+' answers.':'Spool answers from the map. '+back}{next[1]&&' Then '+next[1]+'.'} {next.length>0&&'Data on your fleet and any notes you share with a team go along. '}<span className="link">Details</span></summary>
+        <summary>{next.length?(who?'Selected: ':'Next eligible: ')+next[0]+'.':'Spool can answer from the map. '+back}{next[1]&&' Fallback: '+next[1]+'.'} {next.length>0&&'Data on your fleet and any notes you share with a team go along. '}<span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
         {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}

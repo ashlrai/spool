@@ -1,6 +1,7 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, RefreshCw } from 'lucide-react'
 import { useLasting } from './lasting'
+import { ComputeTargets } from './ComputeTargets'
 import { absolute, count, duration, elapsed, pretty } from './model'
 import { hostName } from './names'
 import { bytes, Storage } from './Storage'
@@ -36,7 +37,7 @@ const tracks = [
   {id:'cpu',label:'CPU busy'},
   {id:'ram',label:'RAM used'},
   {id:'swap',label:'Swap used'},
-  {id:'disk',label:'Disk free'},
+  {id:'disk',label:'Disk available'},
 ] as const
 type Metric = typeof tracks[number]['id']
 const number = new Intl.NumberFormat(undefined,{maximumFractionDigits:1})
@@ -61,13 +62,18 @@ function history(m:Machine){
   return [...samples.values()].sort((a,b)=>a.observed_at-b.observed_at).slice(-30)
 }
 function fresh(m:Machine,now:number){
-  return !!m.sample&&m.fresh&&!m.scan_failed&&now-m.sample.observed_at<=45
+  return !!m.sample&&m.fresh&&!m.scan_failed&&now>=m.sample.observed_at&&now-m.sample.observed_at<=45
+}
+/** A history row cannot claim the freshness of a different sample. */
+function latestMatches(m:Machine,rows:ComputeSample[],now:number){
+  return fresh(m,now)&&rows.at(-1)?.observed_at===m.sample?.observed_at
 }
 /** An older reading keeps its word and says its age, but raises no alarm. */
 function state(m:Machine,now:number){
   if(m.scan_failed)return {label:'Check failed',tone:'warn'}
   if(!m.sample)return {label:'Not checked',tone:'dim'}
-  return {label:pretty(m.sample.pressure),tone:fresh(m,now)?pressureTones[m.sample.pressure]:'dim'}
+  if(!fresh(m,now))return {label:'Last '+pretty(m.sample.pressure),tone:'dim'}
+  return {label:pretty(m.sample.pressure),tone:pressureTones[m.sample.pressure]}
 }
 
 function position(rows:ComputeSample[],i:number){
@@ -123,6 +129,7 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
   const pinned=rows.findIndex(r=>r.observed_at===pin)
   const selected=pinned>=0?pinned:hover!=null&&hover<=end?hover:end
   const row=rows[selected]
+  const current=latest&&selected===end
   const follow=()=>{setHover(null);setPin(null)}
   function choose(i:number){
     if(i>=end){follow();return}
@@ -148,7 +155,7 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
     ram:[bytes(row.ram_total_bytes)+' total',row.ram_available_bytes==null?'Available unknown':bytes(row.ram_available_bytes)+' available'],
     swap:[row.swap_total_bytes==null?'Total unknown':bytes(row.swap_total_bytes)+' allocated',
       row.swap_out_bytes_per_sec==null?'Rate unavailable':rate(row.swap_out_bytes_per_sec)+' out'],
-    disk:[row.disk_total_bytes==null?'Size unavailable':bytes(row.disk_total_bytes)+' total',row.disk_available_bytes==null?'Home volume':bytes(row.disk_free_bytes)+' at once'],
+    disk:[row.disk_total_bytes==null?'Size unavailable':bytes(row.disk_total_bytes)+' total',row.disk_free_bytes==null?'Immediate free unknown':bytes(row.disk_free_bytes)+(current?' free now':' free then')],
   }
   return <div className="computeHistory">
     <div className="computePlot">
@@ -184,9 +191,10 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
     <div className="computeFacts">
       <span className="computeNarrow">RAM <b>{bytes(row.ram_total_bytes)}</b></span>
       <span className="computeNarrow">Disk capacity <b>{bytes(row.disk_total_bytes)}</b></span>
-      <span>Memory pressure <b className={pressureTones[row.memory_pressure]}>{pretty(row.memory_pressure)}</b></span>
-      <span>Disk pressure <b className={pressureTones[row.disk_pressure??'unknown']}>{pretty(row.disk_pressure??'unknown')}</b></span>
-      {forecast?.full_at!=null&&<span>Disk full in <b className="warn">{duration(forecast.full_at-rows[end].observed_at)}</b> at {bytes(forecast.bytes_per_hour)} an hour</span>}
+      <span>Memory pressure <b className={current?pressureTones[row.memory_pressure]:'dim'}>{pretty(row.memory_pressure)}</b></span>
+      <span>Disk pressure <b className={current?pressureTones[row.disk_pressure??'unknown']:'dim'}>{pretty(row.disk_pressure??'unknown')}</b></span>
+      {forecast?.full_at!=null&&(current?<span>Disk full in <b className="warn">{duration(forecast.full_at-rows[end].observed_at)}</b> at {bytes(forecast.bytes_per_hour)} an hour</span>:<span>Last disk forecast is not current</span>)}
+      <span>Home volume: available may include reclaimable space; free {current?'now':'then'} is the immediate reading.</span>
       {row.compressed_bytes!=null&&<span>Compressed <b>{bytes(row.compressed_bytes)}</b></span>}
       {row.commit_used_bytes!=null&&<span>Commit <b>{bytes(row.commit_used_bytes)} / {bytes(row.commit_limit_bytes)}</b></span>}
       {!!row.swap_in_bytes_per_sec&&<span>Swap in <b>{rate(row.swap_in_bytes_per_sec)}</b></span>}
@@ -194,13 +202,17 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
   </div>
 }
 
-/** What Spool itself takes of this computer, and how much of it a person allows. */
-function Work({share,busy,onCores}:{share:Share;busy:boolean;onCores:(cores:number)=>void}){
+/** Local check and build reservations, not measured CPU use or running agents. */
+function Work({share,busy,onCores,observed,now}:{share:Share;busy:boolean;onCores:(cores:number)=>void;observed:number;now:number}){
   const {cores_in_use:used,cores_allowed:allowed,cores_left:left}=share
   const all=allowed+left,usual=all-Math.floor(all/4)
-  return <section className="intro" aria-label="What Spool uses">
-    <div><p className="lead">Spool uses {used} of {count(allowed,'core')}{left>0&&`, ${left}\u00a0${left===1?'stays':'stay'}\u00a0yours`}</p>
-      <p>For checks and builds here.{share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p></div>
+  const shown=Math.min(used,allowed)
+  const read=observed>now?'Observation time is ahead of this clock':(now-observed>45?'Last recorded ':'Read ')+elapsed(observed,now)
+  return <section className="intro computePolicy" aria-label="Checks and builds on this computer">
+    <div><p title={absolute(observed)}>Local check and build capacity. {read}</p>
+      <p className="lead">{used} of {count(allowed,'slot')} reserved</p>
+      <div className="computePolicyTrack" aria-hidden="true"><i style={{flexGrow:shown}}/><span style={{flexGrow:Math.max(0,allowed-shown)}}/><b style={{flexGrow:left}}/></div>
+      <p>{left} outside this check and build limit. {used>allowed&&'Reservations exceed the current limit. '}{share.work_waits&&'Some checks or builds wait. '}Slots are not dedicated physical cores. Not agent jobs or measured CPU use.</p></div>
     <select aria-label="Cores that Spool may use" disabled={busy} value={allowed===usual?0:allowed} onChange={e=>onCores(Number(e.target.value))}>
       {Array.from({length:all},(_,i)=>i+1).map(n=>
         <option key={n} value={n===usual?0:n}>{count(n,'core')}{n===usual&&', as usual'}</option>)}
@@ -214,12 +226,13 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
   const machines=useMemo(()=>Object.entries(report?.machines??{})
     .sort(([a],[b])=>a==='local'?-1:b==='local'?1:a.localeCompare(b))
     .map(([id,m])=>({id,m,rows:history(m)})),[report])
-  const now=Math.max(report?.as_of??0,Math.floor(Date.now()/1000))
+  // A future receipt must not advance the display clock and make itself fresh.
+  const now=Math.floor(Date.now()/1000)
   const read=Math.max(0,...machines.map(({m})=>m.sample?.observed_at??0))
   const selected=machines.find(item=>item.id===focus)??machines[0]
-  const agents=(m:Machine)=>count(m.workers.filter(id=>Object.hasOwn(snapshot.workers,id)).length,'agent')
+  const agents=(m:Machine)=>count(m.workers.filter(id=>Object.hasOwn(snapshot.workers,id)).length,'configured worker')
   const check=<>
-    <span className="secondary">{read?'Read '+elapsed(read,now):'Not read yet.'}</span>
+    <span className="secondary">{read>now?'Last sample clock ahead':read?'Read '+elapsed(read,now):'Not read yet.'}</span>
     <span className="push"/>
     {!monitoring&&<button className="link" onClick={onSettings}>Monitor connected computers</button>}
     <button className="btn" onClick={onRefresh} disabled={busy}>
@@ -228,14 +241,14 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
   </>
   return <div className="view computeView">
     <h1>Compute</h1>
-    {report?.spool&&<Work share={report.spool} busy={busy} onCores={onCores}/>}
+    {report?.spool?<Work share={report.spool} busy={busy} onCores={onCores} observed={report.as_of} now={now}/>:<p className="caption">Local check and build policy unavailable.</p>}
     {!selected||!machines.some(({m})=>m.sample||m.scan_failed)?<><div className="sectionHead">{check}</div><Empty icon={Activity} title={busy?'Checking…':'No computer was checked yet'}
       body="Check computers shows how busy each one is and how much memory and disk it has left. It starts no agent."/></>:<>
       {/* What the row of a single computer says stands in its details below. */}
       {machines.length>1&&<section className="computeFleet" aria-label="Computers" aria-busy={busy}>
         <div className="sectionHead"><h2>Computers</h2>{check}</div>
         <div aria-hidden className="computeGrid computeHeading">
-          <span>Name</span><span>CPU busy</span><span>RAM used</span><span>Disk free</span><span>Pressure</span>
+          <span>Name</span><span>CPU busy</span><span>RAM used</span><span title="May include reclaimable space">Disk available</span><span>Pressure</span>
         </div>
         {machines.map(({id,m})=>{
           const status=state(m,now), s=m.sample
@@ -246,7 +259,7 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
               <small>{s&&systems[s.platform]+', '}{agents(m)}</small></span>
             <span>{value(s,'cpu')}</span><span>{value(s,'ram')}</span><span>{value(s,'disk')}</span>
             <span className={'status '+status.tone}><Dot tone={status.tone}/>{status.label}
-              {s&&!fresh(m,now)&&<small title={absolute(s.observed_at)}>{elapsed(s.observed_at,now)}</small>}</span>
+              {s&&<small title={absolute(s.observed_at)}>{s.observed_at>now?'Clock ahead':elapsed(s.observed_at,now)}</small>}</span>
           </button>
         })}
       </section>}
@@ -259,11 +272,14 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
         {selected.m.scan_failed&&<p className="computeWarning" role="status"><AlertCircle size={16}/>
           {selected.rows.length?'The last check failed. These readings are older.':'The check failed. Make sure that it answers and has Python 3, then try again.'}
         </p>}
-        {selected.rows.length?<History rows={selected.rows} latest={fresh(selected.m,now)} forecast={selected.m.disk_forecast}/>:
+        {selected.m.sample&&!fresh(selected.m,now)&&!selected.m.scan_failed&&<p className="caption" title={absolute(selected.m.sample.observed_at)}>{selected.m.sample.observed_at>now?'Observation time is ahead of this clock.':'Last machine reading '+elapsed(selected.m.sample.observed_at,now)+'. Values are historical.'}</p>}
+        {selected.m.sample&&fresh(selected.m,now)&&!latestMatches(selected.m,selected.rows,now)&&<p className="caption">The last plotted reading does not match the current machine sample. It is not current.</p>}
+        {selected.rows.length?<History rows={selected.rows} latest={latestMatches(selected.m,selected.rows,now)} forecast={selected.m.disk_forecast}/>:
           !selected.m.scan_failed&&<p className="caption">Not checked yet.</p>}
         {selected.m.idle_models?.map(words=><p key={words} className="caption">{words}</p>)}
       </section>
     </>}
+    <ComputeTargets snapshot={snapshot} current={!app.loading&&!app.readError}/>
     <Storage key={[app.session?.token,snapshot.pool_sha256,app.session?.access.allIn,app.session?.access.trusted].join('/')}
       app={app} poolHash={snapshot.pool_sha256}/>
   </div>

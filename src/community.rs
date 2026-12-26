@@ -5,7 +5,7 @@ use self::cases::{Challenge, Evidence, Numbers, challenges, offered};
 use crate::{
     Permissions,
     engine::Engine,
-    patch, queue, show,
+    patch, queue,
     spec::{Map, Mission, Pool, hash, read},
     store::save,
     transport::object,
@@ -168,12 +168,18 @@ fn list(table: bool, all: bool) -> Result<Value> {
         }
         return Ok(Value::Null);
     }
-    let mut rows: Vec<_> = data.iter().map(|(c, v)| c.summary(v.is_some())).collect();
+    let rows: Vec<_> = if all {
+        data.iter().map(|(c, v)| c.summary(v.is_some())).collect()
+    } else {
+        data.iter()
+            .map(|(c, v)| {
+                let status = if v.is_some() { "covered" } else { "open" };
+                json!({"id": c.id(), "status": status, "title": c.title()})
+            })
+            .collect()
+    };
     let mut report = json!({"version":1,"open":open,"covered":data.len()-open});
     if !all {
-        for row in &mut rows {
-            *row = show::pick(row, &["id", "status", "title"]);
-        }
         report["more"] = json!("spool community prompt ID");
     }
     report["challenges"] = json!(rows);
@@ -226,6 +232,13 @@ impl Packet {
         ensure!(input.len() as u64 <= LIMIT, "case exceeds 4096 bytes");
         // Some editors start a UTF-8 file with a byte order mark.
         let body = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&input);
+        let claims: Value = object(body).context("expected a community case object")?;
+        ensure!(
+            ["case_sha256", "evidence"]
+                .iter()
+                .all(|key| !claims.get(*key).is_some_and(Value::is_null)),
+            "case digest or evidence disagrees with replay"
+        );
         let submitted: Self = object(body).context("expected a community case object")?;
         ensure!(submitted.version == 1, "expected case version 1");
         let c = challenge(&submitted.challenge)?;
@@ -241,7 +254,7 @@ impl Packet {
 
     fn diff(&self) -> Result<Vec<u8>> {
         let mut data = catalog()?;
-        let before = Map::from([(CASES.into(), render(&data))]);
+        let before = Map::from([(CASES.into(), INCLUDED.replace("\r\n", "\n"))]);
         let c = challenge(&self.challenge)?;
         require_open(&data, c)?;
         data.insert(c, Some(self.values));
@@ -251,6 +264,7 @@ impl Packet {
 
     fn emit(self, Output { patch, out }: Output) -> Result<Value> {
         let record = serde_json::to_value(&self)?;
+        let diff = if patch { Some(self.diff()?) } else { None };
         if let Some(path) = out {
             // Keep JSON and patch bytes independent of shell redirection and
             // platform encoding. A retry never overwrites a reviewed file.
@@ -258,8 +272,8 @@ impl Packet {
             let mut tmp = tempfile::NamedTempFile::new_in(folder(&path))
                 .ok()
                 .context(OUTPUT_FAILED)?;
-            if patch {
-                tmp.as_file_mut().write_all(&self.diff()?)?;
+            if let Some(diff) = diff {
+                tmp.as_file_mut().write_all(&diff)?;
             } else {
                 writeln!(tmp.as_file_mut(), "{record}")?;
             }
@@ -272,8 +286,8 @@ impl Packet {
                     anyhow::anyhow!(OUTPUT_FAILED)
                 }
             })?;
-        } else if patch {
-            io::stdout().lock().write_all(&self.diff()?)?;
+        } else if let Some(diff) = diff {
+            io::stdout().lock().write_all(&diff)?;
             return Ok(Value::Null);
         }
         Ok(record)
@@ -285,6 +299,16 @@ fn folder(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
+}
+
+/// Whether `path` ends in a `.` segment, which `Path::file_name` and `Path::parent` strip.
+fn current_dir_leaf(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(std::path::is_separator);
+    trimmed == "."
+        || trimmed
+            .strip_suffix('.')
+            .is_some_and(|head| head.ends_with(std::path::is_separator))
 }
 
 fn filename(c: Challenge) -> String {
@@ -342,8 +366,16 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
     let path = filename(c);
+    let meta = fs::symlink_metadata(&path);
+    if meta
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return Ok(json!({"status":"failed"}));
+    }
+    let meta = meta?;
     ensure!(
-        !fs::symlink_metadata(&path)?.file_type().is_symlink(),
+        !meta.file_type().is_symlink() && !meta.is_dir(),
         "expected a regular case file"
     );
     // One byte over the limit is enough for `numbers` to refuse the file.
@@ -399,6 +431,34 @@ pub(crate) fn practice(pool: &Pool) -> bool {
     })
 }
 
+// A directory we cannot create will never hold a mission. Check it before
+// reading a pool, which grows every time a resource is added.
+fn fresh(dir: &Path) -> Result<()> {
+    let Some(name) = dir.file_name() else {
+        bail!("choose a new directory for this challenge");
+    };
+    let parent = folder(dir);
+    if current_dir_leaf(dir) || parent.join(name).symlink_metadata().is_ok() {
+        bail!("choose a new directory for this challenge");
+    }
+    match parent.metadata() {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && !parent
+                    .ancestors()
+                    .any(|p| p.is_symlink() && p.metadata().is_err())
+                && !parent.ancestors().any(|p| {
+                    p.components().next_back() == Some(std::path::Component::ParentDir)
+                        && !p.is_dir()
+                }) =>
+        {
+            Ok(())
+        }
+        _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
+    }
+}
+
 fn prepare(
     c: Challenge,
     dir: &Path,
@@ -406,6 +466,12 @@ fn prepare(
     budget: u32,
     source: &Path,
 ) -> Result<Prepared> {
+    fresh(dir)?;
+    ensure!(
+        resources.iter().all(|k| !k.is_empty())
+            && resources.iter().collect::<BTreeSet<_>>().len() == resources.len(),
+        "select distinct, enabled resources from --pool"
+    );
     let exe = std::env::current_exe()?;
     let offline = resources.is_empty();
     let pool: Pool = if offline {
@@ -423,10 +489,8 @@ fn prepare(
     pool.validate()?;
     let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        keys.len() == resources.len()
-            && keys
-                .iter()
-                .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        keys.iter()
+            .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
         "select distinct, enabled resources from --pool"
     );
     ensure!(
@@ -475,10 +539,11 @@ fn prepare(
 }
 
 fn demo(selected: Option<String>) -> Result<Packet> {
+    let cases = catalog()?;
     let c = match selected {
         Some(id) => challenge(&id)?,
         None => {
-            *catalog()?
+            *cases
                 .iter()
                 .min_by_key(|(_, values)| values.is_some())
                 .context("empty community catalog")?
@@ -502,6 +567,7 @@ fn demo(selected: Option<String>) -> Result<Packet> {
         },
         files: task.mission.snapshot(&root)?,
         verifier: task.mission.verifier(&root)?,
+        plans: Default::default(),
     };
     let choice = engine.choose(None, None, false)?;
     let record = engine.execute("demo", Some(choice))?;
@@ -521,9 +587,11 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        // A trailing separator names a directory, so no file can be saved there.
+        // A trailing separator or `.` segment names a directory, so no file can be saved there.
         ensure!(
-            !path.to_string_lossy().ends_with(std::path::is_separator) && folder(path).is_dir(),
+            !path.to_string_lossy().ends_with(std::path::is_separator)
+                && !current_dir_leaf(path)
+                && folder(path).is_dir(),
             OUTPUT_FAILED
         );
     }

@@ -285,6 +285,10 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
             0,
         )
     };
+    #[cfg(unix)]
+    {
+        fs::hard_link(r.root().join("check.py"), r.root().join("linked-check.py")).unwrap();
+    }
     let plain = preview("check.py", "check.py");
     assert_eq!(plain["state"], "finding");
     for (pin, arg) in [
@@ -296,6 +300,12 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
         let got = preview(pin, arg);
         assert_eq!(got["state"], "finding", "{pin} {arg}");
         assert_eq!(got["job"], plain["job"], "{pin} {arg}");
+    }
+    #[cfg(unix)]
+    {
+        let got = preview("check.py", "linked-check.py");
+        assert_eq!(got["state"], "finding");
+        assert_eq!(got["job"], plain["job"]);
     }
 }
 
@@ -409,6 +419,104 @@ fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
 }
 
 #[test]
+#[cfg(unix)]
+fn known_repair_after_a_dead_stopped_consumer_reads_no_other_jobs() {
+    let r = Repo::new();
+    let root_line = "root = pathlib.Path(__file__).parent\n";
+    let wait = "import time\nif (root / 'slow').exists():\n    (root / 'started').touch()\n    while (root / 'slow').exists():\n        time.sleep(0.05)\n";
+    let script = r.read("check script.py");
+    r.write(
+        "check script.py",
+        &script.replace(root_line, &format!("{root_line}{wait}")),
+    );
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--write",
+        "src/handoff.py",
+        "--context",
+        "src/quota.py",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "Another repair",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    let other = other["job"].as_str().unwrap();
+    args.splice(1..1, ["--submit", other]);
+    assert_eq!(r.call(&args, 0)["state"], "queued");
+    r.write("slow", "");
+    let mut consumer = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(&r.0)
+        .args([
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "work",
+            "--live",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if r.root().join("started").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let started = r.root().join("started").exists();
+    if started {
+        r.call(&["stop"], 0);
+    }
+    consumer.kill().unwrap();
+    consumer.wait().unwrap();
+    fs::remove_file(r.root().join("slow")).unwrap();
+    assert!(started);
+    let mut removed = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json")
+                && fs::read_to_string(&path).unwrap().contains(other)
+            {
+                fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1);
+    let again = r.repair(&submit, 0);
+    assert_eq!(again["state"], "duplicate");
+    assert_eq!(again["job"], job);
+    assert_eq!(again["granted_units"], 2);
+}
+
+#[test]
 fn new_repair_preview_reads_no_other_jobs() {
     let r = Repo::new();
     let plan = r.repair(&[], 0);
@@ -496,6 +604,21 @@ fn low_repair_budget_names_the_minimum_required_budget() {
 }
 
 #[test]
+fn unpinned_verifier_file_argument_is_refused_before_checking() {
+    let r = Repo::new();
+    r.write("two words", "loose\n");
+    r.write("count", "");
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--pin") && error.contains("two words"),
+        "{error}"
+    );
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn conflicting_repair_pin_is_named_before_checking() {
     let r = Repo::new();
     // One is already a worker file, the other is already pinned.
@@ -515,9 +638,11 @@ fn worker_file_linked_to_a_pin_is_refused_before_checking() {
     let r = Repo::new();
     symlink("expected.txt", r.root().join("notes.txt")).unwrap();
     symlink(".", r.root().join("alias")).unwrap();
+    fs::hard_link(r.root().join("expected.txt"), r.root().join("linked.txt")).unwrap();
     for extra in [
         ["--context", "notes.txt"],
         ["--write", "alias/expected.txt"],
+        ["--context", "linked.txt"],
     ] {
         let refused = r.repair(&extra, 2);
         let error = refused["error"].as_str().unwrap();
@@ -526,6 +651,66 @@ fn worker_file_linked_to_a_pin_is_refused_before_checking() {
             "{error}"
         );
     }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn context_file_linked_to_a_writable_file_is_refused_before_checking() {
+    let r = Repo::new();
+    fs::hard_link(r.root().join("src/quota.py"), r.root().join("linked.txt")).unwrap();
+    let refused = r.repair(&["--context", "linked.txt"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--write") && error.contains("--context") && error.contains("linked.txt"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn duplicate_repair_file_hard_links_are_refused_before_checking() {
+    let r = Repo::new();
+    fs::hard_link(
+        r.root().join("src/quota.py"),
+        r.root().join("zz-write-link.txt"),
+    )
+    .unwrap();
+    fs::hard_link(
+        r.root().join("private.txt"),
+        r.root().join("zz-context-link.txt"),
+    )
+    .unwrap();
+    r.write("count", "");
+    for (flag, path) in [
+        ("--write", "zz-write-link.txt"),
+        ("--context", "zz-context-link.txt"),
+    ] {
+        let refused = r.repair(&[flag, path], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains(flag) && error.contains(path),
+            "{flag} {path}: {error}"
+        );
+    }
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn writable_file_with_another_hard_link_is_refused_before_checking() {
+    let r = Repo::new();
+    fs::hard_link(r.root().join("src/quota.py"), r.root().join("alias.txt")).unwrap();
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("src/quota.py") && error.contains("hard links"),
+        "{error}"
+    );
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
@@ -781,6 +966,23 @@ fn paused_repair_submit_reads_no_other_jobs_and_runs_no_checks() {
 }
 
 #[test]
+fn resubmitting_a_queued_repair_while_paused_reports_duplicate() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    r.call(&["pause"], 0);
+    let checks = r.read("count").lines().count();
+    let again = r.repair(&submit, 0);
+    assert_eq!(again["state"], "duplicate");
+    assert_eq!(again["job"], job);
+    assert_eq!(again["status"], "queued");
+    assert_eq!(again["granted_units"], 2);
+    assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
 fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     let r = Repo::new();
     let dup_write = r.repair(&["--write", "./src/quota.py"], 2);
@@ -840,4 +1042,483 @@ fn repair_files_and_pins_inside_queue_directory_are_refused_before_checking() {
         );
     }
     assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
+fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
+    let r = Repo::new();
+    let bad_root = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space/private.txt",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+        ],
+        2,
+    );
+    let error = bad_root["error"].as_str().unwrap();
+    assert!(
+        error.contains("not a directory") && error.contains("private.txt"),
+        "{error}"
+    );
+    for flag in ["--write", "--context", "--pin"] {
+        let refused = r.repair(&[flag, "src"], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("not a file") && error.contains("\"src\""),
+            "{flag}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn blank_or_malformed_repair_hint_is_refused_before_checking() {
+    let r = Repo::new();
+    for hint in ["missing-equals", "=missing-id", "missing-text=", "  =  "] {
+        let refused = r.repair(&["--hint", hint], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("expected --hint ID=TEXT") && error.contains(&format!("{hint:?}")),
+            "{hint:?}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn blank_repair_goal_or_family_is_refused_before_checking() {
+    let r = Repo::new();
+    for goal in ["", "   "] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "PRIVATE_FAILURE",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                goal,
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("--goal"), "{goal:?}: {error}");
+    }
+    for family in ["", "   "] {
+        let refused = r.repair(&["--family", family], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("--family"), "{family:?}: {error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn extra_repair_hints_with_a_failure_line_are_refused_before_checking() {
+    let r = Repo::new();
+    r.write("count", "");
+    let refused = r.repair(
+        &[
+            "--hint",
+            "tuple-assert=Separate the assertion message.",
+            "--hint",
+            "other=Another diagnostic.",
+        ],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("--failure-line") && error.contains("--hint"),
+        "{error}"
+    );
+    assert_eq!(r.read("count").lines().count(), 0);
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn blank_repair_failure_line_is_refused_before_checking() {
+    let r = Repo::new();
+    for line in ["", "   "] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                line,
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("--failure-line"), "{line:?}: {error}");
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn multiline_repair_failure_line_is_refused_before_checking() {
+    let r = Repo::new();
+    for line in ["FAIL\n", "FAIL\r\n", "first\nsecond", "first\rsecond"] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "check script.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                line,
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                PYTHON,
+                "-I",
+                "-S",
+                "check script.py",
+                "two words",
+                "--no-shell",
+                "$HOME",
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("--failure-line") && error.contains("single line"),
+            "{line:?}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn blank_repair_verifier_executable_is_refused_before_checking() {
+    let r = Repo::new();
+    let refused = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "FAIL",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Fix quota",
+            "--",
+            "",
+        ],
+        2,
+    );
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("verifier executable") && error.contains("blank"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn worker_file_as_verifier_executable_is_refused_before_checking() {
+    let r = Repo::new();
+    let exes = [
+        "src/quota.py",
+        "./src/quota.py",
+        "private.txt",
+        "./private.txt",
+    ];
+    #[cfg(unix)]
+    let exes = {
+        std::os::unix::fs::symlink("src/quota.py", r.root().join("run_link.py")).unwrap();
+        fs::hard_link(r.root().join("src/quota.py"), r.root().join("run_hard.py")).unwrap();
+        [&exes[..], &["run_link.py", "run_hard.py"]].concat()
+    };
+    for exe in exes {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--context",
+                "private.txt",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                exe,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("verifier executable") && error.contains(exe),
+            "{exe}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn duplicate_repair_pin_hard_link_is_refused_before_checking() {
+    let r = Repo::new();
+    fs::hard_link(
+        r.root().join("expected.txt"),
+        r.root().join("linked-expected.txt"),
+    )
+    .unwrap();
+    let refused = r.repair(&["--pin", "linked-expected.txt"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("duplicate repair pin") && error.contains("linked-expected.txt"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn bad_repair_resource_names_enabled_alternatives_before_checking() {
+    let r = Repo::new();
+    let mut pool: Value = serde_json::from_str(&r.read("pool.json")).unwrap();
+    let mut backup = pool["resources"]["rule"].clone();
+    backup["disabled"] = json!(false);
+    for res in pool["resources"].as_object_mut().unwrap().values_mut() {
+        res["disabled"] = json!(true);
+    }
+    pool["resources"]["backup"] = backup;
+    r.write("pool.json", &pool.to_string());
+    let unknown = r.repair(&["--resource", "ghost"], 2);
+    let error = unknown["error"].as_str().unwrap();
+    assert!(
+        error.contains("ghost")
+            && error.contains("choose an enabled resource: backup")
+            && !error.contains("rule"),
+        "{error}"
+    );
+    let disabled = r.repair(&[], 2);
+    let error = disabled["error"].as_str().unwrap();
+    assert!(
+        error.contains("disabled")
+            && error.contains("rule")
+            && error.contains("enable it in the pool or choose: backup"),
+        "{error}"
+    );
+    pool["resources"]["backup"]["disabled"] = json!(true);
+    r.write("pool.json", &pool.to_string());
+    let none_unknown = r.repair(&["--resource", "ghost"], 2);
+    let error = none_unknown["error"].as_str().unwrap();
+    assert!(
+        error.contains("ghost") && error.contains("no enabled resources"),
+        "{error}"
+    );
+    let none_disabled = r.repair(&[], 2);
+    let error = none_disabled["error"].as_str().unwrap();
+    assert!(
+        error.contains("disabled")
+            && error.contains("rule")
+            && error.contains("enable it in the pool"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn repair_files_and_pins_matching_the_pool_file_are_refused_before_checking() {
+    let r = Repo::new();
+    let check = |path: &str| {
+        for flag in ["--write", "--context", "--pin"] {
+            let refused = r.repair(&[flag, path], 2);
+            let error = refused["error"].as_str().unwrap();
+            assert!(
+                error.contains("separate from the pool file") && error.contains(path),
+                "{flag} {path}: {error}"
+            );
+        }
+    };
+    for path in ["pool.json", "./pool.json"] {
+        check(path);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("pool.json", r.root().join("pool-link.json")).unwrap();
+        fs::hard_link(r.root().join("pool.json"), r.root().join("pool-hard.json")).unwrap();
+        for path in ["pool-link.json", "pool-hard.json"] {
+            check(path);
+        }
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn unpinned_verifier_executable_inside_root_is_refused_before_checking() {
+    let r = Repo::new();
+    let abs = r.root().join("check script.py");
+    let abs = abs.to_str().unwrap();
+    for exe in ["check script.py", "./check script.py", abs] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                exe,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("verifier executable")
+                && error.contains("--pin")
+                && error.contains(&format!("{exe:?}")),
+            "{exe}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn missing_or_directory_verifier_executable_path_is_refused_before_checking() {
+    let r = Repo::new();
+    let missing_abs = r.0.path().join("missing-checker.sh");
+    let root_abs = r.root();
+    for (exe, expected) in [
+        ("./missing.sh", "invalid repair verifier executable"),
+        ("src/missing.py", "invalid repair verifier executable"),
+        (
+            missing_abs.to_str().unwrap(),
+            "invalid repair verifier executable",
+        ),
+        (".", "is not a file"),
+        ("./src", "is not a file"),
+        (root_abs.to_str().unwrap(), "is not a file"),
+    ] {
+        let refused = r.call(
+            &[
+                "repair",
+                "--root",
+                "repo in space",
+                "--write",
+                "src/quota.py",
+                "--pin",
+                "expected.txt",
+                "--failure-line",
+                "FAIL",
+                "--resource",
+                "rule",
+                "--budget",
+                "2",
+                "--goal",
+                "Fix quota",
+                "--",
+                exe,
+            ],
+            2,
+        );
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains(expected) && error.contains(&format!("{exe:?}")),
+            "{exe}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
 }

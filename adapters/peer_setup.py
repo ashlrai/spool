@@ -20,6 +20,8 @@ BESIDE = "fence.py"
 FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
+TOKEN = re.compile("[a-f0-9]{32}")
+RENAME = {}
 
 
 class Changed(Exception):
@@ -38,6 +40,13 @@ def unchanged(ok):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def unhex(text, sha256):
+    require(isinstance(text, str) and 0 < len(text) <= LIMIT * 2)
+    data = bytes.fromhex(text)
+    require(data.hex() == text and digest(data) == sha256)
+    return data
 
 
 def owned(info):
@@ -88,12 +97,16 @@ def move(folder, source, target, exchange):
     # Python's os.replace can destroy an unreviewed concurrent edit. Require
     # native no-clobber creation or a swap that keeps both entries intact.
     import ctypes as c
-    libc = c.CDLL(None, use_errno=True)
-    require(sys.platform in ("darwin", "linux"))
-    name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
-    rename = getattr(libc, name, None)
-    require(rename is not None)
-    rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
+    entry = RENAME.get(sys.platform)
+    if entry is None:
+        libc = c.CDLL(None, use_errno=True)
+        require(sys.platform in ("darwin", "linux"))
+        name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+        rename = getattr(libc, name, None)
+        require(rename is not None)
+        rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
+        entry = RENAME[sys.platform] = (libc, rename, create)
+    _, rename, create = entry
     if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
         if c.get_errno() in (errno.EEXIST, errno.ENOENT):
             raise Changed()
@@ -121,8 +134,6 @@ def publish(folder, name, payload, previous, guard):
 
         guard()
         swap = previous is not None
-        if swap:
-            unchanged(read(folder, name) == previous)
         try:
             # Ctrl-C can arrive as the rename returns, so it must be undone too.
             move(folder, stage, name, swap)
@@ -147,7 +158,7 @@ def publish(folder, name, payload, previous, guard):
         if item and stamp(item) == cleanup:
             try:
                 os.unlink(stage, dir_fd=folder)
-            except FileNotFoundError:
+            except OSError:
                 pass
 
 
@@ -156,12 +167,12 @@ def works():
     name = os.fsencode(f"{FOLDER}/{WORKER}")
     try:
         if sys.platform != "linux":
-            return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
-                                          capture_output=True, timeout=20, check=True).stdout
+            return name in subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
+                                          capture_output=True, env={}, timeout=20, check=True).stdout
         # A small Linux has no ps.
         for number in filter(str.isdecimal, os.listdir("/proc")):
-            with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
-                if name in called.read():
+            with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
+                if os.fstat(called.fileno()).st_uid == os.geteuid() and name in called.read():
                     return True
     except FileNotFoundError:
         raise ValueError()
@@ -173,17 +184,16 @@ def setup(worker_sha256, expected, payload_hex):
     import fcntl
 
     install = expected is not None or payload_hex is not None
-    sha256, older, fence_hex = FENCE or (None, (), "")
+    require(FENCE is None or (isinstance(FENCE, (list, tuple)) and len(FENCE) == 3))
+    sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
+    require(FENCE is None or (isinstance(sha256, str) and DIGEST.fullmatch(sha256)
+            and isinstance(older, (list, tuple))
+            and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
-        require(isinstance(payload_hex, str) and 0 < len(payload_hex) <= LIMIT * 2)
-        payload = bytes.fromhex(payload_hex)
-        require(payload.hex() == payload_hex and digest(payload) == worker_sha256)
-        if sha256:
-            require(isinstance(sha256, str) and DIGEST.fullmatch(sha256))
-            require(isinstance(fence_hex, str) and 0 < len(fence_hex) <= LIMIT * 2)
-            fence_data = bytes.fromhex(fence_hex)
-            require(fence_data.hex() == fence_hex and digest(fence_data) == sha256)
+        require(payload_hex is not None or expected == worker_sha256)
+        payload = unhex(payload_hex, worker_sha256) if payload_hex is not None else None
+        fence_data = unhex(fence_hex, sha256) if sha256 else None
 
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
@@ -196,18 +206,20 @@ def setup(worker_sha256, expected, payload_hex):
             info = os.fstat(fd)
             owned(info)
             require(info.st_mode & 0o500 == 0o500)
-            return fd
+            return fd, identity(info)
 
         # A symlink in any part would name a different folder.
-        require(lookup(None, home) is not None)
         flags = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW
-        parent = os.open("/", flags)
-        handles.callback(os.close, parent)
         parts = home.split("/")
-        for part in parts[1:-1]:
-            parent = os.open(part, flags, dir_fd=parent)
-            handles.callback(os.close, parent)
-        root = directory(parts[-1], parent)
+        parent = None
+        try:
+            for part in ("/", *parts[1:-1]):
+                parent = os.open(part, flags, dir_fd=parent)
+                handles.callback(os.close, parent)
+            root, root_id = directory(parts[-1], parent)
+        except FileNotFoundError:
+            require(lookup(None, home) is not None)
+            raise
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
@@ -216,10 +228,14 @@ def setup(worker_sha256, expected, payload_hex):
             unchanged(expected == "absent")
             if works():
                 return "busy", None, None
-            os.mkdir(FOLDER, mode=0o700, dir_fd=root)
-        folder = directory(FOLDER, root)
+            umask = os.umask(0o077)
+            try:
+                os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+            finally:
+                os.umask(umask)
+        folder, folder_id = directory(FOLDER, root)
         if initial is not None:
-            unchanged(identity(initial) == identity(os.fstat(folder)))
+            unchanged(identity(initial) == folder_id)
         lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
         # Another check or install holds this only briefly. Nothing has changed yet.
         for retries in range(10, -1, -1):
@@ -228,18 +244,21 @@ def setup(worker_sha256, expected, payload_hex):
                 break
             except BlockingIOError:
                 if not retries:
-                    raise
+                    return "busy", None, None
                 time.sleep(0.1)
 
         backup = None
 
         def guard():
-            for parent, name, fd in ((None, home, root), (root, FOLDER, folder)):
+            for parent, name, seen in ((None, home, root_id), (root, FOLDER, folder_id)):
                 current = lookup(parent, name)
-                unchanged(current is not None and identity(current) == identity(os.fstat(fd)))
+                unchanged(current is not None and identity(current) == seen)
                 owned(current)
             if backup is not None:
-                unchanged(read(folder, backup_name) == backup)
+                # Any write or change of mode moves ctime, so the bytes need no second read.
+                current = lookup(folder, backup_name)
+                unchanged(current is not None and stamp(current) == backup[0]
+                          and current.st_ctime_ns == kept.st_ctime_ns)
 
         guard()
         previous = read(folder, WORKER)
@@ -266,21 +285,26 @@ def setup(worker_sha256, expected, payload_hex):
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         if works():
             return "busy", None, None
-        def prune(match):
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if match(entry.name):
-                        with suppress(OSError):
-                            if entry.is_file(follow_symlinks=False):
-                                os.unlink(entry.name, dir_fd=folder)
-
-        # A killed install leaves its stage file. Nobody else holds the lock.
-        prune(lambda name: name.startswith(".worker-stage-"))
+        backup_name = None
         if previous and old != worker_sha256:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        # A killed install leaves its stage file, and earlier upgrades leave old backups.
+        def prune():
+            with suppress(OSError), os.scandir(folder) as entries:
+                for entry in entries:
+                    name = entry.name
+                    stale_stage = name.startswith(".worker-stage-") and TOKEN.fullmatch(name[14:])
+                    old_backup = (previous is not None
+                                  and name != backup_name
+                                  and name.startswith(".worker-") and name.endswith(".bak")
+                                  and DIGEST.fullmatch(name[8:-4]))
+                    if stale_stage or old_backup:
+                        with suppress(OSError):
+                            if entry.is_file(follow_symlinks=False):
+                                os.unlink(name, dir_fd=folder)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
@@ -288,19 +312,26 @@ def setup(worker_sha256, expected, payload_hex):
             # First, so that a new worker never meets an old one.
             publish(folder, BESIDE, fence_data, fence, guard)
         if old == worker_sha256:
+            prune()
             return "upgraded", old, old
         if previous:
-            if saved is None or saved[0][2] & 0o077:
+            if saved is None or stat.S_IMODE(saved[0][2]) != 0o600:
                 # Other accounts must not read the old worker through a loose copy.
                 backup = publish(folder, backup_name, previous[1], saved, guard)
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
+                fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                try:
+                    unchanged(stamp(os.fstat(fd)) == backup[0])
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
                 os.fsync(folder)
+            kept = lookup(folder, backup_name)
+            unchanged(kept is not None and stamp(kept) == backup[0])
         publish(folder, WORKER, payload, previous, guard)
-        if previous:
-            prune(lambda name: name != backup_name and name.startswith(".worker-")
-                  and name.endswith(".bak") and DIGEST.fullmatch(name[8:-4]))
+        prune()
         return "upgraded" if old else "installed", worker_sha256, old
 
 

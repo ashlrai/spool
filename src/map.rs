@@ -269,6 +269,16 @@ impl<'a> Asker<'a> {
             }
         }
         answer["things"] = json!(things);
+        if let Some(at) = self.world.back_to.take() {
+            answer["back_to"] = json!(at);
+            let hours = self.world.at.saturating_sub(at) / 3600;
+            let ago = match hours / 24 {
+                0 => many(hours, "hour"),
+                days => many(days, "day"),
+            };
+            let says = answer["says"].as_str().unwrap_or_default();
+            answer["says"] = json!(format!("{says}, as far back as {ago} ago"));
+        }
         if more > 0 {
             answer["more"] = json!(more);
         }
@@ -448,10 +458,10 @@ impl<'a> Asker<'a> {
             return Ok(None);
         }
         let same = |text: &str| text.eq_ignore_ascii_case(own);
-        if kind == Some("change")
-            || matches!(own.len(), 40 | 64) && own.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            self.world.changes()?;
+        let change = kind == Some("change")
+            || matches!(own.len(), 40 | 64) && own.bytes().all(|b| b.is_ascii_hexdigit());
+        if change {
+            self.world.changes(false)?;
         } else if kind == Some("decision") || kind.is_none() && read::decision_id(own).is_some() {
             self.world.decisions()?;
         }
@@ -461,13 +471,15 @@ impl<'a> Asker<'a> {
                     || same(t.says("name"))
                     || t.kind() == "change" && same(t.says("commit")))
         };
-        let found: Vec<_> = self
-            .world
-            .things
-            .iter()
-            .filter(is)
-            .map(|t| t.id.clone())
-            .collect();
+        let find = |world: &World| -> Vec<_> {
+            let found = world.things.iter().filter(is);
+            found.map(|t| t.id.clone()).collect()
+        };
+        let mut found = find(&self.world);
+        if found.is_empty() && change {
+            self.world.changes(true)?;
+            found = find(&self.world);
+        }
         if !found.is_empty() {
             for id in &found {
                 self.named(id)?;
@@ -488,7 +500,7 @@ impl<'a> Asker<'a> {
 
     fn named(&mut self, id: &str) -> Result<()> {
         if id.starts_with("job:") {
-            self.world.changes()?;
+            self.world.changes(false)?;
             self.world.decisions()?;
             self.world.history_links(id);
         } else if id.starts_with("change:") {
@@ -568,7 +580,11 @@ impl<'a> Asker<'a> {
             says += &format!("{changed} in the last {time}");
         }
         match kind.one {
-            "change" => self.world.changes()?,
+            // Only what landed is in a history.
+            "change" => self.world.changes(matches!(
+                state,
+                None | Some("landed" | "faulty" | "repaired" | "taken_back")
+            ))?,
             "decision" => self.world.decisions()?,
             _ => {}
         }
@@ -760,12 +776,19 @@ pub fn text(answer: &Value) -> String {
             page["jobs"] = answer["numbers"].clone();
         }
     }
-    let mut out = format!("{}\n", answer["says"].as_str().unwrap_or_default());
+    let says = answer["says"].as_str().unwrap_or_default();
+    let shown = laid_out(&page);
+    let mut out = format!("{says}\n");
     if let Some(path) = answer["path"].as_array() {
         let words = path.iter().filter_map(Value::as_str);
         out += &format!("\n{}\n", words.collect::<Vec<_>>().join(" "));
     }
-    out += &format!("\n{}", laid_out(&page));
+    // A list of one kind has its name above it already.
+    if shown.lines().next() == Some(says) {
+        out = shown;
+    } else {
+        out += &format!("\n{shown}");
+    }
     if let Some(more) = answer["more"].as_u64() {
         out += &format!("\n\n{more} more with --limit");
     }
@@ -794,6 +817,9 @@ mod tests {
             assert!(list.contains(part), "{part} is missing in\n{list}");
         }
         assert!(!list.contains("receipt"), "{list}");
+        let list = text(&json!({"says":"Jobs","things":[one, two],"more":3}));
+        assert!(list.starts_with("Jobs\n") && list.ends_with("3 more with --limit"));
+        assert_eq!(list.matches("Jobs").count(), 1, "{list}");
         let whole =
             text(&json!({"says":"One","things":[one],"path":["job:one","done by","agent:good"]}));
         assert!(whole.contains("job:one done by agent:good"), "{whole}");

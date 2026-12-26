@@ -12,15 +12,19 @@ pub(super) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// `pool` is what the program read when it started.
-    pub(super) fn new(path: &'a Path, opts: &'a Options, pool: &Pool) -> Result<Self> {
-        let mut new = Self {
+    fn empty(path: &'a Path, opts: &'a Options) -> Self {
+        Self {
             path,
             opts,
             seen: None,
             raw: vec![],
             waits: None,
-        };
+        }
+    }
+
+    /// `pool` is what the program read when it started.
+    pub(super) fn new(path: &'a Path, opts: &'a Options, pool: &Pool) -> Result<Self> {
+        let mut new = Self::empty(path, opts);
         let seen = PoolStamp::read(path);
         let raw = fs::read(path)?;
         crate::io_counts::read(raw.len());
@@ -32,6 +36,20 @@ impl<'a> Source<'a> {
         Ok(new)
     }
 
+    pub(super) fn refresh(path: &'a Path, opts: &'a Options) -> Result<(Self, Pool)> {
+        let mut source = Self::empty(path, opts);
+        if let Some(pool) = source.edited()? {
+            return Ok((source, pool));
+        }
+        eprintln!("Waiting for a readable queue pool.");
+        loop {
+            thread::sleep(Duration::from_millis(75));
+            if let Some(pool) = source.edited()? {
+                return Ok((source, pool));
+            }
+        }
+    }
+
     /// Whether the shift has what the file says.
     pub(super) fn current(&self) -> bool {
         self.waits.is_none() && self.seen.is_some() && PoolStamp::read(self.path) == self.seen
@@ -40,10 +58,12 @@ impl<'a> Source<'a> {
     /// The new pool, once it can be read and may be used.
     pub(super) fn edited(&mut self) -> Result<Option<Pool>> {
         let seen = PoolStamp::read(self.path);
-        let new = fs::read(self.path).map_err(Into::into).and_then(|raw| {
-            crate::io_counts::read(raw.len());
-            Ok((self.load(&raw)?, raw))
-        });
+        let new = fs::read(self.path)
+            .with_context(|| format!("read {}", self.path.display()))
+            .and_then(|raw| {
+                crate::io_counts::read(raw.len());
+                Ok((self.load(&raw)?, raw))
+            });
         match new {
             Ok((pool, raw)) => {
                 let same = raw == self.raw;

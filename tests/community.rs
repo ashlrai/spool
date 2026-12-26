@@ -200,7 +200,20 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
         fs::write(root.join("input"), changed.to_string()).unwrap();
         invoke(root, &check, 2);
     }
+    let mut unclaimed = record.clone();
+    let object = unclaimed.as_object_mut().unwrap();
+    object.remove("case_sha256");
+    object.remove("evidence");
+    fs::write(root.join("input"), unclaimed.to_string()).unwrap();
+    assert_eq!(cli(root, &check), record);
+    for key in ["case_sha256", "evidence"] {
+        let mut claimed = unclaimed.clone();
+        claimed[key] = json!(null);
+        fs::write(root.join("input"), claimed.to_string()).unwrap();
+        invoke(root, &check, 2);
+    }
     for data in [
+        r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"case_sha256":null,"evidence":null}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,3]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1,2,1,4],"values":[1,2,1,4]}"#,
         r#"{"version":1,"challenge":"alias-1","values":[1.0,2,1,4]}"#,
@@ -235,7 +248,7 @@ fn a_null_claim_in_the_evidence_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let check = ["community", "check", "input"];
-    for (id, claim) in [("alias-1", "counts"), ("pause-1", "shared_units")] {
+    for (id, claim) in [("checks-2", "shared_units"), ("pause-1", "shared_units")] {
         let mut record = cli(root, &["community", "demo", id]);
         assert!(record["evidence"].get(claim).is_none());
         fs::write(root.join("input"), record.to_string()).unwrap();
@@ -244,6 +257,17 @@ fn a_null_claim_in_the_evidence_is_refused() {
         fs::write(root.join("input"), record.to_string()).unwrap();
         invoke(root, &check, 2);
     }
+}
+
+#[test]
+fn hourly_evidence_names_the_calls_of_each_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    assert_eq!(
+        record["evidence"]["counts"],
+        json!(["Calls of A", "Calls of B"])
+    );
 }
 
 #[test]
@@ -835,6 +859,28 @@ fn demo_with_missing_output_directory_skips_the_offline_worker() {
     assert!(msg.contains("--out") && msg.contains("directory"), "{msg}");
 }
 
+#[test]
+fn verification_reports_a_missing_answer_as_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    fs::remove_file(work.join("case-alias-1.json")).unwrap();
+    let out = Command::new(&verify[0])
+        .current_dir(&work)
+        .args(&verify[1..])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["status"], "failed", "{out:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn verification_refuses_a_symlinked_answer() {
@@ -858,6 +904,25 @@ fn verification_refuses_a_symlinked_answer() {
     assert_eq!(refusal(&work, &args), "expected a regular case file");
 }
 
+#[test]
+fn verification_refuses_a_directory_as_the_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    let fixture = work.join("case-alias-1.json");
+    fs::remove_file(&fixture).unwrap();
+    fs::create_dir(&fixture).unwrap();
+    let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
+    assert_eq!(refusal(&work, &args), "expected a regular case file");
+}
+
 #[cfg(unix)]
 #[test]
 fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
@@ -877,12 +942,92 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
     assert!(!root.join("PRIVATE new").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn demo_with_a_current_dir_output_path_skips_the_offline_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", root.join("PRIVATE missing tmp"))
+        .args(["community", "demo", "alias-1", "--out", "PRIVATE new/."])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let msg = reply["error"].as_str().unwrap();
+    assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
+    assert!(!root.join("PRIVATE new").exists());
+}
+
 #[test]
 fn deadline_tie_prompts_state_the_cost_inequality() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "tie-1"], 0);
     let prompt = String::from_utf8(raw).unwrap();
     assert!(prompt.contains("A costs less than B (a < b)."), "{prompt}");
+}
+
+#[test]
+fn weekly_prompts_state_the_cost_inequality() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "weekly-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("A costs more than B (a > b)."), "{prompt}");
+}
+
+#[test]
+fn hourly_prompts_state_the_range_of_c_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    for id in ["alias-1", "busy-2", "grant-2", "tie-1", "weekly-1"] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(
+            prompt.contains("up to c units (a to 32)."),
+            "{id}: {prompt}"
+        );
+    }
+}
+
+#[test]
+fn hourly_prompts_state_the_range_of_a_and_b_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    for id in ["alias-1", "busy-2", "grant-2", "tie-1", "weekly-1"] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(
+            prompt.contains("per whole call (each 1 to 8)."),
+            "{id}: {prompt}"
+        );
+    }
+}
+
+#[test]
+fn non_hourly_prompts_state_their_ranges_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, phrase) in [
+        ("checks-2", "b is 1 to 4"),
+        ("checks-2", "each 1 to a"),
+        ("pause-1", "s is 1 to 32"),
+        ("pause-1", "a units (1 to 32)"),
+        ("pause-1", "b units (2 to 8)"),
+        ("pause-1", "c minutes (1 to 149)"),
+        ("turn-1", "a and b are 1 to 250"),
+        ("turn-1", "c and d are 1 to 8"),
+    ] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(prompt.contains(phrase), "{id}: {prompt}");
+    }
+}
+
+#[test]
+fn changed_file_prompts_state_the_range_of_a_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("a is 1 to 150"), "{prompt}");
 }
 
 #[test]
@@ -909,5 +1054,776 @@ fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
             ]
         ),
         "expected a mission file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_read_the_pool_when_the_directory_exists() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let dest = "PRIVATE work";
+    fs::create_dir(root.join(dest)).unwrap();
+    let pool = root.join("counted-pool.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pool)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "counted-pool.json",
+            "community",
+            "prepare",
+            &id,
+            dest,
+            "--resource",
+            "search",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    // A pipe counts openings of a pool that a taken directory must not read.
+    let mut opened = 0;
+    let output = loop {
+        match rx.try_recv() {
+            Ok(done) => break done.unwrap(),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("prepare watcher stopped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let flag = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+        if let Ok(mut pipe) = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(flag)
+            .open(&pool)
+        {
+            opened += 1;
+            let _ = pipe.write_all(&[b' '; 4096]);
+            drop(pipe);
+            break rx.recv().unwrap().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(
+        opened, 0,
+        "opened the pool {opened} times for a directory that already exists"
+    );
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(reply["error"], "choose a new directory for this challenge");
+}
+
+#[test]
+fn demo_checks_the_catalog_before_an_explicit_challenge() {
+    let source = include_str!("../src/community.rs");
+    let demo = source
+        .split_once("fn demo(selected: Option<String>) -> Result<Packet> {")
+        .unwrap()
+        .1;
+    let catalog = demo.find("catalog()?").unwrap();
+    let selected = demo.find("match selected").unwrap();
+    assert!(catalog < selected);
+}
+
+#[test]
+fn patch_generation_renders_the_growing_catalog_once() {
+    let source = include_str!("../src/community.rs");
+    let diff = source
+        .split_once("fn diff(&self) -> Result<Vec<u8>> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    fn emit")
+        .unwrap()
+        .0;
+    let renders = diff.matches("render(&data)").count();
+    assert_eq!(renders, 1, "rendered the catalog {renders} times");
+}
+
+#[test]
+fn every_hourly_kind_has_a_direct_example() {
+    let source = include_str!("../src/community/cases.rs");
+    let direct = source
+        .split_once("fn direct(self) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n    fn search")
+        .unwrap()
+        .0;
+    let constructed = ["Alias", "Busy", "Grant", "Tie", "Weekly"]
+        .into_iter()
+        .filter(|rule| direct.contains(&format!("{rule} =>")))
+        .count();
+    assert_eq!(constructed, 5);
+}
+
+#[test]
+fn hourly_demos_return_the_direct_examples() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (id, values, before, after) in [
+        ("alias-3", [1, 2, 3, 6], [3, 1], [3, 2]),
+        ("busy-2", [4, 2, 8, 16], [0, 1], [1, 0]),
+        ("weekly-3", [2, 1, 2, 10], [1, 3], [1, 4]),
+    ] {
+        let record = cli(root, &["community", "demo", id]);
+        assert_eq!(record["values"], json!(values));
+        assert_eq!(record["evidence"]["before"], json!(before));
+        assert_eq!(record["evidence"]["after"], json!(after));
+    }
+}
+
+#[test]
+fn changed_file_fixtures_import_only_files_that_exist() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "checks-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("if there is one"), "{prompt}");
+    let source = include_str!("../src/community/cases.rs");
+    let fixture = source
+        .split_once("let text = (1..=a)")
+        .unwrap()
+        .1
+        .split_once("let edited")
+        .unwrap()
+        .0;
+    assert!(fixture.contains("k + b <= a"), "{fixture}");
+}
+
+#[test]
+fn changed_file_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "checks-4"]);
+    assert_eq!(record["values"], json!([12, 2, 7, 8]));
+    assert_eq!(record["evidence"]["before"], json!([4, 8]));
+    assert_eq!(record["evidence"]["after"], json!([8, 4]));
+}
+
+#[test]
+fn slower_worker_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["values"], json!([6, 2, 1, 2]));
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+}
+
+#[test]
+fn next_worker_replays_do_not_make_a_project_file_writable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("file"), "keep").unwrap();
+    cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "keep");
+    let source = include_str!("../src/community/cases.rs");
+    let mission = source
+        .split_once("let mission = serde_json::from_value(json!({")
+        .unwrap()
+        .1
+        .split_once("}))?;")
+        .unwrap()
+        .0;
+    assert!(mission.contains("\"writable\":[]"));
+}
+
+#[test]
+fn paused_account_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "pause-4"]);
+    assert_eq!(record["values"], json!([5, 2, 2, 6]));
+    assert_eq!(record["evidence"]["before"], json!([304, 300]));
+    assert_eq!(record["evidence"]["after"], json!([302, 300]));
+}
+
+#[test]
+fn expiring_credit_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "grant-3"]);
+    assert_eq!(record["values"], json!([6, 2, 11, 14]));
+    assert_eq!(record["evidence"]["before"], json!([1, 4]));
+    assert_eq!(record["evidence"]["after"], json!([2, 1]));
+}
+
+#[test]
+fn deadline_tie_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "tie-4"]);
+    assert_eq!(record["values"], json!([1, 2, 8, 16]));
+    assert_eq!(record["evidence"]["before"], json!([0, 8]));
+    assert_eq!(record["evidence"]["after"], json!([8, 4]));
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_read_the_pool_for_an_empty_resource() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let dest = "PRIVATE work";
+    let pool = root.join("counted-pool.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pool)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "counted-pool.json",
+            "community",
+            "prepare",
+            &id,
+            dest,
+            "--resource",
+            "",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    // A pipe counts openings of a pool that an empty resource must not read.
+    let mut opened = 0;
+    let output = loop {
+        match rx.try_recv() {
+            Ok(done) => break done.unwrap(),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("prepare watcher stopped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let flag = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+        if let Ok(mut pipe) = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(flag)
+            .open(&pool)
+        {
+            opened += 1;
+            let _ = pipe.write_all(&[b' '; 4096]);
+            drop(pipe);
+            break rx.recv().unwrap().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(
+        opened, 0,
+        "opened the pool {opened} times for an empty resource"
+    );
+    assert!(!root.join(dest).exists());
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "select distinct, enabled resources from --pool"
+    );
+}
+
+#[test]
+fn prepare_refuses_duplicate_resources_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing-pool.json",
+                "community",
+                "prepare",
+                id.as_str(),
+                "PRIVATE work",
+                "--resource",
+                "search,search",
+            ]
+        ),
+        "select distinct, enabled resources from --pool"
+    );
+    assert!(!root.join("PRIVATE work").exists());
+}
+
+#[test]
+fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "community",
+                "prepare",
+                "alias-1",
+                "PRIVATE missing/..",
+                "--practice",
+            ]
+        ),
+        "choose a new directory for this challenge"
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
+#[test]
+fn prepare_refuses_a_current_dir_leaf_without_creating_missing_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["PRIVATE missing/sub/.", "PRIVATE missing/sub/./"] {
+        assert_eq!(
+            refusal(
+                root,
+                &["community", "prepare", "alias-1", dir, "--practice"]
+            ),
+            "choose a new directory for this challenge"
+        );
+    }
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_with_a_trailing_slash_on_a_file_or_link_refuses_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    fs::write(root.join("PRIVATE file"), "keep\n").unwrap();
+    std::os::unix::fs::symlink("PRIVATE missing", root.join("PRIVATE link")).unwrap();
+    for dir in ["PRIVATE file/", "PRIVATE link/"] {
+        assert_eq!(
+            refusal(
+                root,
+                &[
+                    "--pool",
+                    "PRIVATE missing-pool.json",
+                    "community",
+                    "prepare",
+                    &id,
+                    dir,
+                    "--resource",
+                    "search",
+                ]
+            ),
+            "choose a new directory for this challenge"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("PRIVATE file")).unwrap(),
+        "keep\n"
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_below_a_dangling_symlink_refuses_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    std::os::unix::fs::symlink("PRIVATE missing", root.join("PRIVATE link")).unwrap();
+    for dir in ["PRIVATE link/work", "PRIVATE link/sub/work"] {
+        assert_eq!(
+            refusal(
+                root,
+                &[
+                    "--pool",
+                    "PRIVATE missing-pool.json",
+                    "community",
+                    "prepare",
+                    &id,
+                    dir,
+                    "--resource",
+                    "search",
+                ]
+            ),
+            "cannot create the parent directory. Choose another path for the challenge."
+        );
+    }
+    assert!(!root.join("PRIVATE missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_through_a_missing_parent_traversal_refuses_before_creating_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    for dir in ["PRIVATE missing/../work", "PRIVATE missing/../sub/work"] {
+        assert_eq!(
+            refusal(
+                root,
+                &[
+                    "--pool",
+                    "PRIVATE missing-pool.json",
+                    "community",
+                    "prepare",
+                    &id,
+                    dir,
+                    "--resource",
+                    "search",
+                ]
+            ),
+            "cannot create the parent directory. Choose another path for the challenge."
+        );
+    }
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "community",
+                "prepare",
+                "alias-1",
+                "PRIVATE missing/../work",
+                "--practice",
+            ]
+        ),
+        "cannot create the parent directory. Choose another path for the challenge."
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+    assert!(!root.join("work").exists());
+}
+
+#[test]
+fn fresh_checks_dangling_links_before_missing_parent_traversals() {
+    let source = include_str!("../src/community.rs");
+    let fresh = source
+        .split_once("fn fresh(dir: &Path) -> Result<()> {")
+        .unwrap()
+        .1
+        .split_once("\nfn prepare(")
+        .unwrap()
+        .0;
+    let dangling = fresh
+        .find("p.is_symlink() && p.metadata().is_err()")
+        .unwrap();
+    let traversal = fresh.find("std::path::Component::ParentDir").unwrap();
+    assert!(dangling < traversal);
+    assert_eq!(
+        fresh.matches(".ancestors()").count(),
+        2,
+        "the two checks must keep separate filesystem passes"
+    );
+}
+
+#[test]
+fn example_failures_are_fast_and_name_the_challenge() {
+    let source = include_str!("../src/community/cases.rs");
+    let search = source
+        .split_once("fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    // The bundled offline worker")
+        .unwrap()
+        .0;
+    assert!(!search.contains("self.rule.inputs(check)"));
+    assert!(source.contains("format!(\"no example for {}\", self.id())"));
+}
+
+#[test]
+fn changed_file_replay_walks_the_dependency_graph_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"checks-50","values":[150,2,99,100]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let record = cli(root, &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([50, 100]));
+    assert_eq!(record["evidence"]["after"], json!([100, 50]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    let per_replay = setup.matches("runs(").count();
+    let per_side = sides.matches("runs(").count();
+    assert_eq!(per_replay, 1, "called runs {per_replay} times before loop");
+    assert_eq!(per_side, 0, "called runs {per_side} times per side");
+}
+
+#[test]
+fn next_worker_replays_name_no_project_files_or_verify_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+    let source = include_str!("../src/community/cases.rs");
+    let mission = source
+        .split_once("let mission = serde_json::from_value(json!({")
+        .unwrap()
+        .1
+        .split_once("}))?;")
+        .unwrap()
+        .0;
+    assert!(mission.contains("\"files\":[]"), "{mission}");
+    assert!(mission.contains("\"verify\":[]"), "{mission}");
+}
+
+#[test]
+fn next_worker_replay_builds_the_engine_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    let per_replay = setup.matches("job(").count();
+    let per_side = sides.matches("job(").count();
+    assert_eq!(per_replay, 1, "called job {per_replay} times before loop");
+    assert_eq!(per_side, 0, "called job {per_side} times per side");
+}
+
+#[test]
+fn slower_worker_search_keeps_scanning_after_a_rejected_candidate() {
+    let source = include_str!("../src/community/cases.rs");
+    let search = source
+        .split_once("fn search(self, mut check: impl FnMut(Numbers) -> bool) -> Option<Numbers> {")
+        .unwrap()
+        .1
+        .split_once("\n\n    // The bundled offline worker")
+        .unwrap()
+        .0;
+    let turn = search
+        .split_once("if self.rule == Turn {")
+        .expect("Turn search loop missing from Challenge::search")
+        .1;
+    assert!(turn.contains("for c in 1..=8_u8"), "{turn}");
+    assert!(turn.contains("check(values)"), "{turn}");
+}
+
+#[test]
+fn paused_account_replay_stages_the_pause_once_and_binary_searches_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let case = json!({"version":1,"challenge":"pause-15","values":[31,2,1,32]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let record = cli(root, &["community", "check", "case.json"]);
+    assert_eq!(record["evidence"]["before"], json!([315, 300]));
+    assert_eq!(record["evidence"]["after"], json!([314, 300]));
+    let source = include_str!("../src/community/cases.rs");
+    let confirm = source
+        .split_once("fn confirm(self, values: Numbers,")
+        .unwrap()
+        .1
+        .split_once("\n}\n\nimpl Challenge")
+        .unwrap()
+        .0;
+    let (setup, sides) = confirm
+        .split_once("for (i, expected) in results.into_iter().enumerate() {")
+        .unwrap();
+    let per_replay = setup.matches("starts(").count();
+    let per_side = sides.matches("starts(").count();
+    assert_eq!(
+        per_replay, 1,
+        "called starts {per_replay} times before loop"
+    );
+    assert_eq!(per_side, 0, "called starts {per_side} times per side");
+    let starts = source
+        .split_once("fn starts([a, b, c, s]: Numbers)")
+        .expect("starts should replay both sides in one call")
+        .1
+        .split_once("\n/// Who gets the next job")
+        .unwrap()
+        .0;
+    let searches = starts.matches(".partition_point(").count();
+    assert_eq!(searches, 1, "expected binary search over restart times");
+    assert!(
+        !starts.contains(".filter(|&&at|"),
+        "restart search should not linearly scan every timestamp"
+    );
+}
+
+#[test]
+fn paused_account_after_side_stages_b_until_it_pauses() {
+    let source = include_str!("../src/community/cases.rs");
+    let starts = source
+        .split_once("fn starts([a, b, c, s]: Numbers)")
+        .expect("starts should replay both sides in one call")
+        .1
+        .split_once("\n/// Who gets the next job")
+        .unwrap()
+        .0;
+    let after = starts
+        .split_once("if changed == 1 {")
+        .expect("after side branch missing from starts")
+        .1
+        .split_once("ledger.pause_group(")
+        .unwrap()
+        .0;
+    assert!(
+        after.contains("while let Some(next) = accepts(pool, &ledger, \"b\","),
+        "{after}"
+    );
+    assert!(
+        !after.contains("accepts(pool, &ledger, \"b\", stop).is_none()"),
+        "{after}"
+    );
+}
+
+#[test]
+fn hourly_mix_reports_missing_b_calls_separately_from_busy_b() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let busy = cli(root, &["community", "demo", "busy-2"]);
+    assert_eq!(busy["evidence"]["before"], json!([0, 1]));
+    assert_eq!(busy["evidence"]["after"], json!([1, 0]));
+    let source = include_str!("../src/community/cases.rs");
+    let mix = source
+        .split_once("fn mix(rule: Rule, values: Numbers, changed: bool)")
+        .unwrap()
+        .1
+        .split_once("\n#[cfg(test)]")
+        .unwrap()
+        .0;
+    assert!(
+        mix.contains("calls(\"b\").context(\"no calls for B\")?"),
+        "{mix}"
+    );
+    assert!(
+        !mix.contains("ensure!(calls(\"b\").is_none() == busy"),
+        "{mix}"
+    );
+}
+
+#[test]
+fn offering_skips_solved_checks_after_an_open_size() {
+    let source = include_str!("../src/community/cases.rs");
+    let offered = source
+        .split_once("pub(super) fn offered(")
+        .unwrap()
+        .1
+        .split_once("\n#[derive(Serialize, Deserialize, Debug, Eq, PartialEq)]")
+        .unwrap()
+        .0;
+    assert_eq!(offered.matches("solved(c)").count(), 1);
+    assert!(offered.contains("if all {\n                all = solved(c);"));
+}
+
+#[test]
+fn default_list_builds_compact_rows_without_full_summaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let compact = cli(root, &["community", "list"]);
+    let full = cli(root, &["community", "list", "--all"]);
+    let compact_rows = compact["challenges"].as_array().unwrap();
+    let full_rows = full["challenges"].as_array().unwrap();
+    assert_eq!(compact_rows.len(), full_rows.len());
+    for (row, all) in compact_rows.iter().zip(full_rows) {
+        assert_eq!(
+            *row,
+            json!({
+                "id": all["id"],
+                "status": all["status"],
+                "title": all["title"],
+            })
+        );
+    }
+    let source = include_str!("../src/community.rs");
+    let list = source
+        .split_once("fn list(table: bool, all: bool) -> Result<Value> {")
+        .unwrap()
+        .1
+        .split_once("\n#[derive(Serialize, Deserialize)]")
+        .unwrap()
+        .0;
+    let (_, compact_branch) = list
+        .split_once("if all {")
+        .expect("list should branch on all");
+    let (_, compact_branch) = compact_branch.split_once("} else {").unwrap();
+    let summaries = compact_branch.matches(".summary(").count();
+    let picks = list.matches("show::pick(").count();
+    assert_eq!(
+        summaries, 0,
+        "built {summaries} full summaries in compact list"
+    );
+    assert_eq!(picks, 0, "rebuilt rows with show::pick {picks} times");
+}
+
+#[cfg(unix)]
+#[test]
+fn covered_patch_reports_covered_without_creating_an_output_tempfile() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    let case = json!({"version":1,"challenge":"alias-2","values":seeds["alias-2"]});
+    let case_path = root.join("case.json");
+    fs::write(&case_path, case.to_string()).unwrap();
+    let readonly = root.join("PRIVATE readonly");
+    fs::create_dir(&readonly).unwrap();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&case_path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    support::like_anyone(&mut command);
+    let out = command
+        .current_dir(root)
+        .args([
+            "community",
+            "check",
+            "case.json",
+            "--patch",
+            "--out",
+            "PRIVATE readonly/change.patch",
+        ])
+        .output()
+        .unwrap();
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("PRIVATE") && !stderr.contains(root.to_string_lossy().as_ref()));
+    let reply: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        reply["error"],
+        "challenge is already covered in this build. Run `spool community list` to find an open one."
     );
 }

@@ -71,16 +71,17 @@ for your other computers.
 
 | Tool | Sign in with | Spool can see |
 | --- | --- | --- |
-| Claude Code | `claude auth login` | `signed_in` or `signed_out` |
-| Codex | `codex login` | `signed_in` or `signed_out` |
-| Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
-| Antigravity | `agy login` | `signed_in` or `signed_out` |
-| Grok Build | `grok login` | `signed_in` or `signed_out` |
-| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
+| Claude Code | `claude auth login` | signed in or signed out |
+| Codex | `codex login` | signed in or signed out |
+| Devin CLI | `devin auth login` | signed in or signed out |
+| Antigravity | `agy login` | signed in or signed out |
+| Grok Build | `grok login` | signed in or signed out |
+| [Any other agent](#use-any-other-agent) | its own way | does not say, once it is installed |
 
 
-`missing` means the tool is not on the path. `unknown` means it gave no clear
-answer. A sign-in says nothing about the plan, its limits or its models.
+**Not installed** means the tool is not on the path. Those that no agent here needs are only
+counted. With `--json` each has its `state`: `signed_in`, `signed_out`, `missing`, or
+`unknown` when it gave no clear answer. A sign-in says nothing about the plan, its limits or its models.
 
 Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
 computer. **Sign in** opens a terminal with the tool's own command, also for another
@@ -177,24 +178,41 @@ spool init my-devin --all-in --track devin-max-cli --connect devin \
 
 This uses the newest `swe-high`, which is free on some plans. Before every prompt the
 worker asks the signed-in CLI whether that exact model is still free, and declines the
-job if not. Two other ways:
+job if not. Three other ways:
 
+- `--devin-free` allows every model that Devin lists as free, from whichever maker. With
+  `--all-in --learn`, the queue tries them and goes on with those that do best. Some cost
+  nothing because their maker is still testing them, so read there what happens to your code first.
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
   [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
-- `--devin-preview UID` uses that model for as long as Devin lists it as free.
+- `--devin-preview UID` uses that one model for as long as Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
 
-`spool providers --refresh` lists the models of your plan by price. This worker never
-starts Devin Cloud. [Another one](hosted.md#devin) can.
+`spool providers --refresh` lists the models of your plan by price, and from then on
+`spool models` shows them too. `spool upkeep configure --integrations` lets Spool read them
+again [by itself](integrations.md#let-it-happen-by-itself). This worker never starts Devin Cloud. [Another one](hosted.md#devin) can.
 
 ### Grok Build
 
-The worker uses the installed CLI. What is left of the week comes from
+The worker uses the installed Grok Build terminal CLI. What is left of the week comes from
 [its own screen](usage.md#grok-and-devin-max). While that cannot be read, Grok still gets
 work until it says that the week is used up.
+
+[Cursor was renamed Grok Build](https://forum.cursor.com/t/cursor-is-now-grok-build/179623) on
+November 30, 2026. The desktop app and its companion terminal UI are different products under
+that name. Spool's `grok` worker uses the terminal CLI. The compatibility entry named `cursor`
+in the table below still uses `cursor-agent` through ACP; the row retains the catalog's legacy
+name for compatibility. Those names identify different connection paths, not separate brands
+or evidence of separate accounts and quotas.
+
+Keep existing settings and sign-ins. The vendor confirms that the desktop still reads
+[`.cursor/`, while the terminal uses `.grok/`](https://forum.cursor.com/t/grok-build-cursor-folder/179689).
+It also confirms that [legacy Linux paths are live data](https://forum.cursor.com/t/grok-build-3-33-38-install-directory-and-config-paths-still-shared-with-cursor-blocking-cleanup-and-causing-confusion/180404),
+not files left over after the rename. Do not remove or rename them merely because of the new
+branding. Existing `agent` command-line automations remain compatible.
 
 ### Muse Code
 
@@ -327,8 +345,10 @@ there. [A limit of yours](usage.md#limits-of-your-own) can say how many calls it
 ### Local models
 
 Spool asks the server on this computer only, without a password. That server can
-still pass requests on, so switch its cloud features off. If answers of an Ollama
-model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
+still pass requests on, so switch its cloud features off. See Ollama's
+[GPU hardware support](https://docs.ollama.com/gpu), including compatible NVIDIA GPUs.
+Spool talks to the model server; the runtime manages acceleration, not Spool. If answers
+of an Ollama model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
 for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
 
 Ollama can run only while a job needs it. Give the worker a port that nothing else
@@ -657,7 +677,8 @@ that do best.
 spool models
 ```
 
-**Offered** holds the models that each account's tool listed last, and their efforts.
+**Offered** holds the models that each account's tool listed last, and their efforts. For Devin
+it also says the **price** in its plan, and whether your worker is **allowed** to use the model.
 **Work** holds a row for each kind of job, agent and model of the last two weeks, with how
 many went well and the usual time. Its **state** says whether the queue uses this model,
 still tries it or has left it. The app shows the same in the details of an agent.

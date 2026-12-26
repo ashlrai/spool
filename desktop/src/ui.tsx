@@ -5,8 +5,8 @@ import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
-import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, workerTitle, worksWith } from './model'
-import type { Snapshot } from './types'
+import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, ownName, plain, pretty, usesOf, workerName, workerState, workerTitle, worksWith } from './model'
+import type { Job, Snapshot } from './types'
 import type { App } from './useSpool'
 
 export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
@@ -60,6 +60,36 @@ export function WorkerNames({ids}:{ids:string[]}){
 export function WorkerLabel({id}:{id:string|null|undefined}){
   const workers=useContext(Workers),worker=id&&Object.hasOwn(workers,id)?workers[id]:undefined
   return id?<span className="inlineName" title={workerTitle(id,worker?toolOf(id,worker):undefined)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+}
+export function jobWorkerEvidence(job:Job){
+  const calling=job.status==='running'&&!job.away?job.calling:undefined
+  if(calling?.workers.length)return calling.workers.map(id=>({
+    id,source:'Selected' as const,uses:calling.uses&&Object.hasOwn(calling.uses,id)?calling.uses[id]:undefined
+  }))
+  const reported=job.pending===false&&!job.away&&['verified','failed','already_passing','abandoned','cancelled','unanswered'].includes(job.status)
+  return job.writer?[{id:job.writer,source:'Reported' as const,uses:reported?job.uses:undefined}]:[]
+}
+/** A job's worker identity is not proof of the model that worker used. */
+export function JobWorkers({job,unassigned=false}:{job:Job;unassigned?:boolean}){
+  const workers=jobWorkerEvidence(job)
+  if(!workers.length)return unassigned?<span className="secondary">Unassigned</span>:null
+  return <span className="resourceNames">{workers.map(({id})=><span className="inlineName" key={id} title={id+': model evidence in job details'}>
+    <Brand id={id} size={20}/><span>{ownName(id)}</span></span>)}</span>
+}
+export function JobModels({job}:{job:Job}){
+  const workers=jobWorkerEvidence(job)
+  return <section role="group" aria-label="Model evidence" className="jobModels">
+    {!workers.length&&<Detail label="Model evidence">Model unknown</Detail>}
+    {workers.map(({id,source,uses})=>{
+      const known=typeof uses?.words==='string'&&uses.words.trim()&&typeof uses.model==='string'&&uses.model.trim()
+      return <Detail key={id} label={known?source+' model':'Model unknown'}>
+        <span className="jobModelIdentity"><Brand id={id} size={20}/>{ownName(id)}</span>
+        {known?<><span className="jobModelWords">{uses!.mark&&<Brand id={uses!.mark} size={20}/>}<span>{plain(uses!.words)}</span></span>
+          <code>{plain(uses!.model!)}</code><p className="caption">{source==='Selected'?'Selected for this call':'Named in this job receipt'}. Not a provider confirmation.</p></>:
+          <p className="caption">No attributable model in this job record.</p>}
+      </Detail>
+    })}
+  </section>
 }
 /** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
 export function AgentLabel({id}:{id:string}){
