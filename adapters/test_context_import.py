@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import warnings
@@ -833,6 +834,59 @@ class Import(unittest.TestCase):
                 self.convert(*save)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.convert(*save)["status"], "written")
+
+    def test_windows_path_creation_time_and_handle_change_time_are_distinct(self):
+        # Windows path stat can expose creation time as ctime while fstat
+        # reports metadata change time. Both readings must retain identity.
+        path_stat, handle_stat = Path.lstat, os.fstat
+        for source, path, extra in (("markdown", self.note, ["--lines", "2-2"]),
+                                    ("claude-memory", self.root / "export.zip", ["--member", "note.md"])):
+            if source == "claude-memory":
+                path.write_bytes(archive([("note.md", ANS)]))
+
+            def reading(info, ctime, birthtime=10, **overrides):
+                fields = {name: getattr(info, name) for name in
+                          ("st_mode", "st_ino", "st_dev", "st_nlink", "st_size", "st_mtime_ns")}
+                fields.update(st_ctime_ns=ctime, st_birthtime_ns=birthtime)
+                fields.update(overrides)
+                return mock.Mock(**fields)
+
+            def before(selected):
+                return reading(path_stat(selected), 10) if selected == path else path_stat(selected)
+
+            for changed in (None, "st_ctime_ns", "st_mtime_ns", "path_mtime",
+                            "path_identity", "path_size", "birthtime", "link"):
+                calls = []
+
+                def handle(fd):
+                    info = handle_stat(fd)
+                    calls.append(info)
+                    fields = {}
+                    if len(calls) == 1:
+                        if changed == "path_mtime":
+                            fields["st_mtime_ns"] = info.st_mtime_ns + 1
+                        if changed == "path_identity":
+                            fields["st_ino"] = info.st_ino + 1
+                        if changed == "path_size":
+                            fields["st_size"] = info.st_size + 1
+                        if changed == "link":
+                            fields["st_nlink"] = 2
+                    if changed == "st_mtime_ns" and len(calls) == 2:
+                        fields["st_mtime_ns"] = info.st_mtime_ns + 1
+                    return reading(info, 31 if changed == "st_ctime_ns" and len(calls) == 2 else 30,
+                                   birthtime=11 if changed == "birthtime" else 10, **fields)
+
+                platform = SimpleNamespace(**dict(vars(os), name="nt", fstat=handle))
+                with (self.subTest(source=source, changed=changed),
+                      mock.patch.object(Path, "lstat", autospec=True, side_effect=before),
+                      mock.patch.object(converter, "os", platform)):
+                    args = self.args(source, path, *extra)
+                    if changed is None:
+                        result = self.convert(*args)
+                        self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+                    else:
+                        with self.assertRaisesRegex(converter.Refused, "source_changed"):
+                            self.convert(*args)
 
     def test_source_change_with_restored_mtime_is_refused(self):
         real = converter.os.fstat
