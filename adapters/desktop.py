@@ -130,12 +130,13 @@ def read_rows():
         raw = bytearray()
         deadline = time.monotonic() + 15
         try:
+            fd = child.stdout.fileno()
             while len(raw) <= 512:
-                ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+                ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
                 if not ready:
                     raise subprocess.TimeoutExpired(child.args, 15)
                 try:
-                    chunk = os.read(child.stdout.fileno(), 513 - len(raw))
+                    chunk = os.read(fd, 513 - len(raw))
                 except OSError:
                     raise Failure(
                         "No display reading. The macOS reader's output could not be read. Try again."

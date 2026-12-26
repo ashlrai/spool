@@ -342,6 +342,12 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.read.call_count, 513)
         self.killpg.assert_not_called()
 
+    def test_fragmented_helper_output_looks_up_stdout_fd_once(self):
+        payload = json.dumps([WEEK]).encode()
+        self.read.side_effect = [bytes([value]) for value in payload] + [b""]
+        self.assertEqual(desktop.read_rows(), [WEEK])
+        self.assertEqual(self.child.stdout.fileno.call_count, 1)
+
     def test_fragmented_helper_output_is_read_to_end(self):
         payload = json.dumps([WEEK]).encode()
         self.read.side_effect = [payload[:7], payload[7:19], payload[19:], b""]
