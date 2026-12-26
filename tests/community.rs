@@ -1223,6 +1223,14 @@ fn busy_prompts_state_that_b_has_only_one_slot() {
 }
 
 #[test]
+fn busy_prompts_explain_the_available_call_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "busy-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("b while B is available and a while B is busy."), "{prompt}");
+}
+
+#[test]
 fn deadline_tie_prompts_state_the_cost_inequality() {
     let tmp = tempfile::tempdir().unwrap();
     let raw = invoke(tmp.path(), &["community", "prompt", "tie-1"], 0);
