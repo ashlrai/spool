@@ -205,7 +205,7 @@ impl Evidence {
         (self.matched
             && self.unspent()
             && self.pool_sha256 == pool
-            && self.observed_at <= at
+            && self.fresh(at)
             && self.reset_at > at)
             .then(|| json!({"use_by":end,"read_at":self.observed_at}))
     }
