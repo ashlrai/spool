@@ -934,6 +934,14 @@ class Readiness(unittest.TestCase):
         link.symlink_to(other)
         self.assertIsNone(fresh.executable("codex"))
 
+    def test_a_path_link_to_a_unc_share_is_not_searched(self):
+        spec = importlib.util.spec_from_file_location("unc_access", access.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, PATH=str(self.root)), \
+                patch.object(os.path, "realpath", return_value=r"\\server\share"):
+            spec.loader.exec_module(fresh)
+        self.assertEqual(fresh.SEARCH, ())
+
     @unittest.skipIf(access.WINDOWS, "POSIX symlink")
     def test_macos_status_protects_the_target_of_a_symlinked_home(self):
         real, link = self.root / "real", self.root / "link"
