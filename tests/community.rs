@@ -1733,6 +1733,51 @@ fn prepare_refuses_an_oversized_nested_directory_before_reading_the_pool() {
     assert!(!root.join("PRIVATE missing").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_refuses_a_nested_leaf_over_name_limit_before_reading_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = open(root);
+    let dir = format!("PRIVATE missing/{}", "x".repeat(300));
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                "PRIVATE missing-pool.json",
+                "community",
+                "prepare",
+                &id,
+                &dir,
+                "--resource",
+                "search",
+            ]
+        ),
+        "choose a new directory for this challenge"
+    );
+    assert_eq!(
+        refusal(
+            root,
+            &["community", "prepare", "alias-1", &dir, "--practice"]
+        ),
+        "choose a new directory for this challenge"
+    );
+    assert!(!root.join("PRIVATE missing").exists());
+    fs::create_dir(root.join("work")).unwrap();
+    cli(
+        root,
+        &[
+            "community",
+            "prepare",
+            "alias-1",
+            "PRIVATE missing/work",
+            "--practice",
+        ],
+    );
+    assert!(root.join("PRIVATE missing/work/mission.json").is_file());
+}
+
 #[test]
 fn prepare_refuses_a_parent_path_without_creating_missing_directories() {
     let tmp = tempfile::tempdir().unwrap();

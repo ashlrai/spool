@@ -479,7 +479,23 @@ fn fresh(dir: &Path) -> Result<()> {
                 && !parent.ancestors().any(|p| {
                     p.components().next_back() == Some(std::path::Component::ParentDir)
                         && !p.is_dir()
-                }) => {}
+                }) =>
+        {
+            let mut anchor = parent;
+            while !anchor.is_dir() {
+                let next = folder(anchor);
+                if next == anchor {
+                    break;
+                }
+                anchor = next;
+            }
+            if let Err(e) = anchor.join(name).symlink_metadata() {
+                ensure!(
+                    e.kind() == io::ErrorKind::NotFound,
+                    "choose a new directory for this challenge"
+                );
+            }
+        }
         _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
     }
     ensure!(
