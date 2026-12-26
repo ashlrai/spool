@@ -261,6 +261,8 @@ struct Finding {
     spool: bool,
     by: String,
     found_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1008,6 +1010,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             spool: p.spool,
             by: by.clone(),
             found_at: at,
+            reading: Some(run.clone()),
             dismissed: false,
             job: None,
         });
@@ -1066,8 +1069,14 @@ pub(crate) fn brief(state: &Path) -> Result<Vec<Value>> {
         .iter()
         .filter(|f| !f.dismissed && at.saturating_sub(f.found_at) <= 30 * DAY)
         .collect();
-    // Newest reading first. The stable sort keeps each reader's order of importance.
-    open.sort_by_key(|f| std::cmp::Reverse(f.found_at));
+    // Later readings win ties; the stable sort keeps each reader's order.
+    let mut readings = BTreeMap::new();
+    for (n, f) in news.findings.iter().enumerate() {
+        readings.insert((f.found_at, &f.reading), n);
+    }
+    open.sort_by_key(|f| {
+        std::cmp::Reverse((f.found_at, readings[&(f.found_at, &f.reading)]))
+    });
     Ok(open
         .into_iter()
         .take(8)
@@ -1477,6 +1486,23 @@ mod tests {
         ] {
             assert!(picks(bad.as_bytes(), 2).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn brief_puts_the_later_reading_first_when_times_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = now();
+        let findings: Vec<_> = (0..10)
+            .map(|n| json!({"id":n.to_string(),"source":"ollama","title":n.to_string(),
+                "at":null,"url":"","kind":"fix","summary":"A fix.","advice":"Use it.",
+                "spool":false,"by":"solo","found_at":at,
+                "reading":if n < 8 { "old" } else { "new" }}))
+            .collect();
+        fs::write(dir.path().join("news.json"), json!({"version":1,"checked_at":0,
+            "sources":{},"entries":{},"findings":findings}).to_string()).unwrap();
+        let brief = brief(dir.path()).unwrap();
+        let entries: Vec<_> = brief.iter().map(|f| f["entry"].as_str().unwrap()).collect();
+        assert_eq!(entries, ["8", "9", "0", "1", "2", "3", "4", "5"]);
     }
 
     #[test]
