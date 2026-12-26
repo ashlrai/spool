@@ -309,6 +309,23 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(len(decodes), 1)
         self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
 
+    def test_running_never_decodes_a_server_name_that_is_only_an_argument(self):
+        decodes = []
+
+        class Line(bytes):
+            def decode(self, *args):
+                decodes.append(self)
+                return super().decode(*args)
+
+        lines = [Line(f"1024 0:01.00 worker{number} --use ollama serve\n".encode())
+                 for number in range(12)]
+        lines.append(Line(b"1024 0:01.00 omlx-server\n"))
+        output = contextlib.nullcontext(Mock(stdout=iter(lines), returncode=0))
+        with patch.object(m.subprocess, "Popen", return_value=output):
+            rows = list(m.running())
+        self.assertEqual(len(decodes), 1)
+        self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+
     def test_programs_are_read_as_macos_and_linux_print_them(self):
         text = (b"  1024     0:01.50 /sbin/launchd\n1048576   90:12.42 omlx-server  -a b\n"
                 b"  2048 1-02:03:04 ollama serve\n     0 00:00:00 \n")

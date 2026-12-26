@@ -35,9 +35,10 @@ SPOOL_VERSION = re.compile(
 SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
            "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio",
            "ollama_llama_server": "Ollama"}
-SERVER_BYTES = re.compile(rb"ollama|omlx|llama-server|mlx_lm|vllm|lm studio|\.lmstudio/", re.I)
 SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama(?:_llama_server)?|omlx|llama-server|mlx_lm|vllm)"
                     r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
+SERVER_BYTES = re.compile(SERVER.pattern.replace(r"\w", r"\S").encode("ascii"), re.I)
+PS_FIELDS = re.compile(rb"\s*(\S+)\s+(\S+)\s+")
 
 
 class ExplainedError(ValueError):
@@ -316,20 +317,26 @@ def running():
             timer = threading.Timer(5, ps.kill)
             timer.start()
             for line in ps.stdout:
-                if not SERVER_BYTES.search(line):
+                fields = PS_FIELDS.match(line)
+                if not fields:
+                    continue
+                end = len(line)
+                while end and line[end - 1] in b"\r\n":
+                    end -= 1
+                if not SERVER_BYTES.match(line, fields.end(), end):
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
-                memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
+                command = (text.split(None, 2) + ["", ""])[2]
                 if not SERVER.match(command):
                     continue
                 try:
-                    memory_bytes = int(memory) * 1024
-                    days, sep, clock = clock.rpartition("-")
+                    memory_bytes = int(fields[1].decode("ascii")) * 1024
+                    days, sep, clock = fields[2].rpartition(b"-")
                     seconds = 0
-                    for part in clock.split(":"):
-                        seconds = seconds * 60 + float(part)
+                    for part in clock.split(b":"):
+                        seconds = seconds * 60 + float(part.decode("ascii"))
                     if sep:
-                        seconds += int(days) * 86400
+                        seconds += int(days.decode("ascii")) * 86400
                 except (ValueError, OverflowError):
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
