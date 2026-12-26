@@ -118,14 +118,34 @@ impl Panel {
     }
 }
 
+#[cfg(unix)]
+fn single_link(m: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.nlink() == 1
+}
+
+#[cfg(not(unix))]
+fn single_link(_: &fs::Metadata) -> bool {
+    true
+}
+
+fn check_file(path: &Path, m: &fs::Metadata, label: &str) -> Result<()> {
+    ensure!(
+        m.file_type().is_file(),
+        "{label} {} is not a regular file; remove it and retry",
+        path.display()
+    );
+    ensure!(
+        single_link(m),
+        "{label} {} has multiple links; remove it and retry",
+        path.display()
+    );
+    Ok(())
+}
+
 fn marker_age_of(marker: &fs::Metadata) -> Option<u64> {
     // The clock can have been set back since.
-    (marker.file_type().is_file() && marker.len() == 0).then_some(())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (marker.nlink() == 1).then_some(())?;
-    }
+    (marker.file_type().is_file() && marker.len() == 0 && single_link(marker)).then_some(())?;
     Some(marker.modified().ok()?.elapsed().ok()?.as_secs())
 }
 
@@ -696,20 +716,7 @@ fn reserve(
     }
     let old = meta(&path)?;
     if let Some(m) = &old {
-        ensure!(
-            m.file_type().is_file(),
-            "offer receipt path {} is not a regular file; remove it and retry",
-            path.display()
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            ensure!(
-                m.nlink() == 1,
-                "offer receipt path {} has multiple links; remove it and retry",
-                path.display()
-            );
-        }
+        check_file(&path, m, "offer receipt path")?;
         claim.status = "review".into();
     } else {
         save(&path, &claim)?;
@@ -749,14 +756,10 @@ fn prune(dir: &Path, at: u64) {
         else {
             continue;
         };
-        if at.saturating_sub(end) >= 86_400 && entry.file_type().is_ok_and(|t| t.is_file()) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if !entry.metadata().is_ok_and(|m| m.nlink() == 1) {
-                    continue;
-                }
-            }
+        if at.saturating_sub(end) >= 86_400
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && entry.metadata().is_ok_and(|m| single_link(&m))
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -794,20 +797,7 @@ fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
             path.display()
         )
     })? {
-        ensure!(
-            m.file_type().is_file(),
-            "offer lock path {} is not a regular file; remove it and retry",
-            path.display()
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            ensure!(
-                m.nlink() == 1,
-                "offer lock path {} has multiple links; remove it and retry",
-                path.display()
-            );
-        }
+        check_file(&path, &m, "offer lock path")?;
     }
     Ok(path)
 }
