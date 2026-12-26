@@ -277,6 +277,30 @@ class CodexTests(unittest.TestCase):
             log.write(b'"}\n')
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
+    def test_codex_look_does_not_split_lines_that_cannot_end_a_turn(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        noise = b'{"type":"item.completed"}\n' * 400
+        path.write_bytes(noise)
+        splits, real = [], Path.open
+
+        class Counted(bytes):
+            def splitlines(self, *args):
+                lines = super().splitlines(*args)
+                splits.append(sum(len(line) for line in lines))
+                return lines
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+                file.read = lambda *most: Counted(inner(*most))
+            return file
+
+        with patch.object(Path, "open", opened):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+        self.assertEqual(sum(splits), 0)
+
     def test_codex_look_splits_fresh_log_bytes_once(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

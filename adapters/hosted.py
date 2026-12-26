@@ -29,6 +29,8 @@ CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
 LINE_ENDS = re.compile(rb"[\n\r\v\f\x1c\x1d\x1e\x85]")
+RARE_ENDS = re.compile(rb"[\v\f\x1c\x1d\x1e\x85]")
+TURN_ENDS = re.compile(rb'"type"\s*:\s*"(?:turn\.completed|turn\.failed)"')
 
 
 if not globals().get("READY"):
@@ -272,11 +274,19 @@ def codex_look(args, job):
                     log.seek(at)
                     data = log.read(seen - at) + fresh
     if data:
-        lines = data.splitlines(True)
-        if lines and not lines[-1].endswith((b"\n", b"\r")):
-            data = data[:-len(lines.pop())]
-        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
-        at += len(data)
+        if RARE_ENDS.search(data):
+            lines = data.splitlines(True)
+            if lines and not lines[-1].endswith((b"\n", b"\r")):
+                data = data[:-len(lines.pop())]
+            ended = any(codex_events(lines, "turn.completed", "turn.failed"))
+            at += len(data)
+        else:
+            end = len(data) if data.endswith((b"\n", b"\r")) else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+            ended = False
+            if end and (TURN_ENDS.search(data) or codex_escaped(data, (b"type", b"turn.completed", b"turn.failed"))):
+                whole = data if end == len(data) else data[:end]
+                ended = any(codex_events(whole.splitlines(True), "turn.completed", "turn.failed"))
+            at += end
     codex_write_json(mark, dict(at=at, end=ended, seen=seen + len(fresh)))
     return dict(state="ended" if ended else "working")
 
