@@ -177,15 +177,14 @@ def works():
     try:
         basename = name.rpartition(b"/")[2]
         suffix = b"/" + name
-        cached = (None, None)
+        cached = {}
 
         def matches(arg):
-            nonlocal cached
             if basename not in arg:
                 return False
-            if arg != cached[0]:
-                cached = arg, os.path.normpath(arg)
-            return cached[1] == name or cached[1].endswith(suffix)
+            if arg not in cached:
+                cached[arg] = os.path.normpath(arg)
+            return cached[arg] == name or cached[arg].endswith(suffix)
 
         if sys.platform != "linux":
             args = subprocess.run(["/bin/ps", "-xww", "-o", "args="], stdin=subprocess.DEVNULL,
