@@ -357,6 +357,12 @@ class CodexTests(unittest.TestCase):
             log.write(b"\n")
         self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
 
+    def test_codex_look_recognizes_a_rare_line_end(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_bytes(b'{"type":"turn.completed"}\v')
+        self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+
     def test_codex_look_ignores_a_completion_split_by_a_unicode_line_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()

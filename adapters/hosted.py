@@ -272,7 +272,7 @@ def codex_look(args, job):
         with codex_read(path) as log:
             log.seek(seen)
             fresh = log.read()
-            if b"\n" in fresh or b"\r" in fresh:
+            if LINE_ENDS.search(fresh):
                 data = fresh
                 if at < seen:
                     log.seek(at)
@@ -280,7 +280,7 @@ def codex_look(args, job):
     if data:
         if RARE_ENDS.search(data):
             lines = data.splitlines(True)
-            if lines and not lines[-1].endswith((b"\n", b"\r")):
+            if lines and not LINE_ENDS.search(lines[-1][-1:]):
                 data = data[:-len(lines.pop())]
             ended = any(codex_events(lines, "turn.completed", "turn.failed"))
             at += len(data)
