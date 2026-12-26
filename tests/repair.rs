@@ -2689,3 +2689,144 @@ fn repeated_invalid_repair_file_is_reported_once() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn verifier_arguments_are_resolved_once_regardless_of_pin_count() {
+    let r = Repo::new();
+    let src = r.0.path().join("count_realpath.c");
+    let lib = r.0.path().join(if cfg!(target_os = "macos") {
+        "libcount_realpath.dylib"
+    } else {
+        "libcount_realpath.so"
+    });
+    let log = r.0.path().join("realpath.log");
+    #[cfg(target_os = "macos")]
+    let code = r#"
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char *counted_realpath(const char *path, char *resolved) {
+    const char *log = getenv("SPOOL_REALPATH_LOG");
+    if (log && path && strstr(path, "counted-arg-")) {
+        int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            (void)write(fd, "1\n", 2);
+            close(fd);
+        }
+    }
+    return realpath(path, resolved);
+}
+
+__attribute__((used))
+static const struct { const void *replacement; const void *replacee; } interpose[]
+    __attribute__((section("__DATA,__interpose"))) = {
+    { (const void *)counted_realpath, (const void *)realpath },
+};
+"#;
+    #[cfg(target_os = "linux")]
+    let code = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+char *realpath(const char *path, char *resolved) {
+    static char *(*next_realpath)(const char *, char *) = NULL;
+    if (!next_realpath) {
+        next_realpath = dlsym(RTLD_NEXT, "realpath");
+    }
+    const char *log = getenv("SPOOL_REALPATH_LOG");
+    if (log && path && strstr(path, "counted-arg-")) {
+        int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            (void)write(fd, "1\n", 2);
+            close(fd);
+        }
+    }
+    return next_realpath(path, resolved);
+}
+"#;
+    fs::write(&src, code).unwrap();
+    let mut cc = Command::new("cc");
+    if cfg!(target_os = "macos") {
+        cc.arg("-dynamiclib");
+    } else {
+        cc.args(["-shared", "-fPIC"]);
+    }
+    cc.arg("-o").arg(&lib).arg(&src);
+    if cfg!(target_os = "linux") {
+        cc.arg("-ldl");
+    }
+    assert!(cc.status().unwrap().success());
+    r.write("check script.py", "import sys\nsys.exit(0)\n");
+    let pins: Vec<_> = (0..8).map(|i| format!("extra-pin-{i:02}.txt")).collect();
+    for pin in &pins {
+        r.write(pin, "pin\n");
+    }
+    fs::hard_link(
+        r.root().join(&pins[0]),
+        r.root().join("counted-arg-link.txt"),
+    )
+    .unwrap();
+    let run = |extra_pins: &[String]| -> usize {
+        let _ = fs::remove_file(&log);
+        let mut args = vec![
+            "--pool",
+            "repo in space/pool.json",
+            "queue",
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "src/quota.py",
+            "--pin",
+            "check script.py",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "Check quota",
+        ];
+        for pin in extra_pins {
+            args.extend(["--pin", pin.as_str()]);
+        }
+        args.extend([
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            "counted-arg-link.txt",
+            "counted-arg-missing-1",
+            "counted-arg-missing-2",
+        ]);
+        let preload = if cfg!(target_os = "macos") {
+            "DYLD_INSERT_LIBRARIES"
+        } else {
+            "LD_PRELOAD"
+        };
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&r.0)
+            .env(preload, &lib)
+            .env("SPOOL_REALPATH_LOG", &log)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["state"], "clean");
+        fs::read_to_string(&log).unwrap_or_default().lines().count()
+    };
+    let few = run(&pins[..1]);
+    let many = run(&pins);
+    assert_eq!(few, 3);
+    assert_eq!(many, 3);
+}

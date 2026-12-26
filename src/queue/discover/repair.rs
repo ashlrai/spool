@@ -508,21 +508,11 @@ impl Options {
                 duplicates.insert(name);
                 continue;
             }
-            let path = match file.to_str().context("expected a UTF-8 checker path") {
-                Ok(path) => path,
-                Err(error) => {
-                    if seen_pin_errors.insert(format!("{error:#}")) {
-                        pin_errors.push(error);
-                    }
-                    continue;
+            if let Err(error) = file.to_str().context("expected a UTF-8 checker path") {
+                if seen_pin_errors.insert(format!("{error:#}")) {
+                    pin_errors.push(error);
                 }
-            };
-            for arg in self.verify[1..].iter_mut().filter(|arg| {
-                root.join(arg.as_str())
-                    .canonicalize()
-                    .is_ok_and(|p| same_file(&p, &file))
-            }) {
-                *arg = path.into();
+                continue;
             }
             pins.insert(file);
         }
@@ -595,15 +585,17 @@ impl Options {
             }
         }
         let mut unpinned = BTreeSet::new();
-        for arg in &self.verify[1..] {
+        for arg in &mut self.verify[1..] {
             let Ok(path) = root.join(arg.as_str()).canonicalize() else {
                 continue;
             };
-            if !has_file(&files, &path)
-                && !pins.iter().any(|p| same_file(p, &path))
-                && path.is_file()
-            {
-                unpinned.insert(arg);
+            if let Some(pin) = pins.iter().find(|p| same_file(p, &path)) {
+                *arg = pin
+                    .to_str()
+                    .context("expected a UTF-8 checker path")?
+                    .into();
+            } else if !has_file(&files, &path) && path.is_file() {
+                unpinned.insert(arg.clone());
             }
         }
         if unpinned.len() == 1 {
