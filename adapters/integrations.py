@@ -176,6 +176,7 @@ def collect(rows, project):
     for row in rows:
         require(isinstance(row, dict))
         other += merge(known, project(row))
+        require(len(known) <= MAX_ITEMS)
     return finish(known, other)
 
 

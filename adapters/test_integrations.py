@@ -538,6 +538,16 @@ class Integrations(unittest.TestCase):
         self.assertEqual(passes, [1])
         self.assertEqual(known, {"github": scan.item("github", callable=False)})
 
+    def test_collect_stops_at_the_first_excess_label(self):
+        rows = [{"name": name} for name in ("github", "slack", "canva")]
+        with (
+            patch("integrations.MAX_ITEMS", 1),
+            patch("integrations.plugin", wraps=scan.plugin) as project,
+        ):
+            with self.assertRaises(ValueError):
+                scan.collect(rows, lambda row: project(row["name"], {"enabled": True}))
+        self.assertEqual(project.call_count, 2)
+
     def test_apps_resolve_matching_labels_once_per_row(self):
         rows = [dict(APP, id="github", runtimeName="github") for _ in range(32)]
         with patch("integrations.label", wraps=scan.label) as resolve:
