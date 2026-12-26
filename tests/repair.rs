@@ -1231,6 +1231,7 @@ fn one_refusal_names_all_invalid_existing_repair_files() {
         fs::create_dir(r.root().join(dir)).unwrap();
         args.extend(["--context", dir.as_str()]);
     }
+    args.extend(["--write", dirs[0].as_str(), "--context", dirs[0].as_str()]);
     let refused = r.repair(&args, 2);
     let error = refused["error"].as_str().unwrap();
     assert_eq!(
@@ -2676,4 +2677,15 @@ sys.exit(1)
         assert_eq!(r.call(&args, 0), first);
     }
     assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
+fn repeated_invalid_repair_file_is_reported_once() {
+    let r = Repo::new();
+    let refused = r.repair(&["--write", "src", "--context", "src"], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert_eq!(error.matches("not a file").count(), 1, "{error}");
+    assert_eq!(error.matches("\"src\"").count(), 1, "{error}");
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
 }

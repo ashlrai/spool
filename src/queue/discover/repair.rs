@@ -177,6 +177,7 @@ impl Options {
             "missing repair files {missing_files:?}; restore the files or correct --write or --context"
         );
         let mut file_errors = Vec::new();
+        let mut seen_file_errors = BTreeSet::new();
         for (name, result) in resolved_files {
             let checked = (|| -> Result<()> {
                 let path = result.with_context(|| {
@@ -206,7 +207,9 @@ impl Options {
                 *name = rel.replace('\\', "/");
                 Ok(())
             })();
-            if let Err(error) = checked {
+            if let Err(error) = checked
+                && seen_file_errors.insert(format!("{error:#}"))
+            {
                 file_errors.push(error);
             }
         }
