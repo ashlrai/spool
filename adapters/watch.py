@@ -340,13 +340,7 @@ class Mission:
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
-                    env={
-                        "PATH": os.pathsep.join(
-                            entry
-                            for entry in os.defpath.split(os.pathsep)
-                            if os.path.isabs(entry)
-                        )
-                    },
+                    env=app.env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -454,6 +448,13 @@ def main():
         "--once", action="store_true", help="sample twice, submit stable inputs and exit"
     )
     app = cli.parse_args()
+    app.env = {
+        "PATH": os.pathsep.join(
+            entry
+            for entry in os.defpath.split(os.pathsep)
+            if os.path.isabs(entry)
+        )
+    }
     if not 0.01 <= app.interval <= 3600:
         cli.error("interval")
     pins = Pins()

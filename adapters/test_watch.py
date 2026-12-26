@@ -1037,6 +1037,25 @@ class WatchTests(unittest.TestCase):
         for value in paths:
             self.assertEqual(value.split(os.pathsep), [str(self.root)])
 
+    def test_queue_environment_is_built_once(self):
+        splits = []
+
+        class CountingDefpath(str):
+            def split(self, sep):
+                splits.append(sep)
+                return super().split(sep)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            output
+        ):
+            with patch.object(watch.os, "defpath", CountingDefpath(str(self.root))):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(len(splits), 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()
         os.close(reader)
