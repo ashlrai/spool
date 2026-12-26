@@ -1613,3 +1613,17 @@ class ComputeTests(unittest.TestCase):
         with patch.object(m.io, "StringIO", counted):
             self.assertEqual(m.linux_processor(raw), "Example CPU")
         self.assertEqual(scanned, first)
+
+    def test_windows_identity_skips_the_manufacturer_read_without_a_model(self):
+        reads = []
+
+        def read(path, name):
+            reads.append((path, name))
+            return "Snapdragon X Elite" if name == "ProcessorNameString" else None
+
+        said = m.windows_identity(read)
+        self.assertEqual(said, {"model": "Snapdragon X Elite", "processor": "Snapdragon X Elite"})
+        self.assertEqual(reads, [
+            (r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName"),
+            (r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString"),
+        ])
