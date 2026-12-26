@@ -2604,3 +2604,19 @@ fn touching_the_reset_marker_stats_it_only_once() {
     }
     assert_eq!(META_STATS.with(|count| count.get()), 20);
 }
+
+#[test]
+fn offer_lock_explains_when_the_lock_path_cannot_be_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    fs::write(&state, "not a directory").unwrap();
+
+    let error = offer_lock_path(&state).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "could not check offer lock path {}; check the state directory and retry",
+            state.join("offers.lock").display()
+        )
+    );
+}

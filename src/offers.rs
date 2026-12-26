@@ -739,7 +739,12 @@ fn prune(dir: &Path, at: u64) {
 
 fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
     let path = state.join("offers.lock");
-    if let Some(m) = meta(&path)? {
+    if let Some(m) = meta(&path).with_context(|| {
+        format!(
+            "could not check offer lock path {}; check the state directory and retry",
+            path.display()
+        )
+    })? {
         ensure!(
             m.file_type().is_file(),
             "offer lock path {} is not a regular file; remove it and retry",
