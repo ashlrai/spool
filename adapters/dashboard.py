@@ -511,6 +511,8 @@ def reader_errors(kind):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
+        if ": invalid choice:" in message:
+            message = message.split(": invalid choice:", 1)[0] + ": invalid choice"
         raise InvalidCommand(message)
 
 

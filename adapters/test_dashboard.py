@@ -1587,6 +1587,25 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(calls, ["0% used"])
 
+    def test_invalid_choices_never_reach_the_log(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for source, browser, argument in (
+            ("page-secret-token", "safari", "source"),
+            ("claude", "page-secret-token", "--browser"),
+        ):
+            argv = [
+                "dashboard.py", source, "--browser", browser,
+                "--timezone", "America/New_York", "--map", "This week=main",
+            ]
+            with self.subTest(argument=argument), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertNotIn("page-secret-token", raised.exception.code)
+            self.assertIn(f"argument {argument}: invalid choice", raised.exception.code)
+            self.assertIn("Run --help", raised.exception.code)
+
     def test_invalid_command_names_the_failing_option(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
