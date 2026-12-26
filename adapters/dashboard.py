@@ -143,6 +143,8 @@ def next_reset(line, zone, now, *, today=None):
             for fold in (0, 1):
                 aware = local.replace(tzinfo=zone, fold=fold)
                 epoch = aware.timestamp()
+                if epoch in bounds:
+                    continue
                 bounds.append(int(epoch))
                 if datetime.fromtimestamp(epoch, zone).replace(tzinfo=None) == local:
                     real.append(epoch)

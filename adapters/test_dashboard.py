@@ -133,6 +133,24 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(len(calls), 2)
 
+    def test_ordinary_same_day_resets_convert_each_instant_once(self):
+        calls = []
+
+        class CountedDatetime(datetime.datetime):
+            @classmethod
+            def fromtimestamp(cls, *args):
+                calls.append(args)
+                return super().fromtimestamp(*args)
+
+        today = datetime.datetime.fromtimestamp(NOW, ZONE).date()
+        with mock.patch.dict(D["next_reset"].__globals__, {"datetime": CountedDatetime}):
+            for minute in range(20):
+                result = D["next_reset"](
+                    f"Resets at 1:{minute:02d} PM", ZONE, NOW, today=today
+                )
+                self.assertEqual(result, NOW + 3600 + minute * 60)
+        self.assertEqual(len(calls), 20)
+
     def test_english_labels_do_not_use_locale_dependent_parsing(self):
         class NoLocaleParse(datetime.datetime):
             @classmethod
