@@ -656,6 +656,13 @@ class Integrations(unittest.TestCase):
             {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
         )
 
+    def test_malformed_rpc_error_code_fails_the_probe(self):
+        child = wire(dict(id=2, error=dict(code=-32601.0, message=PRIVATE)))
+        found = {}
+        with self.assertRaises(ValueError):
+            scan.server(child, found)
+        self.assertEqual(found, {})
+
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
             dict(id=2, error=dict(code=-32601, message=PRIVATE)),
