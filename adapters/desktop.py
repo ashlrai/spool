@@ -252,6 +252,12 @@ def normalize(data, plan, now):
             "No reading. The input is a --demo example. "
             "Send a fresh included balance in the input format shown in --demo."
         )
+    if isinstance(data, dict) and data.get("source") == "devin-desktop":
+        raise Failure(
+            "No reading. The input is a devin-desktop display report "
+            "with rounded reset times. Send exact Unix reset_at seconds "
+            "in the input format shown in --demo."
+        )
     require(
         isinstance(data, dict) and data.keys() == {"version", "plan", "observed_at", "included"}
     )

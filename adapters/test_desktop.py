@@ -1684,6 +1684,17 @@ class IncludedTests(unittest.TestCase):
         for plan in desktop.PLANS:
             self.read(desktop.demo(plan), plan, error=message)
 
+    def test_display_report_in_stdin_is_named(self):
+        self.read(
+            desktop.report([WEEK], NOW),
+            "max",
+            error=(
+                "No reading. The input is a devin-desktop display report "
+                "with rounded reset times. Send exact Unix reset_at seconds "
+                "in the input format shown in --demo."
+            ),
+        )
+
     def test_stale_reading_is_named(self):
         message = (
             "No reading. observed_at is not within the last 30 seconds. "
