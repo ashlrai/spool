@@ -214,7 +214,7 @@ def local_process(binary, args, cwd, env, deadline, consume):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         raise Problem("missing") from None
 
     def read():

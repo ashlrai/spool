@@ -847,6 +847,17 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
 
+    def test_a_cli_without_execute_permission_is_missing(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=PermissionError()),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+
     def test_a_cli_that_disappears_during_usage_clears_cli_version(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)
