@@ -298,6 +298,7 @@ def setup(worker_sha256, expected, payload_hex):
             return status, old, None
 
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
+        require(os.access(".", os.W_OK, dir_fd=folder))
         if works():
             return "busy", None, None
         backup_name = None

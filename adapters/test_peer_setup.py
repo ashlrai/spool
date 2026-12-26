@@ -526,6 +526,15 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_upgrade_checks_write_access_before_scanning_workers(self):
+        self.prior()
+        self.at_work.return_value = True
+        with patch.object(os, "access", return_value=False):
+            self.call("unsafe", BEFORE, PAYLOAD)
+        self.at_work.assert_not_called()
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_special_files_links_permissions_and_sizes(self):
         together.outside(self, "A program that runs as its owner")
         self.prior()
