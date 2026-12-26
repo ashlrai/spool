@@ -1233,7 +1233,7 @@ function project(extra) {
     return JSON.stringify(rows);
 }
 if (project() !== '[["This week","38% used","Resets Monday 3:30 PM"]]') process.exit(1);
-for (const tag of ["form", "iframe"]) {
+for (const tag of ["form", "iframe", "object", "embed"]) {
     if (project(Object.assign(node(""), {tag})) !== "[]") process.exit(2);
 }
 """

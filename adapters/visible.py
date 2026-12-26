@@ -231,7 +231,7 @@ _METERS = r"""
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
             if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
-                p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+                p.querySelector('form,iframe,object,embed,input,textarea,select,[contenteditable]')) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
