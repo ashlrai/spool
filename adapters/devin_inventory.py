@@ -132,11 +132,9 @@ def project(raw, plan):
         require(isinstance(value, kind))
         return value
 
-    keys = ("families", "slug", "variants", "model_uid", "cost_tier")
-
     def project_object(pairs):
         obj = unique_pairs(pairs, lambda: require(False))
-        return {key: obj[key] for key in keys if key in obj}
+        return {key: obj[key] for key in ("families", "slug", "variants", "model_uid", "cost_tier") if key in obj}
 
     families = field(json.loads(raw, object_pairs_hook=project_object), "families", list)
     require(0 < len(families) <= 256)
