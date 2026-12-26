@@ -525,6 +525,19 @@ fn a_delay_cannot_make_an_out_of_range_reset_valid() {
 }
 
 #[test]
+fn an_excessive_claude_balance_says_how_much_and_gives_the_limit() {
+    let (_, _, mut view) = fixture();
+    view.remaining_bps = 10_000;
+    assert!(check_panel(&view, 100).is_ok());
+    view.remaining_bps = 10_001;
+    let error = check_panel(&view, 100).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading has 10001 basis points remaining (limit 10000); take a new reading"
+    );
+}
+
+#[test]
 fn an_expired_value_in_a_reading_asks_for_a_new_one() {
     let (p, mut l, mut view) = fixture();
     view.reset_at = 100;

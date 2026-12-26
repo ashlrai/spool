@@ -354,6 +354,11 @@ fn check_panel(p: &Panel, at: u64) -> Result<()> {
         at - p.observed_at
     );
     ensure!(
+        p.remaining_bps <= 10_000,
+        "Claude usage reading has {} basis points remaining (limit 10000); take a new reading",
+        p.remaining_bps
+    );
+    ensure!(
         p.valid(at) && p.valid(p.observed_at),
         "Claude usage reading has an expired or invalid value; take a new reading"
     );
