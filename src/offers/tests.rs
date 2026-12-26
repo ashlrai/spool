@@ -1981,7 +1981,23 @@ fn offer_lock_does_not_follow_a_symlink_or_accept_a_directory() {
     };
 
     fs::create_dir(&lock_path).unwrap();
+    POOL_HASHES.with(|count| count.set(0));
+    for _ in 0..20 {
+        let options = Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            behind: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        };
+        let error = run_with(&p, dir.path(), options, &b""[..]).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 0);
     let error = run_with(&p, dir.path(), capture_opts(), payload.as_slice()).unwrap_err();
+    assert_eq!(POOL_HASHES.with(|count| count.get()), 1);
     assert_eq!(error.to_string(), expected);
     assert!(Ledger::load(dir.path()).unwrap().claude_offer.is_none());
     fs::remove_dir(&lock_path).unwrap();

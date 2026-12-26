@@ -756,6 +756,33 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
             "free weekly reset requires a collector for claude-week; configure one in the pool and retry"
         );
     }
+    let redeem = cfg!(target_os = "macos") && options.redeem_free;
+    let mut updated = false;
+    let native = if options.refresh {
+        fs::create_dir_all(state)?;
+        let lock_path = offer_lock_path(state)?;
+        let guard = lock(&lock_path).context("offer check in progress")?;
+        if redeem {
+            touch(state)?;
+        }
+        let parsed = panel(&options);
+        if let Err(error) = &parsed
+            && tracks_duet(pool)
+        {
+            let why = missed_reason(error, crate::browser::access::obstacle);
+            record_missed(state, now(), why)?;
+        }
+        let parsed = parsed?;
+        check_panel(&parsed, now())?;
+        updated = meter::claude(pool, state)?;
+        ensure!(
+            updated || !options.redeem_free,
+            "confirm a current Claude Code balance before a reset"
+        );
+        Some((parsed, guard))
+    } else {
+        None
+    };
     let key = pool_hash(pool)?;
     if let Some(pin) = options.pool_sha256.as_deref() {
         ensure!(
@@ -765,38 +792,16 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
         ensure!(supported, "Track the Claude weekly subscription first");
     }
     let evidence = if options.refresh || options.capture {
-        let redeem = cfg!(target_os = "macos") && options.redeem_free;
         let mut saved = None;
-        let mut updated = false;
-        let (p, _guard) = if options.capture {
+        let (p, _guard) = if let Some(reading) = native {
+            reading
+        } else {
             let p = capture(input)?;
             check_panel(&p, now())?;
             fs::create_dir_all(state)?;
             let lock_path = offer_lock_path(state)?;
             let guard = lock(&lock_path).context("offer check in progress")?;
             (p, guard)
-        } else {
-            fs::create_dir_all(state)?;
-            let lock_path = offer_lock_path(state)?;
-            let guard = lock(&lock_path).context("offer check in progress")?;
-            if redeem {
-                touch(state)?;
-            }
-            let parsed = panel(&options);
-            if let Err(error) = &parsed
-                && tracks_duet(pool)
-            {
-                let why = missed_reason(error, crate::browser::access::obstacle);
-                record_missed(state, now(), why)?;
-            }
-            let parsed = parsed?;
-            check_panel(&parsed, now())?;
-            updated = meter::claude(pool, state)?;
-            ensure!(
-                updated || !options.redeem_free,
-                "confirm a current Claude Code balance before a reset"
-            );
-            (parsed, guard)
         };
         let mut requested = None;
         if !redeem {
