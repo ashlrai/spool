@@ -99,15 +99,13 @@ impl Odd {
             2 => drop(text.drain(at..end)),
             3 => {
                 let count = 1 + self.below(2) * self.below(200);
-                let len = end - at;
-                if len > 0 {
-                    let add = len * count;
-                    let old_len = text.len();
-                    text.resize(old_len + add, 0);
-                    text.copy_within(at..old_len, at + add);
-                    for k in 0..count {
-                        text.copy_within(at + add..at + add + len, at + k * len);
+                if at < end {
+                    let add = (end - at) * count;
+                    text.reserve(add);
+                    for _ in 0..count {
+                        text.extend_from_within(at..end);
                     }
+                    text[at..].rotate_right(add);
                 }
             }
             4 => drop(text.splice(at..at, self.pick(&PIECES).bytes())),
