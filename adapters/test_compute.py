@@ -1198,6 +1198,15 @@ class ComputeTests(unittest.TestCase):
             with patch.object(m.Path, "home", return_value=Path(home)):
                 self.assertEqual(m.optional(m.spool), {"spool": "0.2.0"})
 
+    def test_a_malformed_cli_place_does_not_hide_a_later_spool_cli_version(self):
+        record = {"places": {"old": {"kind": "cli"}, "cli": {"kind": "cli", "version": "0.2.0"}}}
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home, ".local/share/spool/updates")
+            folder.mkdir(parents=True)
+            (folder / "auto.json").write_text(json.dumps(record))
+            with patch.object(m.Path, "home", return_value=Path(home)):
+                self.assertEqual(m.spool(), {"spool": "0.2.0"})
+
     def test_a_non_text_spool_version_never_hides_the_compute_sample(self):
         with tempfile.TemporaryDirectory() as home, contextlib.redirect_stdout(io.StringIO()) as out, \
                 patch.object(m.Path, "home", return_value=Path(home)), \
