@@ -101,7 +101,9 @@ class PublishTests(unittest.TestCase):
                 original = {name: (self.root / name).read_bytes() for name in publish.VERSIONED}
                 for read in (lambda: publish.version(self.root), lambda: publish.bump(self.root, "9.8.7")):
                     with self.assertRaisesRegex(publish.ReleaseError,
-                                                r"Cargo.toml must state a version in the form X.Y.Z"):
+                                                r"Cargo.toml must state a version in the form X.Y.Z\. "
+                                                r"Set the package version to three numbers, such as 1\.2\.3, "
+                                                r"then run this again\."):
                         read()
                 self.assertEqual({name: (self.root / name).read_bytes() for name in original}, original)
 

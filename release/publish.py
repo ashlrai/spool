@@ -64,7 +64,8 @@ def say(text):
 def version(root, text=None):
     text = (root / "Cargo.toml").read_text(encoding="utf-8") if text is None else text
     found = re.search(r'^version = "(\d+\.\d+\.\d+)"$', text, re.M)
-    require(found, "Cargo.toml must state a version in the form X.Y.Z.")
+    require(found, "Cargo.toml must state a version in the form X.Y.Z. "
+            "Set the package version to three numbers, such as 1.2.3, then run this again.")
     return found[1]
 
 
