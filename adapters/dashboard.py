@@ -420,6 +420,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     if mapped is None:
         mapped = destinations(source, mappings)
     if source in ("claude", "grok"):
+        require(grant is None and account is None)
         by_label = {}
         resets = {}
         amount = cache(dollars)

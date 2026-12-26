@@ -1962,3 +1962,12 @@ class Dashboard(unittest.TestCase):
             D["normalize"](
                 "openai", rows, ZONE, NOW, ["credit=grant"], "Promo", "Example"
             )
+
+    def test_meter_normalize_rejects_account_and_grant_names(self):
+        for source, row, mapping in (
+            ("claude", ["This week", "0% used", "Resets Thursday 6:00 PM"], "This week=main"),
+            ("grok", ["weekly", "1% used", "Resets Jan 7, 2030 (UTC)"], "weekly=plan"),
+        ):
+            for kwargs in ({"grant": "Promo"}, {"account": "Example"}):
+                with self.subTest(source=source, **kwargs), self.assertRaises(ValueError):
+                    D["normalize"](source, [row], ZONE, NOW, [mapping], **kwargs)
