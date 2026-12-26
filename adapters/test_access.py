@@ -1150,6 +1150,12 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(first), calls[0])
         self.assertIn("PROFILE=" + str(second), calls[1])
 
+    def test_a_windows_script_shim_is_reported_as_unsupported(self):
+        (self.root / "codex.cmd").touch()
+        with patch.object(access, "WINDOWS", True), patch.object(access, "run") as run:
+            self.assertEqual(access.inspect("codex", 100), UNSUPPORTED)
+            run.assert_not_called()
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()
@@ -1703,7 +1709,11 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"A missing state means the program was not found on PATH.", proc.stdout)
             self.assertIn(b"Install its CLI or add it to PATH, then run access.py again.", proc.stdout)
             self.assertIn(b"An unknown state means sign-in could not be verified.", proc.stdout)
-            self.assertIn(b"Run the program's own sign-in status command to diagnose it.", proc.stdout)
+            self.assertIn(b"On Windows, .cmd and .bat shims are not used.", proc.stdout)
+            self.assertIn(b"Install a native executable or put it first on PATH.", proc.stdout)
+            self.assertIn(b"Unsupported evidence means access.py cannot verify that program as installed.", proc.stdout)
+            self.assertIn(b"Use a listed program with a compatible CLI or extend access.py before relying on it.", proc.stdout)
+            self.assertIn(b"Otherwise, run the program's own sign-in status command to diagnose it.", proc.stdout)
             for tool, args in STATUS.items():
                 self.assertIn((tool + " " + " ".join(args)).encode("ascii"), proc.stdout)
             for name in access.COMMANDS:

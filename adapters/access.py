@@ -47,6 +47,10 @@ class Unavailable(Exception):
     pass
 
 
+class ScriptShim(Unavailable):
+    pass
+
+
 def require(ok):
     if not ok:
         raise Unavailable()
@@ -157,7 +161,7 @@ def executable(name):
                 return candidate
         if WINDOWS and any((listed is None or folded_script in listed)
                            and os.path.isfile(parent / script) for script, folded_script in scripts):
-            raise Unavailable()
+            raise ScriptShim()
     return None
 
 
@@ -420,7 +424,10 @@ def scratch():
 
 
 def inspect(tool, deadline):
-    exe = executable(tool)
+    try:
+        exe = executable(tool)
+    except ScriptShim:
+        return result(evidence="unsupported")
     if exe is None:
         return result("missing", "missing")
     if tool not in COMMANDS:
@@ -509,8 +516,13 @@ if __name__ == "__main__":
                  "It prints the sign-in status of each as JSON. "
                  "A missing state means the program was not found on PATH. "
                  "Install its CLI or add it to PATH, then run access.py again. "
+                 "On Windows, .cmd and .bat shims are not used. "
+                 "Install a native executable or put it first on PATH. "
                  "An unknown state means sign-in could not be verified. "
-                 "Run the program's own sign-in status command to diagnose it. "
+                 "Unsupported evidence means access.py cannot verify that program as installed. "
+                 "Use a listed program with a compatible CLI or extend access.py "
+                 "before relying on it. "
+                 "Otherwise, run the program's own sign-in status command to diagnose it. "
                  f"The commands are: {checks}.")
         if helping:
             write("usage", lambda: usage)
