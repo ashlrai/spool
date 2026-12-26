@@ -406,7 +406,9 @@ def exchange(path):
             if response.status != 200:
                 codes = {401: "unauthorized", 403: "forbidden", 408: "timeout", 429: "rate_limited", 504: "timeout"}
                 raise Problem(codes.get(response.status, "failed"))
-            content_encoding = response.getheader("Content-Encoding", "identity")
+            encodings = response.headers.get_all("Content-Encoding", [])
+            require(len(encodings) <= 1)
+            content_encoding = encodings[0] if encodings else "identity"
             require(content_encoding.strip().lower() == "identity")
             content_type = response.getheader("Content-Type", "")
             require("," not in content_type and content_type.split(";")[0].strip().lower() == "application/json")

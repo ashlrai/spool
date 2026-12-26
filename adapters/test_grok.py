@@ -571,6 +571,22 @@ print(commands[tuple(sys.argv[2:])])
         result = self.invoke(["cloud"])
         self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
 
+    def test_duplicate_content_encodings_are_rejected_before_reading(self):
+        client = self.reply(200, [{"id": MODEL}])
+        response = client.getresponse.return_value
+        response.headers.get_all = Mock(
+            side_effect=lambda name, default=None: (
+                ["identity", "gzip"] if name == "Content-Encoding" else default
+            )
+        )
+        response.getheader.side_effect = lambda h, default="": (
+            "identity" if h == "Content-Encoding" else
+            "application/json" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        response.read.assert_not_called()
+        client.close.assert_called_once()
+
     def test_an_invalid_build_key_is_named_without_a_request(self):
         os.environ[grok.KEY] = "key with space"
         row = self.invoke(["cloud"])
